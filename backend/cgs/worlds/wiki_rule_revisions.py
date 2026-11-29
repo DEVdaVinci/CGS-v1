@@ -6,6 +6,7 @@ from cgs.api import CgsError, resource_unavailable
 
 from .drafts import _scoped_read
 from .models import WikiEntry, WikiLearnedAbility, WikiRuleFamily, WikiRuleRevision
+from .wiki_activation import validate_activation
 from .wiki import entry_for, reject, wiki_access
 from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression, compile_rating_requirements
 from .wiki_schema import MAX_CLOCK
@@ -34,9 +35,7 @@ def _validate_rating_definition(wiki, definition):
     terms = effective.get("terms", [])
     if (
         definition["registry"] != RATING_REGISTRY_V1
-        or definition["purpose"] != "acquisition"
-        or definition["roles"] != {"holder": "character"}
-        or definition.get("stages") or definition.get("result_domain", "eligibility") != "eligibility"
+        or definition["purpose"] not in ("acquisition", "use")
         or definition["source"]
         or effective["kind"] != "constraints"
         or any(term["kind"] not in ("exact", "lower", "upper") for term in terms)
@@ -47,6 +46,14 @@ def _validate_rating_definition(wiki, definition):
     if start > end:
         reject("EMPTY_EFFECTIVE_TIME", "Choose effective dates that share at least one tick.")
 
+    if definition["purpose"] == "use":
+        validate_activation(wiki, definition)
+        return
+    if (
+        definition["roles"] != {"holder": "character"} or definition.get("stages")
+        or definition.get("result_domain", "eligibility") != "eligibility"
+    ):
+        reject("UNSUPPORTED_RULE_DEFINITION", "Choose supported acquisition rating conditions.")
     try:
         requirements = compile_rating_requirements(definition["expression"])
     except UnsupportedEligibilityExpression as error:
@@ -67,7 +74,7 @@ def save_rule_revision(wiki, command):
     definition = command["definition"]
     ability = entry_for(wiki, definition["entry"], WikiEntry.Kind.ABILITY)
     _validate_rating_definition(wiki, definition)
-    if WikiLearnedAbility.objects.filter(ability=ability).exists():
+    if definition["purpose"] == "acquisition" and WikiLearnedAbility.objects.filter(ability=ability).exists():
         reject("GRANT_RECHECK_UNAVAILABLE", "Grant rechecking is required before editing the rules for this ability.")
 
     family_id = definition["family"]
@@ -86,6 +93,8 @@ def save_rule_revision(wiki, command):
         previous = family.revisions.order_by("-revision").first()
         if previous is None or str(previous.pk) != previous_id:
             raise CgsError(409, "STALE_RULE_REVISION", "Reopen the current rule revision before saving.")
+        if previous.definition["purpose"] != definition["purpose"]:
+            reject("RULE_PHASE_CHANGED", "Create a separate rule for the other phase.")
 
     revision = WikiRuleRevision.objects.create(
         family=family, revision=previous.revision + 1 if previous else 1,
@@ -117,8 +126,8 @@ def describe_rule_revision(revision, world_id):
     }
 
 
-def latest_ability_rules(ability):
-    heads = WikiRuleRevision.objects.filter(family__ability=ability).order_by(
+def latest_ability_rules(ability, purpose):
+    heads = WikiRuleRevision.objects.filter(family__ability=ability, definition__purpose=purpose).order_by(
         "family_id", "-revision",
     ).distinct("family_id")
     return [describe_rule_revision(revision, ability.wiki_id) for revision in heads]

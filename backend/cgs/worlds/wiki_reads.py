@@ -477,7 +477,8 @@ def _author_article(entry, at, identity):
         ],
     }
     if entry.kind == WikiEntry.Kind.ABILITY:
-        article["acquisition_rules"] = latest_ability_rules(entry)
+        article["acquisition_rules"] = latest_ability_rules(entry, "acquisition")
+        article["activation_rules"] = latest_ability_rules(entry, "use")
     if entry.kind == WikiEntry.Kind.GROUP:
         article["legacy_location_review"] = any(fact.field == "located_in" for fact in facts)
     if entry.kind == WikiEntry.Kind.MAP:

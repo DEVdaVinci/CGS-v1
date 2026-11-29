@@ -201,8 +201,9 @@ export type WikiWorldHome = { introduction: string; cover_map_id: string | null;
 export type WikiRatingRule = {
   family: string
   entry: string
-  purpose: 'acquisition'
-  roles: { holder: 'character' }
+  purpose: 'acquisition' | 'use'
+  roles: { holder: 'character'; destination?: 'place' }
+  result_domain?: 'proposed_effects'
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
   expression: {
     kind: 'call'
@@ -218,6 +219,7 @@ export type WikiRuleRevision = { id: string; revision: number; definition: WikiR
 export type WikiArticle = {
   entry: WikiEntry
   acquisition_rules?: WikiRuleRevision[]
+  activation_rules?: WikiRuleRevision[]
   quest_awards?: { id: string; ability_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }[]
   overview?: string
   sections?: WikiArticleSection[]
@@ -403,6 +405,29 @@ export function saveWikiChange(worldId: string, attempt: WikiAttempt, token: str
       'Idempotency-Key': attempt.key,
     },
     body: JSON.stringify({ expected_edit: attempt.edit, command: attempt.command }),
+  })
+}
+
+type PreviewArgument = { kind: 'quantity'; decimal: string } | { kind: 'ref'; ref: { id: string; kind: string } }
+export type WikiActivationPreview = {
+  applicability: string
+  reasons: { code: string }[]
+  effects: { operator: string; arguments: Record<string, PreviewArgument> }[]
+}
+
+export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, holder: string, destination: string, tick: number) {
+  const subject = { id: holder, kind: 'character' }
+  return request<WikiActivationPreview>(wikiPath(worldId) + '/evaluations/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+    body: JSON.stringify({
+      kind: 'preview', version: 1, purpose: 'use', subject,
+      definition: { kind: 'saved', revision },
+      bindings: { holder: subject, destination: { id: destination, kind: 'place' } },
+      overlay: [],
+      frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
+        time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
+    }),
   })
 }
 

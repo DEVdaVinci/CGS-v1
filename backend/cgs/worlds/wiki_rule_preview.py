@@ -5,6 +5,7 @@ from uuid import uuid4
 from cgs.api import CgsError
 
 from .wiki import wiki_access
+from .wiki_activation import UnsupportedActivation, evaluate_activation
 from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression
 from .wiki_rule_reads import evaluate_author_rating_requirements
 from .wiki_rule_revisions import matches_rule_time, read_rule_revision
@@ -15,11 +16,11 @@ def _quantity(value):
     return {"kind": "quantity", "decimal": format(value, "f"), "unit": "rating_level"}
 
 
-def _result(frame, *, applicability="applies", computation="complete", outcome=None, reasons=(), revisions=()):
+def _result(frame, *, applicability="applies", computation="complete", outcome=None, reasons=(), revisions=(), effects=()):
     return {
         "kind": "result", "version": 1, "frame": frame, "revisions": list(revisions),
         "applicability": applicability, "computation": computation, "outcome": outcome,
-        "reasons": list(reasons), "effects": [], "coverage": "complete", "outstanding": [],
+        "reasons": list(reasons), "effects": list(effects), "coverage": "complete", "outstanding": [],
         "visible_dependencies": [],
     }
 
@@ -63,13 +64,7 @@ def preview_rating_candidate(world_id, account_id, request):
     if definition["registry"] != RATING_REGISTRY_V1:
         return unsupported("UNSUPPORTED_OPERATOR_REGISTRY")
     holder = request["bindings"].get("holder")
-    if (
-        request["purpose"] != "acquisition" or definition["purpose"] != "acquisition"
-        or definition["roles"] != {"holder": "character"} or definition.get("stages")
-        or definition.get("result_domain", "eligibility") != "eligibility"
-        or not holder or holder["kind"] != "character" or request["subject"] != holder
-        or len(request["bindings"]) != 1
-    ):
+    if not holder or holder["kind"] != "character" or request["subject"] != holder:
         return unsupported("UNSUPPORTED_PREVIEW_BINDING")
 
     effective = definition["effective"]
@@ -81,6 +76,28 @@ def preview_rating_candidate(world_id, account_id, request):
     tick = terms[0]["tick"]
     if not matches_rule_time(effective_terms, tick):
         return _result(frame, applicability="outside", revisions=revisions)
+    if request["purpose"] == definition["purpose"] == "use":
+        destination = request["bindings"].get("destination")
+        if not destination or destination["kind"] != "place" or len(request["bindings"]) != 2:
+            return unsupported("UNSUPPORTED_PREVIEW_BINDING")
+        try:
+            allowed, code, clause, effects = evaluate_activation(
+                world_id, account_id, definition, holder["id"], destination["id"], tick, frame["source_edit"],
+            )
+        except UnsupportedActivation:
+            return unsupported("UNSUPPORTED_ACTIVATION_EXPRESSION")
+        value = {"kind": "unknown", "reason": code} if allowed is None else {"kind": "boolean", "value": allowed}
+        return _result(
+            frame, revisions=revisions, outcome={"type": "activation_eligibility", "value": value},
+            reasons=[_reason(code, clause)], effects=effects,
+        )
+    if (
+        request["purpose"] != "acquisition" or definition["purpose"] != "acquisition"
+        or definition["roles"] != {"holder": "character"} or definition.get("stages")
+        or definition.get("result_domain", "eligibility") != "eligibility"
+        or len(request["bindings"]) != 1
+    ):
+        return unsupported("UNSUPPORTED_PREVIEW_BINDING")
     try:
         eligibility = evaluate_author_rating_requirements(
             world_id, account_id, holder["id"], tick, definition["expression"],

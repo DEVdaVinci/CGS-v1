@@ -11,6 +11,7 @@ import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarF
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
+import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -26,7 +27,10 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
   return !wikiHistoryPanels[panel].placeOnly || entry.kind === 'place'
 }
 
-type RuleEdit = { kind: 'acquisition-rule'; revision?: WikiRuleRevision }
+type RuleEdit =
+  | { kind: 'acquisition-rule'; revision?: WikiRuleRevision }
+  | { kind: 'activation-rule' }
+  | { kind: 'activation-preview'; revision: WikiRuleRevision }
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
   | { kind: 'calendar' } | { kind: 'world-introduction' }
@@ -540,6 +544,22 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {!view.viewpoint && article.acquisition_rules && (
         <AcquisitionRules rules={article.acquisition_rules} entries={view.entries}
           onEdit={edit && (revision => edit({ kind: 'acquisition-rule', revision }))} />
+      )}
+      {!view.viewpoint && article.activation_rules && (
+        <section className="wiki-block" aria-label="Activation rules">
+          <div className="wiki-card-heading">
+            <h2>Activation rules</h2>
+            {edit && <button className="button secondary" type="button" onClick={() => edit({ kind: 'activation-rule' })}>
+              New activation rule
+            </button>}
+          </div>
+          {article.activation_rules.length === 0 && <p className="muted">No activation rules recorded.</p>}
+          {article.activation_rules.map(revision => <div className="wiki-card-heading" key={revision.id}>
+            <p>Revision {revision.revision} · Reserve cost, move holder, apply timed status</p>
+            {edit && <button className="button secondary" type="button"
+              onClick={() => edit({ kind: 'activation-preview', revision })}>Preview activation</button>}
+          </div>)}
+        </section>
       )}
       {!view.viewpoint && (!history || !article.image_map) && mapPanel}
       {(history || view.viewpoint) && <div className="wiki-history-start">
@@ -1310,8 +1330,14 @@ export function Wiki({ account, worldId, onAuthError }: {
                       {editing?.kind === 'acquisition-rule' && activeArticle &&
                         <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
                           at={view.at} revision={editing.revision} />}
+                      {editing?.kind === 'activation-rule' && activeArticle &&
+                        <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} at={view.at} />}
+                      {editing?.kind === 'activation-preview' && view.edit_counter !== undefined &&
+                        <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
+                          edit={view.edit_counter} entries={view.entries} at={view.at} onCancel={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
-                        && editing.kind !== 'acquisition-rule'
+                        && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
+                        && editing.kind !== 'activation-preview'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
                           entries={view.entries} at={view.at} overview={activeArticle.overview} sections={activeArticle.sections}

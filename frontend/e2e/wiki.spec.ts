@@ -43,6 +43,13 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       const award = { op: 'record_quest_award', holder_id: holder, ability_id: ability, source_id: source }
       await write({ ...award, issuer_id: issuer, from_tick: 1 })
       await write({ ...award, issuer_id: other, from_tick: 0 })
+      const focus = await write({ op: 'create_entry', kind: 'resource', name: 'Focus' })
+      const court = await write({ op: 'create_entry', kind: 'place', name: 'Court' })
+      await write({ op: 'create_entry', kind: 'place', name: 'Hall' })
+      await write({ op: 'create_entry', kind: 'status_def', name: 'Ward' })
+      await write({ op: 'record_fact', entry_id: holder, field: 'resource_amount', qualifier_id: focus, value: '12', from_tick: 0, until_tick: 30 })
+      await write({ op: 'record_fact', entry_id: holder, field: 'resource_amount', qualifier_id: focus, value: '3', from_tick: 30 })
+      await write({ op: 'record_fact', entry_id: holder, field: 'located_in', value: court, from_tick: 0 })
     }
     const requirements = [['Focus control', mode === 'any' ? '10' : '5'], ['Ward control', '10']]
     for (const [name] of requirements) {
@@ -154,6 +161,42 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       expect(current?.map(item => item.status)).toEqual(['passed', 'failed'])
       expect(current?.[0].rules[0].quest_award?.from_tick).toBe(0)
       await learned.screenshot({ path: info.outputPath('ward-step-quest.png') })
+
+      await learned.getByRole('button', { name: 'Ward Step', exact: true }).click()
+      const activation = page.getByRole('region', { name: 'Activation rules' })
+      await activation.getByRole('button', { name: 'New activation rule' }).click()
+      const plan = page.getByRole('form', { name: 'New activation rule' })
+      await plan.getByRole('combobox', { name: 'Resource', exact: true }).selectOption({ label: 'Focus' })
+      await plan.getByLabel('Cost amount').fill('4')
+      await plan.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'Ward' })
+      await plan.getByLabel('Duration in ticks').fill('3')
+      await plan.getByRole('button', { name: 'Save activation rule' }).click()
+      await expect(activation).toContainText('Revision 1')
+      await page.reload()
+
+      const before = await readWiki(page, '/entries/' + holder, { at: 20 })
+      await activation.getByRole('button', { name: 'Preview activation' }).click()
+      const preview = page.getByRole('form', { name: 'Preview activation' })
+      await preview.getByRole('combobox', { name: 'Holder', exact: true }).selectOption({ label: 'Mira' })
+      await preview.getByRole('combobox', { name: 'Destination', exact: true }).selectOption({ label: 'Hall' })
+      await preview.getByLabel('Use at time').fill('20')
+      await preview.getByRole('button', { name: 'Run preview' }).click()
+      const result = preview.getByRole('region', { name: 'Proposed activation effects' })
+      await expect(result.getByRole('listitem')).toHaveText([
+        'Focus: 12 → 8', 'Move from Court to Hall', 'Apply Ward from time 20 until time 23 (exclusive)',
+      ])
+      await preview.screenshot({ path: info.outputPath('ward-step-activation.png') })
+      await preview.getByLabel('Use at time').fill('30')
+      await preview.getByRole('button', { name: 'Run preview' }).click()
+      await expect(result).toContainText('The holder has too little of the required resource.')
+      await expect(result.getByRole('listitem')).toHaveCount(0)
+      await preview.getByRole('button', { name: 'Close' }).click()
+      await page.goto(characterUrl)
+      await showTime(page, 20)
+      await expect(learned).toContainText('Eligible through quest award.')
+      const after = await readWiki(page, '/entries/' + holder, { at: 20 })
+      expect(after.edit_counter).toBe(before.edit_counter)
+      expect(after.article?.assertions).toEqual(before.article?.assertions)
     }
   })
 }

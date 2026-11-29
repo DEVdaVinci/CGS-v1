@@ -27,7 +27,7 @@ def record_quest_award(wiki, command):
 
 def record_grant_evaluation(wiki, grant, policy):
     candidates = list(WikiRuleRevision.objects.filter(
-        family__ability=grant.ability,
+        family__ability=grant.ability, definition__purpose="acquisition",
     ).order_by("family_id", "-revision"))
     if not candidates:
         return
