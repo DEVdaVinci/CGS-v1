@@ -481,6 +481,23 @@ class WikiRuleRevision(CreatedRecord):
         ]
 
 
+class WikiQuestAward(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    ability = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="quest_awards")
+    holder = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="received_quest_awards")
+    issuer = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="issued_quest_awards")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="supported_quest_awards")
+    from_tick = models.PositiveBigIntegerField()
+    until_tick = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["ability", "holder", "issuer", "from_tick"], name="wiki_award_acquisition")]
+        constraints = [models.CheckConstraint(
+            condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
+            name="wiki_quest_award_interval",
+        )]
+
+
 class WikiGrantEvaluation(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="evaluations")

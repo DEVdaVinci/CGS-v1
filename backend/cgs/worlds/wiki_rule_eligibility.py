@@ -1,7 +1,7 @@
 """Evaluate the rating prerequisite expressions used by the first W2 authoring flow."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
@@ -37,15 +37,31 @@ class RatingRequirements:
     mode: Literal["all", "any"]
     clause: str | None
     conditions: tuple[RatingRequirement, ...]
+    quest_issuer: tuple[str, str] | None = None
+    quest_clause: str | None = None
+
+
+@dataclass(frozen=True)
+class QuestEvidence:
+    award_id: str
+    issuer_id: str
+    source_id: str
+    from_tick: int
+    until_tick: int | None
 
 
 @dataclass(frozen=True)
 class RatingEligibility:
     requirements: RatingRequirements
     checks: tuple[RatingCheck, ...]
+    award: QuestEvidence | None = None
 
     @property
     def status(self) -> Literal["passed", "failed", "unresolved"]:
+        return "passed" if self.award else self.rating_status
+
+    @property
+    def rating_status(self) -> Literal["passed", "failed", "unresolved"]:
         statuses = {check.status for check in self.checks}
         if self.requirements.mode == "any":
             if "passed" in statuses:
@@ -84,7 +100,7 @@ def _rating_requirement(comparison):
     raise UnsupportedEligibilityExpression("Expected a typed actual-rating comparison.")
 
 
-def compile_rating_requirements(expression: Mapping) -> RatingRequirements:
+def _compile_ratings(expression: Mapping) -> RatingRequirements:
     """Compile the supported portion of a shape-validated eligibility expression."""
     if expression.get("kind") != "call":
         raise UnsupportedEligibilityExpression("Expected a rating comparison or group.")
@@ -101,13 +117,36 @@ def compile_rating_requirements(expression: Mapping) -> RatingRequirements:
     return RatingRequirements("all", None, (_rating_requirement(expression),))
 
 
+def compile_rating_requirements(expression: Mapping) -> RatingRequirements:
+    if expression.get("operator") != "O14":
+        return _compile_ratings(expression)
+    try:
+        ratings, = expression["args"]
+        issuer = expression["bindings"]["issuer"]["value"]["ref"]
+        if (
+            expression["kind"] == "call"
+            and set(expression["bindings"]) == {"issuer"}
+            and expression["bindings"]["issuer"]["kind"] == "const"
+            and expression["bindings"]["issuer"]["value"]["kind"] == "ref"
+            and issuer["kind"] in ("person", "organism", "group")
+        ):
+            return replace(
+                _compile_ratings(ratings), quest_issuer=(issuer["id"], issuer["kind"]),
+                quest_clause=expression["clause"],
+            )
+    except (KeyError, TypeError, ValueError) as error:
+        raise UnsupportedEligibilityExpression("Choose a typed quest issuer and rating route.") from error
+    raise UnsupportedEligibilityExpression("Choose a typed quest issuer and rating route.")
+
+
 def check_ratings(
     requirements: RatingRequirements,
     read_rating: Callable[[str], Decimal | None],
+    award: QuestEvidence | None = None,
 ) -> RatingEligibility:
     return RatingEligibility(requirements, tuple(
         RatingCheck(requirement, read_rating(requirement.trait_id)) for requirement in requirements.conditions
-    ))
+    ), award)
 
 
 def evaluate_rating_requirements(

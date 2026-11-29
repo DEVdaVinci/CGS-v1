@@ -103,8 +103,14 @@ def preview_rating_candidate(world_id, account_id, request):
         for check in eligibility.checks
     ]
     if eligibility.requirements.mode == "any":
-        group = _reason(f"ANY_RATING_{eligibility.status.upper()}", eligibility.requirements.clause)
+        group = _reason(f"ANY_RATING_{eligibility.rating_status.upper()}", eligibility.requirements.clause)
         for reason in reasons:
             reason["parents"].append(group["id"])
         reasons.insert(0, group)
+    if eligibility.requirements.quest_issuer is not None:
+        award = eligibility.award
+        quest = _reason("QUEST_AWARD_MET" if award else "QUEST_AWARD_ABSENT", eligibility.requirements.quest_clause)
+        if award:
+            quest["evidence"] = [{"id": award.award_id, "kind": "quest_award"}, {"id": award.source_id, "kind": "source"}]
+        reasons.append(quest)
     return _result(frame, revisions=revisions, outcome={"type": "eligibility", "value": value}, reasons=reasons)

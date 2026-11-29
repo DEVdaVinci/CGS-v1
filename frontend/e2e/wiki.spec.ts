@@ -17,7 +17,7 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
-for (const mode of ['all', 'any'] as const) {
+for (const mode of ['all', 'any', 'quest'] as const) {
   test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
     await openWiki(page, 'Ward Step grant')
     const world = new URL(page.url()).pathname
@@ -36,6 +36,14 @@ for (const mode of ['all', 'any'] as const) {
     }
     const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
     const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+    if (mode === 'quest') {
+      const issuer = await write({ op: 'create_entry', kind: 'group', name: 'Ward Guild' })
+      const other = await write({ op: 'create_entry', kind: 'group', name: 'Other Guild' })
+      const source = await write({ op: 'create_entry', kind: 'source', name: 'Quest Ledger' })
+      const award = { op: 'record_quest_award', holder_id: holder, ability_id: ability, source_id: source }
+      await write({ ...award, issuer_id: issuer, from_tick: 1 })
+      await write({ ...award, issuer_id: other, from_tick: 0 })
+    }
     const requirements = [['Focus control', mode === 'any' ? '10' : '5'], ['Ward control', '10']]
     for (const [name] of requirements) {
       const trait = await write({ op: 'create_entry', kind: 'trait', name })
@@ -57,6 +65,7 @@ for (const mode of ['all', 'any'] as const) {
     const editor = page.getByRole('form', { name: 'New acquisition rule' })
     const groupLabel = mode === 'any' ? 'At least one rating' : 'All ratings'
     await editor.getByLabel('Ratings required').selectOption({ label: groupLabel })
+    if (mode === 'quest') await editor.getByLabel('Alternate quest award issuer').selectOption({ label: 'Ward Guild' })
     await editor.getByRole('button', { name: 'Add rating' }).click()
     for (const [index, [name, minimum]] of requirements.entries()) {
       const row = editor.getByRole('group', { name: `Rating ${index + 1}` })
@@ -124,6 +133,27 @@ for (const mode of ['all', 'any'] as const) {
       await expect(findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ })).toHaveCount(0)
       const current = (await readWiki(page, '/entries/' + holder, { at: 1 })).article?.learned_abilities?.[0].evaluations
       expect(current?.map(item => item.status)).toEqual(['passed', 'failed'])
+    }
+    if (mode === 'quest') {
+      await learned.getByRole('button', { name: 'Record quest award' }).click()
+      const award = page.getByRole('form', { name: 'Record quest award' })
+      await award.getByRole('combobox', { name: 'Awarded ability', exact: true }).selectOption({ label: 'Ward Step' })
+      await award.getByRole('combobox', { name: 'Award issuer', exact: true }).selectOption({ label: 'Ward Guild' })
+      await award.getByRole('combobox', { name: 'Award evidence', exact: true }).selectOption({ label: 'Quest Ledger' })
+      await award.getByRole('button', { name: 'Save quest award' }).click()
+      await expect(award).toHaveCount(0)
+      await learned.getByRole('button', { name: 'Correct ability record' }).click()
+      await page.getByRole('button', { name: 'Save ability correction' }).click()
+      await expect(page.getByRole('form', { name: 'Correct ability record' })).toHaveCount(0)
+      await page.reload()
+      await expect(learned).toContainText('Eligible through quest award.')
+      await expect(learned).toContainText('Ward control · Failed · Actual 5 · Required ≥ 10')
+      await expect(learned).toContainText('Earlier check · Acquisition requirements unmet')
+      await expect(findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ })).toHaveCount(0)
+      const current = (await readWiki(page, '/entries/' + holder, { at: 0 })).article?.learned_abilities?.[0].evaluations
+      expect(current?.map(item => item.status)).toEqual(['passed', 'failed'])
+      expect(current?.[0].rules[0].quest_award?.from_tick).toBe(0)
+      await learned.screenshot({ path: info.outputPath('ward-step-quest.png') })
     }
   })
 }

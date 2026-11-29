@@ -497,6 +497,11 @@ def _author_article(entry, at, identity):
     article.update(values=values, propositions=propositions_for(entry, at), incoming_links=incoming_links(entry, at))
     if entry.kind in ACTORS:
         article["learned_abilities"] = _learned_abilities(entry, at)
+        article["quest_awards"] = [
+            {"id": str(award.pk), "ability_id": str(award.ability_id), "issuer_id": str(award.issuer_id),
+             "source_id": str(award.source_id), "from_tick": award.from_tick, "until_tick": award.until_tick}
+            for award in at_tick(entry.received_quest_awards.all(), at).order_by("from_tick", "id")
+        ]
         article["family"] = family_links(entry, facts, at)
         article["causal_accounts"] = causal_accounts_for(entry, at)
     if entry.kind in (*ACTORS, *NONLIVING, "species"):

@@ -114,6 +114,8 @@ export type WikiGrantEvaluation = {
     revision_id: string
     mode?: 'all' | 'any'
     status: 'passed' | 'failed' | 'unresolved'
+    rating_status?: 'passed' | 'failed' | 'unresolved'
+    quest_award?: { award_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null } | null
     checks: {
       clause: string
       trait_id: string
@@ -216,6 +218,7 @@ export type WikiRuleRevision = { id: string; revision: number; definition: WikiR
 export type WikiArticle = {
   entry: WikiEntry
   acquisition_rules?: WikiRuleRevision[]
+  quest_awards?: { id: string; ability_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }[]
   overview?: string
   sections?: WikiArticleSection[]
   variant_of_id?: string | null
@@ -292,6 +295,7 @@ type EventDetails = {
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule; supersedes: string | null; policy: 'strict' }
+  | { op: 'record_quest_award'; ability_id: string; holder_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }
   | {
     op: 'create_entry'; name: string; kind: WikiKind; author_only: boolean; overview?: string
     catalog_type?: 'vehicle'; initial_at?: number; initial_values?: TypedValue[]; variant_of_id?: string

@@ -425,19 +425,24 @@ const grantStatus = {
   outside: 'No acquisition rule applied',
 }
 
-function GrantEvaluation({ evaluation, view, archived }: {
+function GrantEvaluation({ evaluation, display, archived }: {
   evaluation: WikiGrantEvaluation
-  view: WikiView
+  display: Display
   archived: boolean
 }) {
+  const { view } = display
   return <details open={!archived}>
     <summary>{archived ? 'Earlier check · ' : ''}{grantStatus[evaluation.status]} · time {evaluation.learned_at}</summary>
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
     {evaluation.rules.map((rule) => (
       <div key={rule.revision_id}>
+        {rule.quest_award && <p><strong>Eligible through quest award.</strong>{' '}
+          Issued by <EntryReference {...display} id={rule.quest_award.issuer_id} at={rule.quest_award.from_tick} />
+          {' · Evidence '}<EntryReference {...display} id={rule.quest_award.source_id} at={null} />
+        </p>}
         {rule.mode === 'any' && <p>
           <strong>At least one rating must meet its minimum.</strong>{' '}
-          {{ passed: 'One or more alternatives met.', failed: 'No alternative met.', unresolved: 'An alternative needs evidence.' }[rule.status]}
+          {{ passed: 'One or more alternatives met.', failed: 'No alternative met.', unresolved: 'An alternative needs evidence.' }[rule.rating_status ?? rule.status]}
         </p>}
         <ul>
         {rule.checks.map((check) => (
@@ -669,8 +674,21 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
             <section className="wiki-block" aria-label="Learned abilities">
               <div className="wiki-card-heading">
                 <h2>Learned abilities</h2>
-                {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn' })}>Record learned ability</button>}
+                {edit && <div className="form-actions">
+                  <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn' })}>Record learned ability</button>
+                  <button type="button" className="button secondary" onClick={() => edit({ kind: 'quest-award' })}>Record quest award</button>
+                </div>}
               </div>
+              {Boolean(article.quest_awards?.length) && <>
+                <h3>Quest awards at this time</h3>
+                <ul className="wiki-records">
+                  {article.quest_awards?.map(award => <li key={award.id}>
+                    <EntryReference {...display} id={award.ability_id} at={award.from_tick} />
+                    {' · Issued by '}<EntryReference {...display} id={award.issuer_id} at={award.from_tick} />
+                    {' · Evidence '}<EntryReference {...display} id={award.source_id} at={null} />
+                  </li>)}
+                </ul>
+              </>}
               {article.learned_abilities.length ? (
                 <ul className="wiki-records">
                   {article.learned_abilities.map((learned) => (
@@ -680,7 +698,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                           onClick={() => display.openEntry(learned.ability_id)}>{entryName(view, learned.ability_id)}</button>
                         <p className="muted">Learned at time {learned.learned_at}{learned.source ? ' · ' + learned.source : ''}</p>
                         {learned.evaluations?.map((evaluation, index) => (
-                          <GrantEvaluation key={evaluation.id} evaluation={evaluation} view={view} archived={index > 0} />
+                          <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} archived={index > 0} />
                         ))}
                       </div>
                       {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>}

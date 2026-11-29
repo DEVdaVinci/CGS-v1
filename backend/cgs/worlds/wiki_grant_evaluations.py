@@ -1,10 +1,28 @@
 """Evaluate and record acquisition checks inside the Wiki write transaction."""
 
-from .models import WikiGrantEvaluation, WikiRuleRevision
-from .wiki import reject
+from dataclasses import asdict
+
+from .models import WikiEntry, WikiGrantEvaluation, WikiQuestAward, WikiRuleRevision
+from .wiki import check_interval, entry_for, reject
 from .wiki_rule_eligibility import check_ratings, compile_rating_requirements
-from .wiki_rule_reads import read_effective_ratings
+from .wiki_rule_reads import read_effective_ratings, read_quest_evidence
 from .wiki_rule_revisions import matches_rule_time
+from .wiki_schema import ACTORS
+
+
+def record_quest_award(wiki, command):
+    ability = entry_for(wiki, command["ability_id"], WikiEntry.Kind.ABILITY)
+    holder = entry_for(wiki, command["holder_id"])
+    issuer = entry_for(wiki, command["issuer_id"])
+    source = entry_for(wiki, command["source_id"], WikiEntry.Kind.SOURCE)
+    if holder.kind not in ACTORS or issuer.kind not in (*ACTORS, "group"):
+        reject("INVALID_QUEST_PARTY", "Choose a character or organism as recipient and an actor or group as issuer.")
+    start, end = command["from_tick"], command.get("until_tick")
+    check_interval(start, end)
+    award = WikiQuestAward.objects.create(
+        ability=ability, holder=holder, issuer=issuer, source=source, from_tick=start, until_tick=end,
+    )
+    return award.pk, set()
 
 
 def record_grant_evaluation(wiki, grant, policy):
@@ -23,10 +41,14 @@ def record_grant_evaluation(wiki, grant, policy):
     ratings = read_effective_ratings(grant.character, grant.learned_at) if applicable else {}
     rules = []
     for revision in applicable.values():
-        result = check_ratings(compile_rating_requirements(revision.definition["expression"]), ratings.get)
+        requirements = compile_rating_requirements(revision.definition["expression"])
+        award = read_quest_evidence(requirements, grant.ability_id, grant.character, grant.learned_at)
+        result = check_ratings(requirements, ratings.get, award)
         rules.append({
             "revision_id": str(revision.pk),
             "status": result.status,
+            "rating_status": result.rating_status,
+            "quest_award": asdict(award) if award else None,
             "mode": result.requirements.mode,
             "clause": result.requirements.clause,
             "checks": [

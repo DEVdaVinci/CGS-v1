@@ -16,7 +16,7 @@ function blankRow(): RatingRow {
 }
 
 function readRows(rule: WikiRatingRule): RatingRow[] {
-  const expression = rule.expression
+  const expression = ratingExpression(rule)
   const nodes = expression.operator === 'O03.GE' ? [expression] : expression.args
   return (nodes as RatingNode[]).map(node => ({
     clause: node.clause,
@@ -24,6 +24,16 @@ function readRows(rule: WikiRatingRule): RatingRow[] {
     trait: node.args[0].bindings.qualifier.value.ref.id,
     minimum: node.args[1].value.decimal,
   }))
+}
+
+function ratingExpression(rule: WikiRatingRule) {
+  return rule.expression.operator === 'O14'
+    ? rule.expression.args[0] as WikiRatingRule['expression'] : rule.expression
+}
+
+function questIssuer(rule: WikiRatingRule) {
+  if (rule.expression.operator !== 'O14') return ''
+  return (rule.expression.bindings.issuer as { value: { ref: { id: string } } }).value.ref.id
 }
 
 function buildComparison(row: RatingRow) {
@@ -61,7 +71,8 @@ export function AcquisitionRules({ rules, entries, onEdit }: {
     </div>
     {rules.length === 0 && <p className="muted">No acquisition rules recorded.</p>}
     {rules.map(rule => <div key={rule.id}>
-      <strong>{rule.definition.expression.operator === 'O05' ? 'At least one rating' : 'All ratings'}</strong>
+      <strong>{ratingExpression(rule.definition).operator === 'O05' ? 'At least one rating' : 'All ratings'}</strong>
+      {questIssuer(rule.definition) && <p>Alternate quest award issuer {entries.find(entry => entry.id === questIssuer(rule.definition))?.name}</p>}
       <p className="muted">Revision {rule.revision} · Effective {ruleDates(rule.definition)}</p>
       <ul>
         {readRows(rule.definition).map(row => (
@@ -80,12 +91,17 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
   revision?: WikiRuleRevision
 }) {
   const [rows, setRows] = useState(() => revision ? readRows(revision.definition) : [blankRow()])
-  const [mode, setMode] = useState(revision?.definition.expression.operator === 'O05' ? 'O05' : 'O04')
+  const existingRatings = revision && ratingExpression(revision.definition)
+  const [mode, setMode] = useState(existingRatings?.operator === 'O05' ? 'O05' : 'O04')
+  const [issuerId, setIssuerId] = useState(() => revision ? questIssuer(revision.definition) : '')
+  const [questClause] = useState(() => revision?.definition.expression.operator === 'O14'
+    ? revision.definition.expression.clause : crypto.randomUUID())
   const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
-  const [groupClause] = useState(() => revision?.definition.expression.operator !== 'O03.GE'
-    ? revision?.definition.expression.clause ?? crypto.randomUUID()
+  const [groupClause] = useState(() => existingRatings?.operator !== 'O03.GE'
+    ? existingRatings?.clause ?? crypto.randomUUID()
     : crypto.randomUUID())
   const traits = entries.filter(entry => entry.kind === 'trait')
+  const issuers = entries.filter(entry => ['person', 'organism', 'group'].includes(entry.kind))
   const title = revision ? 'Edit acquisition rule' : 'New acquisition rule'
 
   function updateRow(clause: string, patch: Partial<RatingRow>) {
@@ -95,6 +111,12 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault()
     const start = Number(new FormData(event.currentTarget).get('start'))
+    const ratings = { kind: 'call' as const, operator: mode, clause: groupClause, args: rows.map(buildComparison), bindings: {} }
+    const issuer = issuers.find(entry => entry.id === issuerId)
+    const expression = issuer ? {
+      kind: 'call' as const, operator: 'O14', clause: questClause, args: [ratings],
+      bindings: { issuer: { kind: 'const', value: { kind: 'ref', ref: { kind: issuer.kind, id: issuer.id } } } },
+    } : ratings
     actions.onSave({
       op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy: 'strict',
       definition: {
@@ -102,7 +124,7 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
         source: revision?.definition.source ?? [],
         registry: revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
         effective: revision?.definition.effective ?? { kind: 'constraints', terms: [{ kind: 'lower', tick: start, inclusive: true }] },
-        expression: { kind: 'call', operator: mode, clause: groupClause, args: rows.map(buildComparison), bindings: {} },
+        expression,
       },
     })
   }}>
@@ -112,6 +134,12 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
       <select value={mode} onChange={event => setMode(event.currentTarget.value)} disabled={actions.busy}>
         <option value="O04">All ratings</option>
         <option value="O05">At least one rating</option>
+      </select>
+    </label>
+    <label className="field">Alternate quest award issuer
+      <select value={issuerId} onChange={event => setIssuerId(event.currentTarget.value)} disabled={actions.busy}>
+        <option value="">Ratings only</option>
+        {issuers.map(issuer => <option value={issuer.id} key={issuer.id}>{issuer.name}</option>)}
       </select>
     </label>
     {revision

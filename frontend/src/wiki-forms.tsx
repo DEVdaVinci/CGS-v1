@@ -43,6 +43,7 @@ export type ArticleEdit =
   | { kind: 'rename' | 'overview' | 'sections' }
   | { kind: 'variant-origin'; originId?: string }
   | { kind: 'learn'; learned?: WikiLearnedAbility }
+  | { kind: 'quest-award' }
   | { kind: 'discovery'; discovery?: WikiDiscovery }
   | { kind: 'edit-event'; event: WikiEvent }
   | { kind: 'correct'; fact: WikiAssertion }
@@ -850,6 +851,7 @@ export function WikiEditForm({ edit, overview, sections, propositions, ...props 
   if (edit.kind === 'overview') return <OverviewForm {...props} overview={overview} />
   if (edit.kind === 'sections') return <ArticleSectionsForm {...props} initial={sections ?? []} />
   if (edit.kind === 'learn') return <LearnAbilityForm {...props} learned={edit.learned} />
+  if (edit.kind === 'quest-award') return <QuestAwardForm {...props} />
   if (edit.kind === 'discovery') return <DiscoveryForm {...props} discovery={edit.discovery} />
   if (edit.kind === 'correct') return <CanonicalForm {...props} mode="correct" fact={edit.fact} />
   if (edit.kind === 'correct-claim') return <CanonicalForm {...props} mode="correct-claim" claim={edit.claim} />
@@ -1214,6 +1216,28 @@ function ArticleSectionsForm({ entry, initial, ...actions }: FormActions & { ent
       <Actions {...actions} submit="Save sections" />
     </form>
   )
+}
+
+function QuestAwardForm({ entry, entries, at, ...actions }: EntryFormProps) {
+  return <form className="wiki-form" aria-label="Record quest award" onSubmit={event => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const until = String(form.get('until_tick') ?? '')
+    actions.onSave({
+      op: 'record_quest_award', holder_id: entry.id,
+      ability_id: String(form.get('ability_id')), issuer_id: String(form.get('issuer_id')),
+      source_id: String(form.get('source_id')), from_tick: Number(form.get('from_tick')),
+      until_tick: until === '' ? null : Number(until),
+    })
+  }}>
+    <h2>Record quest award</h2>
+    <EntryPicker name="ability_id" label="Awarded ability" entries={entries.filter(item => item.kind === 'ability')} />
+    <EntryPicker name="issuer_id" label="Award issuer" entries={entries.filter(item => isWikiActor(item) || item.kind === 'group')} />
+    <EntryPicker name="source_id" label="Award evidence" entries={entries.filter(item => item.kind === 'source')} />
+    <TimeInput name="from_tick" label="Effective from" day={at ?? 0} />
+    <TimeInput name="until_tick" label="Effective until (optional)" optional />
+    <Actions {...actions} submit="Save quest award" />
+  </form>
 }
 
 function LearnAbilityForm({ entry, entries, at, learned, ...actions }: EntryFormProps & { learned?: WikiLearnedAbility }) {
