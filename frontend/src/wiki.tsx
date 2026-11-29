@@ -4,7 +4,8 @@ import { WorkspaceLink } from './home-masthead'
 import {
   causalPhases, getWiki, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
-  type WikiFinding, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection, type WikiValue, type WikiView,
+  type WikiFinding, type WikiGrantEvaluation, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
+  type WikiValue, type WikiView,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
@@ -415,6 +416,35 @@ function PlaceHierarchy({ article, display }: { article: WikiArticle; display: D
   </section>
 }
 
+const grantStatus = {
+  passed: 'Acquisition requirements met',
+  failed: 'Acquisition requirements unmet',
+  unresolved: 'Acquisition needs evidence',
+  outside: 'No acquisition rule applied',
+}
+
+function GrantEvaluation({ evaluation, view, archived }: {
+  evaluation: WikiGrantEvaluation
+  view: WikiView
+  archived: boolean
+}) {
+  return <details open={!archived}>
+    <summary>{archived ? 'Earlier check · ' : ''}{grantStatus[evaluation.status]} · time {evaluation.learned_at}</summary>
+    {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
+    {evaluation.rules.map((rule) => (
+      <ul key={rule.revision_id}>
+        {rule.checks.map((check) => (
+          <li key={check.clause}>
+            <strong>{entryName(view, check.trait_id)}</strong>{' · '}
+            {{ passed: 'Passed', failed: 'Failed', unresolved: 'Unresolved' }[check.status]}{' · '}
+            {check.actual === null ? 'Actual rating unavailable' : `Actual ${check.actual}`} · Required ≥ {check.minimum}
+          </li>
+        ))}
+      </ul>
+    ))}
+  </details>
+}
+
 function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onTimeline, onCreateRelated, onLayoutEdit, mapPanel }: {
   article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit) => void
   breadcrumbs: ReactNode
@@ -632,11 +662,14 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
               {article.learned_abilities.length ? (
                 <ul className="wiki-records">
                   {article.learned_abilities.map((learned) => (
-                    <li key={learned.id} className="wiki-record">
+                    <li key={learned.id} className="wiki-record" id={'wiki-grant-' + learned.id}>
                       <div>
                         <button type="button" className="wiki-reference" disabled={display.navigationLocked}
                           onClick={() => display.openEntry(learned.ability_id)}>{entryName(view, learned.ability_id)}</button>
                         <p className="muted">Learned at time {learned.learned_at}{learned.source ? ' · ' + learned.source : ''}</p>
+                        {learned.evaluations?.map((evaluation, index) => (
+                          <GrantEvaluation key={evaluation.id} evaluation={evaluation} view={view} archived={index > 0} />
+                        ))}
                       </div>
                       {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>}
                     </li>
@@ -676,6 +709,15 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           </p>}
           <section className="wiki-block wiki-history-target" id={panelId('findings')} tabIndex={-1} aria-label="Consistency findings">
             <h2>Consistency findings</h2>
+            {article.learned_abilities?.filter((grant) =>
+              grant.evaluations?.[0]?.status === 'failed' || grant.evaluations?.[0]?.status === 'unresolved'
+            ).map((grant) => (
+              <p key={grant.id}>
+                <a href={'#wiki-grant-' + grant.id}>
+                  {entryName(view, grant.ability_id)} · {grantStatus[grant.evaluations![0].status]}
+                </a>
+              </p>
+            ))}
             {(article.findings ?? []).length === 0 ? <p className="muted">No findings from the current timeline and evidence checks.</p> : (
               <ul className="wiki-findings">
                 {article.findings?.map((finding) => (

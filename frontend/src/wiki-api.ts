@@ -104,7 +104,30 @@ export type WikiEvent = {
   }[]
 }
 
-export type WikiLearnedAbility = { id: string; ability_id: string; learned_at: number; source: string }
+export type WikiGrantEvaluation = {
+  id: string
+  source_edit: number
+  learned_at: number
+  source: string
+  status: 'passed' | 'failed' | 'unresolved' | 'outside'
+  rules: {
+    revision_id: string
+    checks: {
+      clause: string
+      trait_id: string
+      status: 'passed' | 'failed' | 'unresolved'
+      actual: string | null
+      minimum: string
+    }[]
+  }[]
+}
+export type WikiLearnedAbility = {
+  id: string
+  ability_id: string
+  learned_at: number
+  source: string
+  evaluations?: WikiGrantEvaluation[]
+}
 export type WikiFinding = {
   id: string; field: string
   code: 'CANON_CONFLICT' | 'LIFESPAN_CONFLICT' | 'DATE_OUTSIDE_WINDOW' | 'OBSERVATION_SOURCE_CHANGED' | 'PROBABILITY_OUTSIDE_RANGE'
@@ -298,8 +321,8 @@ export type WikiCommand =
   | { op: 'attach_map_image'; map_id: string; upload_id: string }
   | ({ op: 'save_map_pin'; map_id: string; pin_id?: string } & Omit<WikiMapPin, 'id'>)
   | { op: 'remove_map_pin'; map_id: string; pin_id: string }
-  | { op: 'record_learned_ability'; character_id: string; ability_id: string; learned_at: number; source: string }
-  | { op: 'correct_learned_ability'; learned_ability_id: string; learned_at: number; source: string }
+  | { op: 'record_learned_ability'; character_id: string; ability_id: string; learned_at: number; source: string; policy?: 'flag' }
+  | { op: 'correct_learned_ability'; learned_ability_id: string; learned_at: number; source: string; policy?: 'flag' }
 
 export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation }
 

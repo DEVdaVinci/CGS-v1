@@ -1224,9 +1224,10 @@ function LearnAbilityForm({ entry, entries, at, learned, ...actions }: EntryForm
       const values = new FormData(event.currentTarget)
       const learned_at = Number(values.get('learned_at'))
       const source = String(values.get('source') ?? '')
+      const policy = values.has('flag') ? { policy: 'flag' as const } : {}
       actions.onSave(learned
-        ? { op: 'correct_learned_ability', learned_ability_id: learned.id, learned_at, source }
-        : { op: 'record_learned_ability', character_id: entry.id, ability_id: String(values.get('ability_id')), learned_at, source })
+        ? { op: 'correct_learned_ability', learned_ability_id: learned.id, learned_at, source, ...policy }
+        : { op: 'record_learned_ability', character_id: entry.id, ability_id: String(values.get('ability_id')), learned_at, source, ...policy })
     }}>
       <h2>{title}</h2>
       {learned ? <p>{entries.find((candidate) => candidate.id === learned.ability_id)?.name}</p> : (
@@ -1234,6 +1235,7 @@ function LearnAbilityForm({ entry, entries, at, learned, ...actions }: EntryForm
       )}
       <TimeInput name="learned_at" label="Learned at" day={learned?.learned_at ?? at} />
       <label className="field">Source (optional)<input name="source" maxLength={500} defaultValue={learned?.source} /></label>
+      <label><input name="flag" type="checkbox" /> Save with a flag if requirements fail or need evidence</label>
       <Actions {...actions} submit={learned ? 'Save ability correction' : 'Save learned ability'} />
     </form>
   )

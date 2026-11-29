@@ -17,6 +17,76 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('saves and reopens the Ward Step grant finding', async ({ page }, info) => {
+  await openWiki(page, 'Ward Step grant')
+  const world = new URL(page.url()).pathname
+  const wiki = '/api/v1' + world.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: Record<string, unknown>) {
+    const response = await page.request.post(wiki + '/changes', {
+      data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const result = await response.json()
+    edit = result.edit_counter
+    return result.record_id as string
+  }
+  const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
+  const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+  const time = { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] }
+  const clauses = []
+  for (const [name, minimum] of [['Focus control', '5'], ['Ward control', '10']]) {
+    const trait = await write({ op: 'create_entry', kind: 'trait', name })
+    await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0 })
+    clauses.push({
+      kind: 'call', operator: 'O03.GE', clause: crypto.randomUUID(), bindings: {}, args: [
+        {
+          kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+            subject: { kind: 'role', name: 'holder' },
+            field: { kind: 'const', value: { kind: 'text', value: 'actual_rating' } },
+            qualifier: { kind: 'const', value: { kind: 'ref', ref: { id: trait, kind: 'trait' } } },
+          },
+        },
+        { kind: 'const', value: { kind: 'quantity', decimal: minimum, unit: 'rating_level' } },
+      ],
+    })
+  }
+  const revision = await write({
+    op: 'save_definition_revision', version: 1, supersedes: null, policy: 'strict',
+    definition: {
+      family: crypto.randomUUID(), entry: ability, purpose: 'acquisition', roles: { holder: 'character' },
+      effective: time, registry: '00000000-0000-4000-8000-000000000019', source: [],
+      expression: { kind: 'call', operator: 'O04', clause: crypto.randomUUID(), args: clauses, bindings: {} },
+    },
+  })
+
+  await page.reload()
+  await page.getByRole('link', { name: 'Characters', exact: true }).click()
+  await openEntry(page, 'Mira', 'Character')
+  await page.getByRole('link', { name: 'Consistency findings', exact: true }).click()
+  await showTime(page, 0)
+  await page.getByRole('button', { name: 'Record learned ability' }).click()
+  const form = page.getByRole('form', { name: 'Record learned ability' })
+  await form.getByRole('combobox', { name: 'Ability definition', exact: true }).selectOption({ label: 'Ward Step' })
+  await form.getByLabel('Source (optional)').fill('Training ledger')
+  await form.getByRole('button', { name: 'Save learned ability' }).click()
+  await expect(page.getByText(/Resolve the rating requirements or save with a flag/)).toBeVisible()
+  await form.getByLabel('Save with a flag', { exact: false }).check()
+  await form.getByRole('button', { name: 'Save learned ability' }).click()
+  await expect(form).toHaveCount(0)
+  await page.reload()
+  const findings = page.getByRole('region', { name: 'Consistency findings' })
+  await findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ }).click()
+  const learned = page.getByRole('region', { name: 'Learned abilities' })
+  await expect(learned).toContainText('Ward control · Failed · Actual 5 · Required ≥ 10')
+  await expect(learned).toContainText('Grant source Training ledger')
+  const article = (await readWiki(page, '/entries/' + holder, { at: 0 })).article
+  expect(article?.learned_abilities?.[0].evaluations?.[0].rules[0].revision_id).toBe(revision)
+  await learned.screenshot({ path: info.outputPath('ward-step-grant.png') })
+})
+
 test('reopens and extends the upgraded legacy Wiki and Draft', async ({ page, browser }) => {
   const legacyUrl = process.env.CGS_E2E_LEGACY_URL
   test.skip(!legacyUrl, 'Set CGS_E2E_LEGACY_URL to the disposable upgraded database app.')

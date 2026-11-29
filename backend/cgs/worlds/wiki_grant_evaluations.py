@@ -44,7 +44,7 @@ def record_grant_evaluation(wiki, grant, policy):
     if policy == "strict" and status in ("failed", "unresolved"):
         reject(
             "GRANT_REQUIREMENT_FAILED" if status == "failed" else "GRANT_REQUIREMENT_UNRESOLVED",
-            "Preview the grant to review its rating requirements, then resolve the finding or save with a flag.",
+            "Resolve the rating requirements or save with a flag to keep the grant and its finding.",
         )
     WikiGrantEvaluation.objects.create(
         grant=grant, source_edit=wiki.edit_counter + 1, learned_at=grant.learned_at,
