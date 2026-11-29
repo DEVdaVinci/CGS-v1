@@ -94,11 +94,17 @@ def preview_rating_candidate(world_id, account_id, request):
         else {"kind": "boolean", "value": eligibility.status == "passed"}
     )
     codes = {"passed": "MINIMUM_MET", "failed": "BELOW_MINIMUM", "unresolved": "RATING_UNRESOLVED"}
-    return _result(frame, revisions=revisions, outcome={"type": "eligibility", "value": value}, reasons=[
+    reasons = [
         _reason(
             codes[check.status], check.requirement.clause,
             _quantity(check.actual) if check.actual is not None else None,
             _quantity(check.requirement.minimum),
         )
         for check in eligibility.checks
-    ])
+    ]
+    if eligibility.requirements.mode == "any":
+        group = _reason(f"ANY_RATING_{eligibility.status.upper()}", eligibility.requirements.clause)
+        for reason in reasons:
+            reason["parents"].append(group["id"])
+        reasons.insert(0, group)
+    return _result(frame, revisions=revisions, outcome={"type": "eligibility", "value": value}, reasons=reasons)

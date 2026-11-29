@@ -33,12 +33,24 @@ class RatingCheck:
 
 
 @dataclass(frozen=True)
+class RatingRequirements:
+    mode: Literal["all", "any"]
+    clause: str | None
+    conditions: tuple[RatingRequirement, ...]
+
+
+@dataclass(frozen=True)
 class RatingEligibility:
+    requirements: RatingRequirements
     checks: tuple[RatingCheck, ...]
 
     @property
     def status(self) -> Literal["passed", "failed", "unresolved"]:
         statuses = {check.status for check in self.checks}
+        if self.requirements.mode == "any":
+            if "passed" in statuses:
+                return "passed"
+            return "unresolved" if "unresolved" in statuses else "failed"
         if "failed" in statuses:
             return "failed"
         return "unresolved" if "unresolved" in statuses else "passed"
@@ -72,25 +84,29 @@ def _rating_requirement(comparison):
     raise UnsupportedEligibilityExpression("Expected a typed actual-rating comparison.")
 
 
-def compile_rating_requirements(expression: Mapping) -> tuple[RatingRequirement, ...]:
+def compile_rating_requirements(expression: Mapping) -> RatingRequirements:
     """Compile the supported portion of a shape-validated eligibility expression."""
     if expression.get("kind") != "call":
-        raise UnsupportedEligibilityExpression("Expected a rating comparison or conjunction.")
-    if expression.get("operator") == "O04":
+        raise UnsupportedEligibilityExpression("Expected a rating comparison or group.")
+    operator = expression.get("operator")
+    if operator in ("O04", "O05"):
         comparisons = expression.get("args")
-        if not isinstance(comparisons, list) or not comparisons or len(comparisons) > 512:
-            raise UnsupportedEligibilityExpression("Expected a bounded nonempty conjunction.")
-    else:
-        comparisons = [expression]
-    return tuple(_rating_requirement(comparison) for comparison in comparisons)
+        if (
+            not isinstance(comparisons, list) or not comparisons
+            or len(comparisons) >= 512 or expression.get("bindings")
+        ):
+            raise UnsupportedEligibilityExpression("Expected a bounded nonempty rating group.")
+        mode = "any" if operator == "O05" else "all"
+        return RatingRequirements(mode, expression["clause"], tuple(map(_rating_requirement, comparisons)))
+    return RatingRequirements("all", None, (_rating_requirement(expression),))
 
 
 def check_ratings(
-    requirements: tuple[RatingRequirement, ...],
+    requirements: RatingRequirements,
     read_rating: Callable[[str], Decimal | None],
 ) -> RatingEligibility:
-    return RatingEligibility(tuple(
-        RatingCheck(requirement, read_rating(requirement.trait_id)) for requirement in requirements
+    return RatingEligibility(requirements, tuple(
+        RatingCheck(requirement, read_rating(requirement.trait_id)) for requirement in requirements.conditions
     ))
 
 

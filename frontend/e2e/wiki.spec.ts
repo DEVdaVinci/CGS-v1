@@ -17,7 +17,8 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
-test('saves and reopens the Ward Step grant finding', async ({ page }, info) => {
+for (const mode of ['all', 'any'] as const) {
+test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
   await openWiki(page, 'Ward Step grant')
   const world = new URL(page.url()).pathname
   const wiki = '/api/v1' + world.slice(0, -1)
@@ -37,9 +38,16 @@ test('saves and reopens the Ward Step grant finding', async ({ page }, info) => 
   const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
   const time = { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] }
   const clauses = []
-  for (const [name, minimum] of [['Focus control', '5'], ['Ward control', '10']]) {
+  for (const [name, minimum] of [['Focus control', mode === 'any' ? '10' : '5'], ['Ward control', '10']]) {
     const trait = await write({ op: 'create_entry', kind: 'trait', name })
-    await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0 })
+    const improves = mode === 'any' && name === 'Focus control'
+    await write({
+      op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
+      ...(improves ? { until_tick: 1 } : {}),
+    })
+    if (improves) {
+      await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '10', from_tick: 1 })
+    }
     clauses.push({
       kind: 'call', operator: 'O03.GE', clause: crypto.randomUUID(), bindings: {}, args: [
         {
@@ -58,7 +66,7 @@ test('saves and reopens the Ward Step grant finding', async ({ page }, info) => 
     definition: {
       family: crypto.randomUUID(), entry: ability, purpose: 'acquisition', roles: { holder: 'character' },
       effective: time, registry: '00000000-0000-4000-8000-000000000019', source: [],
-      expression: { kind: 'call', operator: 'O04', clause: crypto.randomUUID(), args: clauses, bindings: {} },
+      expression: { kind: 'call', operator: mode === 'any' ? 'O05' : 'O04', clause: crypto.randomUUID(), args: clauses, bindings: {} },
     },
   })
 
@@ -84,8 +92,27 @@ test('saves and reopens the Ward Step grant finding', async ({ page }, info) => 
   await expect(learned).toContainText('Grant source Training ledger')
   const article = (await readWiki(page, '/entries/' + holder, { at: 0 })).article
   expect(article?.learned_abilities?.[0].evaluations?.[0].rules[0].revision_id).toBe(revision)
+  if (mode === 'any') {
+    await expect(learned).toContainText('At least one rating must meet its minimum. No alternative met.')
+    await expect(learned).toContainText('Focus control · Failed · Actual 5 · Required ≥ 10')
+  }
   await learned.screenshot({ path: info.outputPath('ward-step-grant.png') })
+  if (mode === 'any') {
+    await learned.getByRole('button', { name: 'Correct ability record' }).click()
+    const correction = page.getByRole('form', { name: 'Correct ability record' })
+    await correction.getByLabel('Learned at').fill('1')
+    await correction.getByRole('button', { name: 'Save ability correction' }).click()
+    await expect(correction).toHaveCount(0)
+    await showTime(page, 1)
+    await page.reload()
+    await expect(learned).toContainText('One or more alternatives met.')
+    await expect(learned).toContainText('Earlier check · Acquisition requirements unmet')
+    await expect(findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ })).toHaveCount(0)
+    const current = (await readWiki(page, '/entries/' + holder, { at: 1 })).article?.learned_abilities?.[0].evaluations
+    expect(current?.map(item => item.status)).toEqual(['passed', 'failed'])
+  }
 })
+}
 
 test('reopens and extends the upgraded legacy Wiki and Draft', async ({ page, browser }) => {
   const legacyUrl = process.env.CGS_E2E_LEGACY_URL

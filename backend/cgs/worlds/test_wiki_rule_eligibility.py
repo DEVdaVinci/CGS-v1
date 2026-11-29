@@ -31,6 +31,20 @@ def ward_step_expression(a="a", b="b"):
 
 
 class RatingEligibilityTests(TestCase):
+    def test_any_rating_passes_when_either_alternative_satisfies_its_minimum(self):
+        expression = ward_step_expression()
+        expression["operator"] = "O05"
+        expression["args"][0]["args"][1]["value"]["decimal"] = "10"
+        for a, b, expected in (
+            (5, 5, "failed"), (10, 5, "passed"), (5, 10, "passed"),
+            (5, None, "unresolved"), (10, None, "passed"),
+        ):
+            with self.subTest(a=a, b=b):
+                values = {"a": Decimal(a), "b": Decimal(b) if b is not None else None}
+                result = evaluate_rating_requirements(expression, values.__getitem__)
+                self.assertEqual(result.status, expected)
+                self.assertEqual(result.requirements.clause, expression["clause"])
+
     def test_ward_step_uses_distinct_traits(self):
         expression = ward_step_expression()
         a, b = (

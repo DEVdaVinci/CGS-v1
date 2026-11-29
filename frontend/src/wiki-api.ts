@@ -112,6 +112,8 @@ export type WikiGrantEvaluation = {
   status: 'passed' | 'failed' | 'unresolved' | 'outside'
   rules: {
     revision_id: string
+    mode?: 'all' | 'any'
+    status: 'passed' | 'failed' | 'unresolved'
     checks: {
       clause: string
       trait_id: string

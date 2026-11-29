@@ -432,7 +432,12 @@ function GrantEvaluation({ evaluation, view, archived }: {
     <summary>{archived ? 'Earlier check · ' : ''}{grantStatus[evaluation.status]} · time {evaluation.learned_at}</summary>
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
     {evaluation.rules.map((rule) => (
-      <ul key={rule.revision_id}>
+      <div key={rule.revision_id}>
+        {rule.mode === 'any' && <p>
+          <strong>At least one rating must meet its minimum.</strong>{' '}
+          {{ passed: 'One or more alternatives met.', failed: 'No alternative met.', unresolved: 'An alternative needs evidence.' }[rule.status]}
+        </p>}
+        <ul>
         {rule.checks.map((check) => (
           <li key={check.clause}>
             <strong>{entryName(view, check.trait_id)}</strong>{' · '}
@@ -440,7 +445,8 @@ function GrantEvaluation({ evaluation, view, archived }: {
             {check.actual === null ? 'Actual rating unavailable' : `Actual ${check.actual}`} · Required ≥ {check.minimum}
           </li>
         ))}
-      </ul>
+        </ul>
+      </div>
     ))}
   </details>
 }

@@ -27,6 +27,8 @@ def record_grant_evaluation(wiki, grant, policy):
         rules.append({
             "revision_id": str(revision.pk),
             "status": result.status,
+            "mode": result.requirements.mode,
+            "clause": result.requirements.clause,
             "checks": [
                 {
                     "clause": check.requirement.clause,

@@ -19,6 +19,8 @@ This example uses an authored rule that allows **either A or B to be at least 10
 
 Lena has A = 5 and B = 5. Her active Ward Step access fails the example's retention rule. The practice assignment checks for an active access record, which is still present in the starting revision. Under a hypothetical access removal, the assignment fails that check. An assignment governed by a stricter rule that requires retention eligibility would already have a finding in the starting revision. A past witnessed use remains a historical occurrence. If its authorization depended on access at the affected time, it receives its own recheck. In this example the access removal is prospective.
 
+In the Ward Step browser review, the owner confirmed that the original finding clearly explained why Ward control at 5 failed a required minimum of 10. The owner asked to see how the finding would read when failure belongs to a group and how a proposed repair would lead to further options. For R01, show **Choose one: Focus control ≥ 10 or Ward control ≥ 10** as the failed requirement. Show Focus control at 5 and Ward control at 5 as the two evaluated routes. Once either route passes, the group passes even if the other route remains below 10. Label **Review repairs** on the group so the author can compare both ways of retaining access. If the selected goal allows ending access, preview it as another branch and expand any affected assignments under that branch. Keep the earlier evaluation visible in History. Chrome and PostgreSQL verified the grouped finding for the alternate OR rule in a disposable Wiki build `0f2bebd39454`. At 5/5 the group failed and showed both alternatives. Changing the grant date to a tick with 10/5 passed and preserved the earlier result. The original AND case also passed its regression check. Rule setup used the API. The recursive repair preview in this section remains open.
+
 ```mermaid
 flowchart TD
     I["Lena's Ward Step access fails retention"]
@@ -26,7 +28,7 @@ flowchart TD
     B["Correct rating B to at least 10 with evidence"]
     X["End access from the selected date"]
     OK["Preview access and assignment against dependent rules"]
-    F["Practice assignment now requires an eligible holder"]
+    F["Practice assignment loses its active Ward Step holder"]
     T["Reassign to an eligible holder"]
     C["Cancel the assignment if permitted"]
     I -->|alternative| A

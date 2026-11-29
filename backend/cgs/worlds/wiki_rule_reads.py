@@ -47,7 +47,7 @@ def evaluate_author_rating_requirements(
             raise resource_unavailable()
 
         requirements = compile_rating_requirements(expression)
-        trait_ids = {requirement.trait_id for requirement in requirements}
+        trait_ids = {requirement.trait_id for requirement in requirements.conditions}
         traits = entries.filter(kind="trait", pk__in=trait_ids).values_list("pk", flat=True)
         if set(map(str, traits)) != trait_ids:
             raise resource_unavailable()

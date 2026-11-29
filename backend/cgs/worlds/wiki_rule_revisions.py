@@ -51,7 +51,7 @@ def _validate_rating_definition(wiki, definition):
         requirements = compile_rating_requirements(definition["expression"])
     except UnsupportedEligibilityExpression as error:
         reject("UNSUPPORTED_RATING_EXPRESSION", str(error))
-    trait_ids = {requirement.trait_id for requirement in requirements}
+    trait_ids = {requirement.trait_id for requirement in requirements.conditions}
     traits = WikiEntry.objects.filter(wiki=wiki, kind="trait", pk__in=trait_ids).values_list("pk", flat=True)
     if set(map(str, traits)) != trait_ids:
         reject("INVALID_TRAIT", "Choose a Trait in this Wiki for each rating condition.")
