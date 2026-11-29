@@ -20,6 +20,7 @@ from .wiki import (
 from .wiki_events import (
     attach_event, check_event_tree, event_bounds, organize_event, update_event_causes, update_event_references,
 )
+from .wiki_grant_evaluations import record_grant_evaluation
 from .wiki_layouts import save_connection, save_layout, save_waypoint
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
@@ -655,14 +656,13 @@ def _set_calendar(wiki, command):
 def _record_learned_ability(wiki, command):
     character = _actor_for(wiki, command["character_id"])
     ability = entry_for(wiki, command["ability_id"], WikiEntry.Kind.ABILITY)
-    if ability.rule_families.exists():
-        reject("GRANT_CHECK_UNAVAILABLE", "Preview the rule. Saving a grant with this rule requires grant validation.")
     learned, created = WikiLearnedAbility.objects.get_or_create(
         character=character, ability=ability,
         defaults={"learned_at": command["learned_at"], "source": command["source"]},
     )
     if not created:
         reject("ABILITY_ALREADY_LEARNED", "This ability already has a learning record for the character.")
+    record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
     return learned.pk, set()
 
 
@@ -673,6 +673,7 @@ def _correct_learned_ability(wiki, command):
     learned.learned_at = command["learned_at"]
     learned.source = command.get("source", learned.source)
     learned.save(update_fields=["learned_at", "source"])
+    record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
     return learned.pk, set()
 
 

@@ -8,7 +8,7 @@ from cgs.api import resource_unavailable
 from .drafts import _scoped_read
 from .models import (
     WikiAssertion, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport, WikiFinding,
-    WikiLearnedAbility, WikiMapImage, WikiObservation, WikiWorld,
+    WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiWorld,
 )
 from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
 from .wiki_events import event_bounds
@@ -362,9 +362,21 @@ def _place_context(place, at):
 
 
 def _learned_abilities(character, at):
-    abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).order_by("ability__name", "id")
+    abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).prefetch_related(
+        Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.order_by("-source_edit")),
+    ).order_by("ability__name", "id")
     return [
-        {"id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source}
+        {
+            "id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source,
+            "evaluations": [
+                {
+                    "id": str(evaluation.pk), "source_edit": evaluation.source_edit,
+                    "learned_at": evaluation.learned_at, "source": evaluation.source,
+                    "status": evaluation.status, "rules": evaluation.rules,
+                }
+                for evaluation in item.evaluations.all()
+            ],
+        }
         for item in abilities
     ]
 

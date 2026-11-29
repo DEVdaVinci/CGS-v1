@@ -7,7 +7,7 @@ from cgs.api import CgsError
 from .wiki import wiki_access
 from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression
 from .wiki_rule_reads import evaluate_author_rating_requirements
-from .wiki_rule_revisions import read_rule_revision
+from .wiki_rule_revisions import matches_rule_time, read_rule_revision
 from .wiki_rule_wire import rule_validator, within_rule_shape_limits
 
 
@@ -29,18 +29,6 @@ def _reason(code, clause=None, actual=None, expected=None):
         "id": str(uuid4()), "code": code, "clause": clause, "actual": actual, "expected": expected,
         "evidence": [], "parents": [],
     }
-
-
-def _matches_time(terms, tick):
-    for term in terms:
-        bound = term["tick"]
-        if term["kind"] == "exact" and tick != bound:
-            return False
-        if term["kind"] == "lower" and tick < bound + (not term["inclusive"]):
-            return False
-        if term["kind"] == "upper" and tick > bound - (not term["inclusive"]):
-            return False
-    return True
 
 
 def preview_rating_candidate(world_id, account_id, request):
@@ -91,7 +79,7 @@ def preview_rating_candidate(world_id, account_id, request):
     ):
         return unsupported("UNSUPPORTED_EFFECTIVE_TIME")
     tick = terms[0]["tick"]
-    if not _matches_time(effective_terms, tick):
+    if not matches_rule_time(effective_terms, tick):
         return _result(frame, applicability="outside", revisions=revisions)
     try:
         eligibility = evaluate_author_rating_requirements(

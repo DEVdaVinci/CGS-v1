@@ -223,8 +223,30 @@ class WikiTests(TransactionTestCase):
             "learned_at": 0, "source": "",
         })
         self.assertEqual(ruled_grant.status_code, 422, ruled_grant.json())
-        self.assertEqual(ruled_grant.json()["field_errors"][0]["code"], "GRANT_CHECK_UNAVAILABLE")
+        self.assertEqual(ruled_grant.json()["field_errors"][0]["code"], "GRANT_REQUIREMENT_FAILED")
         self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+
+        grant_id = self.apply({
+            "op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+            "learned_at": 0, "source": "Original record", "policy": "flag",
+        })
+        grant = self.article(holder)["learned_abilities"][0]
+        self.assertEqual(grant["id"], grant_id)
+        original, = grant["evaluations"]
+        self.assertEqual(original["status"], "failed")
+        self.assertEqual(original["rules"][0]["revision_id"], next_revision)
+        self.assertEqual(
+            (original["rules"][0]["checks"][1]["actual"], original["rules"][0]["checks"][1]["minimum"]),
+            ("5", "10"),
+        )
+        self.fact(holder, "actual_rating", "10", start=1, qualifier_id=a)
+        self.apply({
+            "op": "correct_learned_ability", "learned_ability_id": grant_id,
+            "learned_at": 1, "source": "Corrected date",
+        })
+        current, archived = self.article(holder, 1)["learned_abilities"][0]["evaluations"]
+        self.assertEqual(current["status"], "outside")
+        self.assertEqual(archived, original)
 
     def test_alias_search_and_relationship_history_with_an_undated_event(self):
         subject = self.entry("Amara Bell", "person")

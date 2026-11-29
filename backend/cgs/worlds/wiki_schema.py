@@ -636,6 +636,7 @@ class OrganizeEvent(StrictSerializer):
 
 class RecordLearnedAbility(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_learned_ability",))
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
     character_id = WikiRef()
     ability_id = WikiRef()
     learned_at = ExactClock()
@@ -644,6 +645,7 @@ class RecordLearnedAbility(StrictSerializer):
 
 class CorrectLearnedAbility(StrictSerializer):
     op = serializers.ChoiceField(choices=("correct_learned_ability",))
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
     learned_ability_id = WikiRef()
     learned_at = ExactClock()
     source = TextField(max_length=500, allow_blank=True, required=False)

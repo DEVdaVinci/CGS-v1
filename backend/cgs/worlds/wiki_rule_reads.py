@@ -14,6 +14,20 @@ from .wiki_rule_eligibility import check_ratings, compile_rating_requirements
 from .wiki_schema import ACTORS
 
 
+def read_effective_ratings(holder, at):
+    facts = at_tick(
+        WikiAssertion.objects.filter(entry=holder, field__in=(
+            "actual_rating", "character_class", "species", "extra_class",
+        )),
+        at,
+    )
+    return {
+        value["qualifier_id"]: Decimal(value["value"])
+        for value in effective_values(holder, facts, at)
+        if value["field"] == "actual_rating" and value["state"] == "value"
+    }
+
+
 def evaluate_author_rating_requirements(
     world_id, account_id, holder_id, at, expression, *, expected_edit=None, ability_id=None,
 ):
@@ -38,16 +52,4 @@ def evaluate_author_rating_requirements(
         if set(map(str, traits)) != trait_ids:
             raise resource_unavailable()
 
-        # Include the links used to inherit default ratings through W1 definitions.
-        facts = at_tick(
-            WikiAssertion.objects.filter(entry=holder, field__in=(
-                "actual_rating", "character_class", "species", "extra_class",
-            )),
-            at,
-        )
-        ratings = {
-            value["qualifier_id"]: Decimal(value["value"])
-            for value in effective_values(holder, facts, at)
-            if value["field"] == "actual_rating" and value["state"] == "value"
-        }
-        return check_ratings(requirements, ratings.get)
+        return check_ratings(requirements, read_effective_ratings(holder, at).get)

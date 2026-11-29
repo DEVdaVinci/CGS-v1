@@ -11,6 +11,24 @@ from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExp
 from .wiki_schema import MAX_CLOCK
 
 
+def _rule_bounds(terms):
+    start, end = 0, MAX_CLOCK
+    for term in terms:
+        tick = term["tick"]
+        if term["kind"] == "exact":
+            start, end = max(start, tick), min(end, tick)
+        elif term["kind"] == "lower":
+            start = max(start, tick + (not term["inclusive"]))
+        else:
+            end = min(end, tick - (not term["inclusive"]))
+    return start, end
+
+
+def matches_rule_time(terms, at):
+    start, end = _rule_bounds(terms)
+    return start <= at <= end
+
+
 def _validate_rating_definition(wiki, definition):
     effective = definition["effective"]
     terms = effective.get("terms", [])
@@ -25,15 +43,7 @@ def _validate_rating_definition(wiki, definition):
     ):
         reject("UNSUPPORTED_RULE_DEFINITION", "Use an acquisition definition with supported rating conditions and dates.")
 
-    start, end = 0, MAX_CLOCK
-    for term in terms:
-        tick = term["tick"]
-        if term["kind"] == "exact":
-            start, end = max(start, tick), min(end, tick)
-        elif term["kind"] == "lower":
-            start = max(start, tick + (not term["inclusive"]))
-        else:
-            end = min(end, tick - (not term["inclusive"]))
+    start, end = _rule_bounds(terms)
     if start > end:
         reject("EMPTY_EFFECTIVE_TIME", "Choose effective dates that share at least one tick.")
 

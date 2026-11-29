@@ -481,6 +481,21 @@ class WikiRuleRevision(CreatedRecord):
         ]
 
 
+class WikiGrantEvaluation(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="evaluations")
+    source_edit = models.PositiveBigIntegerField()
+    learned_at = models.PositiveBigIntegerField()
+    source = models.CharField(max_length=500, blank=True)
+    status = models.CharField(max_length=16)
+    rules = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["grant", "source_edit"], name="wiki_unique_grant_evaluation"),
+        ]
+
+
 class WikiAssertion(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT)
