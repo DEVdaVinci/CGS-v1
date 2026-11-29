@@ -8,6 +8,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TransactionTestCase, override_settings
 from django.utils import timezone
 from PIL import Image
+from cgs.api import CgsError
 
 from .drafts import apply_draft_edits
 from .models import (
@@ -16,6 +17,8 @@ from .models import (
 )
 from .services import create_world, digest_json
 from .tests import SESSION, provision
+from .test_wiki_rule_eligibility import ward_step_expression
+from .wiki_rule_reads import evaluate_author_rating_requirements
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -75,6 +78,31 @@ class WikiTests(TransactionTestCase):
 
     def values(self, entry, at):
         return {item["field"]: item.get("value", item["state"]) for item in self.article(entry, at)["values"]}
+
+    def test_ward_step_rating_preview_uses_dated_author_evidence(self):
+        holder = self.entry("Mira", "person")
+        a = self.entry("Focus control", "trait")
+        b = self.entry("Ward control", "trait")
+        self.fact(holder, "actual_rating", "10", qualifier_id=a)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b, until_tick=10)
+        self.fact(holder, "actual_rating", "10", start=10, qualifier_id=b)
+        expression = ward_step_expression(a, b)
+
+        def preview(at, account=None, rule=None):
+            return evaluate_author_rating_requirements(
+                self.world, (account or self.owner).pk, holder, at, rule or expression,
+            )
+
+        before = preview(9)
+        self.assertEqual(before.status, "failed")
+        self.assertEqual([str(check.actual) for check in before.checks], ["10", "5"])
+        self.assertEqual(preview(10).status, "passed")
+
+        with self.assertRaises(CgsError):
+            preview(10, account=provision("other-rating-reader"))
+        with self.assertRaises(CgsError):
+            preview(10, rule=ward_step_expression(a, str(uuid4())))
+        self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
 
     def test_alias_search_and_relationship_history_with_an_undated_event(self):
         subject = self.entry("Amara Bell", "person")

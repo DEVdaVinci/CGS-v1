@@ -4,7 +4,7 @@ from unittest import TestCase
 from .wiki_rule_eligibility import UnsupportedEligibilityExpression, evaluate_rating_requirements
 
 
-def ward_step_expression():
+def ward_step_expression(a="a", b="b"):
     def comparison(trait, minimum):
         read = {
             "kind": "call",
@@ -22,7 +22,7 @@ def ward_step_expression():
         }
         return {"kind": "call", "operator": "O03.GE", "clause": trait, "args": [read, threshold]}
 
-    return {"kind": "call", "operator": "O04", "args": [comparison("a", "5"), comparison("b", "10")]}
+    return {"kind": "call", "operator": "O04", "args": [comparison(a, "5"), comparison(b, "10")]}
 
 
 class RatingEligibilityTests(TestCase):

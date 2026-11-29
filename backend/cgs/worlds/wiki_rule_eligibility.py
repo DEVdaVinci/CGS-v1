@@ -69,11 +69,8 @@ def _rating_requirement(comparison):
     raise UnsupportedEligibilityExpression("Expected a typed actual-rating comparison.")
 
 
-def evaluate_rating_requirements(
-    expression: Mapping,
-    read_rating: Callable[[str], Decimal | None],
-) -> RatingEligibility:
-    """Evaluate a shape-validated expression with a caller-provided scoped rating reader."""
+def compile_rating_requirements(expression: Mapping) -> tuple[RatingRequirement, ...]:
+    """Compile the supported portion of a shape-validated eligibility expression."""
     if expression.get("kind") != "call":
         raise UnsupportedEligibilityExpression("Expected a rating comparison or conjunction.")
     if expression.get("operator") == "O04":
@@ -82,7 +79,21 @@ def evaluate_rating_requirements(
             raise UnsupportedEligibilityExpression("Expected a bounded nonempty conjunction.")
     else:
         comparisons = [expression]
-    requirements = tuple(_rating_requirement(comparison) for comparison in comparisons)
+    return tuple(_rating_requirement(comparison) for comparison in comparisons)
+
+
+def check_ratings(
+    requirements: tuple[RatingRequirement, ...],
+    read_rating: Callable[[str], Decimal | None],
+) -> RatingEligibility:
     return RatingEligibility(tuple(
         RatingCheck(requirement, read_rating(requirement.trait_id)) for requirement in requirements
     ))
+
+
+def evaluate_rating_requirements(
+    expression: Mapping,
+    read_rating: Callable[[str], Decimal | None],
+) -> RatingEligibility:
+    """Evaluate a shape-validated expression with a caller-provided scoped rating reader."""
+    return check_ratings(compile_rating_requirements(expression), read_rating)
