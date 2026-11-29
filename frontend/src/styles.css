@@ -567,6 +567,11 @@ a { color: var(--accent); }
 .wiki-reference:disabled { text-decoration: none; color: var(--quiet); cursor: default; }
 
 .wiki-form { display: grid; gap: 0.9rem; max-width: 38rem; }
+.wiki-repair-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-block-start: 0.5rem; }
+.wiki-repair-option { border-top: 1px solid var(--line); padding-block: 0.65rem; overflow-wrap: anywhere; }
+.wiki-repair-option > summary { cursor: pointer; }
+.wiki-repair-option > p { margin-block: 0.5rem; }
+.wiki-repair-follow-ups { border-inline-start: 2px solid var(--line); margin-block-start: 0.5rem; padding-inline-start: 1rem; }
 .wiki-form-row { display: grid; gap: 0.8rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .wiki-form select, .wiki-history-controls select, .wiki-timeline-filters select {
   min-height: 45px;

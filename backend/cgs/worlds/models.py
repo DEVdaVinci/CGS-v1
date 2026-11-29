@@ -498,6 +498,16 @@ class WikiQuestAward(CreatedRecord):
         )]
 
 
+class WikiAbilityAssignment(CreatedRecord):
+    """A planned use of an ability, separate from an occurred Wiki event."""
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="assignments")
+    name = models.CharField(max_length=120)
+    tick = models.PositiveBigIntegerField()
+    required = models.BooleanField(default=False)
+
+
 class WikiGrantEvaluation(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="evaluations")

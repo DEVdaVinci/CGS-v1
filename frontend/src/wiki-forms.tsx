@@ -43,6 +43,7 @@ export type ArticleEdit =
   | { kind: 'rename' | 'overview' | 'sections' }
   | { kind: 'variant-origin'; originId?: string }
   | { kind: 'learn'; learned?: WikiLearnedAbility }
+  | { kind: 'ability-assignment'; learned: WikiLearnedAbility }
   | { kind: 'quest-award' }
   | { kind: 'discovery'; discovery?: WikiDiscovery }
   | { kind: 'edit-event'; event: WikiEvent }
@@ -851,6 +852,7 @@ export function WikiEditForm({ edit, overview, sections, propositions, ...props 
   if (edit.kind === 'overview') return <OverviewForm {...props} overview={overview} />
   if (edit.kind === 'sections') return <ArticleSectionsForm {...props} initial={sections ?? []} />
   if (edit.kind === 'learn') return <LearnAbilityForm {...props} learned={edit.learned} />
+  if (edit.kind === 'ability-assignment') return <AbilityAssignmentForm {...props} learned={edit.learned} />
   if (edit.kind === 'quest-award') return <QuestAwardForm {...props} />
   if (edit.kind === 'discovery') return <DiscoveryForm {...props} discovery={edit.discovery} />
   if (edit.kind === 'correct') return <CanonicalForm {...props} mode="correct" fact={edit.fact} />
@@ -1237,6 +1239,23 @@ function QuestAwardForm({ entry, entries, at, ...actions }: EntryFormProps) {
     <TimeInput name="from_tick" label="Effective from" day={at ?? 0} />
     <TimeInput name="until_tick" label="Effective until (optional)" optional />
     <Actions {...actions} submit="Save quest award" />
+  </form>
+}
+
+function AbilityAssignmentForm({ learned, at, ...actions }: EntryFormProps & { learned: WikiLearnedAbility }) {
+  return <form className="wiki-form" aria-label="Record planned assignment" onSubmit={event => {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    actions.onSave({
+      op: 'record_ability_assignment', grant_id: learned.id,
+      name: String(values.get('name')), tick: Number(values.get('tick')), required: values.has('required'),
+    })
+  }}>
+    <h2>Record planned assignment</h2>
+    <label className="field">Assignment name<input name="name" required maxLength={120} /></label>
+    <TimeInput name="tick" label="Assignment time" day={Math.max(at ?? 0, learned.learned_at)} />
+    <label><input name="required" type="checkbox" /> This assignment must be fulfilled</label>
+    <Actions {...actions} submit="Save planned assignment" />
   </form>
 }
 

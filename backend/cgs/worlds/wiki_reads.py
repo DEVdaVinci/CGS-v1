@@ -7,7 +7,7 @@ from cgs.api import resource_unavailable
 
 from .drafts import _scoped_read
 from .models import (
-    WikiAssertion, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport, WikiFinding,
+    WikiAbilityAssignment, WikiAssertion, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport, WikiFinding,
     WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiWorld,
 )
 from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
@@ -365,10 +365,15 @@ def _place_context(place, at):
 def _learned_abilities(character, at):
     abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).prefetch_related(
         Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.order_by("-source_edit")),
+        Prefetch("assignments", queryset=WikiAbilityAssignment.objects.order_by("tick", "pk")),
     ).order_by("ability__name", "id")
     return [
         {
             "id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source,
+            "assignments": [
+                {"id": str(assignment.pk), "name": assignment.name, "tick": assignment.tick, "required": assignment.required}
+                for assignment in item.assignments.all()
+            ],
             "evaluations": [
                 {
                     "id": str(evaluation.pk), "source_edit": evaluation.source_edit,

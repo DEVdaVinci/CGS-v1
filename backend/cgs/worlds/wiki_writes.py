@@ -10,7 +10,7 @@ from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
 from .models import (
     MutationReceipt, WikiAssertion, WikiCausalAccount, WikiCausalTerm, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport,
-    WikiFinding, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiProposition, WikiWorld, World,
+    WikiAbilityAssignment, WikiFinding, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiProposition, WikiWorld, World,
 )
 from .services import digest_json
 from .wiki import (
@@ -670,6 +670,8 @@ def _correct_learned_ability(wiki, command):
     learned = _in_world(
         WikiLearnedAbility.objects.filter(character__wiki=wiki), command["learned_ability_id"],
     )
+    if learned.assignments.filter(tick__lt=command["learned_at"]).exists():
+        reject("ASSIGNMENT_BEFORE_GRANT", "Review planned assignments before moving the grant past their time.")
     learned.learned_at = command["learned_at"]
     learned.source = command.get("source", learned.source)
     learned.save(update_fields=["learned_at", "source"])
@@ -677,9 +679,20 @@ def _correct_learned_ability(wiki, command):
     return learned.pk, set()
 
 
+def _record_ability_assignment(wiki, command):
+    grant = _in_world(WikiLearnedAbility.objects.filter(character__wiki=wiki, ability__wiki=wiki), command["grant_id"])
+    if command["tick"] < grant.learned_at:
+        reject("ASSIGNMENT_BEFORE_GRANT", "Choose an assignment time on or after the grant.")
+    assignment = WikiAbilityAssignment.objects.create(
+        grant=grant, name=command["name"], tick=command["tick"], required=command["required"],
+    )
+    return assignment.pk, set()
+
+
 OPERATIONS = {
     "save_definition_revision": save_rule_revision,
     "record_quest_award": record_quest_award,
+    "record_ability_assignment": _record_ability_assignment,
     "create_entry": _create_entry,
     "rename_entry": _rename_entry,
     "set_variant_origin": _set_variant_origin,

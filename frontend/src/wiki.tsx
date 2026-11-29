@@ -12,6 +12,7 @@ import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
+import { GrantRepairReview } from './wiki-repairs'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -31,6 +32,7 @@ type RuleEdit =
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-rule' }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
+  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation }
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
   | { kind: 'calendar' } | { kind: 'world-introduction' }
@@ -741,8 +743,17 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                           <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display}
                             holder={article.entry.id} archived={index > 0} />
                         ))}
+                        {learned.assignments?.map(assignment => <p key={assignment.id}>
+                          {assignment.name} · Planned for time {assignment.tick}{assignment.required ? ' · Required' : ''}
+                        </p>)}
                       </div>
-                      {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>}
+                      {edit && <div className="wiki-repair-actions">
+                        <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>
+                        <button type="button" className="button secondary" onClick={() => edit({ kind: 'ability-assignment', learned })}>Record planned assignment</button>
+                        {learned.evaluations?.[0] && ['failed', 'unresolved'].includes(learned.evaluations[0].status) &&
+                          <button type="button" className="button secondary"
+                            onClick={() => edit({ kind: 'grant-repairs', evaluation: learned.evaluations![0] })}>Review repairs</button>}
+                      </div>}
                     </li>
                   ))}
                 </ul>
@@ -1356,9 +1367,12 @@ export function Wiki({ account, worldId, onAuthError }: {
                       {editing?.kind === 'activation-preview' && view.edit_counter !== undefined &&
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} at={view.at} onCancel={actions.onCancel} />}
+                      {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
+                        <GrantRepairReview evaluation={editing.evaluation} worldId={worldId}
+                          baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
-                        && editing.kind !== 'activation-preview'
+                        && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
                           entries={view.entries} at={view.at} overview={activeArticle.overview} sections={activeArticle.sections}

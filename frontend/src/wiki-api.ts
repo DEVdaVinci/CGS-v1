@@ -130,6 +130,7 @@ export type WikiGrantEvaluation = {
   }[]
 }
 export type WikiLearnedAbility = {
+  assignments?: { id: string; name: string; tick: number; required: boolean }[]
   id: string
   ability_id: string
   learned_at: number
@@ -302,6 +303,7 @@ type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; star
 export type WikiCommand =
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule; supersedes: string | null; policy: 'strict' }
   | { op: 'record_quest_award'; ability_id: string; holder_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }
+  | { op: 'record_ability_assignment'; grant_id: string; name: string; tick: number; required: boolean }
   | {
     op: 'create_entry'; name: string; kind: WikiKind; author_only: boolean; overview?: string
     catalog_type?: 'vehicle'; initial_at?: number; initial_values?: TypedValue[]; variant_of_id?: string
@@ -358,6 +360,22 @@ export type WikiCommand =
 export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation }
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'
+
+export type WikiRepairPreview = {
+  base_edit: number
+  root_issue_ids: string[]
+  reasons: { id: string; actual: { value: string } }[]
+  issues: { id: string; reason_ids: string[]; options: string[] }[]
+  options: {
+    id: string; description: string; downstream_issue_ids: string[]
+    cost: { distinct_edits: number; assumptions: string[] }; unexamined: string[]
+  }[]
+}
+
+export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal) {
+  const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })
+  return request<WikiRepairPreview>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params, { signal })
+}
 
 export function wikiHref(worldId: string, { at = null, viewAs = '', entryId = '', section, eventId, history, historyPanel }: Partial<WikiLocation> = {}, hash = '') {
   const params = new URLSearchParams()

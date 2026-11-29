@@ -36,6 +36,7 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     }
     const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
     const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+    const replacement = mode === 'any' ? await write({ op: 'create_entry', kind: 'person', name: 'Tarin' }) : undefined
     let ratingOwner = holder
     if (mode === 'quest') {
       const issuer = await write({ op: 'create_entry', kind: 'group', name: 'Ward Guild' })
@@ -65,6 +66,7 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       })
       if (improves) {
         await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '10', from_tick: 1 })
+        await write({ op: 'record_fact', entry_id: replacement, field: 'actual_rating', qualifier_id: trait, value: '10', from_tick: 0 })
       }
     }
 
@@ -100,6 +102,11 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     const revision = saved?.id
     expect(revision).toBeTruthy()
     expect(revision).not.toBe(originalRevision?.id)
+    if (replacement) {
+      edit = (await readWiki(page, '/entries/' + ability, { overview: 1 })).edit_counter!
+      await write({ op: 'record_learned_ability', character_id: replacement, ability_id: ability, learned_at: 0 })
+      await page.reload()
+    }
     await page.getByRole('link', { name: 'Characters', exact: true }).click()
     await openEntry(page, 'Mira', 'Character')
     await page.getByRole('link', { name: 'Consistency findings', exact: true }).click()
@@ -141,6 +148,38 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     await page.goto(characterUrl)
 
     if (mode === 'any') {
+      await learned.getByRole('button', { name: 'Record planned assignment' }).click()
+      const assignment = page.getByRole('form', { name: 'Record planned assignment' })
+      await assignment.getByLabel('Assignment name').fill('Ward practice')
+      await assignment.getByLabel('Assignment time').fill('2')
+      await assignment.getByLabel('This assignment must be fulfilled').check()
+      await assignment.getByRole('button', { name: 'Save planned assignment' }).click()
+      await expect(assignment).toHaveCount(0)
+      await page.reload()
+      await expect(learned).toContainText('Ward practice · Planned for time 2 · Required')
+      const before = await readWiki(page, '/entries/' + holder, { at: 0 })
+      await learned.getByRole('button', { name: 'Review repairs' }).click()
+      const review = page.getByRole('region', { name: 'Review repairs' })
+      for (const rating of ['Focus control', 'Ward control']) {
+        const option = review.getByText(rating + ' ≥ 10 · 1 proposed change', { exact: true })
+        await option.click()
+        await expect(option.locator('..')).toContainText('All recorded acquisition rules pass with these proposed values.')
+      }
+      await expect(review.getByText(/^End access from time/)).toHaveCount(0)
+      await review.getByLabel('Keep ability access').uncheck()
+      await review.getByRole('button', { name: 'Update repair preview' }).click()
+      await review.getByText('End access from time 0 · 1 proposed change', { exact: true }).click()
+      await expect(review.getByText('Ward practice at time 2 loses its holder', { exact: true })).toBeVisible()
+      await review.getByText('Reassign to Tarin · 2 proposed changes', { exact: true }).click()
+      await review.getByText('Cancel assignment · 2 proposed changes', { exact: true }).click()
+      await expect(review.getByText('The required assignment Ward practice would be left unfulfilled', { exact: true })).toBeVisible()
+      await review.getByText('Keep the assignment and reassign to Tarin · 2 proposed changes', { exact: true }).click()
+      await expect(review.getByText('This replaces the proposed cancellation. Check replacement availability.')).toBeVisible()
+      await review.screenshot({ path: info.outputPath('ward-step-repairs.png') })
+      const after = await readWiki(page, '/entries/' + holder, { at: 0 })
+      expect(after.edit_counter).toBe(before.edit_counter)
+      expect(after.article?.learned_abilities).toEqual(before.article?.learned_abilities)
+      await review.getByRole('button', { name: 'Close repair review' }).click()
       await learned.getByRole('button', { name: 'Correct ability record' }).click()
       const correction = page.getByRole('form', { name: 'Correct ability record' })
       await correction.getByLabel('Learned at').fill('1')

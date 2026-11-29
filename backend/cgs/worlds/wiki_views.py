@@ -8,9 +8,10 @@ from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
 
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
+from .wiki_repairs import explore_grant_repairs
 from .wiki_rule_preview import preview_rating_candidate
 from .wiki_rule_revisions import read_rule_revision
-from .wiki_schema import WikiLocationQuery, WikiSearchQuery, WikiWriteInput
+from .wiki_schema import WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_writes import save_wiki_change
 
 
@@ -62,6 +63,17 @@ class WikiRulePreviewView(CgsView):
             raise CgsError(422, "VALIDATION_FAILED", "The preview is nested too deeply.") from exc
         return Response(preview_rating_candidate(
             parse_id(world_id, "world_id"), request.user.pk, payload,
+        ))
+
+
+class WikiGrantRepairView(CgsView):
+    def get(self, request, world_id, evaluation_id):
+        query = WikiGrantRepairQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        options = query.validated_data
+        return Response(explore_grant_repairs(
+            parse_id(world_id, "world_id"), request.user.pk, parse_id(evaluation_id, "evaluation_id"),
+            options["base_edit"], options["from_tick"], options["keep_access"],
         ))
 
 

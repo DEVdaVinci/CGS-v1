@@ -444,6 +444,12 @@ class WikiLocationQuery(StrictSerializer):
         return attrs
 
 
+class WikiGrantRepairQuery(StrictSerializer):
+    base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    from_tick = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    keep_access = serializers.BooleanField()
+
+
 class WikiSearchQuery(StrictSerializer):
     q = serializers.CharField(max_length=100)
 
@@ -651,6 +657,14 @@ class RecordQuestAward(StrictSerializer):
     source_id = WikiRef()
     from_tick = ExactClock()
     until_tick = ExactClock(required=False, allow_null=True)
+
+
+class RecordAbilityAssignment(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_ability_assignment",))
+    grant_id = WikiRef()
+    name = serializers.CharField(max_length=120)
+    tick = ExactClock()
+    required = serializers.BooleanField(default=False)
 
 
 class CorrectLearnedAbility(StrictSerializer):
@@ -895,6 +909,7 @@ COMMANDS = {
     "remove_map_pin": RemoveMapPin,
     "record_learned_ability": RecordLearnedAbility,
     "record_quest_award": RecordQuestAward,
+    "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,
 }
 
