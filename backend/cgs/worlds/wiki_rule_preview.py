@@ -1,36 +1,23 @@
 """Versioned author preview for candidate rating prerequisites."""
 
-import json
-from functools import cache
-from pathlib import Path
 from uuid import uuid4
-
-from jsonschema import Draft202012Validator
 
 from cgs.api import CgsError
 
 from .wiki import wiki_access
-from .wiki_rule_eligibility import UnsupportedEligibilityExpression
+from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression
 from .wiki_rule_reads import evaluate_author_rating_requirements
-
-
-RATING_REGISTRY_V1 = "00000000-0000-4000-8000-000000000019"
-
-
-@cache
-def _preview_validator():
-    path = Path(__file__).resolve().parents[3] / "docs/ed-01/integration-v1.schema.json"
-    definitions = json.loads(path.read_text(encoding="utf-8"))["$defs"]
-    return Draft202012Validator({"$ref": "#/$defs/Preview", "$defs": definitions})
+from .wiki_rule_revisions import read_rule_revision
+from .wiki_rule_wire import rule_validator, within_rule_shape_limits
 
 
 def _quantity(value):
     return {"kind": "quantity", "decimal": format(value, "f"), "unit": "rating_level"}
 
 
-def _result(frame, *, applicability="applies", computation="complete", outcome=None, reasons=()):
+def _result(frame, *, applicability="applies", computation="complete", outcome=None, reasons=(), revisions=()):
     return {
-        "kind": "result", "version": 1, "frame": frame, "revisions": [],
+        "kind": "result", "version": 1, "frame": frame, "revisions": list(revisions),
         "applicability": applicability, "computation": computation, "outcome": outcome,
         "reasons": list(reasons), "effects": [], "coverage": "complete", "outstanding": [],
         "visible_dependencies": [],
@@ -56,24 +43,9 @@ def _matches_time(terms, tick):
     return True
 
 
-def _within_shape_limits(request):
-    pending = [(request, 0)]
-    count = 0
-    while pending:
-        item, depth = pending.pop()
-        count += 1
-        if depth > 32 or count + len(pending) > 16_384:
-            return False
-        if isinstance(item, dict):
-            pending.extend((value, depth + 1) for value in item.values())
-        elif isinstance(item, list):
-            pending.extend((value, depth + 1) for value in item)
-    return True
-
-
 def preview_rating_candidate(world_id, account_id, request):
     wiki_access(world_id, account_id)
-    if not _within_shape_limits(request) or not _preview_validator().is_valid(request):
+    if not within_rule_shape_limits(request) or not rule_validator("Preview").is_valid(request):
         raise CgsError(422, "VALIDATION_FAILED", "Provide a valid version 1 rule preview.")
     frame = request["frame"]
     if frame["world"] != str(world_id):
@@ -85,13 +57,21 @@ def preview_rating_candidate(world_id, account_id, request):
     selection = request["definition"]
     terms = frame["time"].get("terms", [])
     if (
-        selection["kind"] != "candidate" or frame["perspective"] != {"kind": "canon"}
+        frame["perspective"] != {"kind": "canon"}
         or frame["branch"] != str(world_id) or frame["time"]["kind"] != "constraints"
         or len(terms) != 1 or terms[0]["kind"] != "exact" or request["overlay"]
     ):
         return unsupported("UNSUPPORTED_PREVIEW_FRAME")
 
-    definition = selection["definition"]
+    revisions = []
+    if selection["kind"] == "saved":
+        saved = read_rule_revision(
+            world_id, account_id, selection["revision"], source_edit=frame["source_edit"],
+        )
+        definition = saved["definition"]
+        revisions.append(saved["id"])
+    else:
+        definition = selection["definition"]
     if definition["registry"] != RATING_REGISTRY_V1:
         return unsupported("UNSUPPORTED_OPERATOR_REGISTRY")
     holder = request["bindings"].get("holder")
@@ -112,7 +92,7 @@ def preview_rating_candidate(world_id, account_id, request):
         return unsupported("UNSUPPORTED_EFFECTIVE_TIME")
     tick = terms[0]["tick"]
     if not _matches_time(effective_terms, tick):
-        return _result(frame, applicability="outside")
+        return _result(frame, applicability="outside", revisions=revisions)
     try:
         eligibility = evaluate_author_rating_requirements(
             world_id, account_id, holder["id"], tick, definition["expression"],
@@ -126,7 +106,7 @@ def preview_rating_candidate(world_id, account_id, request):
         else {"kind": "boolean", "value": eligibility.status == "passed"}
     )
     codes = {"passed": "MINIMUM_MET", "failed": "BELOW_MINIMUM", "unresolved": "RATING_UNRESOLVED"}
-    return _result(frame, outcome={"type": "eligibility", "value": value}, reasons=[
+    return _result(frame, revisions=revisions, outcome={"type": "eligibility", "value": value}, reasons=[
         _reason(
             codes[check.status], check.requirement.clause,
             _quantity(check.actual) if check.actual is not None else None,

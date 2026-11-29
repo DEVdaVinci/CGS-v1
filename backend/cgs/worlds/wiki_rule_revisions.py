@@ -1,0 +1,100 @@
+"""Save and reopen immutable W2 rule definitions."""
+
+from django.db import IntegrityError, transaction
+
+from cgs.api import CgsError, resource_unavailable
+
+from .drafts import _scoped_read
+from .models import WikiEntry, WikiLearnedAbility, WikiRuleFamily, WikiRuleRevision
+from .wiki import entry_for, reject, wiki_access
+from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression, compile_rating_requirements
+from .wiki_schema import MAX_CLOCK
+
+
+def _validate_rating_definition(wiki, definition):
+    effective = definition["effective"]
+    terms = effective.get("terms", [])
+    if (
+        definition["registry"] != RATING_REGISTRY_V1
+        or definition["purpose"] != "acquisition"
+        or definition["roles"] != {"holder": "character"}
+        or definition.get("stages") or definition.get("result_domain", "eligibility") != "eligibility"
+        or definition["source"]
+        or effective["kind"] != "constraints"
+        or any(term["kind"] not in ("exact", "lower", "upper") for term in terms)
+    ):
+        reject("UNSUPPORTED_RULE_DEFINITION", "Use an acquisition definition with supported rating conditions and dates.")
+
+    start, end = 0, MAX_CLOCK
+    for term in terms:
+        tick = term["tick"]
+        if term["kind"] == "exact":
+            start, end = max(start, tick), min(end, tick)
+        elif term["kind"] == "lower":
+            start = max(start, tick + (not term["inclusive"]))
+        else:
+            end = min(end, tick - (not term["inclusive"]))
+    if start > end:
+        reject("EMPTY_EFFECTIVE_TIME", "Choose effective dates that share at least one tick.")
+
+    try:
+        requirements = compile_rating_requirements(definition["expression"])
+    except UnsupportedEligibilityExpression as error:
+        reject("UNSUPPORTED_RATING_EXPRESSION", str(error))
+    trait_ids = {requirement.trait_id for requirement in requirements}
+    traits = WikiEntry.objects.filter(wiki=wiki, kind="trait", pk__in=trait_ids).values_list("pk", flat=True)
+    if set(map(str, traits)) != trait_ids:
+        reject("INVALID_TRAIT", "Choose a Trait in this Wiki for each rating condition.")
+
+
+def save_rule_revision(wiki, command):
+    """Run under the existing world write lock and mutation receipt transaction."""
+    if command.get("branch", str(wiki.pk)) != str(wiki.pk):
+        reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
+    definition = command["definition"]
+    ability = entry_for(wiki, definition["entry"], WikiEntry.Kind.ABILITY)
+    _validate_rating_definition(wiki, definition)
+    if WikiLearnedAbility.objects.filter(ability=ability).exists():
+        reject("GRANT_RECHECK_UNAVAILABLE", "Grant rechecking is required before editing the rules for this ability.")
+
+    family_id = definition["family"]
+    previous_id = command["supersedes"]
+    if previous_id is None:
+        try:
+            with transaction.atomic():
+                family = WikiRuleFamily.objects.create(pk=family_id, ability=ability)
+        except IntegrityError:
+            reject("INVALID_RULE_FAMILY", "Choose a new rule identity or edit the current revision.")
+        previous = None
+    else:
+        family = WikiRuleFamily.objects.filter(pk=family_id, ability=ability).first()
+        if family is None:
+            raise resource_unavailable()
+        previous = family.revisions.order_by("-revision").first()
+        if previous is None or str(previous.pk) != previous_id:
+            raise CgsError(409, "STALE_RULE_REVISION", "Reopen the current rule revision before saving.")
+
+    revision = WikiRuleRevision.objects.create(
+        family=family, revision=previous.revision + 1 if previous else 1,
+        source_edit=wiki.edit_counter + 1, supersedes=previous, definition=definition,
+    )
+    return revision.pk, set()
+
+
+def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None):
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        revisions = WikiRuleRevision.objects.filter(
+            pk=revision_id, family__ability__wiki_id=world_id,
+        )
+        if source_edit is not None:
+            revisions = revisions.filter(source_edit__lte=source_edit)
+        revision = revisions.first()
+        if revision is None:
+            raise resource_unavailable()
+        return {
+            "kind": "definition_revision", "version": 1, "id": str(revision.pk),
+            "revision": revision.revision, "branch": str(world_id), "definition": revision.definition,
+            "supersedes": str(revision.supersedes_id) if revision.supersedes_id else None,
+        }

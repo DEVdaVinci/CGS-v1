@@ -7,7 +7,7 @@ from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
     WikiChangeView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView,
-    WikiSearchView, WikiView,
+    WikiRuleRevisionView, WikiSearchView, WikiView,
 )
 
 
@@ -32,6 +32,8 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>", WikiView.as_view(), name="wiki-entry"),
     path("api/v1/worlds/<str:world_id>/wiki/changes", WikiChangeView.as_view(), name="wiki-change"),
     path("api/v1/worlds/<str:world_id>/wiki/evaluations/preview", WikiRulePreviewView.as_view(), name="wiki-rule-preview"),
+    path("api/v1/worlds/<str:world_id>/wiki/definitions/revisions/<str:revision_id>",
+         WikiRuleRevisionView.as_view(), name="wiki-rule-revision"),
     path("api/v1/worlds/<str:world_id>/wiki/maps/uploads", WikiMapUploadView.as_view(), name="wiki-map-upload"),
     path("api/v1/worlds/<str:world_id>/wiki/maps/<str:map_id>/image", WikiMapImageView.as_view(), name="wiki-map-image"),
 ]

@@ -896,6 +896,13 @@ class WikiWriteInput(StrictSerializer):
     def validate_command(self, value):
         if not isinstance(value, dict) or not isinstance(value.get("op"), str):
             raise serializers.ValidationError("Choose a Wiki operation.")
+        if value["op"] == "save_definition_revision":
+            from .wiki_rule_wire import rule_validator, within_rule_shape_limits
+
+            envelope = {"expected_edit": self.initial_data.get("expected_edit"), "command": value}
+            if not within_rule_shape_limits(envelope) or not rule_validator("Save").is_valid(envelope):
+                raise serializers.ValidationError("Provide a valid version 1 rule definition change.")
+            return value
         serializer = COMMANDS.get(value["op"])
         if serializer is None:
             raise serializers.ValidationError("Choose a supported Wiki operation.")

@@ -6,6 +6,9 @@ from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 
+RATING_REGISTRY_V1 = "00000000-0000-4000-8000-000000000019"
+
+
 class UnsupportedEligibilityExpression(ValueError):
     """The expression is outside the rating prerequisite vocabulary."""
 

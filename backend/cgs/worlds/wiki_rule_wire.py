@@ -1,0 +1,27 @@
+import json
+from functools import cache
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+
+@cache
+def rule_validator(message):
+    path = Path(__file__).resolve().parents[3] / "docs/ed-01/integration-v1.schema.json"
+    definitions = json.loads(path.read_text(encoding="utf-8"))["$defs"]
+    return Draft202012Validator({"$ref": f"#/$defs/{message}", "$defs": definitions})
+
+
+def within_rule_shape_limits(request):
+    pending = [(request, 0)]
+    count = 0
+    while pending:
+        item, depth = pending.pop()
+        count += 1
+        if depth > 32 or count + len(pending) > 16_384:
+            return False
+        if isinstance(item, dict):
+            pending.extend((value, depth + 1) for value in item.values())
+        elif isinstance(item, list):
+            pending.extend((value, depth + 1) for value in item)
+    return True

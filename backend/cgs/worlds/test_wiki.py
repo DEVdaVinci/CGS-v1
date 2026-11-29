@@ -18,7 +18,7 @@ from .models import (
 from .services import create_world, digest_json
 from .tests import SESSION, provision
 from .test_wiki_rule_eligibility import ward_step_expression
-from .wiki_rule_preview import RATING_REGISTRY_V1
+from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_reads import evaluate_author_rating_requirements
 
 
@@ -163,6 +163,68 @@ class WikiTests(TransactionTestCase):
             content_type="application/json", headers={"X-CSRFToken": self.token},
         )
         self.assertEqual(oversized.status_code, 413, oversized.json())
+
+    def test_ward_step_definition_saves_and_reopens_immutable_revisions(self):
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus control", "trait")
+        b = self.entry("Ward control", "trait")
+        holder = self.entry("Mira", "person")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a)
+        self.fact(holder, "actual_rating", "10", qualifier_id=b)
+        time = {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]}
+        definition = {
+            "family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+            "roles": {"holder": "character"}, "effective": time,
+            "expression": ward_step_expression(a, b), "registry": RATING_REGISTRY_V1, "source": [],
+        }
+        command = {
+            "op": "save_definition_revision", "version": 1, "supersedes": None,
+            "definition": definition, "policy": "strict",
+        }
+        key, before = uuid4(), self.edit
+        first = self.post(command, key=key)
+        self.assertEqual(first.status_code, 200, first.json())
+        root = first.json()["record_id"]
+        self.edit = first.json()["edit_counter"]
+        self.assertEqual(self.post(command, key=key, expected=before).json(), first.json())
+
+        def reopen(revision, browser=None):
+            return (browser or self.browser).get(self.path + "/definitions/revisions/" + revision)
+
+        self.assertEqual(reopen(root).json()["definition"], definition)
+        command["supersedes"] = root
+        command["definition"] = {**definition, "expression": ward_step_expression(b, a)}
+        next_revision = self.apply(command)
+        reopened = reopen(next_revision).json()
+        self.assertEqual((reopened["revision"], reopened["supersedes"]), (2, root))
+        self.assertEqual(reopen(root).json()["definition"], definition)
+        stale = self.post(command)
+        self.assertEqual(stale.status_code, 409, stale.json())
+        outside, _ = self.sign_in(provision("unrelated-rule-reader"))
+        self.assertEqual(reopen(root, outside).status_code, 404)
+
+        subject = {"kind": "character", "id": holder}
+        preview = self.browser.post(
+            self.path + "/evaluations/preview", {
+                "kind": "preview", "version": 1, "purpose": "acquisition",
+                "subject": subject, "bindings": {"holder": subject}, "overlay": [],
+                "frame": {
+                    "world": self.world, "branch": self.world, "source_edit": self.edit,
+                    "time": time, "perspective": {"kind": "canon"},
+                },
+                "definition": {"kind": "saved", "revision": root},
+            }, content_type="application/json", headers={"X-CSRFToken": self.token},
+        )
+        self.assertEqual(preview.status_code, 200, preview.json())
+        self.assertEqual(preview.json()["revisions"], [root])
+        self.assertEqual(preview.json()["outcome"]["value"], {"kind": "boolean", "value": True})
+        ruled_grant = self.post({
+            "op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+            "learned_at": 0, "source": "",
+        })
+        self.assertEqual(ruled_grant.status_code, 422, ruled_grant.json())
+        self.assertEqual(ruled_grant.json()["field_errors"][0]["code"], "GRANT_CHECK_UNAVAILABLE")
+        self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
 
     def test_alias_search_and_relationship_history_with_an_undated_event(self):
         subject = self.entry("Amara Bell", "person")

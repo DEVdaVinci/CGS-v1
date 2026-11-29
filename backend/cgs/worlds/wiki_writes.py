@@ -23,6 +23,7 @@ from .wiki_events import (
 from .wiki_layouts import save_connection, save_layout, save_waypoint
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
+from .wiki_rule_revisions import save_rule_revision
 from .wiki_schema import (
     ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_PERFORMERS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
@@ -654,6 +655,8 @@ def _set_calendar(wiki, command):
 def _record_learned_ability(wiki, command):
     character = _actor_for(wiki, command["character_id"])
     ability = entry_for(wiki, command["ability_id"], WikiEntry.Kind.ABILITY)
+    if ability.rule_families.exists():
+        reject("GRANT_CHECK_UNAVAILABLE", "Preview the rule. Saving a grant with this rule requires grant validation.")
     learned, created = WikiLearnedAbility.objects.get_or_create(
         character=character, ability=ability,
         defaults={"learned_at": command["learned_at"], "source": command["source"]},
@@ -674,6 +677,7 @@ def _correct_learned_ability(wiki, command):
 
 
 OPERATIONS = {
+    "save_definition_revision": save_rule_revision,
     "create_entry": _create_entry,
     "rename_entry": _rename_entry,
     "set_variant_origin": _set_variant_origin,

@@ -462,6 +462,25 @@ class WikiLearnedAbility(CreatedRecord):
         ]
 
 
+class WikiRuleFamily(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    ability = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="rule_families")
+
+
+class WikiRuleRevision(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    family = models.ForeignKey(WikiRuleFamily, on_delete=models.RESTRICT, related_name="revisions")
+    revision = models.PositiveBigIntegerField()
+    source_edit = models.PositiveBigIntegerField()
+    supersedes = models.OneToOneField("self", null=True, on_delete=models.RESTRICT, related_name="successor")
+    definition = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["family", "revision"], name="wiki_unique_rule_revision"),
+        ]
+
+
 class WikiAssertion(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT)
