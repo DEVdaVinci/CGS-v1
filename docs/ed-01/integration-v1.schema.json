@@ -1,0 +1,1538 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CGS ED-01 integration contract v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Preview"
+    },
+    {
+      "$ref": "#/$defs/Result"
+    },
+    {
+      "$ref": "#/$defs/Save"
+    },
+    {
+      "$ref": "#/$defs/Run"
+    },
+    {
+      "$ref": "#/$defs/Reply"
+    },
+    {
+      "$ref": "#/$defs/Ai"
+    },
+    {
+      "$ref": "#/$defs/WikiReceipt"
+    }
+  ],
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "Tick": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Ref": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "Perspective": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "canon"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "actor"
+            },
+            "actor": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "learned_by": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "kind",
+            "actor",
+            "learned_by"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "attributed"
+            },
+            "source": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "kind",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "exact"
+            },
+            "tick": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "kind",
+            "tick"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "lower"
+            },
+            "tick": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "inclusive": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "tick",
+            "inclusive"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "upper"
+            },
+            "tick": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "inclusive": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "tick",
+            "inclusive"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "relative"
+            },
+            "event": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "order": {
+              "enum": [
+                "before",
+                "after"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "event",
+            "order"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Time": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "undefined"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "constraints"
+            },
+            "terms": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Condition"
+              },
+              "minItems": 1,
+              "maxItems": 512
+            }
+          },
+          "required": [
+            "kind",
+            "terms"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Frame": {
+      "type": "object",
+      "properties": {
+        "world": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "source_edit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "time": {
+          "$ref": "#/$defs/Time"
+        },
+        "perspective": {
+          "$ref": "#/$defs/Perspective"
+        }
+      },
+      "required": [
+        "world",
+        "branch",
+        "source_edit",
+        "time",
+        "perspective"
+      ],
+      "additionalProperties": false
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "quantity"
+            },
+            "decimal": {
+              "type": "string",
+              "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "decimal",
+            "unit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "ref"
+            },
+            "ref": {
+              "$ref": "#/$defs/Ref"
+            }
+          },
+          "required": [
+            "kind",
+            "ref"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "conflict"
+            },
+            "alternatives": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Value"
+              },
+              "maxItems": 512,
+              "minItems": 2
+            }
+          },
+          "required": [
+            "kind",
+            "alternatives"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "collection"
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Value"
+              },
+              "maxItems": 512
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Node": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "const"
+            },
+            "value": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "role"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "call"
+            },
+            "clause": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "operator": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "minItems": 0,
+              "maxItems": 512
+            },
+            "bindings": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/Node"
+              },
+              "maxProperties": 128
+            }
+          },
+          "required": [
+            "kind",
+            "clause",
+            "operator",
+            "args",
+            "bindings"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "stage_output"
+            },
+            "stage": {
+              "$ref": "#/$defs/Id"
+            },
+            "port": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "stage",
+            "port"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "stage_milestone"
+            },
+            "stage": {
+              "$ref": "#/$defs/Id"
+            },
+            "milestone": {
+              "enum": [
+                "started",
+                "qualified_output",
+                "completed",
+                "failed",
+                "skipped"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "stage",
+            "milestone"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Definition": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "entry": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "maxProperties": 128
+        },
+        "effective": {
+          "$ref": "#/$defs/Time"
+        },
+        "expression": {
+          "$ref": "#/$defs/Node"
+        },
+        "registry": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "source": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "maxItems": 512
+        },
+        "result_domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "supersession_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "family",
+        "entry",
+        "purpose",
+        "roles",
+        "effective",
+        "expression",
+        "registry",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "Selection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "saved"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "kind",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "candidate"
+            },
+            "definition": {
+              "$ref": "#/$defs/Definition"
+            }
+          },
+          "required": [
+            "kind",
+            "definition"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Edit": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "$ref": "#/$defs/Ref"
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "qualifier": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "enum": [
+            "set",
+            "add",
+            "end",
+            "remove"
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "subject",
+        "field",
+        "qualifier",
+        "action",
+        "value",
+        "effective"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "set",
+                  "add"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/Value"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Preview": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "preview"
+        },
+        "version": {
+          "const": 1
+        },
+        "definition": {
+          "$ref": "#/$defs/Selection"
+        },
+        "frame": {
+          "$ref": "#/$defs/Frame"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "subject": {
+          "$ref": "#/$defs/Ref"
+        },
+        "bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Ref"
+          },
+          "maxProperties": 128
+        },
+        "overlay": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Edit"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "definition",
+        "frame",
+        "purpose",
+        "subject",
+        "bindings",
+        "overlay"
+      ],
+      "additionalProperties": false
+    },
+    "Reason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "clause": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actual": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 0,
+          "maxItems": 512,
+          "uniqueItems": true
+        },
+        "parents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "code",
+        "clause",
+        "actual",
+        "expected",
+        "evidence",
+        "parents",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Operation": {
+      "type": "object",
+      "properties": {
+        "operator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          },
+          "maxProperties": 128
+        },
+        "source_clause": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "stage": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "operator",
+        "arguments",
+        "source_clause",
+        "stage"
+      ],
+      "additionalProperties": false
+    },
+    "Result": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "result"
+        },
+        "version": {
+          "const": 1
+        },
+        "frame": {
+          "$ref": "#/$defs/Frame"
+        },
+        "revisions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "applicability": {
+          "enum": [
+            "applies",
+            "outside",
+            "undetermined"
+          ]
+        },
+        "computation": {
+          "enum": [
+            "complete",
+            "pending",
+            "unsupported",
+            "exhausted",
+            "error"
+          ]
+        },
+        "outcome": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "value": {
+                  "$ref": "#/$defs/Value"
+                }
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reason"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "coverage": {
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "outstanding": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "visible_dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "frame",
+        "revisions",
+        "applicability",
+        "computation",
+        "outcome",
+        "reasons",
+        "effects",
+        "coverage",
+        "outstanding",
+        "visible_dependencies"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "computation": {
+                "enum": [
+                  "error",
+                  "unsupported",
+                  "pending",
+                  "exhausted"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "type": "null"
+              },
+              "effects": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "applicability": {
+                "const": "outside"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effects": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Save": {
+      "type": "object",
+      "properties": {
+        "expected_edit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "command": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "save_definition_revision"
+                },
+                "version": {
+                  "const": 1
+                },
+                "definition": {
+                  "$ref": "#/$defs/Definition"
+                },
+                "supersedes": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "policy": {
+                  "enum": [
+                    "strict",
+                    "flag"
+                  ]
+                },
+                "branch": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "required": [
+                "op",
+                "version",
+                "definition",
+                "supersedes",
+                "policy"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "review_association"
+                },
+                "version": {
+                  "const": 1
+                },
+                "proposal": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                },
+                "decision": {
+                  "enum": [
+                    "accept",
+                    "reject",
+                    "amend"
+                  ]
+                },
+                "bindings": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/Ref"
+                  },
+                  "maxProperties": 128
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "branch": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "required": [
+                "op",
+                "version",
+                "proposal",
+                "decision",
+                "bindings",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "const": "apply_repair"
+                },
+                "version": {
+                  "const": 1
+                },
+                "base_evaluation": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                },
+                "edits": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Edit"
+                  },
+                  "minItems": 1,
+                  "maxItems": 512
+                },
+                "policy": {
+                  "enum": [
+                    "strict",
+                    "flag"
+                  ]
+                },
+                "branch": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "required": [
+                "op",
+                "version",
+                "base_evaluation",
+                "edits",
+                "policy"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "expected_edit",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "Run": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "run_proposal"
+        },
+        "version": {
+          "const": 1
+        },
+        "run": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "invocation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "stage": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "attempt": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "iteration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expected_run_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "frame": {
+          "$ref": "#/$defs/Frame"
+        },
+        "definition_revisions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "minItems": 1,
+          "maxItems": 512
+        },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "uncertainty": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reason"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "override_authority": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Ref"
+          },
+          "maxProperties": 128
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "run",
+        "invocation",
+        "stage",
+        "attempt",
+        "iteration",
+        "expected_run_revision",
+        "frame",
+        "definition_revisions",
+        "preconditions",
+        "operations",
+        "evidence",
+        "uncertainty",
+        "override_authority",
+        "bindings"
+      ],
+      "additionalProperties": false
+    },
+    "Reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "accepted"
+            },
+            "version": {
+              "const": 1
+            },
+            "receipt": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "outputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Ref"
+              },
+              "minItems": 0,
+              "maxItems": 512
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "receipt",
+            "revision",
+            "outputs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "pending"
+            },
+            "version": {
+              "const": 1
+            },
+            "work": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "work"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "refused"
+            },
+            "version": {
+              "const": 1
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "code"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Ai": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "draft_suggestion"
+        },
+        "version": {
+          "const": 1
+        },
+        "job": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "base_edit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "minItems": 0,
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "job",
+        "base_edit",
+        "definition",
+        "evidence",
+        "assumptions"
+      ],
+      "additionalProperties": false
+    },
+    "OutputPort": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "multiplicity": {
+          "enum": [
+            "one",
+            "optional",
+            "many"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "domain",
+        "multiplicity"
+      ],
+      "additionalProperties": false
+    },
+    "Stage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "mechanism_revision": {
+          "$ref": "#/$defs/Id"
+        },
+        "entry": {
+          "$ref": "#/$defs/Node"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Node"
+          },
+          "maxProperties": 128
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutputPort"
+          },
+          "maxItems": 512
+        },
+        "support": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          },
+          "maxItems": 512
+        },
+        "completion": {
+          "$ref": "#/$defs/Node"
+        },
+        "interrupt_effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          },
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "id",
+        "mechanism_revision",
+        "entry",
+        "inputs",
+        "outputs",
+        "support",
+        "completion",
+        "interrupt_effects"
+      ],
+      "additionalProperties": false
+    },
+    "WikiReceipt": {
+      "type": "object",
+      "properties": {
+        "receipt_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "edit_counter": {
+          "$ref": "#/$defs/Tick"
+        },
+        "record_id": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "receipt_id",
+        "edit_counter",
+        "record_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

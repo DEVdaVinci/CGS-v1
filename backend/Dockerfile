@@ -13,4 +13,5 @@ WORKDIR /workspace/backend
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ ./
+COPY docs/ed-01/integration-v1.schema.json /workspace/docs/ed-01/
 COPY --from=frontend /build/dist /workspace/frontend/dist

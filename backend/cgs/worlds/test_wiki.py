@@ -18,6 +18,7 @@ from .models import (
 from .services import create_world, digest_json
 from .tests import SESSION, provision
 from .test_wiki_rule_eligibility import ward_step_expression
+from .wiki_rule_preview import RATING_REGISTRY_V1
 from .wiki_rule_reads import evaluate_author_rating_requirements
 
 
@@ -103,6 +104,65 @@ class WikiTests(TransactionTestCase):
         with self.assertRaises(CgsError):
             preview(10, rule=ward_step_expression(a, str(uuid4())))
         self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+
+    def test_ward_step_candidate_preview_http(self):
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus control", "trait")
+        b = self.entry("Ward control", "trait")
+        self.fact(holder, "actual_rating", "10", qualifier_id=a)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b)
+        subject = {"id": holder, "kind": "character"}
+        time = {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]}
+        preview = {
+            "kind": "preview", "version": 1, "purpose": "acquisition",
+            "subject": subject, "bindings": {"holder": subject}, "overlay": [],
+            "frame": {
+                "world": self.world, "branch": self.world, "source_edit": self.edit,
+                "time": time, "perspective": {"kind": "canon"},
+            },
+            "definition": {"kind": "candidate", "definition": {
+                "family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                "roles": {"holder": "character"}, "effective": time,
+                "expression": ward_step_expression(a, b),
+                "registry": RATING_REGISTRY_V1, "source": [],
+            }},
+        }
+
+        def post_preview():
+            return self.browser.post(
+                self.path + "/evaluations/preview", preview,
+                content_type="application/json", headers={"X-CSRFToken": self.token},
+            )
+
+        response = post_preview()
+        self.assertEqual(response.status_code, 200, response.json())
+        result = response.json()
+        self.assertEqual(result["outcome"]["value"], {"kind": "boolean", "value": False})
+        self.assertEqual([reason["code"] for reason in result["reasons"]], ["MINIMUM_MET", "BELOW_MINIMUM"])
+        self.assertEqual(result["reasons"][1]["actual"]["decimal"], "5")
+        self.assertEqual(result["reasons"][1]["expected"]["decimal"], "10")
+        self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+
+        preview["frame"]["perspective"] = {"kind": "actor", "actor": holder, "learned_by": 0}
+        unsupported = post_preview()
+        self.assertEqual(unsupported.status_code, 200, unsupported.json())
+        self.assertEqual(unsupported.json()["computation"], "unsupported")
+        self.assertIsNone(unsupported.json()["outcome"])
+        preview["frame"]["perspective"] = {"kind": "canon"}
+
+        preview["frame"]["source_edit"] -= 1
+        stale = post_preview()
+        self.assertEqual(stale.status_code, 409, stale.json())
+        self.assertEqual(stale.json()["code"], "STALE_WIKI")
+
+        preview["version"] = 2
+        self.assertEqual(post_preview().status_code, 422)
+        oversized = self.browser.post(
+            self.path + "/evaluations/preview", " " * (256 * 1024 + 1),
+            content_type="application/json", headers={"X-CSRFToken": self.token},
+        )
+        self.assertEqual(oversized.status_code, 413, oversized.json())
 
     def test_alias_search_and_relationship_history_with_an_undated_event(self):
         subject = self.entry("Amara Bell", "person")

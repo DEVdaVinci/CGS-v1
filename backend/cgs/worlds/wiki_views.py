@@ -1,13 +1,14 @@
 from django.core.files.storage import default_storage
 from django.http import FileResponse
 from rest_framework.exceptions import ValidationError
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 
-from cgs.api import CgsView, parse_id, resource_unavailable
+from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
 
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
+from .wiki_rule_preview import preview_rating_candidate
 from .wiki_schema import WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_writes import save_wiki_change
 
@@ -45,6 +46,21 @@ class WikiChangeView(CgsView):
         form.is_valid(raise_exception=True)
         return Response(save_wiki_change(
             parse_id(world_id, "world_id"), request.user.pk, request_key, form.validated_data,
+        ))
+
+
+class WikiRulePreviewView(CgsView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, world_id):
+        if len(request._request.body) > 256 * 1024:
+            raise CgsError(413, "PREVIEW_TOO_LARGE", "The preview exceeds 256 KiB.")
+        try:
+            payload = request.data
+        except RecursionError as exc:
+            raise CgsError(422, "VALIDATION_FAILED", "The preview is nested too deeply.") from exc
+        return Response(preview_rating_candidate(
+            parse_id(world_id, "world_id"), request.user.pk, payload,
         ))
 
 

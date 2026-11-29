@@ -1,5 +1,6 @@
 from decimal import Decimal
 from unittest import TestCase
+from uuid import uuid4
 
 from .wiki_rule_eligibility import UnsupportedEligibilityExpression, evaluate_rating_requirements
 
@@ -9,20 +10,24 @@ def ward_step_expression(a="a", b="b"):
         read = {
             "kind": "call",
             "operator": "O02",
+            "clause": str(uuid4()),
             "args": [],
             "bindings": {
                 "subject": {"kind": "role", "name": "holder"},
                 "field": {"kind": "const", "value": {"kind": "text", "value": "actual_rating"}},
-                "qualifier": {"kind": "const", "value": {"ref": {"kind": "trait", "id": trait}}},
+                "qualifier": {"kind": "const", "value": {"kind": "ref", "ref": {"kind": "trait", "id": trait}}},
             },
         }
         threshold = {
             "kind": "const",
             "value": {"kind": "quantity", "decimal": minimum, "unit": "rating_level"},
         }
-        return {"kind": "call", "operator": "O03.GE", "clause": trait, "args": [read, threshold]}
+        return {"kind": "call", "operator": "O03.GE", "clause": str(uuid4()), "args": [read, threshold], "bindings": {}}
 
-    return {"kind": "call", "operator": "O04", "args": [comparison(a, "5"), comparison(b, "10")]}
+    return {
+        "kind": "call", "operator": "O04", "clause": str(uuid4()),
+        "args": [comparison(a, "5"), comparison(b, "10")], "bindings": {},
+    }
 
 
 class RatingEligibilityTests(TestCase):
