@@ -196,8 +196,26 @@ export type WikiEventReport = {
 }
 type EventReportInput = Omit<WikiEventReport, 'id' | 'event_id'> & { event_id: string }
 export type WikiWorldHome = { introduction: string; cover_map_id: string | null; featured: WikiEntry[] }
+export type WikiRatingRule = {
+  family: string
+  entry: string
+  purpose: 'acquisition'
+  roles: { holder: 'character' }
+  effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
+  expression: {
+    kind: 'call'
+    operator: string
+    clause: string
+    args: unknown[]
+    bindings: Record<string, unknown>
+  }
+  registry: string
+  source: unknown[]
+}
+export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
 export type WikiArticle = {
   entry: WikiEntry
+  acquisition_rules?: WikiRuleRevision[]
   overview?: string
   sections?: WikiArticleSection[]
   variant_of_id?: string | null
@@ -273,6 +291,7 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
+  | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule; supersedes: string | null; policy: 'strict' }
   | {
     op: 'create_entry'; name: string; kind: WikiKind; author_only: boolean; overview?: string
     catalog_type?: 'vehicle'; initial_at?: number; initial_values?: TypedValue[]; variant_of_id?: string

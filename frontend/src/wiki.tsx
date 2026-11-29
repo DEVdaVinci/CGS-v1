@@ -5,11 +5,12 @@ import {
   causalPhases, getWiki, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
-  type WikiValue, type WikiView,
+  type WikiRuleRevision, type WikiValue, type WikiView,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
+import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -25,7 +26,8 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
   return !wikiHistoryPanels[panel].placeOnly || entry.kind === 'place'
 }
 
-type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit
+type RuleEdit = { kind: 'acquisition-rule'; revision?: WikiRuleRevision }
+type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
   | { kind: 'calendar' } | { kind: 'world-introduction' }
   | { kind: 'map-image'; map?: WikiEntry }
@@ -452,7 +454,7 @@ function GrantEvaluation({ evaluation, view, archived }: {
 }
 
 function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onTimeline, onCreateRelated, onLayoutEdit, mapPanel }: {
-  article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit) => void
+  article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit | RuleEdit) => void
   breadcrumbs: ReactNode
   history: boolean; historyPanel?: WikiHistoryPanel; historyControls: ReactNode
   historyHref: (panel: WikiHistoryPanel) => string; onShowHistory: (panel?: WikiHistoryPanel) => void; onShowOverview: () => void
@@ -530,6 +532,10 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {!history && !view.viewpoint && <ArticleOverview article={article} display={display}
         onEditVariant={edit && isWikiActor(article.entry)
           ? () => edit({ kind: 'variant-origin', originId: article.variant_of_id ?? undefined }) : undefined} />}
+      {!view.viewpoint && article.acquisition_rules && (
+        <AcquisitionRules rules={article.acquisition_rules} entries={view.entries}
+          onEdit={edit && (revision => edit({ kind: 'acquisition-rule', revision }))} />
+      )}
       {!view.viewpoint && (!history || !article.image_map) && mapPanel}
       {(history || view.viewpoint) && <div className="wiki-history-start">
         {!view.viewpoint && view.at === null && historyPanel && wikiHistoryPanels[historyPanel].needsDate &&
@@ -1283,7 +1289,11 @@ export function Wiki({ account, worldId, onAuthError }: {
                     <div className="wiki-article">
                       {editing && isLayoutEdit(editing) && activeArticle?.layout && <WikiLayoutForm {...actions} edit={editing}
                         entry={activeArticle.entry} layout={activeArticle.layout} entries={view.entries} at={view.at} />}
+                      {editing?.kind === 'acquisition-rule' && activeArticle &&
+                        <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
+                          at={view.at} revision={editing.revision} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
+                        && editing.kind !== 'acquisition-rule'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
                           entries={view.entries} at={view.at} overview={activeArticle.overview} sections={activeArticle.sections}

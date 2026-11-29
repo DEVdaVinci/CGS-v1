@@ -103,8 +103,19 @@ def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None):
         revision = revisions.first()
         if revision is None:
             raise resource_unavailable()
-        return {
-            "kind": "definition_revision", "version": 1, "id": str(revision.pk),
-            "revision": revision.revision, "branch": str(world_id), "definition": revision.definition,
-            "supersedes": str(revision.supersedes_id) if revision.supersedes_id else None,
-        }
+        return describe_rule_revision(revision, world_id)
+
+
+def describe_rule_revision(revision, world_id):
+    return {
+        "kind": "definition_revision", "version": 1, "id": str(revision.pk),
+        "revision": revision.revision, "branch": str(world_id), "definition": revision.definition,
+        "supersedes": str(revision.supersedes_id) if revision.supersedes_id else None,
+    }
+
+
+def latest_ability_rules(ability):
+    heads = WikiRuleRevision.objects.filter(family__ability=ability).order_by(
+        "family_id", "-revision",
+    ).distinct("family_id")
+    return [describe_rule_revision(revision, ability.wiki_id) for revision in heads]

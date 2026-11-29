@@ -18,100 +18,114 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
 }
 
 for (const mode of ['all', 'any'] as const) {
-test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
-  await openWiki(page, 'Ward Step grant')
-  const world = new URL(page.url()).pathname
-  const wiki = '/api/v1' + world.slice(0, -1)
-  const session = await (await page.request.get('/api/v1/session')).json()
-  let edit = 0
-  async function write(command: Record<string, unknown>) {
-    const response = await page.request.post(wiki + '/changes', {
-      data: { expected_edit: edit, command },
-      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
-    })
-    expect(response.ok(), await response.text()).toBeTruthy()
-    const result = await response.json()
-    edit = result.edit_counter
-    return result.record_id as string
-  }
-  const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
-  const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
-  const time = { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] }
-  const clauses = []
-  for (const [name, minimum] of [['Focus control', mode === 'any' ? '10' : '5'], ['Ward control', '10']]) {
-    const trait = await write({ op: 'create_entry', kind: 'trait', name })
-    const improves = mode === 'any' && name === 'Focus control'
-    await write({
-      op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
-      ...(improves ? { until_tick: 1 } : {}),
-    })
-    if (improves) {
-      await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '10', from_tick: 1 })
+  test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
+    await openWiki(page, 'Ward Step grant')
+    const world = new URL(page.url()).pathname
+    const wiki = '/api/v1' + world.slice(0, -1)
+    const session = await (await page.request.get('/api/v1/session')).json()
+    let edit = 0
+    async function write(command: Record<string, unknown>) {
+      const response = await page.request.post(wiki + '/changes', {
+        data: { expected_edit: edit, command },
+        headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+      })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      const result = await response.json()
+      edit = result.edit_counter
+      return result.record_id as string
     }
-    clauses.push({
-      kind: 'call', operator: 'O03.GE', clause: crypto.randomUUID(), bindings: {}, args: [
-        {
-          kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
-            subject: { kind: 'role', name: 'holder' },
-            field: { kind: 'const', value: { kind: 'text', value: 'actual_rating' } },
-            qualifier: { kind: 'const', value: { kind: 'ref', ref: { id: trait, kind: 'trait' } } },
-          },
-        },
-        { kind: 'const', value: { kind: 'quantity', decimal: minimum, unit: 'rating_level' } },
-      ],
-    })
-  }
-  const revision = await write({
-    op: 'save_definition_revision', version: 1, supersedes: null, policy: 'strict',
-    definition: {
-      family: crypto.randomUUID(), entry: ability, purpose: 'acquisition', roles: { holder: 'character' },
-      effective: time, registry: '00000000-0000-4000-8000-000000000019', source: [],
-      expression: { kind: 'call', operator: mode === 'any' ? 'O05' : 'O04', clause: crypto.randomUUID(), args: clauses, bindings: {} },
-    },
-  })
+    const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
+    const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+    const requirements = [['Focus control', mode === 'any' ? '10' : '5'], ['Ward control', '10']]
+    for (const [name] of requirements) {
+      const trait = await write({ op: 'create_entry', kind: 'trait', name })
+      const improves = mode === 'any' && name === 'Focus control'
+      await write({
+        op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
+        ...(improves ? { until_tick: 1 } : {}),
+      })
+      if (improves) {
+        await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '10', from_tick: 1 })
+      }
+    }
 
-  await page.reload()
-  await page.getByRole('link', { name: 'Characters', exact: true }).click()
-  await openEntry(page, 'Mira', 'Character')
-  await page.getByRole('link', { name: 'Consistency findings', exact: true }).click()
-  await showTime(page, 0)
-  await page.getByRole('button', { name: 'Record learned ability' }).click()
-  const form = page.getByRole('form', { name: 'Record learned ability' })
-  await form.getByRole('combobox', { name: 'Ability definition', exact: true }).selectOption({ label: 'Ward Step' })
-  await form.getByLabel('Source (optional)').fill('Training ledger')
-  await form.getByRole('button', { name: 'Save learned ability' }).click()
-  await expect(page.getByText(/Resolve the rating requirements or save with a flag/)).toBeVisible()
-  await form.getByLabel('Save with a flag', { exact: false }).check()
-  await form.getByRole('button', { name: 'Save learned ability' }).click()
-  await expect(form).toHaveCount(0)
-  await page.reload()
-  const findings = page.getByRole('region', { name: 'Consistency findings' })
-  await findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ }).click()
-  const learned = page.getByRole('region', { name: 'Learned abilities' })
-  await expect(learned).toContainText('Ward control · Failed · Actual 5 · Required ≥ 10')
-  await expect(learned).toContainText('Grant source Training ledger')
-  const article = (await readWiki(page, '/entries/' + holder, { at: 0 })).article
-  expect(article?.learned_abilities?.[0].evaluations?.[0].rules[0].revision_id).toBe(revision)
-  if (mode === 'any') {
-    await expect(learned).toContainText('At least one rating must meet its minimum. No alternative met.')
-    await expect(learned).toContainText('Focus control · Failed · Actual 5 · Required ≥ 10')
-  }
-  await learned.screenshot({ path: info.outputPath('ward-step-grant.png') })
-  if (mode === 'any') {
-    await learned.getByRole('button', { name: 'Correct ability record' }).click()
-    const correction = page.getByRole('form', { name: 'Correct ability record' })
-    await correction.getByLabel('Learned at').fill('1')
-    await correction.getByRole('button', { name: 'Save ability correction' }).click()
-    await expect(correction).toHaveCount(0)
-    await showTime(page, 1)
     await page.reload()
-    await expect(learned).toContainText('One or more alternatives met.')
-    await expect(learned).toContainText('Earlier check · Acquisition requirements unmet')
-    await expect(findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ })).toHaveCount(0)
-    const current = (await readWiki(page, '/entries/' + holder, { at: 1 })).article?.learned_abilities?.[0].evaluations
-    expect(current?.map(item => item.status)).toEqual(['passed', 'failed'])
-  }
-})
+    await page.getByRole('link', { name: /^Definitions/ }).first().click()
+    await openEntry(page, 'Ward Step', 'Ability')
+    const rules = page.getByRole('region', { name: 'Acquisition rules' })
+    await rules.getByRole('button', { name: 'New acquisition rule' }).click()
+    const editor = page.getByRole('form', { name: 'New acquisition rule' })
+    const groupLabel = mode === 'any' ? 'At least one rating' : 'All ratings'
+    await editor.getByLabel('Ratings required').selectOption({ label: groupLabel })
+    await editor.getByRole('button', { name: 'Add rating' }).click()
+    for (const [index, [name, minimum]] of requirements.entries()) {
+      const row = editor.getByRole('group', { name: `Rating ${index + 1}` })
+      await row.getByLabel('Trait').selectOption({ label: name })
+      await row.getByLabel('Minimum rating').fill(minimum)
+    }
+    await editor.screenshot({ path: info.outputPath('ward-step-editor.png') })
+    await editor.getByRole('button', { name: 'Save acquisition rule' }).click()
+    await expect(editor).toHaveCount(0)
+    await page.reload()
+    await expect(rules).toContainText(groupLabel)
+    await expect(rules).toContainText('Ward control ≥ 10')
+    const originalRevision = (await readWiki(page, '/entries/' + ability, { overview: 1 })).article?.acquisition_rules?.[0]
+    expect(originalRevision?.revision).toBe(1)
+    await rules.getByRole('button', { name: 'Edit acquisition rule' }).click()
+    const editRule = page.getByRole('form', { name: 'Edit acquisition rule' })
+    await expect(editRule.getByRole('group', { name: 'Rating 2' }).getByLabel('Minimum rating')).toHaveValue('10')
+    await editRule.getByRole('button', { name: 'Save acquisition rule' }).click()
+    await expect(rules).toContainText('Revision 2')
+    const saved = (await readWiki(page, '/entries/' + ability, { overview: 1 })).article?.acquisition_rules?.[0]
+    const revision = saved?.id
+    expect(revision).toBeTruthy()
+    expect(revision).not.toBe(originalRevision?.id)
+    await page.getByRole('link', { name: 'Characters', exact: true }).click()
+    await openEntry(page, 'Mira', 'Character')
+    await page.getByRole('link', { name: 'Consistency findings', exact: true }).click()
+    await showTime(page, 0)
+    await page.getByRole('button', { name: 'Record learned ability' }).click()
+    const form = page.getByRole('form', { name: 'Record learned ability' })
+    await form.getByRole('combobox', { name: 'Ability definition', exact: true }).selectOption({ label: 'Ward Step' })
+    await form.getByLabel('Source (optional)').fill('Training ledger')
+    await form.getByRole('button', { name: 'Save learned ability' }).click()
+    await expect(page.getByText(/Resolve the rating requirements or save with a flag/)).toBeVisible()
+    await form.getByLabel('Save with a flag', { exact: false }).check()
+    await form.getByRole('button', { name: 'Save learned ability' }).click()
+    await expect(form).toHaveCount(0)
+    await page.reload()
+    const findings = page.getByRole('region', { name: 'Consistency findings' })
+    await findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ }).click()
+    const learned = page.getByRole('region', { name: 'Learned abilities' })
+    await expect(learned).toContainText('Ward control · Failed · Actual 5 · Required ≥ 10')
+    await expect(learned).toContainText('Grant source Training ledger')
+    const article = (await readWiki(page, '/entries/' + holder, { at: 0 })).article
+    expect(article?.learned_abilities?.[0].evaluations?.[0].rules[0].revision_id).toBe(revision)
+    if (mode === 'any') {
+      await expect(learned).toContainText('At least one rating must meet its minimum. No alternative met.')
+      await expect(learned).toContainText('Focus control · Failed · Actual 5 · Required ≥ 10')
+    }
+    await learned.screenshot({ path: info.outputPath('ward-step-grant.png') })
+    const characterUrl = page.url()
+    await learned.getByRole('button', { name: 'Ward Step', exact: true }).click()
+    await expect(rules).toContainText(groupLabel)
+    await page.goto(characterUrl)
+
+    if (mode === 'any') {
+      await learned.getByRole('button', { name: 'Correct ability record' }).click()
+      const correction = page.getByRole('form', { name: 'Correct ability record' })
+      await correction.getByLabel('Learned at').fill('1')
+      await correction.getByRole('button', { name: 'Save ability correction' }).click()
+      await expect(correction).toHaveCount(0)
+      await showTime(page, 1)
+      await page.reload()
+      await expect(learned).toContainText('One or more alternatives met.')
+      await expect(learned).toContainText('Earlier check · Acquisition requirements unmet')
+      await expect(findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ })).toHaveCount(0)
+      const current = (await readWiki(page, '/entries/' + holder, { at: 1 })).article?.learned_abilities?.[0].evaluations
+      expect(current?.map(item => item.status)).toEqual(['passed', 'failed'])
+    }
+  })
 }
 
 test('reopens and extends the upgraded legacy Wiki and Draft', async ({ page, browser }) => {
