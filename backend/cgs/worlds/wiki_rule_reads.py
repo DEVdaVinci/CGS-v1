@@ -10,22 +10,39 @@ from .drafts import _scoped_read
 from .models import WikiAssertion, WikiEntry, WikiQuestAward, WikiWorld
 from .wiki import at_tick, wiki_access
 from .wiki_records import effective_values
-from .wiki_rule_eligibility import QuestEvidence, check_ratings, compile_rating_requirements
+from .wiki_rule_eligibility import QuestEvidence, RatingEvidence, check_ratings, compile_rating_requirements
 from .wiki_schema import ACTORS
 
 
-def read_effective_ratings(holder, at):
+def read_effective_ratings(holder, at, trait_ids):
     facts = at_tick(
         WikiAssertion.objects.filter(entry=holder, field__in=(
             "actual_rating", "character_class", "species", "extra_class",
         )),
         at,
     )
-    return {
-        value["qualifier_id"]: Decimal(value["value"])
-        for value in effective_values(holder, facts, at)
-        if value["field"] == "actual_rating" and value["state"] == "value"
+    values = [
+        value for value in effective_values(holder, facts, at, evidence_field="actual_rating")
+        if value["field"] == "actual_rating" and value.get("qualifier_id") in trait_ids
+    ]
+    ids = {fact_id for value in values for fact_id in value["assertion_ids"]}
+    records = WikiAssertion.objects.filter(entry__wiki_id=holder.wiki_id, pk__in=ids)
+    snapshots = {
+        str(fact.pk): RatingEvidence(
+            str(fact.pk), str(fact.entry_id), fact.value, fact.from_tick, fact.until_tick, fact.source,
+            str(fact.citation_id) if fact.citation_id else None,
+        )
+        for fact in records
     }
+    evidence = {
+        value["qualifier_id"]: tuple(snapshots[fact_id] for fact_id in value["assertion_ids"])
+        for value in values
+    }
+    ratings = {
+        value["qualifier_id"]: Decimal(value["value"])
+        for value in values if value["state"] == "value"
+    }
+    return ratings, evidence
 
 
 def read_quest_evidence(requirements, ability_id, holder, at):
@@ -71,4 +88,5 @@ def evaluate_author_rating_requirements(
             if not entries.filter(pk=issuer_id, kind=issuer_kind).exists():
                 raise resource_unavailable()
         award = read_quest_evidence(requirements, ability_id, holder, at)
-        return check_ratings(requirements, read_effective_ratings(holder, at).get, award)
+        ratings, evidence = read_effective_ratings(holder, at, trait_ids)
+        return check_ratings(requirements, ratings.get, award, evidence=evidence)

@@ -36,10 +36,13 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     }
     const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
     const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+    let ratingOwner = holder
     if (mode === 'quest') {
       const issuer = await write({ op: 'create_entry', kind: 'group', name: 'Ward Guild' })
       const other = await write({ op: 'create_entry', kind: 'group', name: 'Other Guild' })
       const source = await write({ op: 'create_entry', kind: 'source', name: 'Quest Ledger' })
+      ratingOwner = await write({ op: 'create_entry', kind: 'class', name: 'Ward Trainee' })
+      await write({ op: 'record_fact', entry_id: holder, field: 'character_class', value: ratingOwner, from_tick: 0 })
       const award = { op: 'record_quest_award', holder_id: holder, ability_id: ability, source_id: source }
       await write({ ...award, issuer_id: issuer, from_tick: 1 })
       await write({ ...award, issuer_id: other, from_tick: 0 })
@@ -56,7 +59,8 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       const trait = await write({ op: 'create_entry', kind: 'trait', name })
       const improves = mode === 'any' && name === 'Focus control'
       await write({
-        op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
+        op: 'record_fact', entry_id: name === 'Ward control' ? ratingOwner : holder,
+        field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
         ...(improves ? { until_tick: 1 } : {}),
       })
       if (improves) {
@@ -116,13 +120,22 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     await expect(learned).toContainText('Ward control · Failed · Actual 5 · Required ≥ 10')
     await expect(learned).toContainText('Grant source Training ledger')
     const article = (await readWiki(page, '/entries/' + holder, { at: 0 })).article
-    expect(article?.learned_abilities?.[0].evaluations?.[0].rules[0].revision_id).toBe(revision)
+    const rule = article?.learned_abilities?.[0].evaluations?.[0].rules[0]
+    expect(rule?.revision_id).toBe(revision)
+    expect(rule?.checks[1].evidence?.[0]).toEqual(expect.objectContaining({ value: '5', entry_id: ratingOwner }))
     if (mode === 'any') {
       await expect(learned).toContainText('At least one rating must meet its minimum. No alternative met.')
       await expect(learned).toContainText('Focus control · Failed · Actual 5 · Required ≥ 10')
     }
     await learned.screenshot({ path: info.outputPath('ward-step-grant.png') })
     const characterUrl = page.url()
+    if (mode === 'quest') {
+      const evidence = learned.getByRole('link', { name: 'Rating fact for Ward Trainee', exact: true })
+      await evidence.click()
+      await expect(page.getByRole('heading', { name: 'Ward Trainee', exact: true })).toBeVisible()
+      await expect(page.locator('#wiki-record-' + rule?.checks[1].evidence?.[0].id)).toBeVisible()
+      await page.goto(characterUrl)
+    }
     await learned.getByRole('button', { name: 'Ward Step', exact: true }).click()
     await expect(rules).toContainText(groupLabel)
     await page.goto(characterUrl)

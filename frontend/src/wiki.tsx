@@ -429,12 +429,20 @@ const grantStatus = {
   outside: 'No acquisition rule applied',
 }
 
-function GrantEvaluation({ evaluation, display, archived }: {
+function GrantEvaluation({ evaluation, display, archived, holder }: {
   evaluation: WikiGrantEvaluation
   display: Display
   archived: boolean
+  holder: string
 }) {
   const { view } = display
+  function evidenceHref(entry: string, fact: string) {
+    if (entry === holder) return '#wiki-record-' + fact
+    const link = new URL(display.entryHref(entry, evaluation.learned_at), window.location.origin)
+    link.searchParams.set('tab', 'history')
+    link.hash = 'wiki-record-' + fact
+    return link.pathname + link.search + link.hash
+  }
   return <details open={!archived}>
     <summary>{archived ? 'Earlier check · ' : ''}{grantStatus[evaluation.status]} · time {evaluation.learned_at}</summary>
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
@@ -454,6 +462,18 @@ function GrantEvaluation({ evaluation, display, archived }: {
             <strong>{entryName(view, check.trait_id)}</strong>{' · '}
             {{ passed: 'Passed', failed: 'Failed', unresolved: 'Unresolved' }[check.status]}{' · '}
             {check.actual === null ? 'Actual rating unavailable' : `Actual ${check.actual}`} · Required ≥ {check.minimum}
+            {check.evidence === undefined ? <p className="muted">Rating evidence was not captured in this evaluation.</p>
+              : check.evidence.length === 0 ? <p className="muted">No recorded rating evidence at this time.</p>
+              : <ul aria-label="Rating evidence">
+                {check.evidence.map(fact => (
+                  <li key={fact.id}>
+                    <a href={evidenceHref(fact.entry_id, fact.id)}>Rating fact for {entryName(view, fact.entry_id)}</a>
+                    {' · Captured '}{fact.value}{' · '}{times(fact.from_tick, fact.until_tick)}
+                    {fact.source && <> · {fact.source}</>}
+                    {fact.citation_id && <> · <EntryReference {...display} id={fact.citation_id} at={null} /></>}
+                  </li>
+                ))}
+              </ul>}
           </li>
         ))}
         </ul>
@@ -718,7 +738,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                           onClick={() => display.openEntry(learned.ability_id)}>{entryName(view, learned.ability_id)}</button>
                         <p className="muted">Learned at time {learned.learned_at}{learned.source ? ' · ' + learned.source : ''}</p>
                         {learned.evaluations?.map((evaluation, index) => (
-                          <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} archived={index > 0} />
+                          <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display}
+                            holder={article.entry.id} archived={index > 0} />
                         ))}
                       </div>
                       {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>}

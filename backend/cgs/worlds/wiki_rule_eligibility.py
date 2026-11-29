@@ -21,9 +21,21 @@ class RatingRequirement:
 
 
 @dataclass(frozen=True)
+class RatingEvidence:
+    id: str
+    entry_id: str
+    value: str
+    from_tick: int
+    until_tick: int | None
+    source: str
+    citation_id: str | None
+
+
+@dataclass(frozen=True)
 class RatingCheck:
     requirement: RatingRequirement
     actual: Decimal | None
+    evidence: tuple[RatingEvidence, ...] = ()
 
     @property
     def status(self) -> Literal["passed", "failed", "unresolved"]:
@@ -143,9 +155,13 @@ def check_ratings(
     requirements: RatingRequirements,
     read_rating: Callable[[str], Decimal | None],
     award: QuestEvidence | None = None,
+    *, evidence: Mapping[str, tuple[RatingEvidence, ...]] | None = None,
 ) -> RatingEligibility:
     return RatingEligibility(requirements, tuple(
-        RatingCheck(requirement, read_rating(requirement.trait_id)) for requirement in requirements.conditions
+        RatingCheck(
+            requirement, read_rating(requirement.trait_id),
+            evidence.get(requirement.trait_id, ()) if evidence is not None else (),
+        ) for requirement in requirements.conditions
     ), award)
 
 

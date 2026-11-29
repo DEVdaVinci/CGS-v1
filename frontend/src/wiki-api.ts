@@ -122,6 +122,10 @@ export type WikiGrantEvaluation = {
       status: 'passed' | 'failed' | 'unresolved'
       actual: string | null
       minimum: string
+      evidence?: {
+        id: string; entry_id: string; value: string; from_tick: number; until_tick: number | null
+        source: string; citation_id: string | null
+      }[]
     }[]
   }[]
 }

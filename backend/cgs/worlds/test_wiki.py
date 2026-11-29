@@ -97,7 +97,18 @@ class WikiTests(TransactionTestCase):
         before = preview(9)
         self.assertEqual(before.status, "failed")
         self.assertEqual([str(check.actual) for check in before.checks], ["10", "5"])
+        self.assertEqual([fact.value for fact in before.checks[1].evidence], ["5"])
         self.assertEqual(preview(10).status, "passed")
+
+        inherited = self.entry("Trainee", "class")
+        legacy = self.fact(inherited, "actual_rating", "6", qualifier_id=b)
+        self.fact(holder, "character_class", inherited)
+        self.assertNotIn(legacy, [fact.id for fact in preview(9).checks[1].evidence])
+        conflict = self.fact(holder, "actual_rating", "8", start=8, until_tick=10, qualifier_id=b)
+        unsettled = preview(9).checks[1]
+        self.assertEqual(unsettled.status, "unresolved")
+        self.assertIn(conflict, [fact.id for fact in unsettled.evidence])
+        self.assertEqual({fact.value for fact in unsettled.evidence}, {"5", "8"})
 
         with self.assertRaises(CgsError):
             preview(10, account=provision("other-rating-reader"))

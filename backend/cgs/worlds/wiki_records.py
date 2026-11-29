@@ -24,7 +24,7 @@ def _slot(record):
 def _direct_values(facts):
     values = defaultdict(set)
     for fact in facts:
-        values[_slot(fact)].add((fact.value, fact.recorded_unit, str(fact.entry_id)))
+        values[_slot(fact)].add((fact.value, fact.recorded_unit, str(fact.entry_id), str(fact.pk)))
     return values
 
 
@@ -74,14 +74,16 @@ def _definition_values(entry, at, own_facts):
     return [resolved[entry_id] for entry_id in start]
 
 
-def _describe_values(entry, slots, own):
+def _describe_values(entry, slots, own, *, evidence_field=None):
     values_by_field = defaultdict(list)
     for slot, candidates in slots.items():
         field, qualifier_id, _ = slot
         sources_by_value = defaultdict(set)
-        for value, unit, source in candidates:
+        for value, unit, source, _ in candidates:
             sources_by_value[(value, unit)].add(source)
         item = {"field": field, "state": "conflict"}
+        if field == evidence_field:
+            item["assertion_ids"] = sorted({candidate[3] for candidate in candidates})
         if qualifier_id:
             item["qualifier_id"] = str(qualifier_id)
         if len(sources_by_value) == 1:
@@ -89,8 +91,8 @@ def _describe_values(entry, slots, own):
             item.update(state="value", value=value)
             if unit is not None:
                 item["unit"] = unit
-        if slot not in own or any(source != str(entry.id) for _, _, source in candidates):
-            item["default_sources"] = sorted({source for _, _, source in candidates})
+        if slot not in own or any(source != str(entry.id) for _, _, source, _ in candidates):
+            item["default_sources"] = sorted({candidate[2] for candidate in candidates})
             if item["state"] == "conflict":
                 ordered = sorted(sources_by_value.items(), key=lambda candidate: (str(candidate[0][0]), candidate[0][1] or ""))
                 item["default_candidates"] = [
@@ -109,11 +111,11 @@ def _describe_values(entry, slots, own):
     return result
 
 
-def effective_values(entry, facts, at):
+def effective_values(entry, facts, at, *, evidence_field=None):
     active = [fact for fact in facts if contains_tick(fact, at)]
     own = _direct_values(active)
     defaults = _definition_values(entry, at, active) if entry.kind in (*ACTORS, *DEFINITIONS) else []
-    return _describe_values(entry, _inherit(own, defaults), own)
+    return _describe_values(entry, _inherit(own, defaults), own, evidence_field=evidence_field)
 
 
 def derived_age(entry, values, at):

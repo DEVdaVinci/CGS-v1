@@ -38,12 +38,13 @@ def record_grant_evaluation(wiki, grant, policy):
         ):
             applicable[revision.family_id] = revision
 
-    ratings = read_effective_ratings(grant.character, grant.learned_at) if applicable else {}
+    plans = [(revision, compile_rating_requirements(revision.definition["expression"])) for revision in applicable.values()]
+    traits = {item.trait_id for _, plan in plans for item in plan.conditions}
+    ratings, evidence = read_effective_ratings(grant.character, grant.learned_at, traits) if plans else ({}, {})
     rules = []
-    for revision in applicable.values():
-        requirements = compile_rating_requirements(revision.definition["expression"])
+    for revision, requirements in plans:
         award = read_quest_evidence(requirements, grant.ability_id, grant.character, grant.learned_at)
-        result = check_ratings(requirements, ratings.get, award)
+        result = check_ratings(requirements, ratings.get, award, evidence=evidence)
         rules.append({
             "revision_id": str(revision.pk),
             "status": result.status,
@@ -58,6 +59,7 @@ def record_grant_evaluation(wiki, grant, policy):
                     "minimum": format(check.requirement.minimum, "f"),
                     "actual": format(check.actual, "f") if check.actual is not None else None,
                     "status": check.status,
+                    "evidence": [asdict(fact) for fact in check.evidence],
                 }
                 for check in result.checks
             ],

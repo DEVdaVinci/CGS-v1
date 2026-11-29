@@ -25,10 +25,10 @@ def _result(frame, *, applicability="applies", computation="complete", outcome=N
     }
 
 
-def _reason(code, clause=None, actual=None, expected=None):
+def _reason(code, clause=None, actual=None, expected=None, evidence=()):
     return {
         "id": str(uuid4()), "code": code, "clause": clause, "actual": actual, "expected": expected,
-        "evidence": [], "parents": [],
+        "evidence": list(evidence), "parents": [],
     }
 
 
@@ -111,11 +111,17 @@ def preview_rating_candidate(world_id, account_id, request):
         else {"kind": "boolean", "value": eligibility.status == "passed"}
     )
     codes = {"passed": "MINIMUM_MET", "failed": "BELOW_MINIMUM", "unresolved": "RATING_UNRESOLVED"}
+    if any(len(check.evidence) > 512 for check in eligibility.checks):
+        return _result(
+            frame, revisions=revisions, computation="exhausted",
+            reasons=[_reason("RATING_EVIDENCE_LIMIT")],
+        )
     reasons = [
         _reason(
             codes[check.status], check.requirement.clause,
             _quantity(check.actual) if check.actual is not None else None,
             _quantity(check.requirement.minimum),
+            evidence=[{"id": fact.id, "kind": "assertion"} for fact in check.evidence],
         )
         for check in eligibility.checks
     ]
