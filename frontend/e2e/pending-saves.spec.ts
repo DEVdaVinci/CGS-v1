@@ -79,7 +79,7 @@ test('keeps a large strict edit outside canon through reload and receipt recover
   await expect(page.getByText(`Validation pending · ${checked} contexts checked. The proposed change is outside canon.`, { exact: true })).toBeVisible()
   let publicationSeen = false
   for (let batch = 0; batch < 24 && attempts.at(-1)!.status === 202; batch++) {
-    const resumed = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
+    const resumed = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST', { timeout: 60_000 })
     await page.getByRole('button', { name: 'Continue validation', exact: true }).click()
     await resumed
     await expect(page.getByRole('button', { name: 'Continue validation', exact: true }).or(page.getByRole('status').filter({ hasText: 'Wiki change saved.' }))).toBeVisible()

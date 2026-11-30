@@ -1,0 +1,78 @@
+"""Short durable claims; computation never holds a queue claim transaction."""
+
+from dataclasses import dataclass
+from datetime import timedelta
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from .models import MutationReceipt, WikiRuleWork, WikiWorkProcessAttempt, World
+from .services import digest_json
+from .wiki import wiki_access
+
+
+@dataclass(frozen=True)
+class SaveClaim:
+    work_id: object
+    generation: int
+    receipt_id: object
+    attempt_id: object = None
+
+
+def process_profile():
+    seconds = max(0.01, float(getattr(settings, "WIKI_RULE_WORK_PROCESS_SECONDS", 45)))
+    return {"version": 1, "memory_bytes": max(1024 * 1024, int(getattr(settings, "WIKI_RULE_WORK_MEMORY_BYTES", 512 * 1024 * 1024))),
+        "seconds": seconds, "lease_seconds": max(seconds + 5, float(getattr(settings, "WIKI_RULE_WORK_LEASE_SECONDS", 60)))}
+
+
+def _claim(work, receipt, isolated):
+    profile = work.payload.setdefault("process_profile", process_profile())
+    work.original_receipt = receipt
+    work.lease_generation += 1
+    work.lease_until = timezone.now() + timedelta(seconds=profile["lease_seconds"] if isolated else 60)
+    work.state = "running"
+    work.save(update_fields=["original_receipt", "payload", "lease_generation", "lease_until", "state"])
+    if isolated:
+        WikiWorkProcessAttempt.objects.filter(work=work, generation__lt=work.lease_generation, finished_at__isnull=True).update(
+            outcome="superseded", finished_at=timezone.now())
+    attempt = WikiWorkProcessAttempt.objects.create(work=work, generation=work.lease_generation,
+        source_edit=work.source_edit, profile=profile, cursor_digest=digest_json(work.cursor)) if isolated else None
+    return SaveClaim(work.pk, work.lease_generation, receipt.pk, attempt.pk if attempt else None)
+
+
+def claim_save_receipt(receipt_id, *, isolated=False):
+    from .wiki_pending_saves import _error, pending_result
+    with transaction.atomic():
+        initial = MutationReceipt.objects.get(pk=receipt_id)
+        World.objects.select_for_update().get(pk=initial.world_id)
+        wiki_access(initial.world_id, initial.principal_id, writing=True)
+        receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id)
+        if receipt.response_status >= 400:
+            _error(receipt)
+        if receipt.response_status == 200:
+            return {"receipt_id": str(receipt.pk), **receipt.result}
+        work = WikiRuleWork.objects.select_for_update().get(pk=receipt.result["record_id"], principal_id=receipt.principal_id,
+            wiki_id=receipt.world_id, kind="save_validation")
+        if work.lease_until and work.lease_until > timezone.now():
+            return pending_result(work, receipt)
+        return _claim(work, receipt, isolated)
+
+
+def claim_next_save(work_id=None):
+    """Lock only a ready job. Never wait for a world while holding this lock."""
+    with transaction.atomic():
+        now = timezone.now()
+        ready = WikiRuleWork.objects.filter(kind="save_validation", state__in=["pending", "running"],
+            available_at__lte=now, original_receipt__isnull=False).filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
+        if work_id is not None:
+            ready = ready.filter(pk=work_id)
+        work = ready.order_by("available_at", "created_at", "pk").select_for_update(skip_locked=True, of=("self",)).first()
+        if work is None:
+            return None
+        receipt = MutationReceipt.objects.get(pk=work.original_receipt_id)
+        if (receipt.world_id != work.wiki_id or receipt.principal_id != work.principal_id or receipt.response_status != 202
+                or str(receipt.result.get("record_id")) != str(work.pk) or receipt.input_digest != digest_json(work.payload["request"])):
+            work.available_at = now + timedelta(seconds=60)
+            work.save(update_fields=["available_at"])
+            return None
+        return _claim(work, receipt, True)

@@ -1,35 +1,51 @@
+from time import sleep
 from django.core.management.base import BaseCommand, CommandError
 from cgs.api import CgsError
-from cgs.worlds.models import MutationReceipt, WikiRuleWork
-from cgs.worlds.wiki_pending_saves import resume_pending_save
+from cgs.worlds.models import WikiRuleWork
+from cgs.worlds import wiki_work_process
+from cgs.worlds.wiki_work_queue import claim_next_save
 
 
 class Command(BaseCommand):
-    help = "Resume a source-fenced pending Wiki save without changing its request identity."
+    help = "Run isolated, source-fenced Wiki save analysis by ID or from the durable queue."
 
     def add_arguments(self, parser):
-        parser.add_argument("work_id")
+        parser.add_argument("work_id", nargs="?")
+        parser.add_argument("--queue", action="store_true")
+        parser.add_argument("--watch", action="store_true")
         parser.add_argument("--steps", type=int, default=1)
         parser.add_argument("--until-complete", action="store_true")
 
-    def handle(self, work_id, steps=1, until_complete=False, **options):
-        work = WikiRuleWork.objects.filter(pk=work_id, kind="save_validation").first()
-        if work is None or steps < 1:
-            raise CommandError("Choose a pending save work ID and a positive step count.")
-        receipts = MutationReceipt.objects.filter(world_id=work.wiki_id, principal_id=work.principal_id, operation="wiki_change",
-            scope_key=f"wiki:{work.wiki_id}")
-        receipt = receipts.filter(request_key=work.payload["request_key"]).first() if work.payload.get("request_key") else receipts.filter(result__record_id=str(work.pk)).first()
-        if receipt is None:
-            raise CommandError("The original save receipt is unavailable.")
-        for _ in range(steps) if not until_complete else iter(int, 1):
-            before = dict(work.cursor)
-            try:
-                result = resume_pending_save(receipt.pk)
-            except CgsError as error:
-                raise CommandError(error.envelope["message"]) from error
-            work.refresh_from_db()
+    def handle(self, work_id=None, queue=False, watch=False, steps=1, until_complete=False, **options):
+        if steps < 1 or (not work_id and not queue) or (watch and not queue) or (until_complete and queue):
+            raise CommandError("Choose a work ID or --queue, a positive step count, and --watch only for the queue.")
+        if work_id and not WikiRuleWork.objects.filter(pk=work_id, kind="save_validation").exists():
+            raise CommandError("Choose an existing pending save work ID.")
+        count = 0
+        while watch or until_complete or count < steps:
+            if queue:
+                claim = claim_next_save(work_id)
+                if claim is None:
+                    if not watch:
+                        break
+                    sleep(1)
+                    continue
+                wiki_work_process.execute_claim(claim)
+                work = WikiRuleWork.objects.get(pk=claim.work_id)
+            else:
+                work = WikiRuleWork.objects.get(pk=work_id)
+                if work.original_receipt_id is None:
+                    raise CommandError("The original save receipt is unavailable.")
+                before = dict(work.cursor)
+                try:
+                    result = wiki_work_process.resume_isolated_save(work.original_receipt_id)
+                except CgsError as error:
+                    raise CommandError(error.envelope["message"]) from error
+                work.refresh_from_db()
+                if work.cursor == before and work.result.get("outstanding") and "pending" in result and work.state != "running":
+                    raise CommandError(work.result["outstanding"])
             self.stdout.write(f"{work.pk} {work.state}: {work.processed} contexts; {work.cursor.get('checks', work.processed)} checking steps; source {work.source_edit}; lease {work.lease_generation}")
-            if "pending" not in result or work.state == "running":
+            self.stdout.flush()
+            count += 1
+            if not queue and work.state in ("complete", "stale", "rejected", "running"):
                 break
-            if work.cursor == before and work.result.get("outstanding"):
-                raise CommandError(work.result["outstanding"])

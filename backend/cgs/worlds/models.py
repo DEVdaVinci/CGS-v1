@@ -633,13 +633,17 @@ class WikiRuleWork(CreatedRecord):
     state = models.CharField(max_length=16, default="pending")
     lease_generation = models.PositiveBigIntegerField(default=0)
     lease_until = models.DateTimeField(null=True)
+    original_receipt = models.OneToOneField("MutationReceipt", null=True, on_delete=models.RESTRICT, related_name="wiki_save_work")
+    available_at = models.DateTimeField(db_default=Now())
     processed = models.PositiveBigIntegerField(default=0)
     fallback_count = models.PositiveBigIntegerField(default=0)
     payload = models.JSONField(default=dict)
     result = models.JSONField(default=dict)
 
     class Meta:
-        indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head")]
+        indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head"),
+            models.Index(fields=["available_at", "created_at"], condition=Q(kind="save_validation", state__in=["pending", "running"]),
+                name="wiki_save_queue_ready")]
         constraints = [models.UniqueConstraint(fields=["wiki", "source_edit"],
             condition=Q(kind="save_validation", state="complete"), name="wiki_published_save_source")]
 
@@ -651,6 +655,24 @@ class WikiRuleWorkChunk(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["work", "position"], name="wiki_work_chunk_position")]
+
+
+class WikiWorkProcessAttempt(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    work = models.ForeignKey(WikiRuleWork, on_delete=models.RESTRICT, related_name="process_attempts")
+    generation = models.PositiveBigIntegerField()
+    source_edit = models.PositiveBigIntegerField()
+    profile = models.JSONField()
+    cursor_digest = models.CharField(max_length=64)
+    pid = models.PositiveBigIntegerField(null=True)
+    peak_memory_bytes = models.PositiveBigIntegerField(default=0)
+    elapsed_seconds = models.FloatField(default=0)
+    return_code = models.IntegerField(null=True)
+    outcome = models.CharField(max_length=24, default="claimed")
+    finished_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["work", "generation"], name="wiki_process_attempt_generation")]
 
 
 class WikiPublicationBatch(CreatedRecord):

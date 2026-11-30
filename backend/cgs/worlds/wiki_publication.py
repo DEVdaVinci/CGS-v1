@@ -2,12 +2,14 @@
 
 import json
 from copy import deepcopy
+from datetime import timedelta
 from uuid import UUID, uuid5
 from django.apps import apps
 from django.conf import settings
 from django.core import serializers
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
+from django.utils import timezone
 from .models import (WikiAnalysisContext, WikiAnalysisDependency, WikiDiscoveryRun, WikiEntry,
     WikiEvent, WikiLearnedAbility, WikiPublicationBatch, WikiRuleFamily, WikiRuleRevision, WikiRuleWork, WikiWorld, World)
 from .services import digest_json
@@ -118,7 +120,7 @@ def _context(work, item):
     return context
 
 
-def prepare_publication_batch(work_id, generation):
+def prepare_publication_batch(work_id, generation, hold_if_complete=False):
     from .wiki_pending_saves import _guard
     maximum = min(256, max(1, getattr(settings, "WIKI_PUBLICATION_BATCH", 256)))
     with transaction.atomic():
@@ -205,8 +207,10 @@ def prepare_publication_batch(work_id, generation):
         work.cursor = {**work.cursor, "publication": cursor}
         work.result = {"publication_budget": budget.evidence(), "outstanding": outstanding or (
             None if cursor["complete"] else "Preparing the saved results remains unfinished.")}
-        work.state = "pending"; work.lease_until = None
-        work.save(update_fields=["cursor", "payload", "result", "state", "lease_until"])
+        if not (hold_if_complete and cursor["complete"]):
+            work.state = "pending"; work.lease_until = None
+            work.available_at = timezone.now() + timedelta(seconds=1)
+        work.save(update_fields=["cursor", "payload", "result", "state", "lease_until", "available_at"])
         return cursor["complete"]
 
 

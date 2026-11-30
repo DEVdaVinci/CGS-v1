@@ -2,6 +2,7 @@ from datetime import timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+from unittest.mock import patch
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -25,6 +26,12 @@ from .wiki_rule_reads import evaluate_author_rating_requirements
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
 class WikiTests(TransactionTestCase):
     def setUp(self):
+        # Semantic/query unit fixtures inject the shared runner. Dedicated
+        # process tests and real browser requests use the production adapter.
+        from .wiki_pending_saves import resume_pending_save
+        self.inline_work_adapter = patch("cgs.worlds.wiki_work_process.resume_isolated_save", side_effect=resume_pending_save)
+        self.inline_work_adapter.start()
+        self.addCleanup(self.inline_work_adapter.stop)
         self.owner = provision("wiki-owner")
         _, created = create_world(self.owner.pk, uuid4(), "Cedar World")
         self.world = created["world"]["id"]

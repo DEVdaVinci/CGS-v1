@@ -10,6 +10,10 @@ x-backend: &backend
     CGS_DB_NAME: ${CGS_DB_NAME:?Set CGS_DB_NAME}
     CGS_DB_USER: ${CGS_DB_USER:?Set CGS_DB_USER}
     CGS_DB_PASSWORD: ${CGS_DB_PASSWORD:?Set CGS_DB_PASSWORD}
+    CGS_RULE_WORK_MEMORY_BYTES: ${CGS_RULE_WORK_MEMORY_BYTES:-536870912}
+    CGS_RULE_WORK_PROCESS_SECONDS: ${CGS_RULE_WORK_PROCESS_SECONDS:-45}
+    CGS_RULE_WORK_LEASE_SECONDS: ${CGS_RULE_WORK_LEASE_SECONDS:-60}
+    CGS_RULE_WORK_CONCURRENCY: ${CGS_RULE_WORK_CONCURRENCY:-2}
 
 services:
   db:
@@ -33,9 +37,20 @@ services:
         condition: service_healthy
   api:
     <<: *backend
+    init: true
     command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - wiki-media:/workspace/backend/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  rule-worker:
+    <<: *backend
+    command: ["python", "manage.py", "process_rule_work", "--queue", "--watch"]
+    init: true
+    restart: unless-stopped
     volumes:
       - wiki-media:/workspace/backend/media
     depends_on:

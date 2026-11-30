@@ -221,6 +221,7 @@ def pending_result(work, receipt):
 
 
 def reserve_pending_save(world_id, account_id, request_key, payload, seed):
+    from .wiki_work_queue import process_profile
     with transaction.atomic():
         world = World.objects.select_for_update().get(pk=world_id)
         wiki_access(world_id, account_id, writing=True)
@@ -238,9 +239,12 @@ def reserve_pending_save(world_id, account_id, request_key, payload, seed):
             raise CgsError(409, "STALE_WIKI", "The Wiki changed before validation could be reserved.", conflict_revision=wiki.edit_counter)
         work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="save_validation",
             source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter,
-            payload={"request": payload, "request_key": str(request_key), "seed": str(seed), "profile": profile(worker=True)})
+            payload={"request": payload, "request_key": str(request_key), "seed": str(seed), "profile": profile(worker=True),
+                "process_profile": process_profile()})
         receipt = MutationReceipt.objects.create(**_scope(world_id, account_id, request_key), input_digest=digest_json(payload),
             response_status=202, world=world, result={"edit_counter": wiki.edit_counter, "record_id": str(work.pk)})
+        work.original_receipt = receipt
+        work.save(update_fields=["original_receipt"])
         return pending_result(work, receipt)
 
 
@@ -256,13 +260,17 @@ def existing_pending_save(world_id, account_id, request_key, payload):
             _error(receipt)
         if receipt.response_status != 202:
             return {"receipt_id": str(receipt.pk), **receipt.result}
-    return resume_pending_save(receipt.pk)
+    from .wiki_work_process import resume_isolated_save
+    return resume_isolated_save(receipt.pk)
 
 
 def _fail(work_id, generation, receipt_id, error):
     with transaction.atomic():
+        initial = WikiRuleWork.objects.only("wiki_id").get(pk=work_id)
+        World.objects.select_for_update().get(pk=initial.wiki_id)
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
-        if work.lease_generation != generation:
+        if (work.lease_generation != generation or work.state != "running"
+                or work.lease_until is None or work.lease_until <= timezone.now()):
             return
         work.state = "stale" if error.status_code == 409 else "rejected"
         work.lease_until = None; work.result = {"error": error.envelope}
@@ -278,7 +286,7 @@ def _guard(work, wiki, generation):
         raise CgsError(409, "STALE_VALIDATION_WORK", "The source changed. Review the current Wiki and submit a new save.")
 
 
-def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, consumed):
+def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, consumed, hold_lease=False):
     with transaction.atomic():
         initial = WikiRuleWork.objects.get(pk=work_id)
         World.objects.select_for_update().get(pk=initial.wiki_id)
@@ -298,8 +306,10 @@ def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, con
         WikiRuleWorkChunk.objects.create(work=work, position=position, outputs={**outputs, "_checksum": checksum})
         work.cursor = cursor; work.processed += consumed
         work.result = {"budget": outputs.get("budget"), "outstanding": outputs.get("outstanding")}
-        work.state = "pending"; work.lease_until = None
-        work.save(update_fields=["cursor", "processed", "payload", "state", "lease_until", "result"])
+        if not hold_lease:
+            work.state = "pending"; work.lease_until = None
+            work.available_at = timezone.now() + timedelta(seconds=1)
+        work.save(update_fields=["cursor", "processed", "payload", "state", "lease_until", "available_at", "result"])
 
 
 def publish_pending_save(work_id, generation, receipt_id):
@@ -346,52 +356,47 @@ def publish_pending_save(work_id, generation, receipt_id):
 
 
 def resume_pending_save(receipt_id):
-    with transaction.atomic():
-        initial = MutationReceipt.objects.get(pk=receipt_id)
-        World.objects.select_for_update().get(pk=initial.world_id)
-        wiki_access(initial.world_id, initial.principal_id, writing=True)
-        receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id)
-        if receipt.response_status >= 400:
-            _error(receipt)
-        if receipt.response_status == 200:
-            return {"receipt_id": str(receipt.pk), **receipt.result}
-        work = WikiRuleWork.objects.select_for_update().get(pk=receipt.result["record_id"], principal_id=receipt.principal_id,
-            wiki_id=receipt.world_id, kind="save_validation")
-        if work.lease_until and work.lease_until > timezone.now():
-            return pending_result(work, receipt)
-        work.lease_generation += 1; work.lease_until = timezone.now() + timedelta(seconds=LEASE_SECONDS); work.state = "running"
-        work.save(update_fields=["lease_generation", "lease_until", "state"])
+    """Shared inline library runner; production callers use the process adapter."""
+    from .wiki_work_queue import SaveClaim, claim_save_receipt
+    claim = claim_save_receipt(receipt_id)
+    return run_claimed_save(claim) if isinstance(claim, SaveClaim) else claim
+
+
+def run_claimed_save(claim):
+    work = WikiRuleWork.objects.get(pk=claim.work_id)
+    receipt = MutationReceipt.objects.get(pk=claim.receipt_id, world_id=work.wiki_id, principal_id=work.principal_id)
+    generation = claim.generation
     try:
+        _guard(work, work.wiki, generation)
         if work.cursor.get("phase", 0) != len(PHASES):
-            outputs, cursor, consumed, complete = collect_validation_batch(work.pk, work.lease_generation)
-            store_validation_batch(work.pk, work.lease_generation, receipt.pk, outputs, cursor, consumed)
+            outputs, cursor, consumed, complete = collect_validation_batch(work.pk, generation)
+            store_validation_batch(work.pk, generation, receipt.pk, outputs, cursor, consumed, complete)
             work.refresh_from_db()
             if not complete:
                 return pending_result(work, receipt)
-            # The final slice is durable before publication. Reclaim its lease;
-            # a crash here resumes publication without recomputing that slice.
-            return resume_pending_save(receipt.pk)
+            # Retain this process's exact lease across the final chain. The
+            # completed validation slice is durable before preparation begins.
         if "publication_header" not in work.payload:
-            ensure_publication_header(work.pk, work.lease_generation)
+            ensure_publication_header(work.pk, generation)
             work.refresh_from_db()
         if not work.cursor.get("publication", {}).get("complete"):
-            complete = prepare_publication_batch(work.pk, work.lease_generation)
+            complete = prepare_publication_batch(work.pk, generation, True)
             work.refresh_from_db()
             if not complete:
                 return pending_result(work, receipt)
-            return resume_pending_save(receipt.pk)
-        return publish_pending_save(work.pk, work.lease_generation, receipt.pk)
+        return publish_pending_save(work.pk, generation, receipt.pk)
     except WorkBudgetExceeded as error:
-        WikiRuleWork.objects.filter(pk=work.pk, lease_generation=work.lease_generation, state="running").update(
+        WikiRuleWork.objects.filter(pk=work.pk, lease_generation=generation, state="running").update(
             result={"outstanding": str(error)}, state="pending", lease_until=None)
         work.refresh_from_db()
         return pending_result(work, receipt)
     except CgsError as error:
         if error.status_code == 422 or error.envelope["code"] == "STALE_VALIDATION_WORK":
-            _fail(work.pk, work.lease_generation, receipt.pk, error)
+            _fail(work.pk, generation, receipt.pk, error)
         raise
     finally:
-        WikiRuleWork.objects.filter(pk=work.pk, lease_generation=work.lease_generation, state="running").update(state="pending", lease_until=None)
+        WikiRuleWork.objects.filter(pk=work.pk, lease_generation=generation, state="running").update(
+            state="pending", lease_until=None, available_at=timezone.now() + timedelta(seconds=1))
 
 
 def read_rule_work(world_id, account_id, work_id):

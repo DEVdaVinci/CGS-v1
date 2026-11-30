@@ -397,7 +397,7 @@ export type WikiCommand =
   | { op: 'record_learned_ability'; character_id: string; ability_id: string; learned_at: number; source: string; policy?: 'flag' }
   | { op: 'correct_learned_ability'; learned_ability_id: string; learned_at: number; source: string; policy?: 'flag' }
 
-export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation; validation?: { processed: number; checks?: number; publication?: number } }
+export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation; validation?: { processed: number; checks?: number; publication?: number; workId?: string } }
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'
 
@@ -436,6 +436,10 @@ export function wikiHref(worldId: string, { at = null, viewAs = '', entryId = ''
 
 export function getWikiHome(worldId: string, signal: AbortSignal) {
   return request<WikiWorldHome & { can_edit: boolean }>(wikiPath(worldId) + '/home', { signal })
+}
+
+export function getWikiWork(worldId: string, workId: string, signal: AbortSignal) {
+  return request<{ state: 'queued' | 'leased' | 'expired' | 'published' | 'failed' | 'stale' }>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId), { signal })
 }
 
 export function getWiki(worldId: string, location: WikiLocation, signal: AbortSignal) {

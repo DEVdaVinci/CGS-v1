@@ -265,7 +265,7 @@ class PublicationTests(TransactionTestCase):
             self.assertEqual(state.get_model("worlds", "WikiAssertion").objects.get(pk=fact).value, "20")
         finally:
             executor = MigrationExecutor(connection)
-            executor.migrate([("worlds", "0047_publication_batch_evidence")])
+            executor.migrate([("worlds", "0048_isolated_save_processes")])
         work.refresh_from_db()
         self.assertNotIn("publication", work.cursor)
         self.assertEqual(self.finish(command, key, work).status_code, 200)

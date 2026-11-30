@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import type { WikiView } from '../src/wiki-api'
 
 test('resumes checking inside one grant while retaining its original history', async ({ page }, info) => {
@@ -47,6 +49,20 @@ test('resumes checking inside one grant while retaining its original history', a
   await page.reload()
   await expect(page.getByText(`Validation pending · 0 contexts checked · ${progress.pending.checks} checking steps finished. The proposed change is outside canon.`, { exact: true })).toBeVisible()
   let accepted = false
+  if (process.env.CGS_E2E_QUEUE_CONTAINER) {
+    expect(process.env.CGS_E2E_QUEUE_CONTAINER).toMatch(/^cgs-w2-/)
+    expect(new URL(page.url()).port).toBe('8076')
+    const recovered = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST' && response.status() === 200, { timeout: 120_000 })
+    const worker = await promisify(execFile)('docker', ['exec', process.env.CGS_E2E_QUEUE_CONTAINER, 'python', 'manage.py', 'process_rule_work', progress.pending.id, '--queue', '--steps', '32'], { timeout: 120_000, maxBuffer: 64 * 1024 })
+    await info.attach('autonomous-queue-worker', { body: worker.stdout, contentType: 'text/plain' })
+    const completed = await recovered
+    expect(completed.request().headers()['idempotency-key']).toBe(originalRequest.headers()['idempotency-key'])
+    expect((await completed.json()).receipt_id).toBe(receipt)
+    await expect(page.getByRole('status').filter({ hasText: 'Wiki change saved.' })).toBeVisible()
+    await page.getByRole('status').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('queue-completed.png') })
+    accepted = true
+  }
   for (let i = 0; i < 8 && !accepted; i++) {
     const resumed = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
     await page.getByRole('button', { name: 'Continue validation', exact: true }).click()
@@ -67,5 +83,6 @@ test('resumes checking inside one grant while retaining its original history', a
   expect(retention.find(row => row.id === data.original_retention)!.rules[0].checks[1].actual).toBe('10')
   const current = retention.find(row => row.id !== data.original_retention)!
   expect([current.from_tick, current.until_tick, current.status, current.rules[0].checks[1].actual]).toEqual([0, null, 'passed', '11'])
+  await page.locator('#wiki-record-' + data.rating).scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('nested-reopened.png') })
 })

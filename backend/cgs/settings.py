@@ -80,3 +80,9 @@ FRONTEND_BUILD_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 STATICFILES_DIRS = [("cgs", FRONTEND_BUILD_DIR)] if FRONTEND_BUILD_DIR.is_dir() else []
 MEDIA_ROOT = Path(os.environ.get("CGS_MEDIA_ROOT", Path(__file__).resolve().parents[1] / "media"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# Initial analysis-process trial profile; new jobs pin these server values.
+WIKI_RULE_WORK_MEMORY_BYTES = int(os.environ.get("CGS_RULE_WORK_MEMORY_BYTES", str(512 * 1024 * 1024)))
+WIKI_RULE_WORK_PROCESS_SECONDS = float(os.environ.get("CGS_RULE_WORK_PROCESS_SECONDS", "45"))
+WIKI_RULE_WORK_LEASE_SECONDS = float(os.environ.get("CGS_RULE_WORK_LEASE_SECONDS", "60"))
+WIKI_RULE_WORK_CONCURRENCY = int(os.environ.get("CGS_RULE_WORK_CONCURRENCY", "2"))

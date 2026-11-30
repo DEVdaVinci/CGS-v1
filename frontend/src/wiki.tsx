@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type SignedInSession } from './api'
 import { WorkspaceLink } from './home-masthead'
 import {
-  causalPhases, getWiki, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
+  causalPhases, getWiki, getWikiWork, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
   type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView,
@@ -1225,7 +1225,7 @@ export function Wiki({ account, worldId, onAuthError }: {
       if (saved.pending) {
         const checks = saved.pending.checks ?? saved.pending.processed
         const publication = saved.pending.validation_complete ? saved.pending.publication?.prepared ?? 0 : undefined
-        const acknowledged = { ...pending, validation: { processed: saved.pending.processed, checks, publication } }
+        const acknowledged = { ...pending, validation: { processed: saved.pending.processed, checks, publication, workId: saved.pending.id } }
         setAttempt(acknowledged)
         storeWikiAttempt(account.account_id, worldId, acknowledged)
         setValidationProgress(saved.pending.processed)
@@ -1297,6 +1297,29 @@ export function Wiki({ account, worldId, onAuthError }: {
       setSaving(false)
     }
   }
+
+  useEffect(() => {
+    const pending = attempt
+    const workId = pending?.validation?.workId
+    if (!pending || !workId || saving) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    async function poll() {
+      try {
+        const work = await getWikiWork(worldId, workId!, controller.signal)
+        if (controller.signal.aborted) return
+        if (work.state === 'published') {
+          await send(pending!)
+          return
+        }
+      } catch (error) {
+        if (controller.signal.aborted || onAuthError(error)) return
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), 2000)
+    }
+    void poll()
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [attempt, saving, worldId, onAuthError])
 
   function save(command: WikiCommand) {
     if (!canBuild || view?.edit_counter === undefined || attempt || stale) return
