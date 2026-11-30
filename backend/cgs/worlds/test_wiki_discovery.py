@@ -3,7 +3,7 @@ from uuid import uuid4
 from django.test import TransactionTestCase, override_settings
 from . import test_wiki as fixtures
 from .models import (WikiDiscoveryRun, WikiEntry, WikiEvent, WikiEventRuleAssociation,
-    WikiRuleAssociationReview, WikiRuleCandidate)
+    WikiRuleAssociationReview, WikiRuleCandidate, WikiWorld)
 from .test_wiki_expressions import call, literal, quantity
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_wire import rule_validator
@@ -148,11 +148,25 @@ class DiscoveryTests(TransactionTestCase):
         self.assertEqual(WikiRuleCandidate.objects.get(pk=previous.pk).action, "unresolved")
 
     def test_bounded_work_continues_once_and_rejects_changed_sources(self):
+        def save_with_validation(command):
+            key, before = uuid4(), self.edit
+            response = self.post(command, key=key)
+            receipt = response.json().get("receipt_id")
+            for _ in range(6):
+                if response.status_code != 202:
+                    break
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+                self.assertEqual(response.json()["receipt_id"], receipt)
+                response = self.post(command, expected=before, key=key)
+            self.assertEqual(response.status_code, 200, response.json())
+            self.edit = response.json()["edit_counter"]
+            return response.json()["record_id"]
+
         rule = self.rule("Broad author check")
         self.scope(rule, [], roles={"subject": ("character", "performer"), "site": ("place", "place")})
         people = WikiEntry.objects.bulk_create([WikiEntry(wiki_id=self.world, name=f"Person {i}", kind="person") for i in range(17)])
         places = WikiEntry.objects.bulk_create([WikiEntry(wiki_id=self.world, name=f"Place {i}", kind="place") for i in range(17)])
-        event = self.apply({"op": "record_event", "name": "Many bindings", "tick": 0,
+        event = save_with_validation({"op": "record_event", "name": "Many bindings", "tick": 0,
             "performer_ids": [str(row.pk) for row in people], "place_ids": [str(row.pk) for row in places]})
         run = WikiDiscoveryRun.objects.get(event_id=event)
         self.assertFalse(run.complete)
@@ -169,7 +183,7 @@ class DiscoveryTests(TransactionTestCase):
         self.assertFalse(page3["run"]["more_candidates"])
         self.assertEqual(self.browser.get(self.path + f"/events/{event}/rules", {"view_as": str(people[0].pk)}).status_code, 400)
         self.assertEqual(self.post({"op": "continue_rule_discovery", "run_id": str(run.pk)}).status_code, 422)
-        self.fact(str(people[0].pk), "status", "Cleared")
+        save_with_validation({"op": "record_fact", "entry_id": str(people[0].pk), "field": "status", "value": "Cleared", "from_tick": 0})
         self.assertEqual(self.post({"op": "continue_rule_discovery", "run_id": str(run.pk)}).status_code, 409)
 
     def test_lost_facet_proposes_removal_without_erasing_the_association(self):

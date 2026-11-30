@@ -7,7 +7,7 @@ from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
     WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView,
-    WikiEventDiscoveryView, WikiResponsePreviewView, WikiRuleRevisionView, WikiSearchView, WikiView,
+    WikiEventDiscoveryView, WikiResponsePreviewView, WikiRuleRevisionView, WikiRuleWorkView, WikiSearchView, WikiView,
 )
 
 
@@ -31,6 +31,7 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/timeline", WikiView.as_view(), {"timeline": True}, name="wiki-timeline"),
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>", WikiView.as_view(), name="wiki-entry"),
     path("api/v1/worlds/<str:world_id>/wiki/changes", WikiChangeView.as_view(), name="wiki-change"),
+    path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>", WikiRuleWorkView.as_view(), name="wiki-rule-work"),
     path("api/v1/worlds/<str:world_id>/wiki/evaluations/preview", WikiRulePreviewView.as_view(), name="wiki-rule-preview"),
     path("api/v1/worlds/<str:world_id>/wiki/responses/preview", WikiResponsePreviewView.as_view(), name="wiki-response-preview"),
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),

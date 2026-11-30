@@ -104,13 +104,12 @@ def _record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     )
 
 
-def refresh_grant_evaluations(wiki, command, affected, impact=None):
-    """Publish selected checks and their reverse indexes under the world lock."""
+def grant_recheck_scope(wiki, command, affected, impact=None):
     grants = WikiLearnedAbility.objects.filter(character__wiki=wiki).select_related("character", "ability")
     operation = command["op"]
     if operation == "save_definition_revision":
         if command["definition"]["purpose"] not in ("acquisition", "retention"):
-            return
+            return grants.none(), wiki.rule_policy
         grants = grants.filter(ability_id=command["definition"]["entry"])
         policy = command["policy"]
     elif operation == "record_quest_award":
@@ -126,9 +125,15 @@ def refresh_grant_evaluations(wiki, command, affected, impact=None):
     elif any(field in ("actual_rating", "character_class", "species", "extra_class", "inherits_from") for _, field in affected):
         policy = wiki.rule_policy
     else:
-        return
+        return grants.none(), wiki.rule_policy
     if impact is not None:
         grants = impact.grants(grants)
+    return grants, policy
+
+
+def refresh_grant_evaluations(wiki, command, affected, impact=None):
+    """Publish selected checks and their reverse indexes under the world lock."""
+    grants, policy = grant_recheck_scope(wiki, command, affected, impact)
     for grant in grants.order_by("pk"):
         record_grant_evaluation(wiki, grant, policy, recheck=True)
         from .wiki_retention import record_retention_evaluations

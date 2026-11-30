@@ -396,7 +396,7 @@ export type WikiCommand =
   | { op: 'record_learned_ability'; character_id: string; ability_id: string; learned_at: number; source: string; policy?: 'flag' }
   | { op: 'correct_learned_ability'; learned_ability_id: string; learned_at: number; source: string; policy?: 'flag' }
 
-export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation }
+export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation; validation?: { processed: number } }
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'
 
@@ -463,7 +463,8 @@ export function mapImageUrl(worldId: string, mapId: string) {
 }
 
 export function saveWikiChange(worldId: string, attempt: WikiAttempt, token: string) {
-  return request<{ receipt_id: string; edit_counter: number; record_id: string }>(wikiPath(worldId) + '/changes', {
+  return request<{ receipt_id: string; edit_counter: number; record_id: string;
+    pending?: { id: string; state: string; processed: number; lease_generation: number; outstanding?: string | null } }>(wikiPath(worldId) + '/changes', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

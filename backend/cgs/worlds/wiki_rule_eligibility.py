@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 from .wiki_expressions import compare
+from .wiki_work_budget import charge_nodes
 
 
 RATING_REGISTRY_V1 = "00000000-0000-4000-8000-000000000019"
@@ -86,6 +87,7 @@ class RatingEligibility:
 
 
 def _rating_requirement(comparison):
+    charge_nodes(3)
     try:
         read, threshold = comparison["args"]
         subject = read["bindings"]["subject"]

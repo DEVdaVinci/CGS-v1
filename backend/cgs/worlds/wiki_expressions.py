@@ -2,6 +2,7 @@
 
 from decimal import Decimal, DecimalException, Inexact, localcontext
 from uuid import NAMESPACE_URL, uuid5
+from .wiki_work_budget import charge_nodes
 
 
 class InvalidExpression(ValueError):
@@ -44,6 +45,7 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None)
     remaining = 512
 
     def visit(node, depth=0):
+        charge_nodes()
         nonlocal remaining
         remaining -= 1
         if remaining < 0 or depth > 32:
@@ -129,6 +131,7 @@ def evaluate_expression(root, roles, read, *, units=UNITS):
                         "code": code, "actual": actual, "expected": expected, "evidence": list(evidence), "parents": []})
 
     def visit(node):
+        charge_nodes()
         if node["kind"] == "const":
             return node["value"], []
         if node["kind"] == "role":

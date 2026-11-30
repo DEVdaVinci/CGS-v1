@@ -8,6 +8,7 @@ from .models import (WikiAnalysisContext, WikiAnalysisDependency, WikiAssertion,
     WikiResponseEvaluation, WikiRuleEvaluation, WikiRuleRevision)
 from .wiki_rule_revisions import matches_rule_time
 from .wiki_schema import ACTORS, DEFINITIONS, FIELDS
+from .wiki_work_budget import charge_nodes
 
 
 INDEX_VERSION = 1
@@ -93,6 +94,7 @@ class Dependencies:
         pending = [node]
         while pending and not self.fallback_reason:
             current = pending.pop()
+            charge_nodes()
             if current["kind"] != "call":
                 continue
             if current["operator"] in ("O02", "O07"):
@@ -376,16 +378,16 @@ class Impact:
             if end is not None:
                 match &= Q(from_tick__lt=end)
             query |= match
-        self.selected = list(WikiAnalysisDependency.objects.filter(query, wiki=wiki).values_list("context__consumer", "context__identity").distinct()) if not self.legacy else []
+        self.selected = WikiAnalysisDependency.objects.filter(query, wiki=wiki) if not self.legacy else None
 
     def identities(self, *consumers):
         if self.legacy:
             return None
-        return {identity for consumer, identity in self.selected if consumer in consumers}
+        return self.selected.filter(context__consumer__in=consumers).values("context__identity").distinct()
 
     def grants(self, query):
         selected = self.identities("acquisition", "retention")
-        return query if selected is None else query.filter(pk__in=set(map(str, selected)) | self.forced_grants)
+        return query if selected is None else query.filter(Q(pk__in=selected) | Q(pk__in=self.forced_grants))
 
     def events(self, query):
         selected = self.identities("event")

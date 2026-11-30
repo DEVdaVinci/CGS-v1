@@ -1021,6 +1021,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   const [editing, setEditing] = useState<WikiEdit | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [validationProgress, setValidationProgress] = useState<number | null>(() => attempt?.validation?.processed ?? null)
   const [stale, setStale] = useState(false)
   const [notice, setNotice] = useState('')
   const [buildMode, setBuildMode] = useState(() => wikiMode(modeKey))
@@ -1221,6 +1222,15 @@ export function Wiki({ account, worldId, onAuthError }: {
     setNotice('')
     try {
       const saved = await saveWikiChange(worldId, pending, account.csrf_token)
+      if (saved.pending) {
+        const acknowledged = { ...pending, validation: { processed: saved.pending.processed } }
+        setAttempt(acknowledged)
+        storeWikiAttempt(account.account_id, worldId, acknowledged)
+        setValidationProgress(saved.pending.processed)
+        setNotice(`Validation pending · ${saved.pending.processed} contexts checked. This proposed change has not been saved to canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`)
+        return
+      }
+      setValidationProgress(null)
       clearAttempt()
       setEditing(null)
       changePinEditing(false)
@@ -1253,7 +1263,10 @@ export function Wiki({ account, worldId, onAuthError }: {
       setRefresh((previous) => previous + 1)
     } catch (error) {
       if (onAuthError(error)) return
-      if (error instanceof ApiError && error.status < 500) {
+      if (error instanceof ApiError && error.code === 'VALIDATION_LEASE_CHANGED') {
+        setSaveError('The validation lease changed. Retry the same save to recover its current progress.')
+      } else if (error instanceof ApiError && error.status < 500) {
+        setValidationProgress(null)
         clearAttempt()
         if (error.status === 404 || error.status === 403) {
           setEditing(null)
@@ -1267,6 +1280,9 @@ export function Wiki({ account, worldId, onAuthError }: {
           setSaveError('The source changed. Choose “Start new analysis from current source” to check this event again.')
         } else if (error.code === 'STALE_ANALYSIS_WORK') {
           setSaveError('This setup source or work lease changed. Reload current progress and restart the rebuild if its source is stale.')
+        } else if (error.code === 'STALE_VALIDATION_WORK') {
+          setStale(true)
+          setSaveError('The validation source changed. Reload the current Wiki and review the proposed edit before submitting it again.')
         } else {
           setSaveError(error.fieldErrors.map((item) => item.message).join(' ') || 'CGS couldn’t save this change.')
         }
@@ -1345,12 +1361,13 @@ export function Wiki({ account, worldId, onAuthError }: {
           </header>
           {view.viewpoint && <p className="notice wiki-message">Viewing as {view.viewpoint.name} at time {view.at}.</p>}
           {pinEditing && <p className="notice wiki-message" role="status">Save or cancel the pin to leave this map.</p>}
-          {notice && <p className="notice success wiki-message" role="status">{notice}</p>}
+          {notice && <p className={'notice wiki-message' + (validationProgress === null ? ' success' : '')} role="status">{notice}</p>}
           {saveError && <p className="error-message wiki-message" role="alert">{saveError}</p>}
           {attempt && !saving && (
             <div className="wiki-message form-actions">
-              {!saveError && <p className="notice">A previous save is unconfirmed.</p>}
-              <button className="button primary" type="button" onClick={() => void send(attempt)}>Retry save</button>
+              {!saveError && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
+              {!notice && validationProgress !== null && <p className="notice">Validation pending · {validationProgress} contexts checked. The proposed change is outside canon.</p>}
+              <button className="button primary" type="button" onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>
             </div>
           )}
           {stale && (

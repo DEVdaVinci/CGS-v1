@@ -9,6 +9,10 @@ from django.db.models.functions import Now
 class CreatedRecord(models.Model):
     created_at = models.DateTimeField(db_default=Now())
 
+    def __init__(self, *args, **kwargs):
+        from .wiki_candidate_ids import candidate_defaults
+        super().__init__(*args, **candidate_defaults(type(self), args, kwargs))
+
     class Meta:
         abstract = True
 
@@ -582,9 +586,20 @@ class WikiRuleWork(CreatedRecord):
     lease_until = models.DateTimeField(null=True)
     processed = models.PositiveBigIntegerField(default=0)
     fallback_count = models.PositiveBigIntegerField(default=0)
+    payload = models.JSONField(default=dict)
+    result = models.JSONField(default=dict)
 
     class Meta:
         indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head")]
+
+
+class WikiRuleWorkChunk(models.Model):
+    work = models.ForeignKey(WikiRuleWork, on_delete=models.RESTRICT, related_name="chunks")
+    position = models.PositiveBigIntegerField()
+    outputs = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["work", "position"], name="wiki_work_chunk_position")]
 
 
 class WikiEventRulePlan(models.Model):

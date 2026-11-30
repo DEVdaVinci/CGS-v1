@@ -46,12 +46,28 @@ class WikiHomeView(CgsView):
 
 class WikiChangeView(CgsView):
     def post(self, request, world_id):
+        if len(request._request.body) > 256 * 1024:
+            raise CgsError(413, "CHANGE_TOO_LARGE", "The Wiki change exceeds 256 KiB.")
         request_key = parse_id(request.headers.get("Idempotency-Key"), "Idempotency-Key")
-        form = WikiWriteInput(data=request.data)
+        try:
+            payload = request.data
+        except RecursionError as error:
+            raise CgsError(422, "VALIDATION_FAILED", "The Wiki change is nested too deeply.") from error
+        from .wiki_rule_wire import within_rule_shape_limits
+        if not within_rule_shape_limits(payload):
+            raise CgsError(422, "VALIDATION_FAILED", "The Wiki change exceeds the supported nesting or element limit.")
+        form = WikiWriteInput(data=payload)
         form.is_valid(raise_exception=True)
-        return Response(save_wiki_change(
+        result = save_wiki_change(
             parse_id(world_id, "world_id"), request.user.pk, request_key, form.validated_data,
-        ))
+        )
+        return Response(result, status=202 if "pending" in result else 200)
+
+
+class WikiRuleWorkView(CgsView):
+    def get(self, request, world_id, work_id):
+        from .wiki_pending_saves import read_rule_work
+        return Response(read_rule_work(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
 
 
 class WikiRulePreviewView(CgsView):

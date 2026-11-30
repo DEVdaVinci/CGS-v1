@@ -1,0 +1,339 @@
+"""Source-fenced candidate validation, separate from author-visible canon."""
+
+import json
+from datetime import timedelta
+from django.conf import settings
+from django.core import serializers
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
+from django.utils import timezone
+from cgs.api import CgsError
+from .models import (MutationReceipt, WikiAnalysisContext, WikiAnalysisDependency,
+    WikiDiscoveryRun, WikiGrantEvaluation, WikiRetentionEvaluation,
+    WikiResponseEvaluation, WikiRuleCandidate, WikiRuleEvaluation, WikiRuleWork,
+    WikiRuleWorkChunk, WikiFinding, WikiWorld, World)
+from .services import digest_json
+from .drafts import _scoped_read
+from cgs.api import resource_unavailable
+from .wiki import wiki_access
+from .wiki_analysis_indexes import Impact, before_change
+from .wiki_candidate_ids import candidate_ids
+from .wiki_grant_evaluations import grant_recheck_scope, refresh_grant_evaluations
+from .wiki_operational_rules import operational_recheck_scope, refresh_operational_checks
+from .wiki_responses import response_recheck_scope, refresh_response_evidence
+from .wiki_discovery import event_recheck_scope, refresh_event_discovery
+from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
+
+
+PHASES = ("grant", "operational", "response", "event")
+LEASE_SECONDS = 60
+
+
+class NeedsValidation(Exception):
+    pass
+
+
+def batch_size():
+    return min(256, max(1, getattr(settings, "WIKI_VALIDATION_BATCH", 256)))
+
+
+def scopes(wiki, command, affected, record_id, impact):
+    return ((grant_recheck_scope(wiki, command, affected, impact)[0], "pk"),
+        (operational_recheck_scope(wiki, command, impact), "check_id"),
+        (response_recheck_scope(wiki, command, impact), "check_id"),
+        (event_recheck_scope(wiki, command, record_id, impact), "pk"))
+
+
+def require_interactive_scope(wiki, command, affected, record_id, impact):
+    remaining = batch_size()
+    for query, _ in scopes(wiki, command, affected, record_id, impact):
+        remaining -= query.count()
+        if remaining < 0:
+            raise NeedsValidation()
+
+
+class BatchImpact:
+    def __init__(self, selected):
+        self.selected = selected
+
+    def identities(self, *consumers):
+        return self.selected.get(consumers[0], [])
+
+    def grants(self, query):
+        return query.filter(pk__in=self.selected.get("grant", []))
+
+    def events(self, query):
+        return query.filter(pk__in=self.selected.get("event", []))
+
+
+def output_queries(wiki):
+    source = wiki.edit_counter + 1
+    return (WikiGrantEvaluation.objects.filter(grant__character__wiki=wiki, source_edit=source),
+        WikiRetentionEvaluation.objects.filter(grant__character__wiki=wiki, source_edit=source),
+        WikiRuleEvaluation.objects.filter(subject__wiki=wiki, source_edit=source),
+        WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki, source_edit=source),
+        WikiDiscoveryRun.objects.filter(event__wiki=wiki, source_edit=source),
+        WikiRuleCandidate.objects.filter(run__event__wiki=wiki, run__source_edit=source))
+
+
+def capture_outputs(wiki, baseline):
+    records = []
+    for query, existing in zip(output_queries(wiki), baseline):
+        records.extend(query.exclude(pk__in=existing).order_by("pk"))
+    contexts = []
+    for context in WikiAnalysisContext.objects.filter(wiki=wiki, source_edit=wiki.edit_counter + 1):
+        contexts.append({"consumer": context.consumer, "identity": str(context.identity),
+            "evaluation_id": str(context.evaluation_id) if context.evaluation_id else None,
+            "fallback_reason": context.fallback_reason,
+            "dependencies": list(context.dependencies.values("key", "subject_id", "from_tick", "until_tick"))})
+    return json.loads(json.dumps({"records": serializers.serialize("python", records), "contexts": contexts}, cls=DjangoJSONEncoder))
+
+
+def collect_validation_batch(work_id, generation):
+    from .wiki_writes import apply_candidate
+    # All candidate writes below are rolled back. Other transactions continue to
+    # read canon; no candidate fact or provisional evaluation can escape.
+    with transaction.atomic():
+        work = WikiRuleWork.objects.select_related("wiki").get(pk=work_id)
+        wiki_access(work.wiki_id, work.principal_id, writing=True)
+        if work.state != "running" or work.lease_generation != generation:
+            raise CgsError(409, "VALIDATION_LEASE_CHANGED", "This validation lease was replaced.")
+        if work.wiki.edit_counter != work.source_edit:
+            raise CgsError(409, "STALE_VALIDATION_WORK", "The validation source changed.")
+        wiki, command = work.wiki, work.payload["request"]["command"]
+        phase, after = work.cursor.get("phase", 0), work.cursor.get("after")
+        consumed, outputs, contexts = 0, {"records": []}, {}
+        budget = WorkBudget(work.payload.get("profile", profile(worker=True)))
+        outstanding = None
+        try:
+            with work_budget(budget):
+                before = before_change(wiki, command)
+                with candidate_ids(work.payload["seed"]):
+                    record_id, affected = apply_candidate(wiki, command, work.principal_id)
+                impact = Impact(wiki, command, affected, record_id, before)
+                baseline = [set(query.values_list("pk", flat=True)) for query in output_queries(wiki)]
+                queries = scopes(wiki, command, affected, record_id, impact)
+                while phase < len(PHASES) and consumed < batch_size():
+                    query, key = queries[phase]
+                    if after:
+                        query = query.filter(**{key + "__gt": after})
+                    if key == "pk":
+                        query = query.order_by("pk")
+                    remaining = batch_size() - consumed
+                    identities = list(query.values_list(key, flat=True)[:remaining + 1])
+                    for identity in identities[:remaining]:
+                        batch = BatchImpact({PHASES[phase]: [identity]})
+                        with transaction.atomic():
+                            refresh_grant_evaluations(wiki, command, affected, batch)
+                            refresh_operational_checks(wiki, command, work.principal_id, batch)
+                            refresh_response_evidence(wiki, command, work.principal_id, batch)
+                            refresh_event_discovery(wiki, command, record_id, work.principal_id, batch)
+                            piece = capture_outputs(wiki, baseline)
+                            budget.retain(piece)
+                            # Every context reads the same candidate facts, never
+                            # another provisional result from this batch.
+                            transaction.set_rollback(True)
+                        outputs["records"].extend(piece["records"])
+                        contexts.update(((item["consumer"], item["identity"]), item) for item in piece["contexts"])
+                        consumed += 1; after = str(identity)
+                    if len(identities) > remaining:
+                        break
+                    phase += 1; after = None
+        except WorkBudgetExceeded as error:
+            outstanding = str(error)
+        outputs.update(contexts=list(contexts.values()), budget=budget.evidence(), outstanding=outstanding)
+        cursor = {"phase": phase, "after": after}
+        transaction.set_rollback(True)
+    return outputs, cursor, consumed, phase == len(PHASES)
+
+
+def _scope(world_id, account_id, request_key):
+    return {"principal_id": account_id, "operation": "wiki_change", "scope_key": f"wiki:{world_id}", "request_key": request_key}
+
+
+def _error(receipt):
+    error = receipt.result["error"]
+    raise CgsError(receipt.response_status, error["code"], error["message"], error.get("field_errors", ()))
+
+
+def pending_result(work, receipt):
+    return {"receipt_id": str(receipt.pk), "edit_counter": work.source_edit, "record_id": str(work.pk),
+        "pending": {"id": str(work.pk), "state": work.state, "processed": work.processed,
+            "lease_generation": work.lease_generation, "outstanding": work.result.get("outstanding")}}
+
+
+def reserve_pending_save(world_id, account_id, request_key, payload, seed):
+    with transaction.atomic():
+        world = World.objects.select_for_update().get(pk=world_id)
+        wiki_access(world_id, account_id, writing=True)
+        wiki = WikiWorld.objects.get(pk=world_id)
+        receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, request_key)).first()
+        if receipt:
+            if receipt.input_digest != digest_json(payload):
+                raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
+            if receipt.response_status >= 400:
+                _error(receipt)
+            if receipt.response_status == 200:
+                return {"receipt_id": str(receipt.pk), **receipt.result}
+            return pending_result(WikiRuleWork.objects.get(pk=receipt.result["record_id"]), receipt)
+        if wiki.edit_counter != payload["expected_edit"]:
+            raise CgsError(409, "STALE_WIKI", "The Wiki changed before validation could be reserved.", conflict_revision=wiki.edit_counter)
+        work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="save_validation",
+            source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter,
+            payload={"request": payload, "request_key": str(request_key), "seed": str(seed), "profile": profile(worker=True)})
+        receipt = MutationReceipt.objects.create(**_scope(world_id, account_id, request_key), input_digest=digest_json(payload),
+            response_status=202, world=world, result={"edit_counter": wiki.edit_counter, "record_id": str(work.pk)})
+        return pending_result(work, receipt)
+
+
+def existing_pending_save(world_id, account_id, request_key, payload):
+    with transaction.atomic():
+        wiki_access(world_id, account_id, writing=True)
+        receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, request_key)).first()
+        if receipt is None:
+            return None
+        if receipt.input_digest != digest_json(payload):
+            raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
+        if receipt.response_status >= 400:
+            _error(receipt)
+        if receipt.response_status != 202:
+            return {"receipt_id": str(receipt.pk), **receipt.result}
+    return resume_pending_save(receipt.pk)
+
+
+def _fail(work_id, generation, receipt_id, error):
+    with transaction.atomic():
+        work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
+        if work.lease_generation != generation:
+            return
+        work.state = "stale" if error.status_code == 409 else "rejected"
+        work.lease_until = None; work.result = {"error": error.envelope}
+        work.save(update_fields=["state", "lease_until", "result"])
+        MutationReceipt.objects.filter(pk=receipt_id, response_status=202).update(response_status=error.status_code, result=work.result)
+
+
+def _guard(work, wiki, generation):
+    wiki_access(wiki.pk, work.principal_id, writing=True)
+    if work.lease_generation != generation or work.state != "running" or not work.lease_until or work.lease_until <= timezone.now():
+        raise CgsError(409, "VALIDATION_LEASE_CHANGED", "This validation lease expired or was replaced.")
+    if wiki.edit_counter != work.source_edit:
+        raise CgsError(409, "STALE_VALIDATION_WORK", "The source changed. Review the current Wiki and submit a new save.")
+
+
+def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, consumed):
+    with transaction.atomic():
+        initial = WikiRuleWork.objects.get(pk=work_id)
+        World.objects.select_for_update().get(pk=initial.wiki_id)
+        wiki = WikiWorld.objects.get(pk=initial.wiki_id)
+        work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
+        _guard(work, wiki, generation)
+        WikiRuleWorkChunk.objects.create(work=work, position=work.chunks.count(), outputs=outputs)
+        work.cursor = cursor; work.processed += consumed
+        work.result = {"budget": outputs.get("budget"), "outstanding": outputs.get("outstanding")}
+        work.state = "pending"; work.lease_until = None
+        work.save(update_fields=["cursor", "processed", "state", "lease_until", "result"])
+
+
+def _publish_outputs(wiki, outputs):
+    allowed = {query.model._meta.label_lower for query in output_queries(wiki)}
+    for record in outputs["records"]:
+        if record["model"] not in allowed:
+            raise ValueError("Unexpected candidate analysis model.")
+    for record in serializers.deserialize("python", outputs["records"]):
+        record.object.save_base(raw=True, force_insert=True)
+    for item in outputs["contexts"]:
+        context, _ = WikiAnalysisContext.objects.update_or_create(wiki=wiki, consumer=item["consumer"], identity=item["identity"],
+            defaults={"source_edit": wiki.edit_counter + 1, "evaluation_id": item["evaluation_id"], "fallback_reason": item["fallback_reason"]})
+        context.dependencies.all().delete()
+        WikiAnalysisDependency.objects.bulk_create([WikiAnalysisDependency(context=context, wiki=wiki, **dependency) for dependency in item["dependencies"]])
+
+
+def publish_pending_save(work_id, generation, receipt_id):
+    from .wiki_writes import apply_candidate, finish_candidate
+    with transaction.atomic():
+        initial = WikiRuleWork.objects.get(pk=work_id)
+        world = World.objects.select_for_update().get(pk=initial.wiki_id)
+        wiki = WikiWorld.objects.get(pk=world.pk)
+        work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
+        _guard(work, wiki, generation)
+        if work.cursor.get("phase", 0) != len(PHASES):
+            raise ValueError("Candidate validation is unfinished.")
+        command = work.payload["request"]["command"]
+        prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
+        with candidate_ids(work.payload["seed"]):
+            record_id, affected = apply_candidate(wiki, command, work.principal_id)
+        for chunk in work.chunks.order_by("position").iterator(chunk_size=1):
+            _publish_outputs(wiki, chunk.outputs)
+        finish_candidate(wiki, command, record_id, affected, prior)
+        receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id, principal_id=work.principal_id, world=world)
+        receipt.response_status = 200
+        receipt.result = {"edit_counter": wiki.edit_counter, "record_id": str(record_id)}
+        receipt.save(update_fields=["response_status", "result"])
+        if command["op"] == "apply_repair":
+            from .models import WikiRepairApplication
+            WikiRepairApplication.objects.filter(pk=record_id).update(receipt=receipt)
+        elif command["op"] == "review_rule_candidate":
+            from .models import WikiRuleAssociationReview
+            WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)
+        work.state = "complete"; work.lease_until = None; work.result = receipt.result
+        work.save(update_fields=["state", "lease_until", "result"])
+        return {"receipt_id": str(receipt.pk), **receipt.result}
+
+
+def resume_pending_save(receipt_id):
+    with transaction.atomic():
+        initial = MutationReceipt.objects.get(pk=receipt_id)
+        World.objects.select_for_update().get(pk=initial.world_id)
+        wiki_access(initial.world_id, initial.principal_id, writing=True)
+        receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id)
+        if receipt.response_status >= 400:
+            _error(receipt)
+        if receipt.response_status == 200:
+            return {"receipt_id": str(receipt.pk), **receipt.result}
+        work = WikiRuleWork.objects.select_for_update().get(pk=receipt.result["record_id"], principal_id=receipt.principal_id,
+            wiki_id=receipt.world_id, kind="save_validation")
+        if work.lease_until and work.lease_until > timezone.now():
+            return pending_result(work, receipt)
+        work.lease_generation += 1; work.lease_until = timezone.now() + timedelta(seconds=LEASE_SECONDS); work.state = "running"
+        work.save(update_fields=["lease_generation", "lease_until", "state"])
+    try:
+        if work.cursor.get("phase", 0) != len(PHASES):
+            outputs, cursor, consumed, complete = collect_validation_batch(work.pk, work.lease_generation)
+            store_validation_batch(work.pk, work.lease_generation, receipt.pk, outputs, cursor, consumed)
+            work.refresh_from_db()
+            if not complete:
+                return pending_result(work, receipt)
+            # The final slice is durable before publication. Reclaim its lease;
+            # a crash here resumes publication without recomputing that slice.
+            return resume_pending_save(receipt.pk)
+        return publish_pending_save(work.pk, work.lease_generation, receipt.pk)
+    except CgsError as error:
+        if error.status_code == 422 or error.envelope["code"] == "STALE_VALIDATION_WORK":
+            _fail(work.pk, work.lease_generation, receipt.pk, error)
+        raise
+    finally:
+        WikiRuleWork.objects.filter(pk=work.pk, lease_generation=work.lease_generation, state="running").update(state="pending", lease_until=None)
+
+
+def read_rule_work(world_id, account_id, work_id):
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id, writing=True)
+        work = WikiRuleWork.objects.select_related("wiki").filter(pk=work_id, wiki_id=world_id, principal_id=account_id).first()
+        if work is None:
+            raise resource_unavailable()
+        state = {"pending": "queued", "running": "leased", "complete": "published", "rejected": "failed", "stale": "stale"}.get(work.state, "failed")
+        if work.state not in ("complete", "rejected") and work.source_edit != work.wiki.edit_counter:
+            state = "stale"
+        elif state == "leased" and (work.lease_until is None or work.lease_until <= timezone.now()):
+            state = "expired"
+        key = work.payload.get("request_key")
+        receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, key)).first() if key else None
+        outstanding = []
+        if state in ("queued", "leased", "expired"):
+            outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts.")
+        if work.result.get("outstanding"):
+            outstanding.append(work.result["outstanding"])
+        return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state, "source_edit": work.source_edit,
+            "continuation_available": state in ("queued", "expired"), "outstanding": outstanding,
+            "receipt": str(receipt.pk) if receipt else None}

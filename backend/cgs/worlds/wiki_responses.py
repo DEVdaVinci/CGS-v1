@@ -464,13 +464,18 @@ def save_response_evidence(wiki, command, account_id):
     return saved.pk, set()
 
 
-def refresh_response_evidence(wiki, command, account_id, impact=None):
+def response_recheck_scope(wiki, command, impact=None):
     if command["op"] not in ("save_definition_revision", "record_property_value", "record_fact", "correct_fact", "record_event", "edit_event", "correct_event_date", "rename_entry"):
-        return
+        return WikiResponseEvaluation.objects.none()
     checks = WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
     identities = impact.identities("response") if impact is not None else None
     if identities is not None:
         checks = checks.filter(check_id__in=identities)
+    return checks
+
+
+def refresh_response_evidence(wiki, command, account_id, impact=None):
+    checks = response_recheck_scope(wiki, command, impact)
     from .wiki_analysis_indexes import publish_context
     for check in checks.select_related("emission__family"):
         emission = check.emission

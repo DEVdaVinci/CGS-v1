@@ -844,10 +844,71 @@ def _refresh_findings(affected, edit_counter):
         ).exclude(key__in=open_keys).update(resolved_at_edit=edit_counter)
 
 
+def apply_candidate(wiki, command, account_id):
+    """Apply one command inside the caller's transaction, without refresh/publication."""
+    if command["op"] in ("create_image_map", "attach_map_image"):
+        record_id, affected = _save_map_image(wiki, command, account_id)
+    elif command["op"] == "record_rule_evaluation":
+        record_id, affected = record_operational_check(wiki, command, account_id)
+    elif command["op"] == "review_rule_candidate":
+        record_id, affected = review_rule_candidate(wiki, command, account_id)
+    elif command["op"] == "continue_rule_discovery":
+        record_id, affected = continue_rule_discovery(wiki, command, account_id)
+    elif command["op"] == "restart_rule_discovery":
+        record_id, affected = restart_rule_discovery(wiki, command, account_id)
+    elif command["op"] == "record_response_evidence":
+        if command["expected_edit"] != wiki.edit_counter:
+            raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
+        record_id, affected = save_response_evidence(wiki, command, account_id)
+    elif command["op"] == "set_rule_policy":
+        wiki.rule_policy = command["policy"]
+        wiki.save(update_fields=["rule_policy"])
+        record_id, affected = wiki.pk, set()
+    else:
+        record_id, affected = OPERATIONS[command["op"]](wiki, command)
+    if command["op"] in ("record_event", "edit_event") and "manual_rules" in command:
+        from .wiki_discovery import manual_associations
+        event = WikiEvent.objects.filter(wiki=wiki, pk=command.get("event_id", record_id)).exclude(node_kind="group").first()
+        if event is not None:
+            manual_associations(wiki, event, command["manual_rules"], account_id)
+    check_health_records(affected)
+    check_hierarchies(wiki, affected)
+    return record_id, affected
+
+
+def finish_candidate(wiki, command, record_id, affected, prior_findings):
+    if command["op"] == "apply_repair":
+        finalize_repair(wiki, record_id)
+    wiki.edit_counter += 1
+    _refresh_findings(affected, wiki.edit_counter)
+    refresh_relationship_findings(wiki, affected, wiki.edit_counter)
+    if command.get("policy", wiki.rule_policy) == "strict" and WikiFinding.objects.filter(
+        entry__wiki=wiki, resolved_at_edit__isnull=True,
+    ).exclude(pk__in=prior_findings).exists():
+        reject("NEW_CONSISTENCY_CONFLICT", "Resolve the introduced consistency finding or explicitly save with a flag.")
+    wiki.save(update_fields=["edit_counter"])
+
+
 def save_wiki_change(world_id, account_id, request_key, payload):
     if payload["command"]["op"] == "rebuild_analysis_indexes":
         from .wiki_rule_work import rebuild_analysis_indexes
         return rebuild_analysis_indexes(world_id, account_id, request_key, payload)
+    from uuid import uuid4
+    from .wiki_candidate_ids import candidate_ids
+    from .wiki_pending_saves import NeedsValidation, existing_pending_save, reserve_pending_save
+    from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
+    pending = existing_pending_save(world_id, account_id, request_key, payload)
+    if pending is not None:
+        return pending
+    seed = uuid4()
+    try:
+        with candidate_ids(seed), work_budget(WorkBudget(profile())):
+            return _save_immediate(world_id, account_id, request_key, payload)
+    except (NeedsValidation, WorkBudgetExceeded):
+        return reserve_pending_save(world_id, account_id, request_key, payload, seed)
+
+
+def _save_immediate(world_id, account_id, request_key, payload):
     digest = digest_json(payload)
     receipt_scope = {
         "principal_id": account_id, "operation": "wiki_change",
@@ -868,43 +929,18 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             selected_policy = command.get("policy", wiki.rule_policy)
             prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
                                  .values_list("pk", flat=True)) if selected_policy == "strict" else set()
-            if command["op"] in ("create_image_map", "attach_map_image"):
-                record_id, affected = _save_map_image(wiki, command, account_id)
-            elif command["op"] == "record_rule_evaluation":
-                record_id, affected = record_operational_check(wiki, command, account_id)
-            elif command["op"] == "review_rule_candidate":
-                record_id, affected = review_rule_candidate(wiki, command, account_id)
-            elif command["op"] == "continue_rule_discovery":
-                record_id, affected = continue_rule_discovery(wiki, command, account_id)
-            elif command["op"] == "restart_rule_discovery":
-                record_id, affected = restart_rule_discovery(wiki, command, account_id)
-            elif command["op"] == "record_response_evidence":
-                if command["expected_edit"] != wiki.edit_counter:
-                    raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
-                record_id, affected = save_response_evidence(wiki, command, account_id)
-            elif command["op"] == "set_rule_policy":
-                wiki.rule_policy = command["policy"]
-                wiki.save(update_fields=["rule_policy"])
-                record_id, affected = wiki.pk, set()
-            else:
-                record_id, affected = OPERATIONS[command["op"]](wiki, command)
-            check_health_records(affected)
-            check_hierarchies(wiki, affected)
+            record_id, affected = apply_candidate(wiki, command, account_id)
             impact = Impact(wiki, command, affected, record_id, before)
+            from .wiki_pending_saves import require_interactive_scope
+            require_interactive_scope(wiki, command, affected, record_id, impact)
             refresh_grant_evaluations(wiki, command, affected, impact)
             refresh_operational_checks(wiki, command, account_id, impact)
             refresh_response_evidence(wiki, command, account_id, impact)
             refresh_event_discovery(wiki, command, record_id, account_id, impact)
-            if command["op"] == "apply_repair":
-                finalize_repair(wiki, record_id)
-            wiki.edit_counter += 1
-            _refresh_findings(affected, wiki.edit_counter)
-            refresh_relationship_findings(wiki, affected, wiki.edit_counter)
-            if selected_policy == "strict" and WikiFinding.objects.filter(
-                entry__wiki=wiki, resolved_at_edit__isnull=True,
-            ).exclude(pk__in=prior_findings).exists():
-                reject("NEW_CONSISTENCY_CONFLICT", "Resolve the introduced consistency finding or explicitly save with a flag.")
-            wiki.save(update_fields=["edit_counter"])
+            from .wiki_pending_saves import capture_outputs
+            from .wiki_work_budget import retain_output
+            retain_output(capture_outputs(wiki, [set()] * 6))
+            finish_candidate(wiki, command, record_id, affected, prior_findings)
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},
