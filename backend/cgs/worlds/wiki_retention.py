@@ -21,6 +21,8 @@ def record_retention_evaluations(wiki, grant, policy):
     if not revisions.exists():
         return
     boundaries = {grant.learned_at}
+    if grant.ended_at is not None:
+        boundaries.add(grant.ended_at)
     for revision in revisions:
         start, end = _rule_bounds(revision.definition["effective"]["terms"])
         boundaries.update((start, end + 1))

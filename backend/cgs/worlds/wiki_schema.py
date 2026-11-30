@@ -657,6 +657,11 @@ class RecordRuleEvaluation(StrictSerializer):
     policy = serializers.ChoiceField(choices=("strict", "flag"), default="strict")
 
 
+class SetRulePolicy(StrictSerializer):
+    op = serializers.ChoiceField(choices=("set_rule_policy",))
+    policy = serializers.ChoiceField(choices=("strict", "flag"))
+
+
 class RecordQuestAward(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_quest_award",))
     ability_id = WikiRef()
@@ -918,6 +923,7 @@ COMMANDS = {
     "record_learned_ability": RecordLearnedAbility,
     "record_quest_award": RecordQuestAward,
     "record_rule_evaluation": RecordRuleEvaluation,
+    "set_rule_policy": SetRulePolicy,
     "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,
 }
@@ -933,7 +939,7 @@ class WikiWriteInput(StrictSerializer):
     def validate_command(self, value):
         if not isinstance(value, dict) or not isinstance(value.get("op"), str):
             raise serializers.ValidationError("Choose a Wiki operation.")
-        if value["op"] == "save_definition_revision":
+        if value["op"] in ("save_definition_revision", "apply_repair"):
             from .wiki_rule_wire import rule_validator, within_rule_shape_limits
 
             envelope = {"expected_edit": self.initial_data.get("expected_edit"), "command": value}

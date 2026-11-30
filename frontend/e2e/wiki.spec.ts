@@ -17,6 +17,160 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+for (const repair of ['rating', 'reassign', 'cancel'] as const) {
+  test(`applies and reopens a reviewed Ward Step repair (${repair})`, async ({ page }, info) => {
+    test.setTimeout(90_000)
+    page.setDefaultTimeout(8_000)
+    await openWiki(page, 'W2 reviewed repair')
+    const world = new URL(page.url()).pathname
+    const wiki = '/api/v1' + world.slice(0, -1)
+    const session = await (await page.request.get('/api/v1/session')).json()
+    let edit = 0
+    async function write(command: Record<string, unknown>) {
+      const response = await page.request.post(wiki + '/changes', {
+        data: { expected_edit: edit, command },
+        headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+      })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      const result = await response.json(); edit = result.edit_counter
+      return result.record_id as string
+    }
+    const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
+    const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+    const replacement = await write({ op: 'create_entry', kind: 'person', name: 'Tarin' })
+    const source = await write({ op: 'create_entry', kind: 'source', name: 'Training ledger' })
+    const traits: string[] = []
+    for (const name of ['Focus control', 'Ward control']) {
+      const trait = await write({ op: 'create_entry', kind: 'trait', name }); traits.push(trait)
+      await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0 })
+      await write({ op: 'record_fact', entry_id: replacement, field: 'actual_rating', qualifier_id: trait, value: '10', from_tick: 0 })
+    }
+    await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'strict', definition: {
+      family: crypto.randomUUID(), entry: ability, purpose: 'acquisition', roles: { holder: 'character' },
+      registry: '00000000-0000-4000-8000-000000000019', source: [],
+      effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+      expression: { kind: 'call', operator: 'O05', clause: crypto.randomUUID(), bindings: {}, args: traits.map(trait => ({
+        kind: 'call', operator: 'O03.GE', clause: crypto.randomUUID(), bindings: {}, args: [
+          { kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+            subject: { kind: 'role', name: 'holder' }, field: { kind: 'const', value: { kind: 'text', value: 'actual_rating' } },
+            qualifier: { kind: 'const', value: { kind: 'ref', ref: { id: trait, kind: 'trait' } } },
+          } }, { kind: 'const', value: { kind: 'quantity', decimal: '10', unit: 'rating_level' } },
+        ],
+      })) },
+    } })
+    const grant = await write({ op: 'record_learned_ability', character_id: holder, ability_id: ability, learned_at: 0, policy: 'flag' })
+    await write({ op: 'record_learned_ability', character_id: replacement, ability_id: ability, learned_at: 0 })
+    await write({ op: 'record_ability_assignment', grant_id: grant, name: 'Ward practice', tick: 2, required: true })
+    await write({ op: 'record_event', name: 'Earlier Ward Step use', tick: 0, ability_use: { ability_id: ability, actor_id: holder } })
+    const original = (await readWiki(page, '/entries/' + holder, { at: 0 })).article!.learned_abilities![0].evaluations![0]
+    await page.reload()
+    await page.getByRole('link', { name: 'Characters', exact: true }).click()
+    await openEntry(page, 'Mira', 'Character')
+    await showTime(page, 0)
+    const learned = page.getByRole('region', { name: 'Learned abilities' })
+    await page.getByRole('region', { name: 'Consistency findings' }).getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ }).click()
+    await learned.getByRole('button', { name: 'Review repairs' }).click()
+    const review = page.getByRole('region', { name: 'Review repairs' })
+    if (repair === 'rating') {
+      const option = review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true })
+      await option.click()
+      await option.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).check()
+    } else {
+      await review.getByLabel('Keep ability access').uncheck()
+      await review.getByLabel('Check planned assignments from time').fill('1')
+      await review.getByRole('button', { name: 'Update repair preview' }).click()
+      const ending = review.getByText('End access from time 1 · 1 proposed change', { exact: true })
+      await ending.click()
+      await ending.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).first().check()
+      const followup = review.getByText(repair === 'reassign' ? 'Reassign to Tarin · 2 proposed changes' : 'Cancel assignment · 2 proposed changes', { exact: true })
+      await followup.click()
+      await followup.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).first().check()
+    }
+    const apply = review.getByRole('form', { name: 'Apply reviewed repair' })
+    if (repair === 'rating') await apply.getByRole('combobox', { name: 'Repair source', exact: true }).selectOption({ label: 'Training ledger' })
+    if (repair === 'cancel') {
+      await expect(apply.getByRole('button', { name: 'Apply reviewed repair' })).toBeDisabled()
+      await apply.getByRole('combobox', { name: 'Repair save policy', exact: true }).selectOption('flag')
+    }
+    await review.screenshot({ path: info.outputPath('reviewed-repair-plan.png') })
+    const attempts: { key: string; id: string; receipt: string }[] = []
+    const changesPath = '**/api/v1/worlds/*/wiki/changes'
+    if (repair === 'rating') await page.route(changesPath, async route => {
+      const response = await route.fetch()
+      expect(response.ok()).toBeTruthy()
+      const result = await response.json()
+      attempts.push({ key: route.request().headers()['idempotency-key'], id: result.record_id, receipt: result.receipt_id })
+      if (attempts.length === 1) await route.abort('failed')
+      else await route.fulfill({ response })
+    })
+    await apply.getByRole('button', { name: 'Apply reviewed repair' }).click()
+    if (repair === 'rating') {
+      await expect(page.getByRole('alert')).toContainText('couldn’t confirm the save')
+      await page.reload()
+      await page.getByRole('button', { name: 'Retry save', exact: true }).click()
+      await expect(page.getByText('Wiki change saved.', { exact: true })).toBeVisible()
+      await expect(review).toHaveCount(0)
+      await page.unroute(changesPath)
+      expect(attempts).toHaveLength(2)
+      expect(attempts[0]).toEqual(attempts[1])
+    }
+    await expect(review).toHaveCount(0)
+    await page.reload()
+    await expect(learned).toContainText('Reviewed repair saved')
+    await expect(learned).toContainText(repair === 'rating'
+      ? 'Earlier check · Acquisition requirements unmet' : 'Acquisition requirements unmet')
+    const saved = (await readWiki(page, '/entries/' + holder, { at: 0 })).article!.learned_abilities![0]
+    expect(saved.repairs?.length).toBe(1)
+    expect(saved.repairs?.[0].receipt_id).toBeTruthy()
+    if (repair === 'rating') {
+      expect(saved.evaluations?.map(item => item.status)).toEqual(['passed', 'failed'])
+      expect(saved.evaluations?.[1]).toEqual(original)
+      expect(saved.repairs?.[0].source_id).toBe(source)
+      const worldPolicy = page.getByRole('combobox', { name: 'World rule policy', exact: true })
+      await worldPolicy.selectOption('strict')
+      await expect(worldPolicy).toHaveValue('strict')
+      await page.reload()
+      await expect(worldPolicy).toHaveValue('strict')
+      await worldPolicy.selectOption('flag')
+      await expect(worldPolicy).toHaveValue('flag')
+      await showTime(page, 1)
+      const later = (await readWiki(page, '/entries/' + holder, { at: 1 })).article!.values!
+      expect(later.find(value => value.field === 'actual_rating' && value.qualifier_id === traits[0])).toMatchObject({ value: '5' })
+    } else {
+      expect(saved.ended_at).toBe(1)
+      expect(saved.evaluations).toEqual([original])
+      await showTime(page, 2)
+      const findings = page.getByRole('region', { name: 'Consistency findings' })
+      await expect(findings.getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ })).toHaveCount(0)
+      if (repair === 'cancel') {
+        await expect(findings).toContainText('Ward practice · Required commitment unresolved')
+        expect(saved.assignments?.[0].cancelled).toBe(true)
+        await learned.getByRole('button', { name: 'Review repairs' }).click()
+        await review.getByLabel('Keep ability access').uncheck()
+        await review.getByRole('button', { name: 'Update repair preview' }).click()
+        const followups = review.getByText('Review assignments after access ended at time 1 · 0 proposed changes', { exact: true })
+        await followups.click()
+        await followups.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).first().check()
+        const restore = review.getByText('Reassign to Tarin · 1 proposed change', { exact: true })
+        await restore.click()
+        await restore.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).first().check()
+        await apply.getByRole('button', { name: 'Apply reviewed repair' }).click()
+        await expect(review).toHaveCount(0)
+        await page.reload()
+        await expect(findings).not.toContainText('Required commitment unresolved')
+        expect((await readWiki(page, '/entries/' + holder, { at: 2 })).article!.learned_abilities![0].repairs?.length).toBe(2)
+      } else {
+        await openEntry(page, 'Tarin', 'Character')
+        await showTime(page, 2)
+        await expect(learned).toContainText('Ward practice · Planned for time 2 · Required')
+        const changed = (await readWiki(page, '/entries/' + replacement, { at: 2 })).article!.learned_abilities![0]
+        expect(changed.assignments?.length).toBe(1)
+      }
+    }
+    await learned.screenshot({ path: info.outputPath('reopened-repair.png') })
+  })
+}
+
 test('authors typed load and authority rules from Definitions and reopens findings', async ({ page }, info) => {
   test.setTimeout(90_000)
   page.setDefaultTimeout(8_000)

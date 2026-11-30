@@ -26,6 +26,7 @@ from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
 from .wiki_rule_revisions import save_rule_revision
 from .wiki_operational_rules import record_operational_check, refresh_operational_checks
+from .wiki_repair_writes import apply_reviewed_repair, finalize_repair
 from .wiki_schema import (
     ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_PERFORMERS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
@@ -671,6 +672,8 @@ def _correct_learned_ability(wiki, command):
     learned = _in_world(
         WikiLearnedAbility.objects.filter(character__wiki=wiki), command["learned_ability_id"],
     )
+    if learned.ended_at is not None and command["learned_at"] > learned.ended_at:
+        reject("GRANT_AFTER_ACCESS_END", "Keep acquisition on or before the recorded access end.")
     if learned.assignments.filter(tick__lt=command["learned_at"]).exists():
         reject("ASSIGNMENT_BEFORE_GRANT", "Review planned assignments before moving the grant past their time.")
     learned.learned_at = command["learned_at"]
@@ -684,6 +687,8 @@ def _record_ability_assignment(wiki, command):
     grant = _in_world(WikiLearnedAbility.objects.filter(character__wiki=wiki, ability__wiki=wiki), command["grant_id"])
     if command["tick"] < grant.learned_at:
         reject("ASSIGNMENT_BEFORE_GRANT", "Choose an assignment time on or after the grant.")
+    if wiki.rule_policy == "strict" and grant.ended_at is not None and command["tick"] >= grant.ended_at:
+        reject("ASSIGNMENT_AFTER_ACCESS_END", "Choose a grant active at the assignment time.")
     assignment = WikiAbilityAssignment.objects.create(
         grant=grant, name=command["name"], tick=command["tick"], required=command["required"],
     )
@@ -691,6 +696,7 @@ def _record_ability_assignment(wiki, command):
 
 
 OPERATIONS = {
+    "apply_repair": apply_reviewed_repair,
     "save_definition_revision": save_rule_revision,
     "record_quest_award": record_quest_award,
     "record_ability_assignment": _record_ability_assignment,
@@ -863,24 +869,40 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             if wiki.edit_counter != payload["expected_edit"]:
                 raise CgsError(409, "STALE_WIKI", "This Wiki changed before you saved.", conflict_revision=wiki.edit_counter)
             command = payload["command"]
+            selected_policy = command.get("policy", wiki.rule_policy)
+            prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
+                                 .values_list("pk", flat=True)) if selected_policy == "strict" else set()
             if command["op"] in ("create_image_map", "attach_map_image"):
                 record_id, affected = _save_map_image(wiki, command, account_id)
             elif command["op"] == "record_rule_evaluation":
                 record_id, affected = record_operational_check(wiki, command, account_id)
+            elif command["op"] == "set_rule_policy":
+                wiki.rule_policy = command["policy"]
+                wiki.save(update_fields=["rule_policy"])
+                record_id, affected = wiki.pk, set()
             else:
                 record_id, affected = OPERATIONS[command["op"]](wiki, command)
             check_health_records(affected)
             check_hierarchies(wiki, affected)
             refresh_grant_evaluations(wiki, command, affected)
             refresh_operational_checks(wiki, command, account_id)
+            if command["op"] == "apply_repair":
+                finalize_repair(wiki, record_id)
             wiki.edit_counter += 1
             _refresh_findings(affected, wiki.edit_counter)
             refresh_relationship_findings(wiki, affected, wiki.edit_counter)
+            if selected_policy == "strict" and WikiFinding.objects.filter(
+                entry__wiki=wiki, resolved_at_edit__isnull=True,
+            ).exclude(pk__in=prior_findings).exists():
+                reject("NEW_CONSISTENCY_CONFLICT", "Resolve the introduced consistency finding or explicitly save with a flag.")
             wiki.save(update_fields=["edit_counter"])
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},
             )
+            if command["op"] == "apply_repair":
+                from .models import WikiRepairApplication
+                WikiRepairApplication.objects.filter(pk=record_id).update(receipt=receipt)
         elif receipt.input_digest != digest:
             raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
 

@@ -130,8 +130,11 @@ export type WikiGrantEvaluation = {
   }[]
 }
 export type WikiLearnedAbility = {
+  ended_at?: number | null
+  repairs?: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;
+    source_id: string | null; edits: WikiRepairEdit[]; policy: 'strict' | 'flag' }[]
   retention_evaluations?: (Omit<WikiGrantEvaluation, 'learned_at' | 'source'> & { from_tick: number; until_tick: number | null })[]
-  assignments?: { id: string; name: string; tick: number; required: boolean }[]
+  assignments?: { id: string; name: string; tick: number; required: boolean; cancelled?: boolean }[]
   id: string
   ability_id: string
   learned_at: number
@@ -278,6 +281,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
+  rule_policy?: 'strict' | 'flag'
   operational_rules?: WikiRuleRevision[]
   world_name: string; at: number | null; viewpoint: WikiEntry | null; entries: WikiEntry[]; fields: WikiField[]
   world_introduction?: string
@@ -316,6 +320,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
+  | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
+  | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
   | { op: 'record_rule_evaluation'; revision_id: string; subject_id: string; tick: number; policy: 'strict' | 'flag' }
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule; supersedes: string | null; policy: 'strict' | 'flag' }
   | { op: 'record_quest_award'; ability_id: string; holder_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }
@@ -377,13 +383,18 @@ export type WikiAttempt = { key: string; edit: number; command: WikiCommand; loc
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'
 
+export type WikiRepairEdit = {
+  subject: { id: string; kind: string }; field: string; qualifier: { id: string; kind: string } | null
+  action: 'set' | 'add' | 'end' | 'remove'; value: WikiRuleValue | null; effective: WikiRatingRule['effective']
+}
 export type WikiRepairPreview = {
+  base_evaluation: string
   base_edit: number
   root_issue_ids: string[]
   reasons: { id: string; actual: { value: string } }[]
   issues: { id: string; reason_ids: string[]; options: string[] }[]
   options: {
-    id: string; description: string; downstream_issue_ids: string[]
+    id: string; description: string; downstream_issue_ids: string[]; edits: WikiRepairEdit[]
     cost: { distinct_edits: number; assumptions: string[] }; unexamined: string[]
   }[]
 }

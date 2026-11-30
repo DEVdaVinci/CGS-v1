@@ -8,7 +8,7 @@ from cgs.api import resource_unavailable
 from .drafts import _scoped_read
 from .models import (
     WikiAbilityAssignment, WikiAssertion, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport, WikiFinding,
-    WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiRuleEvaluation, WikiRuleRevision, WikiWorld,
+    WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiRepairApplication, WikiRuleEvaluation, WikiRuleRevision, WikiWorld,
 )
 from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
 from .wiki_events import event_bounds
@@ -373,8 +373,16 @@ def _learned_abilities(character, at):
     return [
         {
             "id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source,
+            "ended_at": item.ended_at,
+            "repairs": [{"id": str(repair.pk), "source_edit": repair.source_edit, "receipt_id": str(repair.receipt_id),
+                         "base_evaluation_id": str(repair.base_evaluation_id),
+                         "successor_evaluation_id": str(repair.successor_evaluation_id),
+                         "source_id": str(repair.source_id) if repair.source_id else None,
+                         "edits": repair.edits, "policy": repair.policy}
+                        for repair in WikiRepairApplication.objects.filter(base_evaluation__grant=item).order_by("source_edit")],
             "assignments": [
-                {"id": str(assignment.pk), "name": assignment.name, "tick": assignment.tick, "required": assignment.required}
+                {"id": str(assignment.pk), "name": assignment.name, "tick": assignment.tick, "required": assignment.required,
+                 "cancelled": assignment.cancelled}
                 for assignment in item.assignments.all()
             ],
             "evaluations": [
@@ -577,6 +585,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
         if observer is None:
             response.update(
                 can_edit=can_edit(membership), edit_counter=wiki.edit_counter if wiki else 0,
+                rule_policy=wiki.rule_policy if wiki else "flag",
                 checked_scope="temporal_and_references",
                 days_per_year=wiki.days_per_year if wiki else None,
                 world_introduction=wiki.introduction if wiki else "",

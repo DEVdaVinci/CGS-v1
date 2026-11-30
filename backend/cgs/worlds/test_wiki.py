@@ -471,6 +471,160 @@ class WikiTests(TransactionTestCase):
         self.assertTrue(rule_validator("Result").is_valid(current["result"]), current["result"])
         self.assertNotIn("rule_evaluations", self.article(actor, observer=actor))
 
+    def _repair_fixture(self, *, private=False):
+        ability = self.entry("Ward Step", "ability")
+        holder = self.entry("Mira", "person")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a, until_tick=10)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b, until_tick=10)
+        source = self.entry("Training ledger", "source", author_only=private)
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict",
+                    "definition": {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                        "roles": {"holder": "character"}, "registry": RATING_REGISTRY_V1, "source": [],
+                        "expression": ward_step_expression(a, b), "effective": {"kind": "constraints", "terms": [
+                            {"kind": "lower", "tick": 0, "inclusive": True}]}}})
+        grant = self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                            "learned_at": 2, "policy": "flag"})
+        evaluation = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
+        edit = {"subject": {"id": holder, "kind": "character"}, "field": "actual_rating",
+                "qualifier": {"id": b, "kind": "trait"}, "action": "set",
+                "value": {"kind": "quantity", "decimal": "10", "unit": "rating_level"},
+                "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 2}]}}
+        command = {"op": "apply_repair", "version": 1, "base_evaluation": evaluation["id"],
+                   "edits": [edit], "policy": "strict", "source": {"id": source, "kind": "source"}}
+        return ability, holder, a, b, source, grant, evaluation, command
+
+    def test_reviewed_rating_repair_history_retry_stale_and_policy(self):
+        from copy import deepcopy
+        from .models import WikiAssertion, WikiRepairApplication
+        _, holder, _, b, source, _, original, command = self._repair_fixture()
+        baseline = list(WikiAssertion.objects.filter(entry_id=holder).values())
+        unsourced = {key: value for key, value in command.items() if key != "source"}
+        self.assertEqual(self.post(unsourced).status_code, 422)
+        invalid = deepcopy(command)
+        invalid["edits"].append({**invalid["edits"][0], "field": "arbitrary_override"})
+        self.assertEqual(self.post(invalid).status_code, 422)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), baseline)
+        self.assertEqual(WikiRepairApplication.objects.count(), 0)
+        insufficient = deepcopy(command)
+        insufficient["edits"][0]["value"]["decimal"] = "6"
+        self.assertEqual(self.post(insufficient).status_code, 422)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), baseline)
+        key, before = uuid4(), self.edit
+        response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.edit = response.json()["edit_counter"]
+        self.assertEqual(self.post(command, key=key, expected=before).json(), response.json())
+        self.assertEqual(self.post({**command, "policy": "flag"}, key=key, expected=before).status_code, 409)
+        self.assertEqual(self.post(command, expected=before).status_code, 409)
+        self.assertEqual(self.post(command).status_code, 409)
+        application = WikiRepairApplication.objects.get(pk=response.json()["record_id"])
+        self.assertEqual(str(application.receipt_id), response.json()["receipt_id"])
+        self.assertEqual(str(application.source_id), source)
+        self.assertEqual(application.before_state[0]["value"], "5")
+        grant = self.article(holder, 2)["learned_abilities"][0]
+        self.assertEqual([item["status"] for item in grant["evaluations"]], ["passed", "failed"])
+        self.assertEqual(grant["evaluations"][1], original)
+        self.assertEqual(grant["repairs"][0]["id"], str(application.pk))
+        def rating(at):
+            return next(item["value"] for item in self.article(holder, at)["values"]
+                        if item["field"] == "actual_rating" and item.get("qualifier_id") == b)
+        self.assertEqual([rating(at) for at in (1, 2, 3, 9)], ["5", "10", "5", "5"])
+        point = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=b, from_tick=2)
+        self.assertEqual((point.until_tick, str(point.citation_id)), (3, source))
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        denied = self.post({"op": "correct_fact", "assertion_id": str(point.pk), "value": "5"})
+        self.assertEqual(denied.status_code, 422, denied.json())
+        point.refresh_from_db()
+        self.assertEqual(point.value, "10")
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.apply({"op": "correct_fact", "assertion_id": str(point.pk), "value": "5"})
+        self.assertEqual(self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]["status"], "failed")
+        outside, token = self.sign_in(provision("unauthorized-repair-writer"))
+        self.assertEqual(self.post(command, browser=outside, token=token).status_code, 404)
+
+    def test_access_repair_requires_assignment_followups_and_preserves_occurrences(self):
+        from .models import WikiAbilityAssignment, WikiLearnedAbility, WikiRepairApplication
+        ability, holder, a, b, _, grant_id, original, command = self._repair_fixture()
+        replacement = self.entry("Tarin", "person")
+        for trait in (a, b):
+            self.fact(replacement, "actual_rating", "10", qualifier_id=trait)
+        replacement_grant = self.apply({"op": "record_learned_ability", "character_id": replacement,
+                                       "ability_id": ability, "learned_at": 0})
+        assignment = self.apply({"op": "record_ability_assignment", "grant_id": grant_id,
+                                 "name": "Required practice", "tick": 4, "required": True})
+        event = self.apply({"op": "record_event", "name": "Witnessed Ward Step", "tick": 2,
+                            "ability_use": {"ability_id": ability, "actor_id": holder}})
+        occurred = WikiEvent.objects.get(pk=event)
+        before_event = (occurred.pk, occurred.tick, occurred.ability_id, occurred.performed_by_id)
+        ending = {"subject": {"id": grant_id, "kind": "grant"}, "field": "ability_access", "qualifier": None,
+                  "action": "end", "value": None, "effective": {"kind": "constraints", "terms": [
+                      {"kind": "lower", "tick": 3, "inclusive": True}]}}
+        target = {"subject": {"id": assignment, "kind": "ability_assignment"}, "field": "assigned_grant",
+                  "qualifier": None, "action": "set", "value": {"kind": "ref", "ref": {"id": replacement_grant, "kind": "grant"}},
+                  "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 4}]}}
+        plan = {**command, "edits": [ending]}
+        self.assertEqual(self.post(plan).status_code, 422)
+        cancelled = {**target, "field": "assignment", "action": "remove", "value": None}
+        self.assertEqual(self.post({**plan, "edits": [ending, cancelled]}).status_code, 422)
+        self.assertIsNone(WikiLearnedAbility.objects.get(pk=grant_id).ended_at)
+        self.assertEqual(str(WikiAbilityAssignment.objects.get(pk=assignment).grant_id), grant_id)
+        repair = self.apply({**plan, "edits": [ending, target]})
+        self.assertEqual(WikiLearnedAbility.objects.get(pk=grant_id).ended_at, 3)
+        self.assertEqual(str(WikiAbilityAssignment.objects.get(pk=assignment).grant_id), replacement_grant)
+        self.assertEqual(self.article(holder, 4)["learned_abilities"][0]["evaluations"], [original])
+        occurred.refresh_from_db()
+        self.assertEqual((occurred.pk, occurred.tick, occurred.ability_id, occurred.performed_by_id), before_event)
+        self.assertEqual(len(WikiRepairApplication.objects.get(pk=repair).before_state), 2)
+
+    def test_flagged_commitment_reopens_and_accepts_reassignment_followup(self):
+        from .models import WikiAbilityAssignment, WikiRepairApplication
+        from .wiki_repairs import explore_grant_repairs
+        ability, holder, a, b, _, grant, original, command = self._repair_fixture()
+        replacement = self.entry("Tarin", "person")
+        for trait in (a, b):
+            self.fact(replacement, "actual_rating", "10", qualifier_id=trait)
+        self.apply({"op": "record_learned_ability", "character_id": replacement, "ability_id": ability, "learned_at": 0})
+        assignment = self.apply({"op": "record_ability_assignment", "grant_id": grant,
+                                 "name": "Required practice", "tick": 4, "required": True})
+        tree = explore_grant_repairs(self.world, self.owner.pk, original["id"], self.edit, 3, False)
+        cancellation = next(option for option in tree["options"] if option["description"] == "Cancel assignment")
+        self.apply({**command, "edits": cancellation["edits"], "policy": "flag"})
+        self.assertTrue(WikiAbilityAssignment.objects.get(pk=assignment).cancelled)
+        reopened = explore_grant_repairs(self.world, self.owner.pk, original["id"], self.edit, 3, False)
+        followup = next(option for option in reopened["options"] if option["description"] == "Reassign to Tarin")
+        self.assertEqual(len(followup["edits"]), 1)
+        self.apply({**command, "edits": followup["edits"]})
+        saved = WikiAbilityAssignment.objects.get(pk=assignment)
+        self.assertEqual(str(saved.grant.character_id), replacement)
+        self.assertFalse(saved.cancelled)
+        self.assertEqual(WikiRepairApplication.objects.filter(base_evaluation_id=original["id"]).count(), 2)
+        self.assertEqual(self.article(holder, 4)["learned_abilities"][0]["evaluations"], [original])
+
+    def test_point_repair_at_interval_start_preserves_future_and_private_evidence(self):
+        from .models import WikiAssertion
+        _, holder, _, b, source, grant, _, command = self._repair_fixture(private=True)
+        self.apply({"op": "correct_learned_ability", "learned_ability_id": grant, "learned_at": 0, "policy": "flag"})
+        command["base_evaluation"] = self.article(holder, 0)["learned_abilities"][0]["evaluations"][0]["id"]
+        command["edits"][0]["effective"]["terms"][0]["tick"] = 0
+        self.apply(command)
+        point = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=b, from_tick=0)
+        tail = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=b, from_tick=1)
+        self.assertEqual((point.value, point.until_tick, point.author_only, str(point.citation_id)), ("10", 1, True, source))
+        self.assertEqual((tail.value, tail.until_tick, tail.author_only), ("5", 10, False))
+
+    def test_world_strict_policy_rejects_new_canon_conflicts(self):
+        subject = self.entry("Relief bridge")
+        self.fact(subject, "status", "Open")
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        response = self.post({"op": "record_fact", "entry_id": subject, "field": "status", "value": "Closed", "from_tick": 0})
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(self.values(subject, 0)["status"], "Open")
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.fact(subject, "status", "Closed")
+        self.assertEqual(self.values(subject, 0)["status"], "conflict")
+
     def test_absent_quest_award_rechecks_existing_grant(self):
         holder = self.entry("Mira", "person")
         ability = self.entry("Ward Step", "ability")

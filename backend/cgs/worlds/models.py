@@ -161,6 +161,7 @@ class DraftLinkKey(CreatedRecord):
 class WikiWorld(models.Model):
     world = models.OneToOneField(World, primary_key=True, on_delete=models.RESTRICT)
     edit_counter = models.PositiveBigIntegerField(default=0)
+    rule_policy = models.CharField(max_length=6, choices=(("flag", "Save and flag"), ("strict", "Block contradictions")), default="flag")
     days_per_year = models.PositiveIntegerField(null=True, blank=True)
     introduction = models.CharField(max_length=3000, blank=True, default="", db_default="")
     featured_entry_ids = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()), blank=True)
@@ -454,6 +455,7 @@ class WikiLearnedAbility(CreatedRecord):
     character = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="wiki_learned_abilities")
     ability = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="wiki_learners")
     learned_at = models.PositiveBigIntegerField()
+    ended_at = models.PositiveBigIntegerField(null=True)
     source = models.CharField(max_length=500, blank=True, default="")
 
     class Meta:
@@ -506,6 +508,7 @@ class WikiAbilityAssignment(CreatedRecord):
     name = models.CharField(max_length=120)
     tick = models.PositiveBigIntegerField()
     required = models.BooleanField(default=False)
+    cancelled = models.BooleanField(default=False)
 
 
 class WikiGrantEvaluation(CreatedRecord):
@@ -521,6 +524,18 @@ class WikiGrantEvaluation(CreatedRecord):
         constraints = [
             models.UniqueConstraint(fields=["grant", "source_edit"], name="wiki_unique_grant_evaluation"),
         ]
+
+
+class WikiRepairApplication(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    base_evaluation = models.ForeignKey(WikiGrantEvaluation, on_delete=models.RESTRICT, related_name="repairs")
+    successor_evaluation = models.ForeignKey(WikiGrantEvaluation, on_delete=models.RESTRICT, null=True, related_name="repair_sources")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, null=True, related_name="repair_citations")
+    receipt = models.OneToOneField(MutationReceipt, on_delete=models.RESTRICT, null=True)
+    source_edit = models.PositiveBigIntegerField()
+    edits = models.JSONField()
+    before_state = models.JSONField()
+    policy = models.CharField(max_length=6)
 
 
 class WikiRuleEvaluation(CreatedRecord):

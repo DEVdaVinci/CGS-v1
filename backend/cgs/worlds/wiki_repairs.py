@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import OuterRef, Q, Subquery
 
 from cgs.api import CgsError, resource_unavailable
 
@@ -124,27 +124,32 @@ def _replacement_grants(grant, tick):
     latest = WikiGrantEvaluation.objects.filter(grant_id=OuterRef("pk")).order_by("-source_edit")
     return list(WikiLearnedAbility.objects.filter(
         ability=grant.ability, character__wiki=grant.character.wiki, learned_at__lte=tick,
-    ).exclude(pk=grant.pk).annotate(
+    ).filter(Q(ended_at__isnull=True) | Q(ended_at__gt=tick)).exclude(pk=grant.pk).annotate(
         checked_status=Subquery(latest.values("status")[:1]),
     ).filter(checked_status="passed").select_related("character").order_by("character__name", "id")[:9])
 
 
 def _end_access(tree, root, evaluation, start):
     grant = evaluation.grant
-    end = _edit(_ref(grant.pk, "grant"), "ability_access", "end", None, _time(start, "lower"))
+    start = grant.ended_at if grant.ended_at is not None else start
+    prefix = [] if grant.ended_at is not None else [
+        _edit(_ref(grant.pk, "grant"), "ability_access", "end", None, _time(start, "lower"))]
     children = []
-    assignments = list(grant.assignments.filter(tick__gte=start).order_by("tick", "pk")[:17])
+    assignments = list(grant.assignments.filter(tick__gte=start).filter(
+        Q(cancelled=False) | Q(cancelled=True, required=True)).order_by("tick", "pk")[:17])
     for assignment in assignments[:16]:
         target = _ref(assignment.pk, "ability_assignment")
         effective = _time(assignment.tick)
-        child = tree.issue("ASSIGNMENT_LOSES_ACCESS", f"{assignment.name} at time {assignment.tick} loses its holder", target)
+        child = tree.issue("REQUIRED_ASSIGNMENT_CANCELLED" if assignment.cancelled else "ASSIGNMENT_LOSES_ACCESS",
+                           f"{assignment.name} at time {assignment.tick} needs an active holder", target) if grant.ended_at is not None else tree.issue(
+                               "ASSIGNMENT_LOSES_ACCESS", f"{assignment.name} at time {assignment.tick} loses its holder", target)
         children.append(child)
         replacements = _replacement_grants(grant, assignment.tick)
         for replacement in replacements[:8]:
             edit = _edit(target, "assigned_grant", "set", {
                 "kind": "ref", "ref": _ref(replacement.pk, "grant"),
             }, effective)
-            tree.option(child, f"Reassign to {replacement.character.name}", [end, edit], fixed=[root, child],
+            tree.option(child, f"Reassign to {replacement.character.name}", prefix + [edit], fixed=[root, child],
                         assumptions=["This keeps practice scheduled. The replacement has a passing saved acquisition check. Check availability before applying."])
         cancel = _edit(target, "assignment", "remove", None, effective)
         commitment = []
@@ -152,7 +157,7 @@ def _end_access(tree, root, evaluation, start):
             commitment.append(tree.issue(
                 "REQUIRED_ASSIGNMENT_CANCELLED", f"The required assignment {assignment.name} would be left unfulfilled", target,
             ))
-        cancellation = tree.option(child, "Cancel assignment", [end, cancel], fixed=[root, child], children=commitment)
+        cancellation = tree.option(child, "Cancel assignment", prefix + [cancel], fixed=[root, child], children=commitment)
         if len(replacements) > 8:
             cancellation["unexamined"].append("Additional replacements may be available.")
         if commitment:
@@ -161,9 +166,10 @@ def _end_access(tree, root, evaluation, start):
                     "kind": "ref", "ref": _ref(replacement.pk, "grant"),
                 }, effective)
                 tree.option(commitment[0], f"Keep the assignment and reassign to {replacement.character.name}",
-                            [end, replacement_edit], fixed=[root, child, commitment[0]],
+                            prefix + [replacement_edit], fixed=[root, child, commitment[0]],
                             assumptions=["This replaces the proposed cancellation. Check replacement availability."])
-    option = tree.option(root, f"End access from time {start}", [end], fixed=[root], children=children,
+    description = f"End access from time {start}" if prefix else f"Review assignments after access ended at time {start}"
+    option = tree.option(root, description, prefix, fixed=[root], children=children,
                          assumptions=["The original acquisition evaluation remains in History."])
     if len(assignments) > 16:
         option["unexamined"].append("More assignments may depend on this grant after the first sixteen.")

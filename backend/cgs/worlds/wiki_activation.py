@@ -111,6 +111,8 @@ def evaluate_activation(world_id, account_id, definition, holder_id, destination
             character=holder, ability_id=definition["entry"], learned_at__lte=tick,
         ).first()
         check = grant.evaluations.order_by("-source_edit").first() if grant else None
+        if grant and grant.ended_at is not None and tick >= grant.ended_at:
+            return False, "ACCESS_ENDED", activation.stage, []
         if grant is None or (check and check.status == "failed"):
             return False, "GRANT_REQUIRED", activation.stage, []
         if check and check.status == "unresolved":

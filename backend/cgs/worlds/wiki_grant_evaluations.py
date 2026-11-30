@@ -27,6 +27,8 @@ def record_quest_award(wiki, command):
 
 def evaluate_grant_rules(grant, purpose, at):
     """Share typed evaluation between acquisition and continuing eligibility."""
+    if purpose == "retention" and grant.ended_at is not None and at >= grant.ended_at:
+        return "outside", []
     candidates = list(WikiRuleRevision.objects.filter(
         family__entry=grant.ability, definition__purpose=purpose,
     ).order_by("family_id", "-revision"))
@@ -112,14 +114,16 @@ def refresh_grant_evaluations(wiki, command, affected):
         policy = command["policy"]
     elif operation == "record_quest_award":
         grants = grants.filter(ability_id=command["ability_id"], character_id=command["holder_id"])
-        policy = "flag"
+        policy = wiki.rule_policy
+    elif operation == "apply_repair":
+        policy = command["policy"]
     elif operation in ("record_learned_ability", "correct_learned_ability"):
         grants = grants.filter(pk=command["learned_ability_id"]) if operation == "correct_learned_ability" else grants.filter(
             character_id=command["character_id"], ability_id=command["ability_id"],
         )
         policy = command.get("policy", "strict")
     elif any(field in ("actual_rating", "character_class", "species", "extra_class") for _, field in affected):
-        policy = "flag"
+        policy = wiki.rule_policy
     else:
         return
     for grant in grants.order_by("pk"):

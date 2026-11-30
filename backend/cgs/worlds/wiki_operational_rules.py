@@ -205,7 +205,8 @@ def refresh_operational_checks(wiki, command, account_id):
         # the former association and its evidence rather than deleting history.
         revision = revision or candidates.first()
         _save_check(wiki, revision, check.subject, check.tick,
-                    command.get("policy", "flag") if command["op"] == "save_definition_revision" else "flag", account_id, previous=check)
+                    command["policy"] if command["op"] in ("save_definition_revision", "apply_repair") else wiki.rule_policy,
+                    account_id, previous=check)
 
 
 def describe_check(check):

@@ -454,7 +454,7 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
     link.hash = 'wiki-record-' + fact
     return link.pathname + link.search + link.hash
   }
-  return <details open={!archived}>
+  return <details open={!archived} id={'wiki-grant-evaluation-' + evaluation.id}>
     <summary>{archived ? 'Earlier check · ' : ''}{(purpose === 'retention' ? retentionStatus : grantStatus)[evaluation.status]} · time {evaluation.learned_at}</summary>
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
     {evaluation.rules.map((rule) => (
@@ -768,8 +768,15 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                               purpose="retention" display={display} holder={article.entry.id} archived={index > 0} />
                           </div>
                         ))}
+                        {learned.ended_at !== null && learned.ended_at !== undefined && <p>Access ended at time {learned.ended_at}. Acquisition history is preserved.</p>}
+                        {learned.repairs?.map(repair => <p key={repair.id}>
+                          Reviewed repair saved · revision {repair.source_edit}{' · '}
+                          <a href={'#wiki-grant-evaluation-' + repair.base_evaluation_id}>Original finding</a>
+                          {repair.source_id && <> · <EntryReference {...display} id={repair.source_id} at={null} /></>}
+                        </p>)}
                         {learned.assignments?.map(assignment => <p key={assignment.id}>
                           {assignment.name} · Planned for time {assignment.tick}{assignment.required ? ' · Required' : ''}
+                          {assignment.cancelled ? ' · Cancelled' : ''}
                         </p>)}
                       </div>
                       {edit && <div className="wiki-repair-actions">
@@ -822,7 +829,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
               {entryName(view, check.entry_id)} · {check.status === 'failed' ? 'Operational requirement unmet' : 'Operational check needs evidence'} · time {check.tick}
             </a></p>)}
             {article.learned_abilities?.filter((grant) =>
-              grant.evaluations?.[0]?.status === 'failed' || grant.evaluations?.[0]?.status === 'unresolved'
+              (grant.ended_at === null || grant.ended_at === undefined || (view.at !== null && view.at < grant.ended_at)) &&
+              (grant.evaluations?.[0]?.status === 'failed' || grant.evaluations?.[0]?.status === 'unresolved')
             ).map((grant) => (
               <p key={grant.id}>
                 <a href={'#wiki-grant-' + grant.id}>
@@ -831,12 +839,19 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
               </p>
             ))}
             {article.learned_abilities?.filter(grant =>
+              (grant.ended_at === null || grant.ended_at === undefined || (view.at !== null && view.at < grant.ended_at)) &&
               ['failed', 'unresolved'].includes(grant.retention_evaluations?.[0]?.status ?? '')
             ).map(grant => <p key={'retention-' + grant.id}>
               <a href={'#wiki-grant-' + grant.id}>
                 {entryName(view, grant.ability_id)} · {retentionStatus[grant.retention_evaluations![0].status]}
               </a>
             </p>)}
+            {article.learned_abilities?.flatMap(grant => (grant.assignments ?? []).filter(assignment =>
+              (assignment.cancelled && assignment.required) || (!assignment.cancelled && grant.ended_at !== null &&
+                grant.ended_at !== undefined && assignment.tick >= grant.ended_at)
+            ).map(assignment => <p key={assignment.id}><a href={'#wiki-grant-' + grant.id}>
+              {assignment.name} · {assignment.cancelled ? 'Required commitment unresolved' : 'Assignment has no active grant'}
+            </a></p>))}
             {(article.findings ?? []).length === 0 ? <p className="muted">No findings from the current timeline and evidence checks.</p> : (
               <ul className="wiki-findings">
                 {article.findings?.map((finding) => (
@@ -1257,6 +1272,10 @@ export function Wiki({ account, worldId, onAuthError }: {
     onCancel: () => { setEditing(null); changePinEditing(false); setSaveError(''); setStale(false); focusContent.current = true },
   }
   const catalogActions = canBuild && <div className="form-actions wiki-catalog-actions">
+    {!editing && <label className="field">World rule policy<select value={view?.rule_policy ?? 'flag'} disabled={navigationLocked}
+      onChange={event => save({ op: 'set_rule_policy', policy: event.currentTarget.value as 'strict' | 'flag' })}>
+      <option value="flag">Save and flag</option><option value="strict">Block contradictions</option>
+    </select></label>}
     {section === 'maps' && <button className="button primary" type="button" disabled={navigationLocked}
       onClick={() => beginEdit({ kind: 'map-image' })}>New map</button>}
     {directory?.create?.map(({ type, label }, index) => <button key={type}
@@ -1410,7 +1429,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
-                        <GrantRepairReview evaluation={editing.evaluation} worldId={worldId}
+                        <GrantRepairReview {...actions} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
                           baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
