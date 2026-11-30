@@ -137,6 +137,10 @@ def evaluate_operational(world_id, account_id, definition, bindings, tick, expec
         return value, reasons, dependencies, "applies"
 
 
+from .wiki_work_budget import candidate_check
+
+
+@candidate_check
 def operational_result(world_id, account_id, definition, bindings, frame, revisions):
     value, reasons, dependencies, applicability = evaluate_operational(
         world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"],

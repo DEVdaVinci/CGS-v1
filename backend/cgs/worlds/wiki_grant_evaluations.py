@@ -8,6 +8,7 @@ from .wiki_rule_eligibility import check_ratings, compile_rating_requirements
 from .wiki_rule_reads import read_effective_ratings, read_quest_evidence
 from .wiki_rule_revisions import matches_rule_time
 from .wiki_schema import ACTORS
+from .wiki_work_budget import candidate_check
 
 
 def record_quest_award(wiki, command):
@@ -25,6 +26,7 @@ def record_quest_award(wiki, command):
     return award.pk, set()
 
 
+@candidate_check
 def evaluate_grant_rules(grant, purpose, at):
     """Share typed evaluation between acquisition and continuing eligibility."""
     if purpose == "retention" and grant.ended_at is not None and at >= grant.ended_at:
@@ -135,6 +137,11 @@ def refresh_grant_evaluations(wiki, command, affected, impact=None):
     """Publish selected checks and their reverse indexes under the world lock."""
     grants, policy = grant_recheck_scope(wiki, command, affected, impact)
     for grant in grants.order_by("pk"):
+        from .wiki_retention_work import grant_continuation
+        continuation = grant_continuation(grant)
+        if continuation is not None:
+            continuation.run(wiki, grant, policy)
+            continue
         record_grant_evaluation(wiki, grant, policy, recheck=True)
         from .wiki_retention import record_retention_evaluations
         record_retention_evaluations(wiki, grant, policy)

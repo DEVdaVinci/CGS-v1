@@ -1,7 +1,9 @@
 """Source-fenced candidate validation, separate from author-visible canon."""
 
 import json
+from contextlib import closing
 from datetime import timedelta
+from itertools import islice
 from django.conf import settings
 from django.core import serializers
 from django.core.serializers.json import DjangoJSONEncoder
@@ -23,6 +25,8 @@ from .wiki_operational_rules import operational_recheck_scope, refresh_operation
 from .wiki_responses import response_recheck_scope, refresh_response_evidence
 from .wiki_discovery import event_recheck_scope, refresh_event_discovery
 from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
+from .wiki_retention_work import GrantContinuation, NestedWorkPending, continuing_grant, merge_outputs
+from .wiki_work_budget import remaining_checks
 
 
 PHASES = ("grant", "operational", "response", "event")
@@ -46,7 +50,27 @@ def scopes(wiki, command, affected, record_id, impact):
 
 def require_interactive_scope(wiki, command, affected, record_id, impact):
     remaining = batch_size()
-    for query, _ in scopes(wiki, command, affected, record_id, impact):
+    selected = scopes(wiki, command, affected, record_id, impact)
+    for query, _ in selected:
+        remaining -= query.count()
+        if remaining < 0:
+            raise NeedsValidation()
+    # Count a bounded prefix of known retention frames before evaluating them.
+    # A large grant can reserve work promptly instead of calculating a tranche
+    # that must immediately be rolled back to respect the parent quota.
+    from .wiki_retention import retention_ticks
+    from .models import WikiRuleRevision
+    remaining = remaining_checks()
+    for grant in selected[0][0][:batch_size() + 1]:
+        remaining -= 1
+        if remaining < 0:
+            raise NeedsValidation()
+        if WikiRuleRevision.objects.filter(family__entry=grant.ability, definition__purpose="retention").exists():
+            with closing(retention_ticks(wiki, grant)) as points:
+                remaining -= sum(1 for _ in islice(points, remaining + 1))
+            if remaining < 0:
+                raise NeedsValidation()
+    for query, _ in selected[1:]:
         remaining -= query.count()
         if remaining < 0:
             raise NeedsValidation()
@@ -102,7 +126,8 @@ def collect_validation_batch(work_id, generation):
             raise CgsError(409, "STALE_VALIDATION_WORK", "The validation source changed.")
         wiki, command = work.wiki, work.payload["request"]["command"]
         phase, after = work.cursor.get("phase", 0), work.cursor.get("after")
-        consumed, outputs, contexts = 0, {"records": []}, {}
+        consumed, outputs, checks = 0, {"records": [], "contexts": []}, 0
+        inner = work.cursor.get("inner")
         budget = WorkBudget(work.payload.get("profile", profile(worker=True)))
         outstanding = None
         try:
@@ -123,26 +148,44 @@ def collect_validation_batch(work_id, generation):
                     identities = list(query.values_list(key, flat=True)[:remaining + 1])
                     for identity in identities[:remaining]:
                         batch = BatchImpact({PHASES[phase]: [identity]})
-                        with transaction.atomic():
-                            refresh_grant_evaluations(wiki, command, affected, batch)
-                            refresh_operational_checks(wiki, command, work.principal_id, batch)
-                            refresh_response_evidence(wiki, command, work.principal_id, batch)
-                            refresh_event_discovery(wiki, command, record_id, work.principal_id, batch)
-                            piece = capture_outputs(wiki, baseline)
-                            budget.retain(piece)
-                            # Every context reads the same candidate facts, never
-                            # another provisional result from this batch.
-                            transaction.set_rollback(True)
-                        outputs["records"].extend(piece["records"])
-                        contexts.update(((item["consumer"], item["identity"]), item) for item in piece["contexts"])
+                        continuation = GrantContinuation(identity, work.payload["seed"], inner["state"] if inner else None, baseline, budget) if PHASES[phase] == "grant" else None
+                        if inner and (str(identity) != inner["identity"] or continuation is None):
+                            raise ValueError("The nested validation cursor does not match its source context.")
+                        before_checks = budget.completed_checks
+                        try:
+                            with transaction.atomic(), continuing_grant(continuation):
+                                if PHASES[phase] == "grant":
+                                    refresh_grant_evaluations(wiki, command, affected, batch)
+                                elif PHASES[phase] == "operational":
+                                    refresh_operational_checks(wiki, command, work.principal_id, batch)
+                                elif PHASES[phase] == "response":
+                                    refresh_response_evidence(wiki, command, work.principal_id, batch)
+                                else:
+                                    refresh_event_discovery(wiki, command, record_id, work.principal_id, batch)
+                                piece = continuation.outputs if continuation else capture_outputs(wiki, baseline)
+                                if continuation is None:
+                                    budget.retain(piece)
+                                transaction.set_rollback(True)
+                        except NestedWorkPending:
+                            merge_outputs(outputs, continuation.outputs)
+                            checks += continuation.completed
+                            inner = {"identity": str(identity), "state": continuation.state}
+                            raise
+                        merge_outputs(outputs, piece)
+                        checks += continuation.completed if continuation else budget.completed_checks - before_checks
+                        inner = None
                         consumed += 1; after = str(identity)
                     if len(identities) > remaining:
                         break
                     phase += 1; after = None
-        except WorkBudgetExceeded as error:
+        except (WorkBudgetExceeded, NestedWorkPending) as error:
             outstanding = str(error)
-        outputs.update(contexts=list(contexts.values()), budget=budget.evidence(), outstanding=outstanding)
+        outputs.update(budget=budget.evidence(), outstanding=outstanding, checked=checks)
         cursor = {"phase": phase, "after": after}
+        if inner:
+            cursor["inner"] = inner
+        if checks or work.cursor.get("checks"):
+            cursor["checks"] = work.cursor.get("checks", 0) + checks
         transaction.set_rollback(True)
     return outputs, cursor, consumed, phase == len(PHASES)
 
@@ -159,7 +202,7 @@ def _error(receipt):
 def pending_result(work, receipt):
     return {"receipt_id": str(receipt.pk), "edit_counter": work.source_edit, "record_id": str(work.pk),
         "pending": {"id": str(work.pk), "state": work.state, "processed": work.processed,
-            "lease_generation": work.lease_generation, "outstanding": work.result.get("outstanding")}}
+            "checks": work.cursor.get("checks", work.processed), "lease_generation": work.lease_generation, "outstanding": work.result.get("outstanding")}}
 
 
 def reserve_pending_save(world_id, account_id, request_key, payload, seed):
@@ -234,12 +277,23 @@ def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, con
         work.save(update_fields=["cursor", "processed", "state", "lease_until", "result"])
 
 
-def _publish_outputs(wiki, outputs):
+def _publish_outputs(wiki, outputs, work=None):
     allowed = {query.model._meta.label_lower for query in output_queries(wiki)}
+    selected, decisions = [], {}
     for record in outputs["records"]:
         if record["model"] not in allowed:
             raise ValueError("Unexpected candidate analysis model.")
-    for record in serializers.deserialize("python", outputs["records"]):
+        grant = record.get("_retention")
+        if grant:
+            if grant not in decisions:
+                decisions[grant] = work.chunks.filter(outputs__retention_decisions__has_key=grant).values_list("outputs__retention_decisions__" + grant, flat=True).first() if work else None
+            decision = decisions[grant]
+            if not decision or not decision["complete"]:
+                raise ValueError("The retention generation is unfinished.")
+            if not decision["changed"]:
+                continue
+        selected.append({key: value for key, value in record.items() if key != "_retention"})
+    for record in serializers.deserialize("python", selected):
         record.object.save_base(raw=True, force_insert=True)
     for item in outputs["contexts"]:
         context, _ = WikiAnalysisContext.objects.update_or_create(wiki=wiki, consumer=item["consumer"], identity=item["identity"],
@@ -256,14 +310,14 @@ def publish_pending_save(work_id, generation, receipt_id):
         wiki = WikiWorld.objects.get(pk=world.pk)
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
         _guard(work, wiki, generation)
-        if work.cursor.get("phase", 0) != len(PHASES):
+        if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner"):
             raise ValueError("Candidate validation is unfinished.")
         command = work.payload["request"]["command"]
         prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
         with candidate_ids(work.payload["seed"]):
             record_id, affected = apply_candidate(wiki, command, work.principal_id)
         for chunk in work.chunks.order_by("position").iterator(chunk_size=1):
-            _publish_outputs(wiki, chunk.outputs)
+            _publish_outputs(wiki, chunk.outputs, work)
         finish_candidate(wiki, command, record_id, affected, prior)
         receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id, principal_id=work.principal_id, world=world)
         receipt.response_status = 200
@@ -331,7 +385,7 @@ def read_rule_work(world_id, account_id, work_id):
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, key)).first() if key else None
         outstanding = []
         if state in ("queued", "leased", "expired"):
-            outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts.")
+            outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts and {work.cursor.get('checks', work.processed)} checking steps.")
         if work.result.get("outstanding"):
             outstanding.append(work.result["outstanding"])
         return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state, "source_edit": work.source_edit,

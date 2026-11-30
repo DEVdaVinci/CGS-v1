@@ -186,6 +186,10 @@ def _unknown_result(wiki, run, revision, reason, outside=False):
         "reasons": [], "effects": [], "coverage": "complete", "outstanding": [], "visible_dependencies": []}
 
 
+from .wiki_work_budget import candidate_check, candidate_scope, remaining_checks
+
+
+@candidate_check
 def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
     definition = plan.revision.definition
     _, _, matches, kinds = scope_metadata(definition)
@@ -248,7 +252,7 @@ def advance_discovery(wiki, run, account_id):
     event, cursor = run.event, dict(run.cursor)
     roles = _event_roles(event)
     consumed, inspected = 0, 0
-    while consumed < BATCH:
+    while consumed < BATCH and remaining_checks():
         plans = _plans(event, roles)
         plan = plans.filter(pk=cursor["plan"]).first() if cursor.get("plan") else plans.filter(pk__gt=cursor["after"]).first() if cursor.get("after") else plans.first()
         if plan is None:
@@ -256,7 +260,8 @@ def advance_discovery(wiki, run, account_id):
             break
         scope_revision = _applicable(plan.revision.family, event.tick)
         if scope_revision.pk != plan.pk:
-            cursor = {"after": str(plan.pk)}; consumed += 1
+            with candidate_scope():
+                cursor = {"after": str(plan.pk)}; consumed += 1
             continue
         rule = _applicable(plan.rule_family, event.tick)
         _, mapping, _, _ = scope_metadata(plan.revision.definition)
@@ -265,7 +270,7 @@ def advance_discovery(wiki, run, account_id):
         widths = [max(1, len(choices[name])) for name in names]
         total = prod(widths)
         offset = cursor.get("offset", 0)
-        while offset < total and consumed < BATCH:
+        while offset < total and consumed < BATCH and remaining_checks():
             index, bindings = offset, {}
             for name, width in reversed(list(zip(names, widths))):
                 index, position = divmod(index, width)

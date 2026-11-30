@@ -14,6 +14,7 @@ from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_revisions import _rule_bounds, describe_rule_revision, matches_rule_time
 from .wiki_schema import ACTORS, ENTITY_KINDS
 from .wiki import wiki_access
+from .wiki_work_budget import begin_candidate_check, complete_candidate_check, candidate_scope
 
 
 LIBRARY_PURPOSES = ("property", "stimulus", "response", "emission", "interception")
@@ -370,15 +371,17 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
                 if all(receiver.kind in kinds(property_definition(wiki.pk, item, tick).definition) for item in required):
                     applicable.append((candidate, output_id, required, units))
             if not applicable:
-                failures = True
-                resource["receivers"].append({"subject": {"id": identity, "kind": receiver.kind}, "state": "unsupported",
-                    "delivered": _quantity(delivered, stimulus_id), "reason": "No compatible response in the searched library."})
+                with candidate_scope():
+                    failures = True
+                    resource["receivers"].append({"subject": {"id": identity, "kind": receiver.kind}, "state": "unsupported",
+                        "delivered": _quantity(delivered, stimulus_id), "reason": "No compatible response in the searched library."})
                 continue
             for candidate, output_id, required, units in applicable:
                 attempted += 1
                 if attempted > 256:
                     outstanding("Additional response invocations remain beyond this batch.")
                     break
+                ticket = begin_candidate_check()
                 pins.add(str(candidate.pk))
                 resolved_stage = str(uuid5(UUID(str(invocation_id)), stage_id + identity + str(candidate.family.entry_id)))
                 # Compilation validates every branch; evaluation reads only the
@@ -436,6 +439,7 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
                         "delivered": {"kind": "const", "value": row["delivered"]}},
                     "outputs": [{"name": "increment", "domain": "quantity", "multiplicity": "one"}],
                     "support": [], "completion": {"kind": "const", "value": {"kind": "boolean", "value": True}}, "interrupt_effects": []}})
+                complete_candidate_check(ticket)
         for index, row in enumerate(resource["receivers"]):
             result["reasons"].append({"id": str(uuid5(UUID(str(invocation_id)), str(index) + row["subject"]["id"])),
                 "code": "RESPONSE_READY" if row["state"] == "ready" else "RESPONSE_" + row["state"].upper(),

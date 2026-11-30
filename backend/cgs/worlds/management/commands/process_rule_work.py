@@ -22,14 +22,14 @@ class Command(BaseCommand):
         if receipt is None:
             raise CommandError("The original save receipt is unavailable.")
         for _ in range(steps) if not until_complete else iter(int, 1):
-            before = work.processed
+            before = dict(work.cursor)
             try:
                 result = resume_pending_save(receipt.pk)
             except CgsError as error:
                 raise CommandError(error.envelope["message"]) from error
             work.refresh_from_db()
-            self.stdout.write(f"{work.pk} {work.state}: {work.processed} contexts; source {work.source_edit}; lease {work.lease_generation}")
+            self.stdout.write(f"{work.pk} {work.state}: {work.processed} contexts; {work.cursor.get('checks', work.processed)} checking steps; source {work.source_edit}; lease {work.lease_generation}")
             if "pending" not in result or work.state == "running":
                 break
-            if work.processed == before and work.result.get("outstanding"):
+            if work.cursor == before and work.result.get("outstanding"):
                 raise CommandError(work.result["outstanding"])

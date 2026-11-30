@@ -18,11 +18,22 @@ test('discovers a missing event rule and repairs its actor binding through revie
   const session = await (await page.request.get('/api/v1/session')).json()
   let edit = 0
   async function write(command: Record<string, unknown>) {
-    const response = await page.request.post(wiki + '/changes', { data: { expected_edit: edit, command },
-      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
-    expect(response.ok(), await response.text()).toBeTruthy()
-    const result = await response.json(); edit = result.edit_counter
-    return result.record_id as string
+    const key = crypto.randomUUID()
+    let receipt: string | undefined
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const response = await page.request.post(wiki + '/changes', { data: { expected_edit: edit, command },
+        headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': key } })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      const result = await response.json()
+      if (receipt) expect(result.receipt_id).toBe(receipt)
+      receipt = result.receipt_id
+      if (response.status() === 200) {
+        edit = result.edit_counter
+        return result.record_id as string
+      }
+      expect(response.status()).toBe(202)
+    }
+    throw new Error('Discovery fixture save remained pending after 16 continuations')
   }
   const ids: Record<string, string> = {}
   for (const [name, kind] of [['Traveler', 'person'], ['Attendant', 'person'], ['Border', 'place'], ['Scope ledger', 'source'],
@@ -157,11 +168,22 @@ test('resumes bounded discovery and pages every inspected binding in the browser
   const session = await (await page.request.get('/api/v1/session')).json()
   let edit = 0
   async function write(command: Record<string, unknown>) {
-    const response = await page.request.post(wiki + '/changes', { data: { expected_edit: edit, command },
-      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
-    expect(response.ok(), await response.text()).toBeTruthy()
-    const result = await response.json(); edit = result.edit_counter
-    return result.record_id as string
+    const key = crypto.randomUUID()
+    let receipt: string | undefined
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const response = await page.request.post(wiki + '/changes', { data: { expected_edit: edit, command },
+        headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': key } })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      const result = await response.json()
+      if (receipt) expect(result.receipt_id).toBe(receipt)
+      receipt = result.receipt_id
+      if (response.status() === 200) {
+        edit = result.edit_counter
+        return result.record_id as string
+      }
+      expect(response.status()).toBe(202)
+    }
+    throw new Error('Discovery fixture save remained pending after 16 continuations')
   }
   const people: string[] = [], places: string[] = []
   for (let i = 0; i < 17; i++) {
