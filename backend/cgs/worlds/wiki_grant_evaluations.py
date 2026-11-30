@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 
-from .models import WikiEntry, WikiGrantEvaluation, WikiQuestAward, WikiRuleRevision
+from .models import WikiEntry, WikiGrantEvaluation, WikiLearnedAbility, WikiQuestAward, WikiRuleRevision
 from .wiki import check_interval, entry_for, reject
 from .wiki_rule_eligibility import check_ratings, compile_rating_requirements
 from .wiki_rule_reads import read_effective_ratings, read_quest_evidence
@@ -25,7 +25,7 @@ def record_quest_award(wiki, command):
     return award.pk, set()
 
 
-def record_grant_evaluation(wiki, grant, policy):
+def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     candidates = list(WikiRuleRevision.objects.filter(
         family__ability=grant.ability, definition__purpose="acquisition",
     ).order_by("family_id", "-revision"))
@@ -67,12 +67,45 @@ def record_grant_evaluation(wiki, grant, policy):
 
     statuses = {rule["status"] for rule in rules}
     status = next((status for status in ("failed", "unresolved", "passed") if status in statuses), "outside")
+    previous = grant.evaluations.order_by("-source_edit").first()
+    unchanged = previous and (previous.learned_at, previous.source, previous.status, previous.rules) == (
+        grant.learned_at, grant.source, status, rules,
+    )
+    if unchanged and recheck:
+        return
     if policy == "strict" and status in ("failed", "unresolved"):
         reject(
             "GRANT_REQUIREMENT_FAILED" if status == "failed" else "GRANT_REQUIREMENT_UNRESOLVED",
             "Resolve the rating requirements or save with a flag to keep the grant and its finding.",
         )
+    if unchanged:
+        return
     WikiGrantEvaluation.objects.create(
         grant=grant, source_edit=wiki.edit_counter + 1, learned_at=grant.learned_at,
         source=grant.source, status=status, rules=rules,
     )
+
+
+def refresh_grant_evaluations(wiki, command, affected):
+    """Publish changed checks before the world receipt, under its existing lock.
+
+    Include empty evidence lookups: adding a fact or award can resolve a check
+    even when no prior assertion ID was captured. A world-wide rating scan also
+    covers inherited class/species inputs until dependency indexing is installed.
+    """
+    grants = WikiLearnedAbility.objects.filter(character__wiki=wiki).select_related("character", "ability")
+    operation = command["op"]
+    if operation == "save_definition_revision":
+        if command["definition"]["purpose"] != "acquisition":
+            return
+        grants = grants.filter(ability_id=command["definition"]["entry"])
+        policy = command["policy"]
+    elif operation == "record_quest_award":
+        grants = grants.filter(ability_id=command["ability_id"], character_id=command["holder_id"])
+        policy = "flag"
+    elif any(field in ("actual_rating", "character_class", "species", "extra_class") for _, field in affected):
+        policy = "flag"
+    else:
+        return
+    for grant in grants.order_by("pk"):
+        record_grant_evaluation(wiki, grant, policy, recheck=True)

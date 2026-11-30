@@ -5,7 +5,7 @@ from django.db import IntegrityError, transaction
 from cgs.api import CgsError, resource_unavailable
 
 from .drafts import _scoped_read
-from .models import WikiEntry, WikiLearnedAbility, WikiRuleFamily, WikiRuleRevision
+from .models import WikiEntry, WikiRuleFamily, WikiRuleRevision
 from .wiki_activation import validate_activation
 from .wiki import entry_for, reject, wiki_access
 from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression, compile_rating_requirements
@@ -74,8 +74,6 @@ def save_rule_revision(wiki, command):
     definition = command["definition"]
     ability = entry_for(wiki, definition["entry"], WikiEntry.Kind.ABILITY)
     _validate_rating_definition(wiki, definition)
-    if definition["purpose"] == "acquisition" and WikiLearnedAbility.objects.filter(ability=ability).exists():
-        reject("GRANT_RECHECK_UNAVAILABLE", "Grant rechecking is required before editing the rules for this ability.")
 
     family_id = definition["family"]
     previous_id = command["supersedes"]

@@ -17,6 +17,75 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('rechecks grants after dated amendments and historical corrections', async ({ page }, info) => {
+  await openWiki(page, 'W2 history')
+  const world = new URL(page.url()).pathname
+  const wiki = '/api/v1' + world.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: Record<string, unknown>) {
+    const response = await page.request.post(wiki + '/changes', {
+      data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const result = await response.json()
+    edit = result.edit_counter
+    return result.record_id as string
+  }
+  const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
+  const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+  for (const name of ['Focus control', 'Ward control']) {
+    const trait = await write({ op: 'create_entry', kind: 'trait', name })
+    await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0 })
+  }
+  await page.reload()
+  await page.getByRole('link', { name: /^Definitions/ }).first().click()
+  await openEntry(page, 'Ward Step', 'Ability')
+  const rules = page.getByRole('region', { name: 'Acquisition rules' })
+  await rules.getByRole('button', { name: 'New acquisition rule' }).click()
+  const create = page.getByRole('form', { name: 'New acquisition rule' })
+  await create.getByRole('button', { name: 'Add rating' }).click()
+  for (const [index, name] of ['Focus control', 'Ward control'].entries()) {
+    const row = create.getByRole('group', { name: `Rating ${index + 1}` })
+    await row.getByLabel('Trait').selectOption({ label: name })
+    await row.getByLabel('Minimum rating').fill('5')
+  }
+  await create.getByRole('button', { name: 'Save acquisition rule' }).click()
+  await expect(create).toHaveCount(0)
+  edit = (await readWiki(page, '/entries/' + ability, { overview: 1 })).edit_counter!
+  await write({ op: 'record_learned_ability', character_id: holder, ability_id: ability, learned_at: 2 })
+  const original = (await readWiki(page, '/entries/' + holder, { at: 2 })).article!.learned_abilities![0].evaluations![0]
+  expect(original.status).toBe('passed')
+  await page.reload()
+  await rules.getByRole('button', { name: 'Edit acquisition rule' }).click()
+  const editor = page.getByRole('form', { name: 'Edit acquisition rule' })
+  await editor.getByLabel('Revision meaning').selectOption('amendment')
+  await editor.getByLabel('Effective from').fill('10')
+  await editor.getByRole('group', { name: 'Rating 2' }).getByLabel('Minimum rating').fill('10')
+  await editor.getByRole('button', { name: 'Save acquisition rule' }).click()
+  await expect(editor).toHaveCount(0)
+  expect((await readWiki(page, '/entries/' + holder, { at: 2 })).article!.learned_abilities![0].evaluations).toEqual([original])
+  await rules.getByRole('button', { name: 'Edit acquisition rule' }).click()
+  await editor.getByLabel('Effective from').fill('0')
+  await editor.getByRole('button', { name: 'Save acquisition rule' }).click()
+  await expect(page.getByText(/Resolve the rating requirements or save with a flag/)).toBeVisible()
+  await editor.getByLabel('Save policy').selectOption('flag')
+  await editor.screenshot({ path: info.outputPath('historical-correction.png') })
+  await editor.getByRole('button', { name: 'Save acquisition rule' }).click()
+  await expect(editor).toHaveCount(0)
+  await page.getByRole('link', { name: 'Characters', exact: true }).click()
+  await openEntry(page, 'Mira', 'Character')
+  await showTime(page, 2)
+  await page.reload()
+  const learned = page.getByRole('region', { name: 'Learned abilities' })
+  await expect(learned).toContainText('Ward control · Failed · Actual 5 · Required ≥ 10')
+  await learned.screenshot({ path: info.outputPath('rechecked-history.png') })
+  const evaluations = (await readWiki(page, '/entries/' + holder, { at: 2 })).article!.learned_abilities![0].evaluations!
+  expect(evaluations.map(item => item.status)).toEqual(['failed', 'passed'])
+  expect(evaluations[1]).toEqual(original)
+})
+
 for (const mode of ['all', 'any', 'quest'] as const) {
   test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
     await openWiki(page, 'Ward Step grant')

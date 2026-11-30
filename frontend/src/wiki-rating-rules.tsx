@@ -93,6 +93,8 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
   const [rows, setRows] = useState(() => revision ? readRows(revision.definition) : [blankRow()])
   const existingRatings = revision && ratingExpression(revision.definition)
   const [mode, setMode] = useState(existingRatings?.operator === 'O05' ? 'O05' : 'O04')
+  const [revisionMode, setRevisionMode] = useState('correction')
+  const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   const [issuerId, setIssuerId] = useState(() => revision ? questIssuer(revision.definition) : '')
   const [questClause] = useState(() => revision?.definition.expression.operator === 'O14'
     ? revision.definition.expression.clause : crypto.randomUUID())
@@ -118,12 +120,17 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
       bindings: { issuer: { kind: 'const', value: { kind: 'ref', ref: { kind: issuer.kind, id: issuer.id } } } },
     } : ratings
     actions.onSave({
-      op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy: 'strict',
+      op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy,
       definition: {
         family, entry: ability.id, purpose: 'acquisition', roles: { holder: 'character' },
         source: revision?.definition.source ?? [],
         registry: revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
-        effective: revision?.definition.effective ?? { kind: 'constraints', terms: [{ kind: 'lower', tick: start, inclusive: true }] },
+        effective: revision && revisionMode === 'correction' ? {
+          ...revision.definition.effective,
+          terms: revision.definition.effective.terms.map(term => term.kind === 'lower'
+            ? { ...term, tick: start } : term),
+        }
+          : { kind: 'constraints', terms: [{ kind: 'lower', tick: start, inclusive: true }] },
         expression,
       },
     })
@@ -142,10 +149,27 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
         {issuers.map(issuer => <option value={issuer.id} key={issuer.id}>{issuer.name}</option>)}
       </select>
     </label>
-    {revision
-      ? <p>Effective {ruleDates(revision.definition)}</p>
-      : <label className="field">Effective from<input name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER}
-        step="1" defaultValue={at ?? 0} required disabled={actions.busy} /></label>}
+    {revision && <>
+      <label className="field">Revision meaning
+        <select value={revisionMode} onChange={event => setRevisionMode(event.currentTarget.value)} disabled={actions.busy}>
+          <option value="correction">Correct the existing effective interval</option>
+          <option value="amendment">Amend from a later time</option>
+        </select>
+      </label>
+      <p>Existing interval: {ruleDates(revision.definition)}. Earlier evaluations remain in grant history.</p>
+    </>}
+    {(!revision || revisionMode === 'amendment' || revision.definition.effective.terms.some(term => term.kind === 'lower')) &&
+      <label className="field">Effective from
+        <input key={revisionMode} name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER}
+          step="1" defaultValue={revisionMode === 'correction' && revision
+            ? revision.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0 : at ?? 0}
+          required disabled={actions.busy} /></label>}
+    <label className="field">Save policy
+      <select value={policy} onChange={event => setPolicy(event.currentTarget.value as 'strict' | 'flag')} disabled={actions.busy}>
+        <option value="strict">Block contradictions or unresolved requirements</option>
+        <option value="flag">Save and flag affected grants</option>
+      </select>
+    </label>
     {rows.map((row, index) => <fieldset key={row.clause} disabled={actions.busy}>
       <legend>Rating {index + 1}</legend>
       <label className="field">Trait

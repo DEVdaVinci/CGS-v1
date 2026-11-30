@@ -20,7 +20,7 @@ from .wiki import (
 from .wiki_events import (
     attach_event, check_event_tree, event_bounds, organize_event, update_event_causes, update_event_references,
 )
-from .wiki_grant_evaluations import record_grant_evaluation, record_quest_award
+from .wiki_grant_evaluations import record_grant_evaluation, record_quest_award, refresh_grant_evaluations
 from .wiki_layouts import save_connection, save_layout, save_waypoint
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
@@ -868,6 +868,7 @@ def save_wiki_change(world_id, account_id, request_key, payload):
                 record_id, affected = OPERATIONS[command["op"]](wiki, command)
             check_health_records(affected)
             check_hierarchies(wiki, affected)
+            refresh_grant_evaluations(wiki, command, affected)
             wiki.edit_counter += 1
             _refresh_findings(affected, wiki.edit_counter)
             refresh_relationship_findings(wiki, affected, wiki.edit_counter)

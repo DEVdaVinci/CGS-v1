@@ -259,6 +259,94 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(current["status"], "outside")
         self.assertEqual(archived, original)
 
+    def test_rule_amendment_correction_and_missing_rating_recheck(self):
+        from copy import deepcopy
+        from .models import WikiRuleRevision
+
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a)
+        expression = ward_step_expression(a, b)
+        expression["args"][1]["args"][1]["value"]["decimal"] = "5"
+        definition = {
+            "family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+            "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]},
+            "expression": expression, "registry": RATING_REGISTRY_V1, "source": [],
+        }
+        command = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                   "definition": definition, "policy": "strict"}
+        original = self.apply(command)
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 2, "policy": "flag"})
+
+        def evaluations():
+            return self.article(holder, 2)["learned_abilities"][0]["evaluations"]
+
+        unresolved = evaluations()[0]
+        self.assertEqual(unresolved["status"], "unresolved")
+        # Previously absent evidence is a dependency, without a manual grant edit.
+        fact = self.fact(holder, "actual_rating", "5", qualifier_id=b)
+        passed = evaluations()[0]
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(evaluations()[1], unresolved)
+        amended = deepcopy(definition)
+        amended["effective"]["terms"] = [{"kind": "lower", "tick": 10, "inclusive": True}]
+        amended["expression"]["args"][1]["args"][1]["value"]["decimal"] = "10"
+        amendment = self.apply({**command, "supersedes": original, "definition": amended})
+        self.assertEqual(evaluations()[0], passed)
+        self.assertEqual(evaluations()[0]["rules"][0]["revision_id"], original)
+        correction = deepcopy(amended)
+        correction["effective"]["terms"] = [{"kind": "lower", "tick": 0, "inclusive": True}]
+        changed = {**command, "supersedes": amendment, "definition": correction}
+        before = self.edit
+        response = self.post(changed)
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+        self.assertEqual(WikiRuleRevision.objects.filter(family_id=definition["family"]).count(), 2)
+        self.assertEqual(evaluations()[0], passed)
+        corrected = self.apply({**changed, "policy": "flag"})
+        failed = evaluations()[0]
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["rules"][0]["revision_id"], corrected)
+        self.assertEqual(evaluations()[1], passed)
+        grant_id = self.article(holder, 2)["learned_abilities"][0]["id"]
+        self.assertEqual(self.post({"op": "correct_learned_ability", "learned_ability_id": grant_id,
+                                    "learned_at": 2, "source": ""}).status_code, 422)
+        self.apply({"op": "correct_fact", "assertion_id": fact, "value": "10"})
+        self.assertEqual(evaluations()[0]["status"], "passed")
+        self.assertEqual(evaluations()[1], failed)
+        self.assertEqual(failed["rules"][0]["checks"][1]["evidence"][0]["value"], "5")
+
+    def test_absent_quest_award_rechecks_existing_grant(self):
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        issuer = self.entry("Guild", "group")
+        source = self.entry("Ledger", "source")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        for trait in (a, b):
+            self.fact(holder, "actual_rating", "5", qualifier_id=trait)
+        expression = {"kind": "call", "operator": "O14", "clause": str(uuid4()),
+                      "args": [ward_step_expression(a, b)], "bindings": {
+                          "issuer": {"kind": "const", "value": {
+                              "kind": "ref", "ref": {"id": issuer, "kind": "group"}}}}}
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict",
+                    "definition": {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                                   "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]},
+                                   "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}})
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 2, "policy": "flag"})
+        self.apply({"op": "record_quest_award", "ability_id": ability, "holder_id": holder,
+                    "issuer_id": issuer, "source_id": source, "from_tick": 3})
+        self.assertEqual(len(self.article(holder, 2)["learned_abilities"][0]["evaluations"]), 1)
+        award = self.apply({"op": "record_quest_award", "ability_id": ability, "holder_id": holder,
+                            "issuer_id": issuer, "source_id": source, "from_tick": 2})
+        current, earlier = self.article(holder, 2)["learned_abilities"][0]["evaluations"]
+        self.assertEqual((current["status"], earlier["status"]), ("passed", "failed"))
+        self.assertEqual(current["rules"][0]["quest_award"]["award_id"], award)
+
     def test_alias_search_and_relationship_history_with_an_undated_event(self):
         subject = self.entry("Amara Bell", "person")
         parent = self.entry("Rene Bell", "person")
