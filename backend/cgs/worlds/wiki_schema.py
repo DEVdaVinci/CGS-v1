@@ -693,6 +693,17 @@ class ContinueRuleDiscovery(StrictSerializer):
     run_id = WikiRef()
 
 
+class RestartRuleDiscovery(StrictSerializer):
+    op = serializers.ChoiceField(choices=("restart_rule_discovery",))
+    event_id = WikiRef()
+
+
+class RebuildAnalysisIndexes(StrictSerializer):
+    op = serializers.ChoiceField(choices=("rebuild_analysis_indexes",))
+    work_id = WikiRef(allow_null=True, default=None)
+    lease_generation = serializers.IntegerField(min_value=0, allow_null=True, default=None)
+
+
 class DiscoveryPageQuery(StrictSerializer):
     offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
     review_offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
@@ -947,6 +958,8 @@ class RemoveMapPin(StrictSerializer):
 
 
 COMMANDS = {
+    "rebuild_analysis_indexes": RebuildAnalysisIndexes,
+    "restart_rule_discovery": RestartRuleDiscovery,
     "review_rule_candidate": ReviewRuleCandidate,
     "continue_rule_discovery": ContinueRuleDiscovery,
     "create_entry": CreateEntry,

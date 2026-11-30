@@ -289,6 +289,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
+  analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
   rule_policy?: 'strict' | 'flag'
   operational_rules?: WikiRuleRevision[]
@@ -330,6 +331,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
+  | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
+  | { op: 'restart_rule_discovery'; event_id: string }
   | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string }
   | { op: 'continue_rule_discovery'; run_id: string }
   | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
@@ -508,6 +511,8 @@ export function previewWikiOperational(worldId: string, token: string, edit: num
 }
 
 export type WikiEventAssociation = { id: string; family_id: string; revision_id: string; bindings: Record<string, { id: string; kind: string }>; active: boolean }
+export type WikiAnalysisIndexes = { ready: boolean; contexts: number; fallbacks: number;
+  work: { id: string; source_edit: number; state: string; lease_generation: number; processed: number; phase: string; fallback_count: number } | null }
 export type WikiRuleCandidate = { id: string; action: string; rule: WikiRuleRevision; scope_revision: string;
   bindings: Record<string, { id: string; kind: string }>; before: Partial<WikiEventAssociation>;
   evidence: { explanation: string; ambiguous: boolean; scope: WikiRuleResult; result: WikiRuleResult | null;

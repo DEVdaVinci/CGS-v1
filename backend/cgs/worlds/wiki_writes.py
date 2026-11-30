@@ -28,7 +28,8 @@ from .wiki_rule_revisions import save_rule_revision
 from .wiki_operational_rules import record_operational_check, refresh_operational_checks
 from .wiki_repair_writes import apply_reviewed_repair, finalize_repair
 from .wiki_responses import record_property_value, refresh_response_evidence, save_response_evidence
-from .wiki_discovery import continue_rule_discovery, refresh_event_discovery, review_rule_candidate
+from .wiki_discovery import continue_rule_discovery, refresh_event_discovery, restart_rule_discovery, review_rule_candidate
+from .wiki_analysis_indexes import Impact, before_change
 from .wiki_schema import (
     ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_LINKS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
@@ -844,6 +845,9 @@ def _refresh_findings(affected, edit_counter):
 
 
 def save_wiki_change(world_id, account_id, request_key, payload):
+    if payload["command"]["op"] == "rebuild_analysis_indexes":
+        from .wiki_rule_work import rebuild_analysis_indexes
+        return rebuild_analysis_indexes(world_id, account_id, request_key, payload)
     digest = digest_json(payload)
     receipt_scope = {
         "principal_id": account_id, "operation": "wiki_change",
@@ -860,6 +864,7 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             if wiki.edit_counter != payload["expected_edit"]:
                 raise CgsError(409, "STALE_WIKI", "This Wiki changed before you saved.", conflict_revision=wiki.edit_counter)
             command = payload["command"]
+            before = before_change(wiki, command)
             selected_policy = command.get("policy", wiki.rule_policy)
             prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
                                  .values_list("pk", flat=True)) if selected_policy == "strict" else set()
@@ -871,6 +876,8 @@ def save_wiki_change(world_id, account_id, request_key, payload):
                 record_id, affected = review_rule_candidate(wiki, command, account_id)
             elif command["op"] == "continue_rule_discovery":
                 record_id, affected = continue_rule_discovery(wiki, command, account_id)
+            elif command["op"] == "restart_rule_discovery":
+                record_id, affected = restart_rule_discovery(wiki, command, account_id)
             elif command["op"] == "record_response_evidence":
                 if command["expected_edit"] != wiki.edit_counter:
                     raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
@@ -883,10 +890,11 @@ def save_wiki_change(world_id, account_id, request_key, payload):
                 record_id, affected = OPERATIONS[command["op"]](wiki, command)
             check_health_records(affected)
             check_hierarchies(wiki, affected)
-            refresh_grant_evaluations(wiki, command, affected)
-            refresh_operational_checks(wiki, command, account_id)
-            refresh_response_evidence(wiki, command, account_id)
-            refresh_event_discovery(wiki, command, record_id, account_id)
+            impact = Impact(wiki, command, affected, record_id, before)
+            refresh_grant_evaluations(wiki, command, affected, impact)
+            refresh_operational_checks(wiki, command, account_id, impact)
+            refresh_response_evidence(wiki, command, account_id, impact)
+            refresh_event_discovery(wiki, command, record_id, account_id, impact)
             if command["op"] == "apply_repair":
                 finalize_repair(wiki, record_id)
             wiki.edit_counter += 1

@@ -17,6 +17,12 @@ def retention_at(grant, tick):
 
 
 def record_retention_evaluations(wiki, grant, policy):
+    _record_retention_evaluations(wiki, grant, policy)
+    from .wiki_analysis_indexes import publish_context
+    publish_context(wiki, "retention", grant)
+
+
+def _record_retention_evaluations(wiki, grant, policy):
     revisions = WikiRuleRevision.objects.filter(family__entry=grant.ability, definition__purpose="retention")
     if not revisions.exists():
         return
@@ -26,11 +32,13 @@ def record_retention_evaluations(wiki, grant, policy):
     for revision in revisions:
         start, end = _rule_bounds(revision.definition["effective"]["terms"])
         boundaries.update((start, end + 1))
-    # Conservative inclusion covers inherited and formerly absent rating inputs.
-    # Indexed dependency selection replaces this scan in the remaining W2 work.
+    from .wiki_analysis_indexes import retention_sources
+    sources = retention_sources(wiki, grant)
     facts = WikiAssertion.objects.filter(entry__wiki=wiki, field__in=(
-        "actual_rating", "character_class", "species", "extra_class",
+        "actual_rating", "character_class", "species", "extra_class", "inherits_from",
     ))
+    if sources is not None:
+        facts = facts.filter(entry_id__in=sources)
     awards = WikiQuestAward.objects.filter(holder=grant.character, ability=grant.ability)
     for start, end in list(facts.values_list("from_tick", "until_tick")) + list(awards.values_list("from_tick", "until_tick")):
         boundaries.add(start)

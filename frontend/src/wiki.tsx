@@ -16,6 +16,7 @@ import { GrantRepairReview } from './wiki-repairs'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
 import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
+import { WikiCheckingIndex } from './wiki-checking-index'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -1248,7 +1249,7 @@ export function Wiki({ account, worldId, onAuthError }: {
         const history = pending.location.history || command.op === 'record_claim' || command.op === 'correct_claim'
         navigate({ ...pending.location, at: savedTime, history, eventId: focusEvent ? saved.record_id : reportEvent || pending.location.eventId })
       }
-      setNotice('Wiki change saved.')
+      setNotice(command.op === 'rebuild_analysis_indexes' ? 'Rule checking setup updated.' : 'Wiki change saved.')
       setRefresh((previous) => previous + 1)
     } catch (error) {
       if (onAuthError(error)) return
@@ -1262,6 +1263,10 @@ export function Wiki({ account, worldId, onAuthError }: {
         } else if (error.code === 'STALE_WIKI') {
           setStale(true)
           setSaveError('The Wiki changed in another tab. Reload and review the latest records before retrying this edit.')
+        } else if (error.code === 'STALE_DISCOVERY_WORK') {
+          setSaveError('The source changed. Choose “Start new analysis from current source” to check this event again.')
+        } else if (error.code === 'STALE_ANALYSIS_WORK') {
+          setSaveError('This setup source or work lease changed. Reload current progress and restart the rebuild if its source is stale.')
         } else {
           setSaveError(error.fieldErrors.map((item) => item.message).join(' ') || 'CGS couldn’t save this change.')
         }
@@ -1357,6 +1362,8 @@ export function Wiki({ account, worldId, onAuthError }: {
           <div className="wiki-workspace-body">
             <WikiNavigation section={section} disabled={navigationLocked} hrefFor={sectionHref} onSelect={selectSection} />
             <div className="wiki-workspace-content" tabIndex={-1} ref={content} aria-label="Wiki content">
+              {section === 'definitions' && !activeArticle && canBuild && !editing && view.analysis_indexes &&
+                <WikiCheckingIndex status={view.analysis_indexes} disabled={navigationLocked} onSave={actions.onSave} />}
               {editing?.kind === 'map-image' ? (
                 <div className="wiki-article">
                   <WikiMapImageForm {...actions} map={editing.map} worldId={worldId} token={account.csrf_token}

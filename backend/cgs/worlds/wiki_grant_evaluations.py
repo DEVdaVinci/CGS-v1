@@ -74,6 +74,12 @@ def evaluate_grant_rules(grant, purpose, at):
 
 
 def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
+    _record_grant_evaluation(wiki, grant, policy, recheck=recheck)
+    from .wiki_analysis_indexes import publish_context
+    publish_context(wiki, "acquisition", grant)
+
+
+def _record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     status, rules = evaluate_grant_rules(grant, "acquisition", grant.learned_at)
     previous = grant.evaluations.order_by("-source_edit").first()
     if not rules and previous is None and not WikiRuleRevision.objects.filter(
@@ -98,13 +104,8 @@ def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     )
 
 
-def refresh_grant_evaluations(wiki, command, affected):
-    """Publish changed checks before the world receipt, under its existing lock.
-
-    Include empty evidence lookups: adding a fact or award can resolve a check
-    even when no prior assertion ID was captured. A world-wide rating scan also
-    covers inherited class/species inputs until dependency indexing is installed.
-    """
+def refresh_grant_evaluations(wiki, command, affected, impact=None):
+    """Publish selected checks and their reverse indexes under the world lock."""
     grants = WikiLearnedAbility.objects.filter(character__wiki=wiki).select_related("character", "ability")
     operation = command["op"]
     if operation == "save_definition_revision":
@@ -122,10 +123,12 @@ def refresh_grant_evaluations(wiki, command, affected):
             character_id=command["character_id"], ability_id=command["ability_id"],
         )
         policy = command.get("policy", "strict")
-    elif any(field in ("actual_rating", "character_class", "species", "extra_class") for _, field in affected):
+    elif any(field in ("actual_rating", "character_class", "species", "extra_class", "inherits_from") for _, field in affected):
         policy = wiki.rule_policy
     else:
         return
+    if impact is not None:
+        grants = impact.grants(grants)
     for grant in grants.order_by("pk"):
         record_grant_evaluation(wiki, grant, policy, recheck=True)
         from .wiki_retention import record_retention_evaluations

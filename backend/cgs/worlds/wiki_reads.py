@@ -609,6 +609,8 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                     .order_by("family_id", "-revision").distinct("family_id")
                 ],
             )
+            from .wiki_rule_work import describe_analysis_indexes
+            response["analysis_indexes"] = describe_analysis_indexes(wiki) if wiki else {"ready": True, "contexts": 0, "fallbacks": 0, "work": None}
             if at is None and entry_id is None and not timeline:
                 response["world_home"] = _world_home(wiki)
                 response["home_cover_ids"] = [

@@ -162,6 +162,7 @@ class WikiWorld(models.Model):
     world = models.OneToOneField(World, primary_key=True, on_delete=models.RESTRICT)
     edit_counter = models.PositiveBigIntegerField(default=0)
     rule_policy = models.CharField(max_length=6, choices=(("flag", "Save and flag"), ("strict", "Block contradictions")), default="flag")
+    analysis_index_version = models.PositiveSmallIntegerField(default=1)
     days_per_year = models.PositiveIntegerField(null=True, blank=True)
     introduction = models.CharField(max_length=3000, blank=True, default="", db_default="")
     featured_entry_ids = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()), blank=True)
@@ -539,6 +540,51 @@ class WikiRepairApplication(CreatedRecord):
     edits = models.JSONField()
     before_state = models.JSONField()
     policy = models.CharField(max_length=6)
+
+
+class WikiAnalysisContext(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT, related_name="analysis_contexts")
+    consumer = models.CharField(max_length=16)
+    identity = models.UUIDField()
+    source_edit = models.PositiveBigIntegerField()
+    evaluation_id = models.UUIDField(null=True)
+    fallback_reason = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["wiki", "consumer", "identity"], name="wiki_analysis_identity")]
+
+
+class WikiAnalysisDependency(models.Model):
+    context = models.ForeignKey(WikiAnalysisContext, on_delete=models.CASCADE, related_name="dependencies")
+    wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT)
+    key = models.CharField(max_length=160)
+    subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, null=True)
+    from_tick = models.PositiveBigIntegerField(default=0)
+    until_tick = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["wiki", "key", "subject", "from_tick"], name="wiki_analysis_reverse")]
+        constraints = [models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
+            name="wiki_analysis_dependency_time")]
+
+
+class WikiRuleWork(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT, related_name="rule_work")
+    principal = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.RESTRICT)
+    kind = models.CharField(max_length=24)
+    source_edit = models.PositiveBigIntegerField()
+    expected_edit = models.PositiveBigIntegerField()
+    cursor = models.JSONField(default=dict)
+    state = models.CharField(max_length=16, default="pending")
+    lease_generation = models.PositiveBigIntegerField(default=0)
+    lease_until = models.DateTimeField(null=True)
+    processed = models.PositiveBigIntegerField(default=0)
+    fallback_count = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head")]
 
 
 class WikiEventRulePlan(models.Model):

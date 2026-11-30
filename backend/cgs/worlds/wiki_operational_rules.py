@@ -173,6 +173,13 @@ def record_operational_check(wiki, command, account_id):
 
 
 def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None):
+    result = _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous)
+    from .wiki_analysis_indexes import publish_context
+    publish_context(wiki, "operational", result)
+    return result
+
+
+def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous=None):
     definition = revision.definition
     binding = {"id": str(subject.pk), "kind": definition["roles"]["subject"]}
     frame = {"world": str(wiki.pk), "branch": str(wiki.pk), "source_edit": wiki.edit_counter,
@@ -194,10 +201,13 @@ def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None
     )
 
 
-def refresh_operational_checks(wiki, command, account_id):
+def refresh_operational_checks(wiki, command, account_id, impact=None):
     if command["op"] in ("record_rule_evaluation", "record_learned_ability", "correct_learned_ability"):
         return
     checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
+    identities = impact.identities("operational") if impact is not None else None
+    if identities is not None:
+        checks = checks.filter(check_id__in=identities)
     for check in checks.select_related("revision__family", "subject"):
         candidates = check.revision.family.revisions.order_by("-revision")
         revision = next((row for row in candidates if matches_rule_time(row.definition["effective"]["terms"], check.tick)), None)

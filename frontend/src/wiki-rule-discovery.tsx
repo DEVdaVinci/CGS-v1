@@ -159,9 +159,11 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
 
 export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: FormActions & { event: WikiEvent; candidate?: WikiRuleCandidate; entries: WikiEntry[] }) {
   const [decision, setDecision] = useState<'accept' | 'reject'>(candidate && ['add', 'correct', 'remove'].includes(candidate.action) ? 'accept' : 'reject')
+  const [restart, setRestart] = useState(false)
   return <form className="wiki-form" aria-label="Review discovered rule" onSubmit={eventForm => {
     eventForm.preventDefault()
     if (candidate) actions.onSave({ op: 'review_rule_candidate', candidate_id: candidate.id, decision, rationale: String(new FormData(eventForm.currentTarget).get('rationale') ?? '') })
+    else if (restart) actions.onSave({ op: 'restart_rule_discovery', event_id: event.id })
     else if (event.rule_discovery?.run) actions.onSave({ op: 'continue_rule_discovery', run_id: event.rule_discovery.run.id })
   }}><h2>{candidate ? 'Review discovered rule' : 'Continue event discovery'}</h2><p>{event.name}</p>
     {candidate ? <>
@@ -177,7 +179,10 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
         {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">Accept proposed association</option>}<option value="reject">Reject suggestion</option>
       </select></label>
       <label className="field">Review reason<textarea name="rationale" maxLength={1000} /></label>
-    </> : <p>The next bounded batch will resume against the same source. Changed source data requires a new analysis.</p>}
+    </> : <><p>The next bounded batch resumes against the same source. Choose a new analysis when the source changed; earlier evidence stays in History.</p>
+      <label className="field">Discovery source<select value={restart ? 'new' : 'existing'} disabled={actions.busy} onChange={change => setRestart(change.currentTarget.value === 'new')}>
+        <option value="existing">Resume the existing source</option><option value="new">Start a new analysis from the current source</option>
+      </select></label></>}
     <Actions {...actions} submit={candidate ? 'Save rule review' : 'Continue discovery'} />
   </form>
 }

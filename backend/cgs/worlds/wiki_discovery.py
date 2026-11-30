@@ -280,23 +280,27 @@ def advance_discovery(wiki, run, account_id):
     run.save(update_fields=["cursor", "checked", "last_edit", "complete"])
 
 
-def refresh_event_discovery(wiki, command, record_id, account_id):
+def refresh_event_discovery(wiki, command, record_id, account_id, impact=None):
     op = command["op"]
     if op in ("record_event", "edit_event", "correct_event_date"):
         events = WikiEvent.objects.filter(wiki=wiki, pk=command.get("event_id", record_id)).exclude(node_kind="group")
     elif op == "review_rule_candidate":
         events = WikiEvent.objects.filter(rule_reviews__pk=record_id)
-    elif op == "continue_rule_discovery":
+    elif op in ("continue_rule_discovery", "restart_rule_discovery"):
         return
     else:
         if not WikiEventRulePlan.objects.filter(wiki=wiki).exists():
             return
         events = WikiEvent.objects.filter(wiki=wiki).exclude(node_kind="group")
+    if impact is not None:
+        events = impact.events(events)
+    from .wiki_analysis_indexes import publish_context
     for event in events:
         if op in ("record_event", "edit_event") and "manual_rules" in command:
             manual_associations(wiki, event, command["manual_rules"], account_id)
         run = WikiDiscoveryRun.objects.create(event=event, source_edit=wiki.edit_counter + 1, last_edit=wiki.edit_counter + 1)
         advance_discovery(wiki, run, account_id)
+        publish_context(wiki, "event", event)
 
 
 def review_rule_candidate(wiki, command, account_id):
@@ -333,6 +337,19 @@ def continue_rule_discovery(wiki, command, account_id):
     if run.complete:
         reject("DISCOVERY_ALREADY_COMPLETE", "This event's discovery has finished.")
     advance_discovery(wiki, run, account_id)
+    from .wiki_analysis_indexes import publish_context
+    publish_context(wiki, "event", run.event)
+    return run.pk, set()
+
+
+def restart_rule_discovery(wiki, command, account_id):
+    event = WikiEvent.objects.filter(wiki=wiki, pk=command["event_id"]).exclude(node_kind="group").first()
+    if event is None:
+        raise resource_unavailable()
+    run = WikiDiscoveryRun.objects.create(event=event, source_edit=wiki.edit_counter + 1, last_edit=wiki.edit_counter + 1)
+    advance_discovery(wiki, run, account_id)
+    from .wiki_analysis_indexes import publish_context
+    publish_context(wiki, "event", event)
     return run.pk, set()
 
 
