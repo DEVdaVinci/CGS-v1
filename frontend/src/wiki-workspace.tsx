@@ -37,7 +37,7 @@ const navigation: { title: string; destinations: Destination[] }[] = [
       chooser: {
         label: 'New definition', types: ['class', 'role', 'status_def', 'ability', 'resource', 'resource_mv', 'body_part', 'body_fn', 'trait',
           'goal', 'milestone', 'requirement', 'method', 'method_step', 'value_def', 'preference', 'motivation',
-          'behavior', 'process', 'skill', 'context', 'relation_def', 'relation', 'rel_term', 'era'],
+          'behavior', 'process', 'skill', 'context', 'relation_def', 'relation', 'rel_term', 'era', 'property', 'stimulus', 'response'],
       },
     },
     { key: 'sources', label: 'Sources', create: [{ type: 'source', label: 'New source' }] },

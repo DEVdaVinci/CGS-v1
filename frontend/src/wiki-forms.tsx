@@ -20,6 +20,7 @@ export const kindLabel: Record<WikiKind, string> = {
   body_fn: 'Body function', resource_mv: 'Resource movement',
   value_def: 'Value', preference: 'Preference', motivation: 'Motivation',
   behavior: 'Behavior', rel_term: 'Term set', health_case: 'Health record',
+  property: 'Property definition', stimulus: 'Stimulus definition', response: 'Shared response',
 }
 
 export function formatFieldValue(field: WikiField | undefined, value: WikiValue) {

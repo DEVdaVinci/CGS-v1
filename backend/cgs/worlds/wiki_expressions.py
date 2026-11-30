@@ -14,9 +14,9 @@ UNITS = {"g": ("mass", Decimal("0.001")), "kg": ("mass", Decimal(1)),
 COMPARISONS = {"EQ", "NE", "LT", "LE", "GT", "GE"}
 
 
-def compatible(left, right):
-    return left == right or (left[0] == right[0] == "quantity" and left[1] in UNITS and right[1] in UNITS
-                             and UNITS[left[1]][0] == UNITS[right[1]][0])
+def compatible(left, right, *, units=UNITS):
+    return left == right or (left[0] == right[0] == "quantity" and left[1] in units and right[1] in units
+                             and units[left[1]][0] == units[right[1]][0])
 
 
 def compare(relation, left, right):
@@ -40,7 +40,7 @@ def signature(value):
     raise InvalidExpression("Choose a supported typed literal.")
 
 
-def validate_expression(root, read_type, roles):
+def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None):
     remaining = 512
 
     def visit(node, depth=0):
@@ -53,7 +53,8 @@ def validate_expression(root, read_type, roles):
         if node["kind"] == "role":
             if node["name"] not in roles:
                 raise InvalidExpression("Bind every referenced role.")
-            return "ref", roles[node["name"]]
+            declared = roles[node["name"]]
+            return declared if isinstance(declared, tuple) else ("ref", declared)
         op, args, bindings = node["operator"], node["args"], node["bindings"]
         child = lambda item: visit(item, depth + 1)
         if op in ("O02", "O07"):
@@ -67,7 +68,7 @@ def validate_expression(root, read_type, roles):
             if subject[0] != "ref" or field["kind"] != "const" or field["value"]["kind"] != "text":
                 raise InvalidExpression("Choose a typed subject and literal field key.")
             qualifier = child(bindings["qualifier"]) if "qualifier" in bindings else None
-            result = read_type(subject[1], field["value"]["value"], qualifier, op == "O07")
+            result = typed_read(node, subject[1], qualifier, op == "O07") if typed_read else read_type(subject[1], field["value"]["value"], qualifier, op == "O07")
             if op == "O07":
                 if "target" not in bindings or "coverage" not in bindings or child(bindings["target"]) != result:
                     raise InvalidExpression("Choose a compatible link target and coverage predicate.")
@@ -77,7 +78,7 @@ def validate_expression(root, read_type, roles):
             return result
         types = [child(arg) for arg in args]
         if op.startswith("O03.") and op[4:] in COMPARISONS and len(types) == 2 and not bindings:
-            if not compatible(*types) or (op[4:] not in ("EQ", "NE") and types[0][0] != "quantity"):
+            if not compatible(*types, units=units) or (op[4:] not in ("EQ", "NE") and types[0][0] != "quantity"):
                 raise InvalidExpression("Comparison operands need compatible types and units.")
             return "boolean", None
         if op in ("O04", "O05", "O06") and not bindings:
@@ -87,7 +88,7 @@ def validate_expression(root, read_type, roles):
         if op in ("O09", "O10", "O11", "O12") and len(types) == 2 and not bindings:
             if types[0][0] != "quantity" or types[1][0] != "quantity":
                 raise InvalidExpression("Arithmetic requires quantities.")
-            if (op in ("O09", "O10") and not compatible(*types)) or (
+            if (op in ("O09", "O10") and not compatible(*types, units=units)) or (
                 op in ("O11", "O12") and types[1][1] != "scalar"
             ):
                 raise InvalidExpression("Use compatible quantities or a dimensionless scalar.")
@@ -97,7 +98,7 @@ def validate_expression(root, read_type, roles):
             if unit["kind"] != "const" or unit["value"]["kind"] != "text":
                 raise InvalidExpression("Choose a literal registered unit.")
             result = "quantity", unit["value"]["value"]
-            if types[0][0] != "quantity" or not compatible(types[0], result):
+            if types[0][0] != "quantity" or not compatible(types[0], result, units=units):
                 raise InvalidExpression("Conversion requires compatible registered units.")
             return result
         if op == "O15" and len(types) == 3 and not bindings:
@@ -112,14 +113,14 @@ def validate_expression(root, read_type, roles):
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
-def evaluate_expression(root, roles, read):
+def evaluate_expression(root, roles, read, *, units=UNITS):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
 
     def convert(value, unit):
         number = Decimal(value["decimal"])
-        return number if value["unit"] == unit else number * UNITS[value["unit"]][1] / UNITS[unit][1]
+        return number if value["unit"] == unit else number * units[value["unit"]][1] / units[unit][1]
 
     def reason(node, value, actual=None, expected=None, evidence=()):
         code = "INPUT_UNRESOLVED" if value["kind"] == "unknown" else (
@@ -131,7 +132,8 @@ def evaluate_expression(root, roles, read):
         if node["kind"] == "const":
             return node["value"], []
         if node["kind"] == "role":
-            return {"kind": "ref", "ref": roles[node["name"]]}, []
+            value = roles[node["name"]]
+            return (value if "decimal" in value or "value" in value else {"kind": "ref", "ref": value}), []
         op, bindings = node["operator"], node["bindings"]
         if op in ("O02", "O07"):
             subject, _ = visit(bindings["subject"])

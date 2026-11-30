@@ -11,7 +11,8 @@ from .wiki_reads import read_wiki, read_wiki_home, search_wiki
 from .wiki_repairs import explore_grant_repairs
 from .wiki_rule_preview import preview_rating_candidate
 from .wiki_rule_revisions import read_rule_revision
-from .wiki_schema import WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
+from .wiki_schema import ResponsePreviewInput, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
+from .wiki_responses import preview_shared_response
 from .wiki_writes import save_wiki_change
 
 
@@ -75,6 +76,20 @@ class WikiGrantRepairView(CgsView):
             parse_id(world_id, "world_id"), request.user.pk, parse_id(evaluation_id, "evaluation_id"),
             options["base_edit"], options["from_tick"], options["keep_access"],
         ))
+
+
+class WikiResponsePreviewView(CgsView):
+    def post(self, request, world_id):
+        if request.META.get("CONTENT_LENGTH") and int(request.META["CONTENT_LENGTH"]) > 256 * 1024:
+            raise CgsError(413, "REQUEST_TOO_LARGE", "Use a smaller response preview.")
+        values = ResponsePreviewInput(data=request.data)
+        values.is_valid(raise_exception=True)
+        try:
+            return Response(preview_shared_response(parse_id(world_id, "world_id"), request.user.pk,
+                                                    **{ "emission_id" if key == "emission_revision" else key: value
+                                                        for key, value in values.validated_data.items() }))
+        except ValueError as error:
+            raise CgsError(422, "UNSUPPORTED_RESPONSE_PROFILE", str(error)) from error
 
 
 class WikiRuleRevisionView(CgsView):

@@ -175,6 +175,9 @@ class WikiEntry(CreatedRecord):
         GROUP = "group", "Group"
         CLASS = "class", "Class"
         ABILITY = "ability", "Ability"
+        PROPERTY = "property", "Property definition"
+        STIMULUS = "stimulus", "Stimulus definition"
+        RESPONSE = "response", "Shared response"
         ITEM = "item", "Item"
         SPECIES = "species", "Species"
         ORGANISM = "organism", "Organism"
@@ -536,6 +539,39 @@ class WikiRepairApplication(CreatedRecord):
     edits = models.JSONField()
     before_state = models.JSONField()
     policy = models.CharField(max_length=6)
+
+
+class WikiPropertyValue(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="property_values")
+    property = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="values")
+    definition_revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT)
+    supersedes = models.OneToOneField("self", on_delete=models.RESTRICT, null=True, related_name="successor")
+    source_edit = models.PositiveBigIntegerField()
+    value = models.JSONField()
+    from_tick = models.PositiveBigIntegerField()
+    until_tick = models.PositiveBigIntegerField(null=True)
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="property_citations")
+    author_only = models.BooleanField(default=False)
+
+    class Meta:
+        indexes = [models.Index(fields=["subject", "property", "from_tick"], name="wiki_property_slot")]
+        constraints = [models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
+                                              name="wiki_property_value_interval")]
+
+
+class WikiResponseEvaluation(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    check_id = models.UUIDField(default=uuid4)
+    emission = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="response_evaluations")
+    invocation_id = models.UUIDField()
+    source_edit = models.PositiveBigIntegerField()
+    tick = models.PositiveBigIntegerField()
+    targets = models.JSONField()
+    result = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["check_id", "source_edit"], name="wiki_unique_response_evaluation")]
 
 
 class WikiRuleEvaluation(CreatedRecord):

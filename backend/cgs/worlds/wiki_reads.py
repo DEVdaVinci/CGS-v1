@@ -17,6 +17,7 @@ from .wiki_maps import describe_image_map
 from .wiki_rule_revisions import latest_ability_rules
 from .wiki_retention import describe_retention
 from .wiki_operational_rules import describe_check
+from .wiki_responses import describe_library, describe_response_history
 from .wiki_records import (
     causal_accounts_for, derived_age, effective_values, family_links, incoming_links, observation_visible, propositions_for,
 )
@@ -502,6 +503,14 @@ def _author_article(entry, at, identity):
         article["retention_rules"] = latest_ability_rules(entry, "retention")
         article["activation_rules"] = latest_ability_rules(entry, "use")
     article["operational_rules"] = latest_ability_rules(entry, "compliance") + latest_ability_rules(entry, "feasibility")
+    article["library_definitions"] = [row for row in describe_library(entry.wiki_id) if row["definition"]["entry"] == str(entry.pk)]
+    article["response_history"] = describe_response_history(entry.wiki_id, entry.pk)
+    from .models import WikiPropertyValue
+    article["property_values"] = [{"id": str(row.pk), "property_id": str(row.property_id), "value": row.value,
+        "from_tick": row.from_tick, "until_tick": row.until_tick, "source_id": str(row.source_id),
+        "author_only": row.author_only, "supersedes": str(row.supersedes_id) if row.supersedes_id else None,
+        "replaced": hasattr(row, "successor")} for row in WikiPropertyValue.objects.filter(subject=entry)
+        .select_related("successor").order_by("from_tick", "id")]
     article["rule_evaluations"] = [describe_check(check) for check in WikiRuleEvaluation.objects.filter(
         Q(subject=entry) | Q(revision__family__entry=entry),
     ).select_related("revision__family").order_by("-source_edit", "id")]
@@ -586,6 +595,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
             response.update(
                 can_edit=can_edit(membership), edit_counter=wiki.edit_counter if wiki else 0,
                 rule_policy=wiki.rule_policy if wiki else "flag",
+                shared_library=describe_library(world_id),
                 checked_scope="temporal_and_references",
                 days_per_year=wiki.days_per_year if wiki else None,
                 world_introduction=wiki.introduction if wiki else "",

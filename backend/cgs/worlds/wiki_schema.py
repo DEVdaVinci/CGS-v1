@@ -662,6 +662,30 @@ class SetRulePolicy(StrictSerializer):
     policy = serializers.ChoiceField(choices=("strict", "flag"))
 
 
+class RecordPropertyValue(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_property_value",))
+    subject_id = WikiRef()
+    property_id = WikiRef()
+    value = serializers.JSONField()
+    from_tick = ExactClock()
+    until_tick = ExactClock(allow_null=True, default=None)
+    source_id = WikiRef()
+    author_only = serializers.BooleanField(default=False)
+    supersedes = WikiRef(allow_null=True, default=None)
+
+
+class ResponsePreviewInput(StrictSerializer):
+    emission_revision = WikiRef()
+    targets = serializers.ListField(child=WikiRef(), max_length=128, default=list)
+    tick = ExactClock()
+    expected_edit = ExactClock()
+    invocation_id = WikiRef()
+
+
+class RecordResponseEvidence(ResponsePreviewInput):
+    op = serializers.ChoiceField(choices=("record_response_evidence",))
+
+
 class RecordQuestAward(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_quest_award",))
     ability_id = WikiRef()
@@ -924,6 +948,8 @@ COMMANDS = {
     "record_quest_award": RecordQuestAward,
     "record_rule_evaluation": RecordRuleEvaluation,
     "set_rule_policy": SetRulePolicy,
+    "record_property_value": RecordPropertyValue,
+    "record_response_evidence": RecordResponseEvidence,
     "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,
 }

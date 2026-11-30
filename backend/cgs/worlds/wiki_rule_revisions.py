@@ -73,7 +73,10 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
-    if definition["purpose"] in ("compliance", "feasibility"):
+    if definition["purpose"] in ("property", "stimulus", "response", "emission", "interception"):
+        from .wiki_responses import validate_library_definition
+        validate_library_definition(wiki, definition)
+    elif definition["purpose"] in ("compliance", "feasibility"):
         from .wiki_operational_rules import validate_operational_definition
         validate_operational_definition(wiki, definition)
     else:
@@ -84,6 +87,10 @@ def save_rule_revision(wiki, command):
     family_id = definition["family"]
     previous_id = command["supersedes"]
     if previous_id is None:
+        if definition["purpose"] in ("property", "stimulus", "response", "emission") and WikiRuleRevision.objects.filter(
+            family__entry=entry, definition__purpose=definition["purpose"],
+        ).exists():
+            reject("LIBRARY_DECLARATION_EXISTS", "Edit this entry's existing declaration to preserve its identity.")
         try:
             with transaction.atomic():
                 family = WikiRuleFamily.objects.create(pk=family_id, entry=entry)

@@ -3,7 +3,7 @@ import { Actions, type FormActions } from './wiki-forms'
 import { previewWikiOperational, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
   type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
 
-type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
+export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
 const constant = (value: WikiRuleValue): Expr => ({ kind: 'const', value })
 const text = (value: string) => constant({ kind: 'text', value })
@@ -11,23 +11,24 @@ const quantity = () => constant({ kind: 'quantity', decimal: '0', unit: 'kg' })
 const ref = (entry?: WikiEntry): Expr => constant({ kind: 'ref', ref: { id: entry?.id ?? '', kind: entry?.kind ?? 'source' } })
 const call = (operator: string, args: Expr[] = [], bindings: Record<string, Expr> = {}): Expr =>
   ({ kind: 'call', operator, clause: crypto.randomUUID(), args, bindings })
-function fresh(operator: string): Expr {
+function fresh(operator: string, role = 'subject'): Expr {
   if (operator === 'quantity') return quantity()
   if (operator === 'text') return text('')
   if (operator === 'boolean') return constant({ kind: 'boolean', value: true })
   if (operator === 'ref') return ref()
   if (operator === 'subject') return { kind: 'role', name: 'subject' }
+  if (operator.startsWith('role.')) return { kind: 'role', name: operator.slice(5) }
   if (operator === 'O02' || operator === 'O07') return call(operator, [], {
-    subject: { kind: 'role', name: 'subject' }, field: text(''),
+    subject: { kind: 'role', name: role }, field: text(''),
     ...(operator === 'O07' ? { target: ref(), coverage: call('O03.EQ', [
       call('O02', [], { subject: ref(), field: text('status') }), text('Complete'),
     ]) } : {}),
   })
   if (operator === 'O08') return call(operator, [quantity()], { unit: text('kg') })
-  if (operator === 'O06') return call(operator, [fresh('boolean')])
-  if (operator === 'O15') return call(operator, [fresh('boolean'), quantity(), quantity()])
-  return call(operator, operator.startsWith('O03.') ? [fresh('O02'), quantity()]
-    : operator === 'O04' || operator === 'O05' ? [fresh('O03.GE'), fresh('O03.GE')] : [quantity(), quantity()])
+  if (operator === 'O06') return call(operator, [fresh('boolean', role)])
+  if (operator === 'O15') return call(operator, [fresh('boolean', role), quantity(), quantity()])
+  return call(operator, operator.startsWith('O03.') ? [fresh('O02', role), quantity()]
+    : operator === 'O04' || operator === 'O05' ? [fresh('O03.GE', role), fresh('O03.GE', role)] : [quantity(), quantity()])
 }
 const operators = [
   ['O03.GE', 'At least (≥)'], ['O03.LE', 'At most (≤)'], ['O03.EQ', 'Equals'], ['O03.NE', 'Does not equal'],
@@ -37,11 +38,16 @@ const operators = [
   ['quantity', 'Quantity'], ['text', 'Text'], ['boolean', 'Boolean'], ['ref', 'Entry reference'], ['subject', 'Bound subject'],
 ]
 
-function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false }: {
+export function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false,
+  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices }: {
   node: Expr; onChange: (node: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; subjectKind: string; depth?: number; label?: string; disabled?: boolean
+  roles?: { name: string; label: string }[]; unitChoices?: { value: string; label: string }[]
 }) {
-  const context = { entries, fields, subjectKind, disabled, depth: depth + 1 }
-  const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'subject' : node.value.kind
+  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, depth: depth + 1 }
+  const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'role.' + node.name : node.value.kind
+  const unitControl = (value: string, update: (unit: string) => void) => unitChoices ? <select required value={value} onChange={event => update(event.currentTarget.value)}>
+    <option value="">Choose a unit</option>{unitChoices.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
+  </select> : <input required value={value} onChange={event => update(event.currentTarget.value)} />
   const binding = (key: string, value: Expr) => node.kind === 'call' && onChange({ ...node, bindings: { ...node.bindings, [key]: value } })
   const entrySelect = (value: Expr, update: (next: Expr) => void, name: string, choices = entries) => (
     <label className="field">{name}<select required value={value.kind === 'const' ? value.value.ref?.id ?? '' : ''}
@@ -50,16 +56,16 @@ function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth 
     </select></label>
   )
   return <fieldset disabled={disabled}><legend>{label}</legend>
-    <label className="field">Expression<select value={selected} onChange={event => onChange(fresh(event.currentTarget.value))}>
-      {operators.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+    <label className="field">Expression<select value={selected} onChange={event => onChange(fresh(event.currentTarget.value, roles[0].name))}>
+      {operators.filter(([value]) => value !== 'subject').map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      {roles.map(role => <option key={role.name} value={'role.' + role.name}>{role.label}</option>)}
     </select></label>
     {depth >= 32 ? <p>The expression has reached the supported nesting limit.</p> : node.kind === 'const' ? <>
       {node.value.kind === 'quantity' && <>
         <label className="field">Amount<input required inputMode="decimal" value={node.value.decimal ?? ''}
           onChange={event => onChange(constant({ ...node.value, decimal: event.currentTarget.value }))} /></label>
-        <label className="field">Unit<input required value={node.value.unit ?? ''}
-          onChange={event => onChange(constant({ ...node.value, unit: event.currentTarget.value }))} /></label>
-        <p className="muted">Registered units: g, kg, tonne, cm, m. Use scalar for a dimensionless factor.</p>
+        <label className="field">Unit{unitControl(node.value.unit ?? '', unit => onChange(constant({ ...node.value, unit })))}</label>
+        {!unitChoices && <p className="muted">Registered units: g, kg, tonne, cm, m. Use scalar for a dimensionless factor.</p>}
       </>}
       {node.value.kind === 'text' && <label className="field">Text value<input required value={String(node.value.value ?? '')}
         onChange={event => onChange(text(event.currentTarget.value))} /></label>}
@@ -80,7 +86,7 @@ function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth 
           {fields.filter(field => {
             const source = node.bindings.subject
             const kind = source.kind === 'role' ? subjectKind : source.kind === 'const' ? source.value.ref?.kind : ''
-            return kind === 'character' ? field.kinds.includes('person') && field.kinds.includes('organism')
+            return kind === 'entity' ? true : kind === 'character' ? field.kinds.includes('person') && field.kinds.includes('organism')
               : field.kinds.some(value => value === kind)
           }).map(field => <option key={field.key} value={field.key}>{field.label}</option>)}
         </select></label>
@@ -102,12 +108,11 @@ function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth 
           label={node.operator === 'O15' ? ['If', 'Then', 'Otherwise'][index] : `Operand ${index + 1}`}
           node={arg} onChange={next => onChange({ ...node, args: node.args.map((item, position) => position === index ? next : item) })} />)}
         {['O04', 'O05'].includes(node.operator) && <button type="button" className="button secondary"
-          onClick={() => onChange({ ...node, args: [...node.args, fresh('O03.GE')] })}>Add condition</button>}
-        {node.operator === 'O08' && <label className="field">Convert to unit<input required
-          value={node.bindings.unit.kind === 'const' ? String(node.bindings.unit.value.value) : ''}
-          onChange={event => binding('unit', text(event.currentTarget.value))} /></label>}
+          onClick={() => onChange({ ...node, args: [...node.args, fresh('O03.GE', roles[0].name)] })}>Add condition</button>}
+        {node.operator === 'O08' && <label className="field">Convert to unit{unitControl(
+          node.bindings.unit.kind === 'const' ? String(node.bindings.unit.value.value) : '', unit => binding('unit', text(unit)))}</label>}
       </>}
-    </> : <p>Use the subject selected when this rule is evaluated.</p>}
+    </> : <p>Use the {roles.find(role => role.name === node.name)?.label.toLowerCase() ?? node.name} selected when this rule is evaluated.</p>}
   </fieldset>
 }
 

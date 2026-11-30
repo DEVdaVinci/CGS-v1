@@ -27,6 +27,7 @@ from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship
 from .wiki_rule_revisions import save_rule_revision
 from .wiki_operational_rules import record_operational_check, refresh_operational_checks
 from .wiki_repair_writes import apply_reviewed_repair, finalize_repair
+from .wiki_responses import record_property_value, refresh_response_evidence, save_response_evidence
 from .wiki_schema import (
     ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_PERFORMERS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
@@ -696,6 +697,7 @@ def _record_ability_assignment(wiki, command):
 
 
 OPERATIONS = {
+    "record_property_value": record_property_value,
     "apply_repair": apply_reviewed_repair,
     "save_definition_revision": save_rule_revision,
     "record_quest_award": record_quest_award,
@@ -876,6 +878,10 @@ def save_wiki_change(world_id, account_id, request_key, payload):
                 record_id, affected = _save_map_image(wiki, command, account_id)
             elif command["op"] == "record_rule_evaluation":
                 record_id, affected = record_operational_check(wiki, command, account_id)
+            elif command["op"] == "record_response_evidence":
+                if command["expected_edit"] != wiki.edit_counter:
+                    raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
+                record_id, affected = save_response_evidence(wiki, command, account_id)
             elif command["op"] == "set_rule_policy":
                 wiki.rule_policy = command["policy"]
                 wiki.save(update_fields=["rule_policy"])
@@ -886,6 +892,7 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             check_hierarchies(wiki, affected)
             refresh_grant_evaluations(wiki, command, affected)
             refresh_operational_checks(wiki, command, account_id)
+            refresh_response_evidence(wiki, command, account_id)
             if command["op"] == "apply_repair":
                 finalize_repair(wiki, record_id)
             wiki.edit_counter += 1

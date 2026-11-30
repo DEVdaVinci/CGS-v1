@@ -7,6 +7,7 @@ export type WikiKind = 'person' | 'place' | 'group' | 'class' | 'ability' | 'ite
   | 'requirement' | 'method' | 'method_step' | 'status_def' | 'context' | 'relation_def' | 'relation'
   | 'body_fn' | 'resource_mv' | 'value_def' | 'preference' | 'motivation'
   | 'behavior' | 'rel_term' | 'health_case'
+  | 'property' | 'stimulus' | 'response'
 export type WikiEntry = {
   id: string; name: string; kind: WikiKind; author_only?: boolean
   catalog_type?: 'vehicle'; classification_needs_review?: boolean
@@ -207,12 +208,13 @@ export type WikiEventReport = {
 }
 type EventReportInput = Omit<WikiEventReport, 'id' | 'event_id'> & { event_id: string }
 export type WikiWorldHome = { introduction: string; cover_map_id: string | null; featured: WikiEntry[] }
+export type WikiLibraryPurpose = 'property' | 'stimulus' | 'response' | 'emission' | 'interception'
 export type WikiRatingRule = {
   family: string
   entry: string
-  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility'
+  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | WikiLibraryPurpose
   roles: Record<string, string>
-  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility'
+  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility' | WikiLibraryPurpose
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
   expression: {
     kind: 'call'
@@ -227,6 +229,7 @@ export type WikiRatingRule = {
 export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
 export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; reason?: string; ref?: { id: string; kind: string } }
 export type WikiRuleResult = {
+  coverage?: string; outstanding?: string[]; revisions?: string[]
   applicability: string; computation: string; outcome: { type: string; value: WikiRuleValue } | null
   reasons: { id: string; code: string; clause: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null; evidence: { id: string; kind: string }[] }[]
 }
@@ -236,6 +239,9 @@ export type WikiOperationalCheck = {
   snapshots: { id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }[]
 }
 export type WikiArticle = {
+  library_definitions?: WikiRuleRevision[]
+  property_values?: WikiPropertyRecord[]
+  response_history?: WikiResponseHistory[]
   operational_rules?: WikiRuleRevision[]
   rule_evaluations?: WikiOperationalCheck[]
   entry: WikiEntry
@@ -281,6 +287,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
+  shared_library?: WikiRuleRevision[]
   rule_policy?: 'strict' | 'flag'
   operational_rules?: WikiRuleRevision[]
   world_name: string; at: number | null; viewpoint: WikiEntry | null; entries: WikiEntry[]; fields: WikiField[]
@@ -320,6 +327,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
+  | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
+  | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
   | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
   | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
   | { op: 'record_rule_evaluation'; revision_id: string; subject_id: string; tick: number; policy: 'strict' | 'flag' }
@@ -490,6 +499,26 @@ export function previewWikiOperational(worldId: string, token: string, edit: num
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
         time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
     }),
+  })
+}
+
+export type WikiPropertyRecord = { id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null;
+  source_id: string; author_only: boolean; supersedes: string | null; replaced: boolean }
+export type WikiPropertyRead = { property_id: string; property_name: string; unit_label: string; state: string; value: WikiRuleValue | null;
+  evidence: { id: string; source_id: string; source_name: string; value: WikiRuleValue }[] }
+export type WikiResponseResource = {
+  invocation_id: string; emission_revision: string; ability_id: string; ability_name?: string; stimulus_id?: string; unit_label?: string
+  contact_basis?: string; result: WikiRuleResult; emitted_known?: WikiRuleValue; delivered_known?: WikiRuleValue
+  contacts: { id: string; receiver: { id: string; kind: string }; incoming: WikiRuleValue; delivered: WikiRuleValue | null;
+    kind: string; parent: string | null; intended: boolean; routes: { interceptor: { id: string }; amount: WikiRuleValue }[] }[]
+  receivers: { subject: { id: string }; response_id?: string; response_name?: string; response_revision?: string; response_version?: number;
+    output_label?: string; state: string; reason?: string; intended?: boolean; delivered: WikiRuleValue;
+    before?: WikiRuleValue; delta?: WikiRuleValue; after?: WikiRuleValue; properties?: WikiPropertyRead[] }[]
+}
+export type WikiResponseHistory = { id: string; check_id: string; source_edit: number; tick: number; resource: WikiResponseResource }
+export function previewWikiResponse(worldId: string, token: string, input: { emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }) {
+  return request<WikiResponseResource>(wikiPath(worldId) + '/responses/preview', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token }, body: JSON.stringify(input),
   })
 }
 
