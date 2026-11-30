@@ -649,6 +649,14 @@ class RecordLearnedAbility(StrictSerializer):
     source = TextField(max_length=500, allow_blank=True, default="")
 
 
+class RecordRuleEvaluation(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_rule_evaluation",))
+    revision_id = WikiRef()
+    subject_id = WikiRef()
+    tick = ExactClock()
+    policy = serializers.ChoiceField(choices=("strict", "flag"), default="strict")
+
+
 class RecordQuestAward(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_quest_award",))
     ability_id = WikiRef()
@@ -909,6 +917,7 @@ COMMANDS = {
     "remove_map_pin": RemoveMapPin,
     "record_learned_ability": RecordLearnedAbility,
     "record_quest_award": RecordQuestAward,
+    "record_rule_evaluation": RecordRuleEvaluation,
     "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,
 }

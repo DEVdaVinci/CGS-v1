@@ -28,7 +28,7 @@ def record_quest_award(wiki, command):
 def evaluate_grant_rules(grant, purpose, at):
     """Share typed evaluation between acquisition and continuing eligibility."""
     candidates = list(WikiRuleRevision.objects.filter(
-        family__ability=grant.ability, definition__purpose=purpose,
+        family__entry=grant.ability, definition__purpose=purpose,
     ).order_by("family_id", "-revision"))
     if not candidates:
         return "outside", []
@@ -75,7 +75,7 @@ def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     status, rules = evaluate_grant_rules(grant, "acquisition", grant.learned_at)
     previous = grant.evaluations.order_by("-source_edit").first()
     if not rules and previous is None and not WikiRuleRevision.objects.filter(
-        family__ability=grant.ability, definition__purpose="acquisition",
+        family__entry=grant.ability, definition__purpose="acquisition",
     ).exists():
         return
     unchanged = previous and (previous.learned_at, previous.source, previous.status, previous.rules) == (

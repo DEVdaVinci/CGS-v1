@@ -72,20 +72,26 @@ def save_rule_revision(wiki, command):
     if command.get("branch", str(wiki.pk)) != str(wiki.pk):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
-    ability = entry_for(wiki, definition["entry"], WikiEntry.Kind.ABILITY)
-    _validate_rating_definition(wiki, definition)
+    entry = entry_for(wiki, definition["entry"])
+    if definition["purpose"] in ("compliance", "feasibility"):
+        from .wiki_operational_rules import validate_operational_definition
+        validate_operational_definition(wiki, definition)
+    else:
+        if entry.kind != WikiEntry.Kind.ABILITY:
+            reject("INVALID_ABILITY", "Choose an Ability for acquisition, retention and use rules.")
+        _validate_rating_definition(wiki, definition)
 
     family_id = definition["family"]
     previous_id = command["supersedes"]
     if previous_id is None:
         try:
             with transaction.atomic():
-                family = WikiRuleFamily.objects.create(pk=family_id, ability=ability)
+                family = WikiRuleFamily.objects.create(pk=family_id, entry=entry)
         except IntegrityError:
             reject("INVALID_RULE_FAMILY", "Choose a new rule identity or edit the current revision.")
         previous = None
     else:
-        family = WikiRuleFamily.objects.filter(pk=family_id, ability=ability).first()
+        family = WikiRuleFamily.objects.filter(pk=family_id, entry=entry).first()
         if family is None:
             raise resource_unavailable()
         previous = family.revisions.order_by("-revision").first()
@@ -106,7 +112,7 @@ def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None):
         _scoped_read()
         wiki_access(world_id, account_id)
         revisions = WikiRuleRevision.objects.filter(
-            pk=revision_id, family__ability__wiki_id=world_id,
+            pk=revision_id, family__entry__wiki_id=world_id,
         )
         if source_edit is not None:
             revisions = revisions.filter(source_edit__lte=source_edit)
@@ -125,7 +131,7 @@ def describe_rule_revision(revision, world_id):
 
 
 def latest_ability_rules(ability, purpose):
-    heads = WikiRuleRevision.objects.filter(family__ability=ability, definition__purpose=purpose).order_by(
+    heads = WikiRuleRevision.objects.filter(family__entry=ability, definition__purpose=purpose).order_by(
         "family_id", "-revision",
     ).distinct("family_id")
     return [describe_rule_revision(revision, ability.wiki_id) for revision in heads]

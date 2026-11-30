@@ -61,7 +61,7 @@ class RepairTree:
 
 def _rating_repairs(tree, root, evaluation):
     pinned = {item["revision_id"] for item in evaluation.rules}
-    revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__ability=evaluation.grant.ability)
+    revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
     plans = [
         (plan, read_quest_evidence(plan, evaluation.grant.ability_id, evaluation.grant.character, evaluation.learned_at))
         for plan in (compile_rating_requirements(revision.definition["expression"]) for revision in revisions)

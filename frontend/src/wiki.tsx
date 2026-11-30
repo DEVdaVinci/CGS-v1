@@ -13,6 +13,7 @@ import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from '
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
 import { GrantRepairReview } from './wiki-repairs'
+import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -29,6 +30,8 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
 }
 
 type RuleEdit =
+  | { kind: 'operational-rule'; revision?: WikiRuleRevision }
+  | { kind: 'operational-preview'; revision: WikiRuleRevision }
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
   | { kind: 'activation-rule' }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
@@ -577,6 +580,11 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         <AcquisitionRules purpose="retention" rules={article.retention_rules} entries={view.entries}
           onEdit={edit && (revision => edit({ kind: 'acquisition-rule', purpose: 'retention', revision }))} />
       )}
+      {!view.viewpoint && article.operational_rules && <OperationalRules rules={article.operational_rules} entries={view.entries}
+        onEdit={edit && (revision => edit({ kind: 'operational-rule', revision }))}
+        onPreview={edit && (revision => edit({ kind: 'operational-preview', revision }))} />}
+      {!view.viewpoint && article.rule_evaluations && <OperationalChecks checks={article.rule_evaluations}
+        entries={view.entries} entryHref={display.entryHref} />}
       {!view.viewpoint && article.activation_rules && (
         <section className="wiki-block" aria-label="Activation rules">
           <div className="wiki-card-heading">
@@ -808,6 +816,11 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           </p>}
           <section className="wiki-block wiki-history-target" id={panelId('findings')} tabIndex={-1} aria-label="Consistency findings">
             <h2>Consistency findings</h2>
+            {article.rule_evaluations?.filter((check, index, rows) =>
+              rows.findIndex(row => row.check_id === check.check_id) === index && ['failed', 'unresolved'].includes(check.status)
+            ).map(check => <p key={check.id}><a href={'#wiki-rule-check-' + check.id}>
+              {entryName(view, check.entry_id)} · {check.status === 'failed' ? 'Operational requirement unmet' : 'Operational check needs evidence'} · time {check.tick}
+            </a></p>)}
             {article.learned_abilities?.filter((grant) =>
               grant.evaluations?.[0]?.status === 'failed' || grant.evaluations?.[0]?.status === 'unresolved'
             ).map((grant) => (
@@ -1379,6 +1392,11 @@ export function Wiki({ account, worldId, onAuthError }: {
                 </div>
               ) : (
                 <>
+                  {editing?.kind === 'operational-rule' && <OperationalRuleForm {...actions}
+                    entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
+                  {editing?.kind === 'operational-preview' && view.edit_counter !== undefined && <OperationalPreview {...actions}
+                    revision={editing.revision} entries={view.entries} worldId={worldId} token={account.csrf_token}
+                    edit={view.edit_counter} at={view.at} />}
                   {activeArticle && (
                     <div className="wiki-article">
                       {editing && isLayoutEdit(editing) && activeArticle?.layout && <WikiLayoutForm {...actions} edit={editing}
@@ -1397,6 +1415,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
+                        && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
                           entries={view.entries} at={view.at} overview={activeArticle.overview} sections={activeArticle.sections}
@@ -1441,6 +1460,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                       )}
                     </div>
                   )}
+                  {!editing && !activeArticle && section === 'definitions' && !view.viewpoint &&
+                    <OperationalRules rules={view.operational_rules ?? []} entries={view.entries}
+                      onEdit={canBuild ? revision => beginEdit({ kind: 'operational-rule', revision }) : undefined}
+                      onPreview={canBuild ? revision => beginEdit({ kind: 'operational-preview', revision }) : undefined} />}
                   {!editing && <WikiDirectory key={section} section={section} entries={view.entries} currentId={entryId}
                     disabled={navigationLocked} actions={catalogActions} hrefFor={(entry) => articleHref(entry, section)}
                     onOpen={(entry) => openArticle(entry, section)} onPlaces={() => selectSection('places')} />}

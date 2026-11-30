@@ -207,9 +207,9 @@ export type WikiWorldHome = { introduction: string; cover_map_id: string | null;
 export type WikiRatingRule = {
   family: string
   entry: string
-  purpose: 'acquisition' | 'retention' | 'use'
-  roles: { holder: 'character'; destination?: 'place' }
-  result_domain?: 'proposed_effects'
+  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility'
+  roles: Record<string, string>
+  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility'
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
   expression: {
     kind: 'call'
@@ -222,7 +222,19 @@ export type WikiRatingRule = {
   source: unknown[]
 }
 export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
+export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; reason?: string; ref?: { id: string; kind: string } }
+export type WikiRuleResult = {
+  applicability: string; computation: string; outcome: { type: string; value: WikiRuleValue } | null
+  reasons: { id: string; code: string; clause: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null; evidence: { id: string; kind: string }[] }[]
+}
+export type WikiOperationalCheck = {
+  id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number; source_edit: number
+  status: 'passed' | 'failed' | 'unresolved' | 'outside'; result: WikiRuleResult
+  snapshots: { id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }[]
+}
 export type WikiArticle = {
+  operational_rules?: WikiRuleRevision[]
+  rule_evaluations?: WikiOperationalCheck[]
   entry: WikiEntry
   acquisition_rules?: WikiRuleRevision[]
   retention_rules?: WikiRuleRevision[]
@@ -266,6 +278,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
+  operational_rules?: WikiRuleRevision[]
   world_name: string; at: number | null; viewpoint: WikiEntry | null; entries: WikiEntry[]; fields: WikiField[]
   world_introduction?: string
   world_home?: WikiWorldHome
@@ -303,6 +316,7 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
+  | { op: 'record_rule_evaluation'; revision_id: string; subject_id: string; tick: number; policy: 'strict' | 'flag' }
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule; supersedes: string | null; policy: 'strict' | 'flag' }
   | { op: 'record_quest_award'; ability_id: string; holder_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }
   | { op: 'record_ability_assignment'; grant_id: string; name: string; tick: number; required: boolean }
@@ -449,6 +463,19 @@ export function previewWikiActivation(worldId: string, token: string, edit: numb
       definition: { kind: 'saved', revision },
       bindings: { holder: subject, destination: { id: destination, kind: 'place' } },
       overlay: [],
+      frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
+        time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
+    }),
+  })
+}
+
+export function previewWikiOperational(worldId: string, token: string, edit: number, revision: WikiRuleRevision, subjectId: string, tick: number) {
+  const subject = { id: subjectId, kind: revision.definition.roles.subject }
+  return request<WikiRuleResult>(wikiPath(worldId) + '/evaluations/preview', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+    body: JSON.stringify({
+      kind: 'preview', version: 1, purpose: revision.definition.purpose, subject,
+      definition: { kind: 'saved', revision: revision.id }, bindings: { subject }, overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
         time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
     }),

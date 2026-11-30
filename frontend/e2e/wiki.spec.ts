@@ -17,6 +17,99 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('authors typed load and authority rules from Definitions and reopens findings', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  page.setDefaultTimeout(8_000)
+  await openWiki(page, 'W2 operational rules')
+  const world = new URL(page.url()).pathname
+  const wiki = '/api/v1' + world.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: Record<string, unknown>) {
+    const response = await page.request.post(wiki + '/changes', {
+      data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const result = await response.json(); edit = result.edit_counter
+    return result.record_id as string
+  }
+  const bridge = await write({ op: 'create_entry', kind: 'place', name: 'Relief bridge' })
+  const agency = await write({ op: 'create_entry', kind: 'group', name: 'Crossing authority' })
+  const role = await write({ op: 'create_entry', kind: 'role', name: 'Bridge operator' })
+  const register = await write({ op: 'create_entry', kind: 'source', name: 'Credential register' })
+  await write({ op: 'record_fact', entry_id: register, field: 'status', value: 'Complete', from_tick: 5 })
+  const actor = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+  const other = await write({ op: 'create_entry', kind: 'person', name: 'Tarin' })
+  await write({ op: 'record_fact', entry_id: actor, field: 'role', value: role, qualifier_id: agency, from_tick: 5, citation_id: register })
+  const vehicles: string[] = []
+  for (const [name, mass] of [['Light van', '500'], ['Heavy van', '600'], ['Unweighed van', '']] as const) {
+    const item = await write({ op: 'create_entry', kind: 'item', name }); vehicles.push(item)
+    if (mass) await write({ op: 'record_fact', entry_id: item, field: 'mass_kg', value: mass, from_tick: 0 })
+  }
+  await page.reload()
+  await page.getByRole('link', { name: /^Definitions/ }).first().click()
+  const rules = page.getByRole('region', { name: 'Operational rules', exact: true })
+  await rules.getByRole('button', { name: 'New operational rule' }).click()
+  const editor = page.getByRole('form', { name: 'New operational rule', exact: true })
+  await editor.getByLabel('Rule belongs to').selectOption({ label: 'Relief bridge' })
+  const condition = editor.getByRole('group', { name: 'Condition', exact: true })
+  await condition.getByRole('group', { name: 'Operand 1', exact: true }).getByRole('combobox', { name: 'Field', exact: true }).selectOption('mass_kg')
+  await condition.getByRole('group', { name: 'Operand 2', exact: true }).getByLabel('Amount', { exact: true }).fill('0.5')
+  await condition.getByRole('group', { name: 'Operand 2', exact: true }).getByLabel('Unit', { exact: true }).fill('tonne')
+  await editor.screenshot({ path: info.outputPath('load-rule-editor.png') })
+  await editor.getByRole('button', { name: 'Save operational rule' }).click()
+  await expect(editor).toHaveCount(0)
+  await page.reload()
+  async function evaluate(owner: string, subject: string, tick: number, outcome: string) {
+    const row = rules.getByText(owner, { exact: true }).locator('..').locator('..')
+    await row.getByRole('button', { name: 'Evaluate rule', exact: true }).click()
+    const preview = page.getByRole('form', { name: 'Evaluate operational rule' })
+    await preview.getByRole('combobox', { name: 'Subject', exact: true }).selectOption({ label: subject })
+    await preview.getByLabel('Evaluate at time').fill(String(tick))
+    await preview.getByRole('button', { name: 'Preview rule', exact: true }).click()
+    await expect(preview.getByRole('region', { name: 'Rule result' })).toContainText(outcome)
+    await preview.getByLabel('Save policy').selectOption('flag')
+    await preview.getByRole('button', { name: 'Save finding' }).click()
+    await expect(preview).toHaveCount(0)
+  }
+  for (const [name, outcome] of [['Light van', 'Passed'], ['Heavy van', 'Failed'], ['Unweighed van', 'Needs evidence']]) {
+    await evaluate('Relief bridge', name, 0, outcome)
+  }
+  await rules.getByRole('button', { name: 'New operational rule' }).click()
+  await editor.getByLabel('Rule belongs to').selectOption({ label: 'Crossing authority' })
+  await editor.getByLabel('Result meaning').selectOption('compliance')
+  await editor.getByLabel('Subject type').selectOption('character')
+  await editor.getByLabel('Rule source').selectOption({ label: 'Credential register' })
+  await condition.getByRole('combobox', { name: 'Expression', exact: true }).first().selectOption('O07')
+  await condition.getByRole('combobox', { name: 'Field', exact: true }).first().selectOption('role')
+  await condition.getByRole('combobox', { name: 'Qualifier', exact: true }).selectOption({ label: 'Crossing authority' })
+  await condition.getByLabel('Required related entry').selectOption({ label: 'Bridge operator' })
+  const coverage = condition.getByRole('group', { name: 'Lookup coverage', exact: true })
+  await coverage.getByRole('group', { name: 'Read from', exact: true }).getByLabel('Referenced entry').selectOption({ label: 'Credential register' })
+  await editor.screenshot({ path: info.outputPath('authority-rule-editor.png') })
+  await editor.getByRole('button', { name: 'Save operational rule' }).click()
+  await expect(editor).toHaveCount(0)
+  for (const [name, tick, outcome] of [['Mira', 5, 'Passed'], ['Tarin', 5, 'Failed'], ['Tarin', 0, 'Needs evidence']] as const) {
+    await evaluate('Crossing authority', name, tick, outcome)
+  }
+  await page.getByRole('link', { name: 'Groups & cultures', exact: true }).click()
+  await openEntry(page, 'Crossing authority', 'Group')
+  await page.reload()
+  const findings = page.getByRole('region', { name: 'Operational findings' })
+  await expect(findings).toContainText('passed · time 5')
+  await expect(findings).toContainText('failed · time 5')
+  await expect(findings).toContainText('unresolved · time 0')
+  await findings.screenshot({ path: info.outputPath('authority-findings.png') })
+  const saved = (await readWiki(page, '/entries/' + agency, { overview: 1 })).article!
+  expect(saved.rule_evaluations?.map(check => check.status).sort()).toEqual(['failed', 'passed', 'unresolved'])
+  expect(saved.rule_evaluations?.find(check => check.status === 'passed')?.snapshots[0].citation_id).toBe(register)
+  const loads = (await readWiki(page, '/entries/' + bridge, { overview: 1 })).article!
+  expect(loads.rule_evaluations?.map(check => check.status).sort()).toEqual(['failed', 'passed', 'unresolved'])
+  expect(loads.rule_evaluations?.map(check => check.subject_id).sort()).toEqual(vehicles.sort())
+  expect((await readWiki(page, '/entries/' + other, { at: 5 })).article!.rule_evaluations?.length).toBe(2)
+})
+
 test('rechecks grants after dated amendments and historical corrections', async ({ page }, info) => {
   await openWiki(page, 'W2 history')
   const world = new URL(page.url()).pathname

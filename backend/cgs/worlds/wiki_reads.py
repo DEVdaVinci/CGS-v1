@@ -8,7 +8,7 @@ from cgs.api import resource_unavailable
 from .drafts import _scoped_read
 from .models import (
     WikiAbilityAssignment, WikiAssertion, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport, WikiFinding,
-    WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiWorld,
+    WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiRuleEvaluation, WikiRuleRevision, WikiWorld,
 )
 from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
 from .wiki_events import event_bounds
@@ -16,6 +16,7 @@ from .wiki_layouts import place_layout
 from .wiki_maps import describe_image_map
 from .wiki_rule_revisions import latest_ability_rules
 from .wiki_retention import describe_retention
+from .wiki_operational_rules import describe_check
 from .wiki_records import (
     causal_accounts_for, derived_age, effective_values, family_links, incoming_links, observation_visible, propositions_for,
 )
@@ -492,6 +493,10 @@ def _author_article(entry, at, identity):
         article["acquisition_rules"] = latest_ability_rules(entry, "acquisition")
         article["retention_rules"] = latest_ability_rules(entry, "retention")
         article["activation_rules"] = latest_ability_rules(entry, "use")
+    article["operational_rules"] = latest_ability_rules(entry, "compliance") + latest_ability_rules(entry, "feasibility")
+    article["rule_evaluations"] = [describe_check(check) for check in WikiRuleEvaluation.objects.filter(
+        Q(subject=entry) | Q(revision__family__entry=entry),
+    ).select_related("revision__family").order_by("-source_edit", "id")]
     if entry.kind == WikiEntry.Kind.GROUP:
         article["legacy_location_review"] = any(fact.field == "located_in" for fact in facts)
     if entry.kind == WikiEntry.Kind.MAP:
@@ -575,6 +580,12 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 checked_scope="temporal_and_references",
                 days_per_year=wiki.days_per_year if wiki else None,
                 world_introduction=wiki.introduction if wiki else "",
+                operational_rules=[
+                    {"id": str(row.pk), "revision": row.revision, "definition": row.definition}
+                    for row in WikiRuleRevision.objects.filter(family__entry__wiki_id=world_id,
+                        definition__purpose__in=("compliance", "feasibility"))
+                    .order_by("family_id", "-revision").distinct("family_id")
+                ],
             )
             if at is None and entry_id is None and not timeline:
                 response["world_home"] = _world_home(wiki)

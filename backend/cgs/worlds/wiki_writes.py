@@ -25,6 +25,7 @@ from .wiki_layouts import save_connection, save_layout, save_waypoint
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
 from .wiki_rule_revisions import save_rule_revision
+from .wiki_operational_rules import record_operational_check, refresh_operational_checks
 from .wiki_schema import (
     ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_PERFORMERS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
@@ -864,11 +865,14 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             command = payload["command"]
             if command["op"] in ("create_image_map", "attach_map_image"):
                 record_id, affected = _save_map_image(wiki, command, account_id)
+            elif command["op"] == "record_rule_evaluation":
+                record_id, affected = record_operational_check(wiki, command, account_id)
             else:
                 record_id, affected = OPERATIONS[command["op"]](wiki, command)
             check_health_records(affected)
             check_hierarchies(wiki, affected)
             refresh_grant_evaluations(wiki, command, affected)
+            refresh_operational_checks(wiki, command, account_id)
             wiki.edit_counter += 1
             _refresh_findings(affected, wiki.edit_counter)
             refresh_relationship_findings(wiki, affected, wiki.edit_counter)

@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Literal
+from .wiki_expressions import compare
 
 
 RATING_REGISTRY_V1 = "00000000-0000-4000-8000-000000000019"
@@ -41,7 +42,7 @@ class RatingCheck:
     def status(self) -> Literal["passed", "failed", "unresolved"]:
         if self.actual is None:
             return "unresolved"
-        return "passed" if self.actual >= self.requirement.minimum else "failed"
+        return "passed" if compare("GE", self.actual, self.requirement.minimum) else "failed"
 
 
 @dataclass(frozen=True)

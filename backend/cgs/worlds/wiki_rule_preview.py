@@ -63,6 +63,11 @@ def preview_rating_candidate(world_id, account_id, request):
         definition = selection["definition"]
     if definition["registry"] != RATING_REGISTRY_V1:
         return unsupported("UNSUPPORTED_OPERATOR_REGISTRY")
+    if request["purpose"] in ("compliance", "feasibility") and definition["purpose"] == request["purpose"]:
+        from .wiki_operational_rules import operational_result
+        if request["bindings"].get("subject") != request["subject"]:
+            return unsupported("UNSUPPORTED_PREVIEW_BINDING")
+        return operational_result(world_id, account_id, definition, request["bindings"], frame, revisions)[0]
     holder = request["bindings"].get("holder")
     if not holder or holder["kind"] != "character" or request["subject"] != holder:
         return unsupported("UNSUPPORTED_PREVIEW_BINDING")

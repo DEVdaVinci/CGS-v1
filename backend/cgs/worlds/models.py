@@ -464,7 +464,7 @@ class WikiLearnedAbility(CreatedRecord):
 
 class WikiRuleFamily(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
-    ability = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="rule_families")
+    entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="rule_families")
 
 
 class WikiRuleRevision(CreatedRecord):
@@ -521,6 +521,21 @@ class WikiGrantEvaluation(CreatedRecord):
         constraints = [
             models.UniqueConstraint(fields=["grant", "source_edit"], name="wiki_unique_grant_evaluation"),
         ]
+
+
+class WikiRuleEvaluation(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    check_id = models.UUIDField(default=uuid4)
+    revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="evaluations")
+    subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="rule_evaluations")
+    tick = models.PositiveBigIntegerField()
+    source_edit = models.PositiveBigIntegerField()
+    result = models.JSONField()
+    snapshots = models.JSONField(default=list)
+    dependencies = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["check_id", "source_edit"], name="wiki_unique_rule_evaluation")]
 
 
 class WikiRetentionEvaluation(CreatedRecord):

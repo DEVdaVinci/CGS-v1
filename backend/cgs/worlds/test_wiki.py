@@ -411,6 +411,66 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
         self.assertEqual(self.values(holder, 30)["resource_amount"], "12")
 
+    def test_operational_rules_reuse_units_coverage_and_immutable_findings(self):
+        from .test_wiki_expressions import call, literal, quantity
+        from .wiki_rule_wire import rule_validator
+
+        owner = self.entry("Crossing authority", "group")
+        subject = self.entry("Relief van", "item")
+        mass = self.fact(subject, "mass_kg", "500", source="Weighbridge")
+        expression = call("O03.LE", call("O02", subject={"kind": "role", "name": "subject"},
+                                       field=literal("text", value="mass_kg")), quantity("0.5", "tonne"))
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": "feasibility", "result_domain": "feasibility",
+                      "roles": {"subject": "item"}, "effective": {"kind": "constraints", "terms": [
+                          {"kind": "lower", "tick": 0, "inclusive": True}]},
+                      "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                               "definition": definition, "policy": "strict"})
+        check = self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0})
+        original = self.article(subject)["rule_evaluations"][0]
+        self.assertEqual(original["id"], check)
+        self.assertEqual(original["status"], "passed")
+        self.assertTrue(rule_validator("Result").is_valid(original["result"]), original["result"])
+        self.assertEqual(original["snapshots"][0]["value"], "500")
+        self.apply({"op": "correct_fact", "assertion_id": mass, "value": "600"})
+        current, archived = self.article(subject)["rule_evaluations"]
+        self.assertEqual(current["status"], "failed")
+        self.assertEqual(current["check_id"], archived["check_id"])
+        self.assertEqual(archived, original)
+        rejected = self.post({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0})
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        missing = self.entry("Unweighed van", "item")
+        self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": missing, "tick": 0, "policy": "flag"})
+        self.assertEqual(self.article(missing)["rule_evaluations"][0]["status"], "unresolved")
+        self.fact(missing, "mass_kg", "450")
+        self.assertEqual(self.article(missing)["rule_evaluations"][0]["status"], "passed")
+        invalid = {**definition, "family": str(uuid4()), "expression": call("O03.LE", quantity("1", "kg"), quantity("1", "cm"))}
+        self.assertEqual(self.post({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                                   "definition": invalid, "policy": "flag"}).status_code, 422)
+
+        role = self.entry("Bridge operator", "role")
+        actor = self.entry("Mira", "person")
+        register = self.entry("Credential register", "source")
+        coverage = call("O03.EQ", call("O02", subject=literal("ref", ref={"id": register, "kind": "source"}),
+                                       field=literal("text", value="status")), literal("text", value="Complete"))
+        credential = call("O07", subject={"kind": "role", "name": "subject"}, field=literal("text", value="role"),
+                          qualifier=literal("ref", ref={"id": owner, "kind": "group"}),
+                          target=literal("ref", ref={"id": role, "kind": "role"}), coverage=coverage)
+        authorization = {**definition, "family": str(uuid4()), "purpose": "compliance", "result_domain": "compliance",
+                         "roles": {"subject": "character"}, "expression": credential,
+                         "source": [{"id": register, "kind": "source"}]}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                               "definition": authorization, "policy": "strict"})
+        self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": actor, "tick": 0, "policy": "flag"})
+        self.assertEqual(self.article(actor)["rule_evaluations"][0]["status"], "unresolved")
+        self.fact(register, "status", "Complete")
+        self.assertEqual(self.article(actor)["rule_evaluations"][0]["status"], "failed")
+        self.fact(actor, "role", role, qualifier_id=owner, citation_id=register)
+        current = self.article(actor)["rule_evaluations"][0]
+        self.assertEqual(current["status"], "passed")
+        self.assertTrue(rule_validator("Result").is_valid(current["result"]), current["result"])
+        self.assertNotIn("rule_evaluations", self.article(actor, observer=actor))
+
     def test_absent_quest_award_rechecks_existing_grant(self):
         holder = self.entry("Mira", "person")
         ability = self.entry("Ward Step", "ability")

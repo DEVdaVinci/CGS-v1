@@ -1,0 +1,247 @@
+import { useState } from 'react'
+import { Actions, type FormActions } from './wiki-forms'
+import { previewWikiOperational, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
+  type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
+
+type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
+  | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
+const constant = (value: WikiRuleValue): Expr => ({ kind: 'const', value })
+const text = (value: string) => constant({ kind: 'text', value })
+const quantity = () => constant({ kind: 'quantity', decimal: '0', unit: 'kg' })
+const ref = (entry?: WikiEntry): Expr => constant({ kind: 'ref', ref: { id: entry?.id ?? '', kind: entry?.kind ?? 'source' } })
+const call = (operator: string, args: Expr[] = [], bindings: Record<string, Expr> = {}): Expr =>
+  ({ kind: 'call', operator, clause: crypto.randomUUID(), args, bindings })
+function fresh(operator: string): Expr {
+  if (operator === 'quantity') return quantity()
+  if (operator === 'text') return text('')
+  if (operator === 'boolean') return constant({ kind: 'boolean', value: true })
+  if (operator === 'ref') return ref()
+  if (operator === 'subject') return { kind: 'role', name: 'subject' }
+  if (operator === 'O02' || operator === 'O07') return call(operator, [], {
+    subject: { kind: 'role', name: 'subject' }, field: text(''),
+    ...(operator === 'O07' ? { target: ref(), coverage: call('O03.EQ', [
+      call('O02', [], { subject: ref(), field: text('status') }), text('Complete'),
+    ]) } : {}),
+  })
+  if (operator === 'O08') return call(operator, [quantity()], { unit: text('kg') })
+  if (operator === 'O06') return call(operator, [fresh('boolean')])
+  if (operator === 'O15') return call(operator, [fresh('boolean'), quantity(), quantity()])
+  return call(operator, operator.startsWith('O03.') ? [fresh('O02'), quantity()]
+    : operator === 'O04' || operator === 'O05' ? [fresh('O03.GE'), fresh('O03.GE')] : [quantity(), quantity()])
+}
+const operators = [
+  ['O03.GE', 'At least (≥)'], ['O03.LE', 'At most (≤)'], ['O03.EQ', 'Equals'], ['O03.NE', 'Does not equal'],
+  ['O03.GT', 'Greater than'], ['O03.LT', 'Less than'], ['O04', 'All conditions'], ['O05', 'Any condition'],
+  ['O06', 'Not'], ['O07', 'Has relationship'], ['O02', 'Read field'], ['O08', 'Convert unit'],
+  ['O09', 'Add'], ['O10', 'Subtract'], ['O11', 'Scale'], ['O12', 'Divide by scalar'], ['O15', 'If / then / otherwise'],
+  ['quantity', 'Quantity'], ['text', 'Text'], ['boolean', 'Boolean'], ['ref', 'Entry reference'], ['subject', 'Bound subject'],
+]
+
+function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false }: {
+  node: Expr; onChange: (node: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; subjectKind: string; depth?: number; label?: string; disabled?: boolean
+}) {
+  const context = { entries, fields, subjectKind, disabled, depth: depth + 1 }
+  const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'subject' : node.value.kind
+  const binding = (key: string, value: Expr) => node.kind === 'call' && onChange({ ...node, bindings: { ...node.bindings, [key]: value } })
+  const entrySelect = (value: Expr, update: (next: Expr) => void, name: string, choices = entries) => (
+    <label className="field">{name}<select required value={value.kind === 'const' ? value.value.ref?.id ?? '' : ''}
+      onChange={event => update(ref(choices.find(entry => entry.id === event.currentTarget.value)))}>
+      <option value="">Choose an entry</option>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+    </select></label>
+  )
+  return <fieldset disabled={disabled}><legend>{label}</legend>
+    <label className="field">Expression<select value={selected} onChange={event => onChange(fresh(event.currentTarget.value))}>
+      {operators.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+    </select></label>
+    {depth >= 32 ? <p>The expression has reached the supported nesting limit.</p> : node.kind === 'const' ? <>
+      {node.value.kind === 'quantity' && <>
+        <label className="field">Amount<input required inputMode="decimal" value={node.value.decimal ?? ''}
+          onChange={event => onChange(constant({ ...node.value, decimal: event.currentTarget.value }))} /></label>
+        <label className="field">Unit<input required value={node.value.unit ?? ''}
+          onChange={event => onChange(constant({ ...node.value, unit: event.currentTarget.value }))} /></label>
+        <p className="muted">Registered units: g, kg, tonne, cm, m. Use scalar for a dimensionless factor.</p>
+      </>}
+      {node.value.kind === 'text' && <label className="field">Text value<input required value={String(node.value.value ?? '')}
+        onChange={event => onChange(text(event.currentTarget.value))} /></label>}
+      {node.value.kind === 'boolean' && <label className="field">Boolean value<select value={String(node.value.value)}
+        onChange={event => onChange(constant({ kind: 'boolean', value: event.currentTarget.value === 'true' }))}>
+        <option value="true">True</option><option value="false">False</option></select></label>}
+      {node.value.kind === 'ref' && entrySelect(node, onChange, 'Referenced entry')}
+    </> : node.kind === 'call' ? <>
+      {['O02', 'O07'].includes(node.operator) ? <>
+        <ExpressionEditor {...context} label="Read from" node={node.bindings.subject} onChange={next => binding('subject', next)} />
+        <label className="field">Field<select required
+          value={node.bindings.field.kind === 'const' ? String(node.bindings.field.value.value) : ''}
+          onChange={event => {
+            const { qualifier: _qualifier, ...remaining } = node.bindings
+            onChange({ ...node, bindings: { ...remaining, field: text(event.currentTarget.value) } })
+          }}>
+          <option value="">Choose a field</option>
+          {fields.filter(field => {
+            const source = node.bindings.subject
+            const kind = source.kind === 'role' ? subjectKind : source.kind === 'const' ? source.value.ref?.kind : ''
+            return kind === 'character' ? field.kinds.includes('person') && field.kinds.includes('organism')
+              : field.kinds.some(value => value === kind)
+          }).map(field => <option key={field.key} value={field.key}>{field.label}</option>)}
+        </select></label>
+        {(() => {
+          const key = node.bindings.field.kind === 'const' ? node.bindings.field.value.value : ''
+          const field = fields.find(item => item.key === key)
+          return field?.qualifier_kind && <>
+            {entrySelect(node.bindings.qualifier ?? ref(), next => binding('qualifier', next), 'Qualifier',
+              entries.filter(entry => entry.kind === field.qualifier_kind))}
+          </>
+        })()}
+        {node.operator === 'O07' && <>
+          {entrySelect(node.bindings.target, next => binding('target', next), 'Required related entry')}
+          <p>Absent relationships are unresolved unless the lookup coverage predicate is true. Cite a dated completeness record when closing a register.</p>
+          <ExpressionEditor {...context} label="Lookup coverage" node={node.bindings.coverage} onChange={next => binding('coverage', next)} />
+        </>}
+      </> : <>
+        {node.args.map((arg, index) => <ExpressionEditor key={index} {...context}
+          label={node.operator === 'O15' ? ['If', 'Then', 'Otherwise'][index] : `Operand ${index + 1}`}
+          node={arg} onChange={next => onChange({ ...node, args: node.args.map((item, position) => position === index ? next : item) })} />)}
+        {['O04', 'O05'].includes(node.operator) && <button type="button" className="button secondary"
+          onClick={() => onChange({ ...node, args: [...node.args, fresh('O03.GE')] })}>Add condition</button>}
+        {node.operator === 'O08' && <label className="field">Convert to unit<input required
+          value={node.bindings.unit.kind === 'const' ? String(node.bindings.unit.value.value) : ''}
+          onChange={event => binding('unit', text(event.currentTarget.value))} /></label>}
+      </>}
+    </> : <p>Use the subject selected when this rule is evaluated.</p>}
+  </fieldset>
+}
+
+export function OperationalRuleForm({ entries, fields, entry, revision, at, ...actions }: FormActions & {
+  entries: WikiEntry[]; fields: WikiField[]; entry?: WikiEntry; revision?: WikiRuleRevision; at: number | null
+}) {
+  const [owner, setOwner] = useState(revision?.definition.entry ?? entry?.id ?? '')
+  const [purpose, setPurpose] = useState<'compliance' | 'feasibility'>(revision?.definition.purpose === 'compliance' ? 'compliance' : 'feasibility')
+  const [subjectKind, setSubjectKind] = useState(revision?.definition.roles.subject ?? 'item')
+  const [expression, setExpression] = useState<Expr>(() => revision ? revision.definition.expression as unknown as Expr : fresh('O03.LE'))
+  const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
+  const [source, setSource] = useState((revision?.definition.source[0] as { id: string } | undefined)?.id ?? '')
+  const title = revision ? 'Edit operational rule' : 'New operational rule'
+  return <form className="wiki-form" aria-label={title} onSubmit={event => {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
+      policy: String(values.get('policy')) as 'strict' | 'flag', definition: {
+        family, entry: owner, purpose, result_domain: purpose, roles: { subject: subjectKind },
+        expression: expression as unknown as WikiRatingRule['expression'], registry: '00000000-0000-4000-8000-000000000019',
+        source: source ? [{ id: source, kind: 'source' }] : [],
+        effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: Number(values.get('start')), inclusive: true }] },
+      } })
+  }}>
+    <h2>{title}</h2>
+    <label className="field">Rule belongs to<select required value={owner} disabled={!!revision || actions.busy}
+      onChange={event => setOwner(event.currentTarget.value)}><option value="">Choose its owning article</option>
+      {entries.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+    <label className="field">Result meaning<select value={purpose} disabled={!!revision || actions.busy}
+      onChange={event => setPurpose(event.currentTarget.value as typeof purpose)}>
+      <option value="feasibility">Feasibility — possible under this constraint</option>
+      <option value="compliance">Compliance — permitted under this rule</option></select></label>
+    <label className="field">Subject type<select value={subjectKind} disabled={actions.busy}
+      onChange={event => setSubjectKind(event.currentTarget.value)}>
+      {['character', ...new Set(entries.map(item => item.kind))].map(kind => <option key={kind} value={kind}>{kind}</option>)}
+    </select></label>
+    <label className="field">Effective from<input name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required
+      disabled={actions.busy}
+      defaultValue={revision?.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0} /></label>
+    <label className="field">Rule source<select value={source} disabled={actions.busy} onChange={event => setSource(event.currentTarget.value)}>
+      <option value="">No source selected</option>{entries.filter(item => item.kind === 'source').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select></label>
+    <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={subjectKind} disabled={actions.busy} />
+    <label className="field">Save policy<select name="policy" disabled={actions.busy}><option value="strict">Block contradictions or unresolved checks</option>
+      <option value="flag">Save and flag affected checks</option></select></label>
+    <Actions {...actions} submit="Save operational rule" />
+  </form>
+}
+
+export function OperationalRules({ rules, entries, onEdit, onPreview }: { rules: WikiRuleRevision[]; entries: WikiEntry[];
+  onEdit?: (revision?: WikiRuleRevision) => void; onPreview?: (revision: WikiRuleRevision) => void }) {
+  return <section className="wiki-block" aria-label="Operational rules"><div className="wiki-card-heading">
+    <h2>Operational rules</h2>{onEdit && <button className="button secondary" type="button" onClick={() => onEdit()}>New operational rule</button>}
+    </div>{rules.length === 0 && <p>No operational rules recorded.</p>}
+    {rules.map(rule => <div key={rule.id}>
+      <p><strong>{entries.find(item => item.id === rule.definition.entry)?.name}</strong> · {rule.definition.purpose} · Revision {rule.revision}</p>
+      {onEdit && <button className="button secondary" type="button" onClick={() => onEdit(rule)}>Edit operational rule</button>}
+      {onPreview && <button className="button secondary" type="button" onClick={() => onPreview(rule)}>Evaluate rule</button>}
+    </div>)}
+  </section>
+}
+
+const codes: Record<string, string> = { CONDITION_MET: 'Condition met', CONDITION_UNMET: 'Condition unmet', INPUT_UNRESOLVED: 'Needs evidence' }
+function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
+  if (!value) return '—'
+  if (value.kind === 'quantity') return `${value.decimal} ${value.unit}`
+  if (value.kind === 'ref') return entries.find(item => item.id === value.ref?.id)?.name ?? 'Referenced entry'
+  if (value.kind === 'unknown') return value.reason ?? 'Unresolved'
+  return String(value.value)
+}
+function RuleResult({ result, entries }: { result: WikiRuleResult; entries: WikiEntry[] }) {
+  return <div aria-label="Rule result" role="region">
+    <p><strong>{result.applicability === 'outside' ? 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
+      ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence'}</strong> · {result.outcome?.type} · Computation {result.computation}</p>
+    <ul>{result.reasons.map(reason => <li key={reason.id}>{codes[reason.code] ?? reason.code}
+      {' · Actual '}{showValue(reason.actual, entries)}{' · Required '}{showValue(reason.expected, entries)}</li>)}</ul>
+  </div>
+}
+
+export function OperationalPreview({ revision, entries, worldId, token, edit, at, ...actions }: FormActions & {
+  revision: WikiRuleRevision; entries: WikiEntry[]; worldId: string; token: string; edit: number; at: number | null
+}) {
+  const [subject, setSubject] = useState('')
+  const [tick, setTick] = useState(String(at ?? 0))
+  const [result, setResult] = useState<WikiRuleResult | null>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
+  const choices = entries.filter(entry => revision.definition.roles.subject === 'character'
+    ? ['person', 'organism'].includes(entry.kind) : entry.kind === revision.definition.roles.subject)
+  return <form className="wiki-form" aria-label="Evaluate operational rule" onSubmit={async event => {
+    event.preventDefault(); setPending(true); setError('')
+    try { setResult(await previewWikiOperational(worldId, token, edit, revision, subject, Number(tick))) }
+    catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to evaluate this rule.') }
+    finally { setPending(false) }
+  }}>
+    <h2>Evaluate operational rule</h2>
+    <label className="field">Subject<select required value={subject} disabled={pending || actions.busy} onChange={event => { setSubject(event.currentTarget.value); setResult(null) }}>
+      <option value="">Choose a subject</option>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+    </select></label>
+    <label className="field">Evaluate at time<input required type="number" min="0" max={Number.MAX_SAFE_INTEGER}
+      disabled={pending || actions.busy}
+      value={tick} onChange={event => { setTick(event.currentTarget.value); setResult(null) }} /></label>
+    <button className="button secondary" type="submit" disabled={pending || actions.busy}>Preview rule</button>
+    {error && <p role="alert">{error}</p>}{result && <RuleResult result={result} entries={entries} />}
+    <label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
+      <option value="strict">Block contradictions or unresolved checks</option><option value="flag">Save and flag</option></select></label>
+    <button className="button primary" type="button" disabled={!subject || pending || actions.busy} onClick={event => {
+      if (event.currentTarget.form?.reportValidity()) actions.onSave({
+        op: 'record_rule_evaluation', revision_id: revision.id, subject_id: subject, tick: Number(tick), policy,
+      })
+    }}>Save finding</button>
+    <button className="button secondary" type="button" onClick={actions.onCancel}>Cancel</button>
+  </form>
+}
+
+export function OperationalChecks({ checks, entries, entryHref }: { checks: WikiOperationalCheck[]; entries: WikiEntry[];
+  entryHref: (id: string, at: number | null) => string }) {
+  const seen = new Set<string>()
+  return <section className="wiki-block" aria-label="Operational findings"><h2>Operational findings</h2>
+    {checks.length === 0 && <p>No operational findings recorded.</p>}
+    {checks.map(check => {
+      const archived = seen.has(check.check_id); seen.add(check.check_id)
+      return <details key={check.id} id={'wiki-rule-check-' + check.id} open={!archived}>
+        <summary>{archived ? 'Earlier check · ' : ''}{check.status} · time {check.tick}</summary>
+        <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
+          {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>
+        <RuleResult result={check.result} entries={entries} />
+        <ul aria-label="Captured evidence">{check.snapshots.map(fact => <li key={fact.id}>
+          <a href={entryHref(fact.entry_id, check.tick) + '#wiki-record-' + fact.id}>Captured fact · {entries.find(item => item.id === fact.entry_id)?.name}</a>
+          {' · '}{entries.find(entry => entry.id === fact.value)?.name ?? fact.value}{fact.source && ` · ${fact.source}`}
+          {fact.citation_id && <> · <a href={entryHref(fact.citation_id, null)}>Source</a></>}
+        </li>)}</ul>
+      </details>
+    })}
+  </section>
+}

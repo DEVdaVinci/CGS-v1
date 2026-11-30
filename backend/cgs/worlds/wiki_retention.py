@@ -17,7 +17,7 @@ def retention_at(grant, tick):
 
 
 def record_retention_evaluations(wiki, grant, policy):
-    revisions = WikiRuleRevision.objects.filter(family__ability=grant.ability, definition__purpose="retention")
+    revisions = WikiRuleRevision.objects.filter(family__entry=grant.ability, definition__purpose="retention")
     if not revisions.exists():
         return
     boundaries = {grant.learned_at}

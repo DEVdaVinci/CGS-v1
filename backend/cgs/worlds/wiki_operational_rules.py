@@ -1,0 +1,215 @@
+"""Author-scoped typed operational rules; no credential or load fixture branches."""
+
+from decimal import Decimal
+
+from django.db import connection, transaction
+
+from cgs.api import CgsError, resource_unavailable
+from .drafts import _scoped_read
+from .models import WikiAssertion, WikiEntry, WikiRuleEvaluation, WikiRuleRevision, WikiWorld
+from .wiki import at_tick, entry_for, reject, wiki_access
+from .wiki_expressions import InvalidExpression, evaluate_expression, validate_expression
+from .wiki_records import effective_values
+from .wiki_rule_eligibility import RATING_REGISTRY_V1
+from .wiki_rule_revisions import _rule_bounds, matches_rule_time
+from .wiki_schema import ACTORS, ENTITY_KINDS, FIELDS, MEASURED_FIELDS
+
+
+FIXED_UNITS = {"mass_kg": "kg", "height_cm": "cm", "width_cm": "cm", "length_cm": "cm", "actual_rating": "rating_level"}
+
+
+def entry_kinds(kind):
+    return ACTORS if kind == "character" else (kind,)
+
+
+def field_type(subject_kind, key, qualifier, link=False):
+    field = FIELDS.get(key)
+    if field is None or not set(entry_kinds(subject_kind)) <= set(field.kinds):
+        raise InvalidExpression("The field is unavailable for the chosen subject type.")
+    if qualifier is not None and qualifier != ("ref", field.qualifier_kind):
+        raise InvalidExpression("Choose a compatible field qualifier.")
+    if field.qualifier_required and qualifier is None:
+        raise InvalidExpression("This field requires a qualifier.")
+    if field.many and not link:
+        raise InvalidExpression("Use a relationship lookup for a repeated field.")
+    if link and (not field.target_kinds or len(field.target_kinds) != 1):
+        raise InvalidExpression("Choose a relationship with one declared target type.")
+    if field.value_kind in ("integer", "decimal"):
+        if link:
+            raise InvalidExpression("Relationship lookup requires a reference field.")
+        if key in MEASURED_FIELDS and key not in FIXED_UNITS:
+            raise InvalidExpression("This measured field needs its registered unit profile before rule use.")
+        return "quantity", FIXED_UNITS.get(key, "scalar")
+    if field.value_kind == "reference" and len(field.target_kinds) == 1:
+        return "ref", field.target_kinds[0]
+    if field.value_kind in ("text", "entry_kind") or field.choices:
+        return "text", None
+    raise InvalidExpression("This field type is not supported by the typed rule reader.")
+
+
+def validate_operational_definition(wiki, definition):
+    if (definition["registry"] != RATING_REGISTRY_V1 or definition.get("stages")
+        or definition.get("result_domain") != definition["purpose"]
+        or definition["purpose"] not in ("compliance", "feasibility")
+        or set(definition["roles"]) != {"subject"}
+        or definition["roles"]["subject"] not in (*ENTITY_KINDS, "character")):
+        reject("INVALID_OPERATIONAL_RULE", "Choose one typed subject and a feasibility or compliance result.")
+    effective = definition["effective"]
+    if effective["kind"] != "constraints" or any(term["kind"] not in ("exact", "lower", "upper") for term in effective.get("terms", [])):
+        reject("UNSUPPORTED_EFFECTIVE_TIME", "Choose supported effective time bounds.")
+    start, end = _rule_bounds(effective["terms"])
+    if start > end:
+        reject("EMPTY_EFFECTIVE_TIME", "Choose effective dates that share at least one tick.")
+    for source in definition["source"]:
+        entry_for(wiki, source["id"], "source")
+        if source["kind"] != "source":
+            reject("INVALID_RULE_SOURCE", "Choose a Source record for rule provenance.")
+    pending = [definition["expression"]]
+    while pending:
+        node = pending.pop()
+        if node["kind"] == "const" and node["value"]["kind"] == "ref":
+            ref = node["value"]["ref"]
+            entry = entry_for(wiki, ref["id"])
+            if entry.kind not in entry_kinds(ref["kind"]):
+                reject("INVALID_RULE_REFERENCE", "Choose references with the declared type in this Wiki.")
+        if node["kind"] == "call":
+            pending.extend(node["args"])
+            pending.extend(node["bindings"].values())
+    try:
+        result = validate_expression(definition["expression"], field_type, definition["roles"])
+        if result != ("boolean", None):
+            raise InvalidExpression("A compliance or feasibility rule must return a predicate.")
+    except InvalidExpression as error:
+        reject("INVALID_TYPED_EXPRESSION", str(error))
+
+
+def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit):
+    nested = connection.in_atomic_block
+    with transaction.atomic():
+        if not nested:
+            _scoped_read()
+        wiki_access(world_id, account_id)
+        wiki = WikiWorld.objects.get(pk=world_id)
+        if wiki.edit_counter != expected_edit:
+            raise CgsError(409, "STALE_WIKI", "This Wiki changed before you evaluated.", conflict_revision=wiki.edit_counter)
+        validate_operational_definition(wiki, definition)
+        if set(bindings) != {"subject"} or bindings["subject"]["kind"] != definition["roles"]["subject"]:
+            reject("INVALID_RULE_BINDING", "Bind the declared subject type.")
+        subject = entry_for(wiki, bindings["subject"]["id"])
+        if subject.kind not in entry_kinds(bindings["subject"]["kind"]):
+            raise resource_unavailable()
+
+        def read(ref, field_key, qualifier):
+            entry = entry_for(wiki, ref["id"])
+            if entry.kind not in entry_kinds(ref["kind"]):
+                raise resource_unavailable()
+            facts = at_tick(WikiAssertion.objects.filter(entry=entry), tick)
+            values = [value for value in effective_values(entry, facts, tick, evidence_field=field_key)
+                      if value["field"] == field_key and value.get("qualifier_id") == (qualifier["id"] if qualifier else None)]
+            ids = {fact_id for value in values for fact_id in value.get("assertion_ids", [])}
+            evidence = [{"id": str(fact.pk), "kind": "assertion", "entry_id": str(fact.entry_id),
+                         "value": fact.value, "from_tick": fact.from_tick, "until_tick": fact.until_tick,
+                         "source": fact.source, "citation_id": str(fact.citation_id) if fact.citation_id else None}
+                        for fact in WikiAssertion.objects.filter(pk__in=ids).order_by("pk")]
+            kind, unit = field_type(ref["kind"], field_key, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[field_key].many)
+            atoms = []
+            for value in values:
+                if value["state"] != "value":
+                    continue
+                if kind == "quantity":
+                    atom = {"kind": kind, "decimal": format(Decimal(value["value"]), "f"), "unit": unit}
+                elif kind == "ref":
+                    atom = {"kind": kind, "ref": {"id": value["value"], "kind": unit}}
+                else:
+                    atom = {"kind": kind, "value": value["value"]}
+                if atom not in atoms:
+                    atoms.append(atom)
+            dependency = {"subject": ref, "field": field_key, "qualifier": qualifier, "tick": tick,
+                          "evidence": sorted(ids), "empty": not atoms}
+            return atoms, evidence, dependency
+
+        if not matches_rule_time(definition["effective"]["terms"], tick):
+            return None, [], [], "outside"
+        try:
+            value, reasons, dependencies = evaluate_expression(definition["expression"], bindings, read)
+        except InvalidExpression as error:
+            raise CgsError(422, "RULE_CALCULATION_FAILED", str(error)) from error
+        return value, reasons, dependencies, "applies"
+
+
+def operational_result(world_id, account_id, definition, bindings, frame, revisions):
+    value, reasons, dependencies, applicability = evaluate_operational(
+        world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"],
+    )
+    snapshots = {item["id"]: item for reason in reasons for item in reason["evidence"]}
+    for reason in reasons:
+        reason["evidence"] = [{"id": identity, "kind": "assertion"}
+                              for identity in dict.fromkeys(item["id"] for item in reason["evidence"])]
+    exhausted = len(reasons) > 100 or len(snapshots) > 512
+    return {
+        "kind": "result", "version": 1, "frame": frame, "revisions": revisions,
+        "applicability": applicability, "computation": "exhausted" if exhausted else "complete",
+        "outcome": {"type": definition["purpose"], "value": value} if value and not exhausted else None,
+        "reasons": reasons[:100], "effects": [], "coverage": "partial" if exhausted else "complete",
+        "outstanding": ["Diagnostic or evidence projection limit reached."] if exhausted else [],
+        "visible_dependencies": [{"id": identity, "kind": "assertion"} for identity in list(snapshots)[:512]],
+    }, list(snapshots.values()), dependencies
+
+
+def check_status(result):
+    if result["applicability"] == "outside":
+        return "outside"
+    value = (result.get("outcome") or {}).get("value", {})
+    return ("passed" if value["value"] else "failed") if value.get("kind") == "boolean" else "unresolved"
+
+
+def record_operational_check(wiki, command, account_id):
+    revision = WikiRuleRevision.objects.filter(pk=command["revision_id"], family__entry__wiki=wiki).first()
+    if revision is None or revision.definition["purpose"] not in ("compliance", "feasibility"):
+        raise resource_unavailable()
+    subject = entry_for(wiki, command["subject_id"])
+    evaluation = _save_check(wiki, revision, subject, command["tick"], command["policy"], account_id)
+    return evaluation.pk, set()
+
+
+def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None):
+    definition = revision.definition
+    binding = {"id": str(subject.pk), "kind": definition["roles"]["subject"]}
+    frame = {"world": str(wiki.pk), "branch": str(wiki.pk), "source_edit": wiki.edit_counter,
+             "perspective": {"kind": "canon"}, "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": tick}]}}
+    result, snapshots, dependencies = operational_result(
+        wiki.pk, account_id, definition, {"subject": binding}, frame, [str(revision.pk)],
+    )
+    if previous and (previous.revision_id, previous.result["outcome"], previous.result["reasons"], previous.dependencies) == (
+        revision.pk, result["outcome"], result["reasons"], dependencies,
+    ):
+        return previous
+    if policy == "strict" and check_status(result) in ("failed", "unresolved"):
+        reject("RULE_REQUIREMENT_FAILED", "Resolve the rule finding or save with a flag.")
+    result["frame"]["source_edit"] = wiki.edit_counter + 1
+    arguments = {"check_id": previous.check_id} if previous else {}
+    return WikiRuleEvaluation.objects.create(
+        revision=revision, subject=subject, tick=tick, source_edit=wiki.edit_counter + 1,
+        result=result, snapshots=snapshots, dependencies=dependencies, **arguments,
+    )
+
+
+def refresh_operational_checks(wiki, command, account_id):
+    if command["op"] in ("record_rule_evaluation", "record_learned_ability", "correct_learned_ability"):
+        return
+    checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
+    for check in checks.select_related("revision__family", "subject"):
+        candidates = check.revision.family.revisions.order_by("-revision")
+        revision = next((row for row in candidates if matches_rule_time(row.definition["effective"]["terms"], check.tick)), None)
+        # A revision outside the frame still records the outside result, retaining
+        # the former association and its evidence rather than deleting history.
+        revision = revision or candidates.first()
+        _save_check(wiki, revision, check.subject, check.tick,
+                    command.get("policy", "flag") if command["op"] == "save_definition_revision" else "flag", account_id, previous=check)
+
+
+def describe_check(check):
+    return {"id": str(check.pk), "check_id": str(check.check_id), "revision_id": str(check.revision_id),
+            "entry_id": str(check.revision.family.entry_id), "subject_id": str(check.subject_id), "tick": check.tick,
+            "source_edit": check.source_edit, "status": check_status(check.result), "result": check.result,
+            "snapshots": check.snapshots}
