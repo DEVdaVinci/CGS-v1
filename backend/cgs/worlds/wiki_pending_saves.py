@@ -29,6 +29,9 @@ from .wiki_retention_work import GrantContinuation, NestedWorkPending, continuin
 from .wiki_work_budget import remaining_checks
 from .wiki_discovery_work import EventContinuation, continuing_discovery, prepared_discovery
 from .wiki_response_work import ResponseContinuation, continuing_response, prepared_responses
+from .wiki_publication import (capture_publication_header, ensure_publication_header,
+    prepare_publication_batch, prepared_root_command, activate_generation_parents)
+from .wiki_publication_scope import activating_generation
 
 
 PHASES = ("grant", "operational", "response", "event")
@@ -137,6 +140,10 @@ def collect_validation_batch(work_id, generation):
                 before = before_change(wiki, command)
                 with candidate_ids(work.payload["seed"]):
                     record_id, affected = apply_candidate(wiki, command, work.principal_id)
+                if "publication_header" not in work.payload:
+                    header = capture_publication_header(wiki, command, record_id)
+                    budget.retain(header)
+                    outputs["header"] = header
                 impact = Impact(wiki, command, affected, record_id, before)
                 baseline = [set(query.values_list("pk", flat=True)) for query in output_queries(wiki)]
                 queries = scopes(wiki, command, affected, record_id, impact)
@@ -208,14 +215,16 @@ def _error(receipt):
 def pending_result(work, receipt):
     return {"receipt_id": str(receipt.pk), "edit_counter": work.source_edit, "record_id": str(work.pk),
         "pending": {"id": str(work.pk), "state": work.state, "processed": work.processed,
-            "checks": work.cursor.get("checks", work.processed), "lease_generation": work.lease_generation, "outstanding": work.result.get("outstanding")}}
+            "checks": work.cursor.get("checks", work.processed), "lease_generation": work.lease_generation,
+            "validation_complete": work.cursor.get("phase") == len(PHASES),
+            "publication": work.cursor.get("publication"), "outstanding": work.result.get("outstanding")}}
 
 
 def reserve_pending_save(world_id, account_id, request_key, payload, seed):
     with transaction.atomic():
         world = World.objects.select_for_update().get(pk=world_id)
         wiki_access(world_id, account_id, writing=True)
-        wiki = WikiWorld.objects.get(pk=world_id)
+        wiki, _ = WikiWorld.objects.get_or_create(world=world)
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, request_key)).first()
         if receipt:
             if receipt.input_digest != digest_json(payload):
@@ -276,59 +285,43 @@ def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, con
         wiki = WikiWorld.objects.get(pk=initial.wiki_id)
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
         _guard(work, wiki, generation)
-        WikiRuleWorkChunk.objects.create(work=work, position=work.chunks.count(), outputs=outputs)
+        header = outputs.pop("header", None)
+        if header is not None:
+            work.payload.update(publication_header=header, publication_header_digest=digest_json(header))
+        position = work.chunks.count()
+        outputs.pop("_checksum", None)
+        checksum = digest_json(outputs)
+        if "validation_digest" not in work.payload:
+            work.payload["validation_digest_start"] = position
+        work.payload.update(validation_chunks=position + 1,
+            validation_digest=digest_json([work.payload.get("validation_digest", ""), checksum]))
+        WikiRuleWorkChunk.objects.create(work=work, position=position, outputs={**outputs, "_checksum": checksum})
         work.cursor = cursor; work.processed += consumed
         work.result = {"budget": outputs.get("budget"), "outstanding": outputs.get("outstanding")}
         work.state = "pending"; work.lease_until = None
-        work.save(update_fields=["cursor", "processed", "state", "lease_until", "result"])
-
-
-def _publish_outputs(wiki, outputs, work=None):
-    allowed = {query.model._meta.label_lower for query in output_queries(wiki)}
-    selected, decisions = [], {}
-    for record in outputs["records"]:
-        if record["model"] not in allowed:
-            raise ValueError("Unexpected candidate analysis model.")
-        grant = record.get("_retention")
-        if grant:
-            if grant not in decisions:
-                decisions[grant] = work.chunks.filter(outputs__retention_decisions__has_key=grant).values_list("outputs__retention_decisions__" + grant, flat=True).first() if work else None
-            decision = decisions[grant]
-            if not decision or not decision["complete"]:
-                raise ValueError("The retention generation is unfinished.")
-            if not decision["changed"]:
-                continue
-        selected.append({key: value for key, value in record.items() if key != "_retention"})
-    for record in serializers.deserialize("python", selected):
-        record.object.save_base(raw=True, force_insert=True)
-    for update in outputs.get("updates", []):
-        if update["model"] != WikiDiscoveryRun._meta.label_lower or set(update["fields"]) != {"cursor", "checked", "complete", "last_edit"}:
-            raise ValueError("Unexpected mutable discovery checkpoint.")
-        if WikiDiscoveryRun.objects.filter(pk=update["pk"], event__wiki=wiki).update(**update["fields"]) != 1:
-            raise ValueError("The discovery checkpoint identity is unavailable.")
-    for item in outputs["contexts"]:
-        context, _ = WikiAnalysisContext.objects.update_or_create(wiki=wiki, consumer=item["consumer"], identity=item["identity"],
-            defaults={"source_edit": wiki.edit_counter + 1, "evaluation_id": item["evaluation_id"], "fallback_reason": item["fallback_reason"]})
-        context.dependencies.all().delete()
-        WikiAnalysisDependency.objects.bulk_create([WikiAnalysisDependency(context=context, wiki=wiki, **dependency) for dependency in item["dependencies"]])
+        work.save(update_fields=["cursor", "processed", "payload", "state", "lease_until", "result"])
 
 
 def publish_pending_save(work_id, generation, receipt_id):
     from .wiki_writes import apply_candidate, finish_candidate
-    with transaction.atomic():
+    with transaction.atomic(), activating_generation(work_id):
         initial = WikiRuleWork.objects.get(pk=work_id)
         world = World.objects.select_for_update().get(pk=initial.wiki_id)
         wiki = WikiWorld.objects.get(pk=world.pk)
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
         _guard(work, wiki, generation)
-        if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner"):
+        if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner") or not work.cursor.get("publication", {}).get("complete"):
             raise ValueError("Candidate validation is unfinished.")
         command = work.payload["request"]["command"]
         prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
         with candidate_ids(work.payload["seed"]), prepared_discovery(), prepared_responses("publish"):
-            record_id, affected = apply_candidate(wiki, command, work.principal_id)
-        for chunk in work.chunks.order_by("position").iterator(chunk_size=1):
-            _publish_outputs(wiki, chunk.outputs, work)
+            prepared = prepared_root_command(wiki, command, work)
+            record_id, affected = prepared if prepared is not None else apply_candidate(wiki, command, work.principal_id)
+        if str(record_id) != work.payload["publication_header"]["record_id"]:
+            raise ValueError("The validated command identity changed.")
+        update = work.payload.get("publication_run_update")
+        if update and WikiDiscoveryRun.objects.filter(pk=update["pk"], event__wiki=wiki).update(**update["fields"]) != 1:
+            raise ValueError("The continued discovery identity is unavailable.")
         if command["op"] == "record_response_evidence":
             saved = WikiResponseEvaluation.objects.filter(pk=record_id, emission_id=command["emission_revision"],
                 emission__family__entry__wiki=wiki, invocation_id=command["invocation_id"],
@@ -336,6 +329,7 @@ def publish_pending_save(work_id, generation, receipt_id):
             if saved is None or not saved.result:
                 raise ValueError("The validated response evidence is unavailable for publication.")
         finish_candidate(wiki, command, record_id, affected, prior)
+        activate_generation_parents(work)
         receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id, principal_id=work.principal_id, world=world)
         receipt.response_status = 200
         receipt.result = {"edit_counter": wiki.edit_counter, "record_id": str(record_id)}
@@ -377,7 +371,21 @@ def resume_pending_save(receipt_id):
             # The final slice is durable before publication. Reclaim its lease;
             # a crash here resumes publication without recomputing that slice.
             return resume_pending_save(receipt.pk)
+        if "publication_header" not in work.payload:
+            ensure_publication_header(work.pk, work.lease_generation)
+            work.refresh_from_db()
+        if not work.cursor.get("publication", {}).get("complete"):
+            complete = prepare_publication_batch(work.pk, work.lease_generation)
+            work.refresh_from_db()
+            if not complete:
+                return pending_result(work, receipt)
+            return resume_pending_save(receipt.pk)
         return publish_pending_save(work.pk, work.lease_generation, receipt.pk)
+    except WorkBudgetExceeded as error:
+        WikiRuleWork.objects.filter(pk=work.pk, lease_generation=work.lease_generation, state="running").update(
+            result={"outstanding": str(error)}, state="pending", lease_until=None)
+        work.refresh_from_db()
+        return pending_result(work, receipt)
     except CgsError as error:
         if error.status_code == 422 or error.envelope["code"] == "STALE_VALIDATION_WORK":
             _fail(work.pk, work.lease_generation, receipt.pk, error)
@@ -402,7 +410,11 @@ def read_rule_work(world_id, account_id, work_id):
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, key)).first() if key else None
         outstanding = []
         if state in ("queued", "leased", "expired"):
-            outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts and {work.cursor.get('checks', work.processed)} checking steps.")
+            if work.cursor.get("phase") == len(PHASES):
+                prepared = work.cursor.get("publication", {}).get("prepared", 0)
+                outstanding.append(f"Validation is complete; saved-result publication remains unfinished after {prepared} prepared items.")
+            else:
+                outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts and {work.cursor.get('checks', work.processed)} checking steps.")
         if work.result.get("outstanding"):
             outstanding.append(work.result["outstanding"])
         return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state, "source_edit": work.source_edit,

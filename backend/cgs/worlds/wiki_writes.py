@@ -655,7 +655,9 @@ def _record_learned_ability(wiki, command):
     )
     if not created:
         reject("ABILITY_ALREADY_LEARNED", "This ability already has a learning record for the character.")
-    record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
+    from .wiki_publication_scope import active_generation
+    if active_generation() is None:
+        record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
     return learned.pk, set()
 
 
@@ -670,7 +672,9 @@ def _correct_learned_ability(wiki, command):
     learned.learned_at = command["learned_at"]
     learned.source = command.get("source", learned.source)
     learned.save(update_fields=["learned_at", "source"])
-    record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
+    from .wiki_publication_scope import active_generation
+    if active_generation() is None:
+        record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
     return learned.pk, set()
 
 

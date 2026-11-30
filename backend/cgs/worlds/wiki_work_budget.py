@@ -51,16 +51,21 @@ class WorkBudget:
     def execute(self, execute, sql, params, many, context):
         # Never intercept savepoint/rollback control: exhausted work must always
         # be able to unwind its transaction and preserve the prior checkpoint.
-        if sql.lstrip().split(None, 1)[0].upper() in ("SELECT", "WITH", "INSERT", "UPDATE", "DELETE"):
-            self.charge("queries")
-            if connection.in_atomic_block:
-                self.charge("queries")
-                remaining = max(1, int((self.limits["seconds"] - (monotonic() - self.started)) * 1000))
-                execute("SELECT set_config('statement_timeout', %s, true)", [str(remaining)], False, context)
         try:
+            if sql.lstrip().split(None, 1)[0].upper() in ("SELECT", "WITH", "INSERT", "UPDATE", "DELETE"):
+                self.charge("queries")
+                if connection.in_atomic_block:
+                    self.charge("queries")
+                    remaining = max(1, int((self.limits["seconds"] - (monotonic() - self.started)) * 1000))
+                    execute("SELECT set_config('statement_timeout', %s, true)", [str(remaining)], False, context)
             return execute(sql, params, many, context)
         except OperationalError as error:
             if getattr(error.__cause__, "sqlstate", None) == "57014":
+                # The database has aborted this transaction even though callers
+                # receive our recoverable budget exception. Let atomic unwind
+                # before any timeout restoration or checkpoint SQL is attempted.
+                if connection.in_atomic_block:
+                    connection.set_rollback(True)
                 raise WorkBudgetExceeded("elapsed time") from error
             raise
 
@@ -76,12 +81,25 @@ def work_budget(budget):
     if existing is not None:
         yield existing
         return
+    previous_timeout = None
+    if connection.in_atomic_block:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('statement_timeout')")
+            previous_timeout = cursor.fetchone()[0]
     token = _active.set(budget)
     try:
         with connection.execute_wrapper(budget.execute):
             yield budget
     finally:
-        _active.reset(token)
+        try:
+            # A successful partial publication commits its prefix in the same
+            # transaction. Do not leave its nearly exhausted SQL timeout on the
+            # small authorization/checkpoint writes that follow the budget.
+            if previous_timeout is not None and connection.in_atomic_block and not connection.needs_rollback:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT set_config('statement_timeout', %s, true)", [previous_timeout])
+        finally:
+            _active.reset(token)
 
 
 def charge_nodes(amount=1):

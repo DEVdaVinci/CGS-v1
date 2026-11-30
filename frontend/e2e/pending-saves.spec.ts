@@ -49,12 +49,13 @@ test('keeps a large strict edit outside canon through reload and receipt recover
   const form = page.getByRole('form', { name: 'Correct value', exact: true })
   await form.getByLabel('Value', { exact: true }).fill('20')
   let lost = false
-  const attempts: { key: string; receipt: string; status: number; record: string; processed?: number }[] = []
+  const attempts: { key: string; receipt: string; status: number; record: string; processed?: number; publication?: number }[] = []
   await page.route('**/api/v1/worlds/*/wiki/changes', async route => {
     if (route.request().postDataJSON().command.op !== 'correct_fact') return route.continue()
     const response = await route.fetch({ timeout: 60_000 })
     const body = await response.json()
-    attempts.push({ key: route.request().headers()['idempotency-key'], receipt: body.receipt_id, status: response.status(), record: body.record_id, processed: body.pending?.processed })
+    attempts.push({ key: route.request().headers()['idempotency-key'], receipt: body.receipt_id, status: response.status(), record: body.record_id,
+      processed: body.pending?.processed, publication: body.pending?.validation_complete ? body.pending.publication?.prepared ?? 0 : undefined })
     if (!lost) { lost = true; await route.abort('failed') } else await route.fulfill({ response })
   })
   await form.getByRole('button', { name: 'Save correction', exact: true }).click()
@@ -76,16 +77,34 @@ test('keeps a large strict edit outside canon through reload and receipt recover
   await page.screenshot({ path: info.outputPath('pending-strict-edit.png') })
   await page.reload()
   await expect(page.getByText(`Validation pending · ${checked} contexts checked. The proposed change is outside canon.`, { exact: true })).toBeVisible()
-  for (let batch = 0; batch < 8 && attempts.at(-1)!.status === 202; batch++) {
+  let publicationSeen = false
+  for (let batch = 0; batch < 24 && attempts.at(-1)!.status === 202; batch++) {
     const resumed = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
     await page.getByRole('button', { name: 'Continue validation', exact: true }).click()
     await resumed
     await expect(page.getByRole('button', { name: 'Continue validation', exact: true }).or(page.getByRole('status').filter({ hasText: 'Wiki change saved.' }))).toBeVisible()
+    const progress = attempts.at(-1)!
+    if (progress.status === 202 && progress.publication !== undefined) {
+      const prior = await article(owner)
+      expect(prior.edit_counter).toBe(beforeEdit)
+      expect(prior.article!.rule_evaluations!.map(row => row.id).sort()).toEqual([...originals].sort())
+      expect((await article(subject)).article!.assertions!.find(row => row.id === fact)!.value).toBe('10')
+      await expect(page.getByRole('status')).toContainText(`Validation complete · preparing saved results · ${progress.publication} items ready`)
+      if (!publicationSeen) {
+        await page.getByRole('status').scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath('publication-pending.png') })
+        await page.reload()
+        await expect(page.getByText(`Validation complete · preparing saved results · ${progress.publication} items ready. The proposed change is outside canon.`, { exact: true })).toBeVisible()
+      }
+      publicationSeen = true
+    }
   }
+  expect(publicationSeen).toBeTruthy()
   await expect(page.getByRole('status').filter({ hasText: 'Wiki change saved.' })).toBeVisible({ timeout: 60_000 })
   expect(attempts.at(-1)!.status).toBe(200)
   expect(attempts.at(-1)!.receipt).toBe(attempts[0].receipt)
   expect(attempts.at(-1)!.record).toBe(fact)
+  expect(attempts.every(row => row.key === attempts[0].key && row.receipt === attempts[0].receipt)).toBeTruthy()
   await info.attach('pending-save-receipts', { body: JSON.stringify(attempts, null, 2), contentType: 'application/json' })
   await page.reload()
   await expect(page.locator('#wiki-record-' + fact)).toContainText('Mass (kg)')
@@ -95,5 +114,6 @@ test('keeps a large strict edit outside canon through reload and receipt recover
   expect(saved.article!.rule_evaluations).toHaveLength(514)
   expect(saved.article!.rule_evaluations!.filter(row => originals.includes(row.id)).every(row => row.snapshots[0].value === '10')).toBeTruthy()
   expect(saved.article!.rule_evaluations!.filter(row => !originals.includes(row.id)).every(row => row.snapshots[0].value === '20')).toBeTruthy()
+  await page.locator('#wiki-record-' + fact).scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('reopened-strict-edit.png') })
 })

@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import F, Q, OuterRef, Subquery
 from django.db.models.functions import Now
 
 
@@ -15,6 +15,52 @@ class CreatedRecord(models.Model):
 
     class Meta:
         abstract = True
+
+
+class PublicationManager(models.Manager):
+    def get_queryset(self):
+        from .wiki_publication_scope import published_rows
+        return super().get_queryset().filter(published_rows(self.model))
+
+
+class CurrentContextManager(PublicationManager):
+    def get_queryset(self):
+        from .wiki_publication_scope import published_rows
+        latest = self.model.all_objects.filter(published_rows(self.model), wiki_id=OuterRef("wiki_id"),
+            consumer=OuterRef("consumer"), identity=OuterRef("identity")).order_by(
+                "-source_edit", F("publication_id").asc(nulls_first=True), "pk").values("pk")[:1]
+        return super().get_queryset().filter(pk=Subquery(latest))
+
+
+class CurrentDependencyManager(models.Manager):
+    def get_queryset(self):
+        context = self.model._meta.apps.get_model("worlds", "WikiAnalysisContext")
+        return super().get_queryset().filter(context_id__in=context.objects.values("pk"))
+
+
+class PublicationModel(models.Model):
+    publication = models.ForeignKey("WikiRuleWork", null=True, on_delete=models.RESTRICT, related_name="+")
+    objects = PublicationManager()
+    all_objects = models.Manager()
+
+    class Meta:
+        abstract = True
+        base_manager_name = "all_objects"
+
+
+class PublishedRecord(CreatedRecord, PublicationModel):
+    def save(self, *args, force_insert=False, **kwargs):
+        from .wiki_publication_scope import prepare_parent_save
+        force_insert = prepare_parent_save(self, force_insert)
+        return super().save(*args, force_insert=force_insert, **kwargs)
+
+    class Meta:
+        abstract = True
+
+
+def generation_constraints(fields, name):
+    return [models.UniqueConstraint(fields=fields, condition=Q(publication__isnull=True), name=name),
+        models.UniqueConstraint(fields=[*fields, "publication"], condition=Q(publication__isnull=False), name=name + "_private")]
 
 
 class World(CreatedRecord):
@@ -173,7 +219,7 @@ class WikiWorld(models.Model):
     cover_map = models.ForeignKey("WikiEntry", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
 
 
-class WikiEntry(CreatedRecord):
+class WikiEntry(PublishedRecord):
     class Kind(models.TextChoices):
         PERSON = "person", "Person"
         PLACE = "place", "Place"
@@ -342,7 +388,7 @@ class WikiConnection(CreatedRecord):
         ]
 
 
-class WikiEvent(CreatedRecord):
+class WikiEvent(PublishedRecord):
     class Kind(models.TextChoices):
         OCCURRENCE = "occurrence", "Occurrence"
         GROUP = "group", "Event group"
@@ -458,7 +504,7 @@ class WikiEventReport(CreatedRecord):
         ]
 
 
-class WikiLearnedAbility(CreatedRecord):
+class WikiLearnedAbility(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     character = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="wiki_learned_abilities")
     ability = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="wiki_learners")
@@ -467,28 +513,28 @@ class WikiLearnedAbility(CreatedRecord):
     source = models.CharField(max_length=500, blank=True, default="")
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["character", "ability"], name="wiki_unique_learned_ability"),
-        ]
+        constraints = generation_constraints(["character", "ability"], "wiki_unique_learned_ability")
 
 
-class WikiRuleFamily(CreatedRecord):
+class WikiRuleFamily(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="rule_families")
 
 
-class WikiRuleRevision(CreatedRecord):
+class WikiRuleRevision(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     family = models.ForeignKey(WikiRuleFamily, on_delete=models.RESTRICT, related_name="revisions")
     revision = models.PositiveBigIntegerField()
     source_edit = models.PositiveBigIntegerField()
-    supersedes = models.OneToOneField("self", null=True, on_delete=models.RESTRICT, related_name="successor")
+    supersedes = models.ForeignKey("self", null=True, on_delete=models.RESTRICT, related_name="successors")
     definition = models.JSONField()
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["family", "revision"], name="wiki_unique_rule_revision"),
-        ]
+        constraints = generation_constraints(["family", "revision"], "wiki_unique_rule_revision") + generation_constraints(["supersedes"], "wiki_rule_successor")
+
+    @property
+    def successor(self):
+        return self.successors.get()
 
 
 class WikiQuestAward(CreatedRecord):
@@ -519,7 +565,7 @@ class WikiAbilityAssignment(CreatedRecord):
     cancelled = models.BooleanField(default=False)
 
 
-class WikiGrantEvaluation(CreatedRecord):
+class WikiGrantEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="evaluations")
     source_edit = models.PositiveBigIntegerField()
@@ -529,9 +575,7 @@ class WikiGrantEvaluation(CreatedRecord):
     rules = models.JSONField()
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["grant", "source_edit"], name="wiki_unique_grant_evaluation"),
-        ]
+        constraints = generation_constraints(["grant", "source_edit"], "wiki_unique_grant_evaluation")
 
 
 class WikiRepairApplication(CreatedRecord):
@@ -546,7 +590,8 @@ class WikiRepairApplication(CreatedRecord):
     policy = models.CharField(max_length=6)
 
 
-class WikiAnalysisContext(models.Model):
+class WikiAnalysisContext(PublicationModel):
+    objects = CurrentContextManager()
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT, related_name="analysis_contexts")
     consumer = models.CharField(max_length=16)
@@ -556,10 +601,14 @@ class WikiAnalysisContext(models.Model):
     fallback_reason = models.CharField(max_length=500, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["wiki", "consumer", "identity"], name="wiki_analysis_identity")]
+        constraints = [models.UniqueConstraint(fields=["wiki", "consumer", "identity", "source_edit", "publication"],
+            nulls_distinct=False, name="wiki_analysis_generation")]
+        indexes = [models.Index(fields=["wiki", "consumer", "identity", "-source_edit"], name="wiki_analysis_current")]
 
 
 class WikiAnalysisDependency(models.Model):
+    objects = CurrentDependencyManager()
+    all_objects = models.Manager()
     context = models.ForeignKey(WikiAnalysisContext, on_delete=models.CASCADE, related_name="dependencies")
     wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT)
     key = models.CharField(max_length=160)
@@ -591,6 +640,8 @@ class WikiRuleWork(CreatedRecord):
 
     class Meta:
         indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head")]
+        constraints = [models.UniqueConstraint(fields=["wiki", "source_edit"],
+            condition=Q(kind="save_validation", state="complete"), name="wiki_published_save_source")]
 
 
 class WikiRuleWorkChunk(models.Model):
@@ -600,6 +651,16 @@ class WikiRuleWorkChunk(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["work", "position"], name="wiki_work_chunk_position")]
+
+
+class WikiPublicationBatch(CreatedRecord):
+    work = models.ForeignKey(WikiRuleWork, on_delete=models.RESTRICT, related_name="publication_batches")
+    position = models.PositiveBigIntegerField()
+    cursor = models.JSONField()
+    budget = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["work", "position"], name="wiki_publication_batch_position")]
 
 
 class WikiEventRulePlan(models.Model):
@@ -630,7 +691,7 @@ class WikiEventRuleAssociation(CreatedRecord):
         constraints = [models.UniqueConstraint(fields=["event", "family"], name="wiki_event_rule_family")]
 
 
-class WikiDiscoveryRun(CreatedRecord):
+class WikiDiscoveryRun(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="discovery_runs")
     source_edit = models.PositiveBigIntegerField()
@@ -643,7 +704,7 @@ class WikiDiscoveryRun(CreatedRecord):
         indexes = [models.Index(fields=["event", "-source_edit"], name="wiki_event_discovery_head")]
 
 
-class WikiRuleCandidate(CreatedRecord):
+class WikiRuleCandidate(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     run = models.ForeignKey(WikiDiscoveryRun, on_delete=models.RESTRICT, related_name="candidates")
     scope_revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="discovery_candidates")
@@ -655,7 +716,7 @@ class WikiRuleCandidate(CreatedRecord):
     fingerprint = models.CharField(max_length=64)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["run", "fingerprint"], name="wiki_discovery_candidate_key")]
+        constraints = generation_constraints(["run", "fingerprint"], "wiki_discovery_candidate_key")
 
 
 class WikiRuleAssociationReview(CreatedRecord):
@@ -690,7 +751,7 @@ class WikiPropertyValue(CreatedRecord):
                                               name="wiki_property_value_interval")]
 
 
-class WikiResponseEvaluation(CreatedRecord):
+class WikiResponseEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     check_id = models.UUIDField(default=uuid4)
     emission = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="response_evaluations")
@@ -701,10 +762,10 @@ class WikiResponseEvaluation(CreatedRecord):
     result = models.JSONField()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["check_id", "source_edit"], name="wiki_unique_response_evaluation")]
+        constraints = generation_constraints(["check_id", "source_edit"], "wiki_unique_response_evaluation")
 
 
-class WikiRuleEvaluation(CreatedRecord):
+class WikiRuleEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     check_id = models.UUIDField(default=uuid4)
     revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="evaluations")
@@ -716,10 +777,10 @@ class WikiRuleEvaluation(CreatedRecord):
     dependencies = models.JSONField(default=list)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["check_id", "source_edit"], name="wiki_unique_rule_evaluation")]
+        constraints = generation_constraints(["check_id", "source_edit"], "wiki_unique_rule_evaluation")
 
 
-class WikiRetentionEvaluation(CreatedRecord):
+class WikiRetentionEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="retention_evaluations")
     source_edit = models.PositiveBigIntegerField()
@@ -730,7 +791,7 @@ class WikiRetentionEvaluation(CreatedRecord):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["grant", "source_edit", "from_tick"], name="wiki_unique_retention_interval"),
+            *generation_constraints(["grant", "source_edit", "from_tick"], "wiki_unique_retention_interval"),
             models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
                                    name="wiki_retention_interval"),
         ]

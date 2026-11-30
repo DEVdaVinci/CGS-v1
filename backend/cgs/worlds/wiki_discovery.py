@@ -235,7 +235,10 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
             digest_evidence[key].pop("frame", None)
     fingerprint = digest_json({"scope": str(plan.pk), "rule": str(rule.pk), "action": action,
         "bindings": binding, "before": before, "evidence": digest_evidence})
-    candidate, created = WikiRuleCandidate.objects.get_or_create(run=run, fingerprint=fingerprint, defaults={"id": uuid5(run.pk, fingerprint), "scope_revision": plan.revision,
+    from .wiki_discovery_work import event_continuation
+    continuation = event_continuation(run.event)
+    identity = uuid5(continuation.seed, str(run.pk) + fingerprint) if continuation is not None else uuid5(run.pk, fingerprint)
+    candidate, created = WikiRuleCandidate.objects.get_or_create(run=run, fingerprint=fingerprint, defaults={"id": identity, "scope_revision": plan.revision,
         "rule_revision": rule, "action": action, "bindings": binding, "before": before, "evidence": evidence})
     return candidate if created else None
 

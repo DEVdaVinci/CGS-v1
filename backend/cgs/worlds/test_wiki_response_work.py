@@ -174,7 +174,7 @@ class ResponseWorkTests(TransactionTestCase):
         with patch("cgs.worlds.wiki_pending_saves.publish_pending_save", side_effect=RuntimeError("publication interrupted")):
             with self.assertRaises(RuntimeError):
                 self.finish()
-        WikiRuleWorkChunk.objects.filter(work=self.work).update(outputs={"records": [], "contexts": []})
+        WikiResponseEvaluation.all_objects.filter(publication=self.work).delete()
         with self.assertRaisesMessage(ValueError, "validated response evidence is unavailable"):
             self.step()
         self.assertFalse(WikiResponseEvaluation.objects.exists())

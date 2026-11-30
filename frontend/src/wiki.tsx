@@ -1224,11 +1224,14 @@ export function Wiki({ account, worldId, onAuthError }: {
       const saved = await saveWikiChange(worldId, pending, account.csrf_token)
       if (saved.pending) {
         const checks = saved.pending.checks ?? saved.pending.processed
-        const acknowledged = { ...pending, validation: { processed: saved.pending.processed, checks } }
+        const publication = saved.pending.validation_complete ? saved.pending.publication?.prepared ?? 0 : undefined
+        const acknowledged = { ...pending, validation: { processed: saved.pending.processed, checks, publication } }
         setAttempt(acknowledged)
         storeWikiAttempt(account.account_id, worldId, acknowledged)
         setValidationProgress(saved.pending.processed)
-        setNotice(`Validation pending · ${saved.pending.processed} contexts checked${checks !== saved.pending.processed ? ` · ${checks} checking steps finished` : ''}. This proposed change has not been saved to canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`)
+        setNotice(publication === undefined
+          ? `Validation pending · ${saved.pending.processed} contexts checked${checks !== saved.pending.processed ? ` · ${checks} checking steps finished` : ''}. This proposed change has not been saved to canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`
+          : `Validation complete · preparing saved results · ${publication} items ready. The proposed change is outside canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`)
         return
       }
       setValidationProgress(null)
@@ -1367,7 +1370,9 @@ export function Wiki({ account, worldId, onAuthError }: {
           {attempt && !saving && (
             <div className="wiki-message form-actions">
               {!saveError && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
-              {!notice && validationProgress !== null && <p className="notice">Validation pending · {validationProgress} contexts checked{attempt.validation?.checks !== undefined && attempt.validation.checks !== validationProgress ? ` · ${attempt.validation.checks} checking steps finished` : ''}. The proposed change is outside canon.</p>}
+              {!notice && validationProgress !== null && <p className="notice">{attempt.validation?.publication !== undefined
+                ? `Validation complete · preparing saved results · ${attempt.validation.publication} items ready. The proposed change is outside canon.`
+                : `Validation pending · ${validationProgress} contexts checked${attempt.validation?.checks !== undefined && attempt.validation.checks !== validationProgress ? ` · ${attempt.validation.checks} checking steps finished` : ''}. The proposed change is outside canon.`}</p>}
               <button className="button primary" type="button" onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>
             </div>
           )}

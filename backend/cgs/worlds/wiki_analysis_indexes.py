@@ -257,11 +257,12 @@ def context_snapshot(wiki, consumer, record):
 def publish_snapshot(wiki, snapshot, source_edit):
     """Caller holds the world's canonical write lock and transaction."""
     consumer, identity, evaluation, deps = (snapshot[key] for key in ("consumer", "identity", "evaluation", "dependencies"))
-    context, _ = WikiAnalysisContext.objects.update_or_create(wiki=wiki, consumer=consumer, identity=identity,
-        defaults={"source_edit": source_edit, "evaluation_id": evaluation, "fallback_reason": deps.fallback_reason},
-        create_defaults={"id": uuid5(UUID(str(wiki.pk)), consumer + ":" + str(identity)),
+    context, _ = WikiAnalysisContext.all_objects.update_or_create(wiki=wiki, consumer=consumer, identity=identity,
+        source_edit=source_edit, publication=None,
+        defaults={"evaluation_id": evaluation, "fallback_reason": deps.fallback_reason},
+        create_defaults={"id": uuid5(UUID(str(wiki.pk)), consumer + ":" + str(identity) + ":" + str(source_edit)),
             "source_edit": source_edit, "evaluation_id": evaluation, "fallback_reason": deps.fallback_reason})
-    context.dependencies.all().delete()
+    WikiAnalysisDependency.all_objects.filter(context=context).delete()
     WikiAnalysisDependency.objects.bulk_create([WikiAnalysisDependency(context=context, wiki=wiki, key=key,
         subject_id=subject, from_tick=start, until_tick=end) for key, subject, start, end in deps.rows])
     return context
