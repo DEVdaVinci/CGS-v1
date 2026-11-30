@@ -25,25 +25,26 @@ def record_quest_award(wiki, command):
     return award.pk, set()
 
 
-def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
+def evaluate_grant_rules(grant, purpose, at):
+    """Share typed evaluation between acquisition and continuing eligibility."""
     candidates = list(WikiRuleRevision.objects.filter(
-        family__ability=grant.ability, definition__purpose="acquisition",
+        family__ability=grant.ability, definition__purpose=purpose,
     ).order_by("family_id", "-revision"))
     if not candidates:
-        return
+        return "outside", []
     applicable = {}
     for revision in candidates:
         if revision.family_id not in applicable and matches_rule_time(
-            revision.definition["effective"]["terms"], grant.learned_at,
+            revision.definition["effective"]["terms"], at,
         ):
             applicable[revision.family_id] = revision
 
     plans = [(revision, compile_rating_requirements(revision.definition["expression"])) for revision in applicable.values()]
     traits = {item.trait_id for _, plan in plans for item in plan.conditions}
-    ratings, evidence = read_effective_ratings(grant.character, grant.learned_at, traits) if plans else ({}, {})
+    ratings, evidence = read_effective_ratings(grant.character, at, traits) if plans else ({}, {})
     rules = []
     for revision, requirements in plans:
-        award = read_quest_evidence(requirements, grant.ability_id, grant.character, grant.learned_at)
+        award = read_quest_evidence(requirements, grant.ability_id, grant.character, at)
         result = check_ratings(requirements, ratings.get, award, evidence=evidence)
         rules.append({
             "revision_id": str(revision.pk),
@@ -67,7 +68,16 @@ def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
 
     statuses = {rule["status"] for rule in rules}
     status = next((status for status in ("failed", "unresolved", "passed") if status in statuses), "outside")
+    return status, rules
+
+
+def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
+    status, rules = evaluate_grant_rules(grant, "acquisition", grant.learned_at)
     previous = grant.evaluations.order_by("-source_edit").first()
+    if not rules and previous is None and not WikiRuleRevision.objects.filter(
+        family__ability=grant.ability, definition__purpose="acquisition",
+    ).exists():
+        return
     unchanged = previous and (previous.learned_at, previous.source, previous.status, previous.rules) == (
         grant.learned_at, grant.source, status, rules,
     )
@@ -96,16 +106,23 @@ def refresh_grant_evaluations(wiki, command, affected):
     grants = WikiLearnedAbility.objects.filter(character__wiki=wiki).select_related("character", "ability")
     operation = command["op"]
     if operation == "save_definition_revision":
-        if command["definition"]["purpose"] != "acquisition":
+        if command["definition"]["purpose"] not in ("acquisition", "retention"):
             return
         grants = grants.filter(ability_id=command["definition"]["entry"])
         policy = command["policy"]
     elif operation == "record_quest_award":
         grants = grants.filter(ability_id=command["ability_id"], character_id=command["holder_id"])
         policy = "flag"
+    elif operation in ("record_learned_ability", "correct_learned_ability"):
+        grants = grants.filter(pk=command["learned_ability_id"]) if operation == "correct_learned_ability" else grants.filter(
+            character_id=command["character_id"], ability_id=command["ability_id"],
+        )
+        policy = command.get("policy", "strict")
     elif any(field in ("actual_rating", "character_class", "species", "extra_class") for _, field in affected):
         policy = "flag"
     else:
         return
     for grant in grants.order_by("pk"):
         record_grant_evaluation(wiki, grant, policy, recheck=True)
+        from .wiki_retention import record_retention_evaluations
+        record_retention_evaluations(wiki, grant, policy)

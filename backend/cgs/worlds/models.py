@@ -523,6 +523,23 @@ class WikiGrantEvaluation(CreatedRecord):
         ]
 
 
+class WikiRetentionEvaluation(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="retention_evaluations")
+    source_edit = models.PositiveBigIntegerField()
+    from_tick = models.PositiveBigIntegerField()
+    until_tick = models.PositiveBigIntegerField(null=True)
+    status = models.CharField(max_length=16)
+    rules = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["grant", "source_edit", "from_tick"], name="wiki_unique_retention_interval"),
+            models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
+                                   name="wiki_retention_interval"),
+        ]
+
+
 class WikiAssertion(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT)

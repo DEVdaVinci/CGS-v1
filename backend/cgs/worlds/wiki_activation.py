@@ -115,6 +115,12 @@ def evaluate_activation(world_id, account_id, definition, holder_id, destination
             return False, "GRANT_REQUIRED", activation.stage, []
         if check and check.status == "unresolved":
             return None, "GRANT_UNRESOLVED", activation.stage, []
+        from .wiki_retention import retention_at
+        retention = retention_at(grant, tick)
+        if retention and retention.status == "failed":
+            return False, "RETENTION_REQUIREMENT_FAILED", activation.stage, []
+        if retention and retention.status == "unresolved":
+            return None, "RETENTION_UNRESOLVED", activation.stage, []
         facts = at_tick(WikiAssertion.objects.filter(entry=holder), tick)
         balances = {Decimal(value) for value in facts.filter(
             field="resource_amount", qualifier_id=activation.resource,

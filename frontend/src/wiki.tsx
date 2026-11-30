@@ -29,7 +29,7 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
 }
 
 type RuleEdit =
-  | { kind: 'acquisition-rule'; revision?: WikiRuleRevision }
+  | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
   | { kind: 'activation-rule' }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
   | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation }
@@ -431,11 +431,17 @@ const grantStatus = {
   outside: 'No acquisition rule applied',
 }
 
-function GrantEvaluation({ evaluation, display, archived, holder }: {
+const retentionStatus = {
+  passed: 'Retention requirements met', failed: 'Retention requirements unmet',
+  unresolved: 'Retention needs evidence', outside: 'No retention rule applied',
+}
+
+function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acquisition' }: {
   evaluation: WikiGrantEvaluation
   display: Display
   archived: boolean
   holder: string
+  purpose?: 'acquisition' | 'retention'
 }) {
   const { view } = display
   function evidenceHref(entry: string, fact: string) {
@@ -446,7 +452,7 @@ function GrantEvaluation({ evaluation, display, archived, holder }: {
     return link.pathname + link.search + link.hash
   }
   return <details open={!archived}>
-    <summary>{archived ? 'Earlier check · ' : ''}{grantStatus[evaluation.status]} · time {evaluation.learned_at}</summary>
+    <summary>{archived ? 'Earlier check · ' : ''}{(purpose === 'retention' ? retentionStatus : grantStatus)[evaluation.status]} · time {evaluation.learned_at}</summary>
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
     {evaluation.rules.map((rule) => (
       <div key={rule.revision_id}>
@@ -566,6 +572,10 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {!view.viewpoint && article.acquisition_rules && (
         <AcquisitionRules rules={article.acquisition_rules} entries={view.entries}
           onEdit={edit && (revision => edit({ kind: 'acquisition-rule', revision }))} />
+      )}
+      {!view.viewpoint && article.retention_rules && (
+        <AcquisitionRules purpose="retention" rules={article.retention_rules} entries={view.entries}
+          onEdit={edit && (revision => edit({ kind: 'acquisition-rule', purpose: 'retention', revision }))} />
       )}
       {!view.viewpoint && article.activation_rules && (
         <section className="wiki-block" aria-label="Activation rules">
@@ -743,6 +753,13 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                           <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display}
                             holder={article.entry.id} archived={index > 0} />
                         ))}
+                        {learned.retention_evaluations?.map((evaluation, index) => (
+                          <div key={evaluation.id}>
+                            <p className="muted">Retention interval · {times(evaluation.from_tick, evaluation.until_tick)}</p>
+                            <GrantEvaluation evaluation={{ ...evaluation, learned_at: evaluation.from_tick, source: '' }}
+                              purpose="retention" display={display} holder={article.entry.id} archived={index > 0} />
+                          </div>
+                        ))}
                         {learned.assignments?.map(assignment => <p key={assignment.id}>
                           {assignment.name} · Planned for time {assignment.tick}{assignment.required ? ' · Required' : ''}
                         </p>)}
@@ -800,6 +817,13 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                 </a>
               </p>
             ))}
+            {article.learned_abilities?.filter(grant =>
+              ['failed', 'unresolved'].includes(grant.retention_evaluations?.[0]?.status ?? '')
+            ).map(grant => <p key={'retention-' + grant.id}>
+              <a href={'#wiki-grant-' + grant.id}>
+                {entryName(view, grant.ability_id)} · {retentionStatus[grant.retention_evaluations![0].status]}
+              </a>
+            </p>)}
             {(article.findings ?? []).length === 0 ? <p className="muted">No findings from the current timeline and evidence checks.</p> : (
               <ul className="wiki-findings">
                 {article.findings?.map((finding) => (
@@ -1361,7 +1385,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         entry={activeArticle.entry} layout={activeArticle.layout} entries={view.entries} at={view.at} />}
                       {editing?.kind === 'acquisition-rule' && activeArticle &&
                         <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
-                          at={view.at} revision={editing.revision} />}
+                          at={view.at} revision={editing.revision} purpose={editing.purpose} />}
                       {editing?.kind === 'activation-rule' && activeArticle &&
                         <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} at={view.at} />}
                       {editing?.kind === 'activation-preview' && view.edit_counter !== undefined &&

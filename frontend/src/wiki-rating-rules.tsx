@@ -59,17 +59,19 @@ function ruleDates(rule: WikiRatingRule) {
   }).join(', ')
 }
 
-export function AcquisitionRules({ rules, entries, onEdit }: {
+export function AcquisitionRules({ rules, entries, onEdit, purpose = 'acquisition' }: {
   rules: WikiRuleRevision[]
   entries: WikiEntry[]
   onEdit?: (revision?: WikiRuleRevision) => void
+  purpose?: 'acquisition' | 'retention'
 }) {
-  return <section className="wiki-block" aria-label="Acquisition rules">
+  const label = purpose === 'retention' ? 'Retention' : 'Acquisition'
+  return <section className="wiki-block" aria-label={`${label} rules`}>
     <div className="wiki-card-heading">
-      <h2>Acquisition rules</h2>
-      {onEdit && <button type="button" className="button secondary" onClick={() => onEdit()}>New acquisition rule</button>}
+      <h2>{label} rules</h2>
+      {onEdit && <button type="button" className="button secondary" onClick={() => onEdit()}>New {purpose} rule</button>}
     </div>
-    {rules.length === 0 && <p className="muted">No acquisition rules recorded.</p>}
+    {rules.length === 0 && <p className="muted">No {purpose} rules recorded.</p>}
     {rules.map(rule => <div key={rule.id}>
       <strong>{ratingExpression(rule.definition).operator === 'O05' ? 'At least one rating' : 'All ratings'}</strong>
       {questIssuer(rule.definition) && <p>Alternate quest award issuer {entries.find(entry => entry.id === questIssuer(rule.definition))?.name}</p>}
@@ -79,16 +81,17 @@ export function AcquisitionRules({ rules, entries, onEdit }: {
           <li key={row.clause}>{entries.find(entry => entry.id === row.trait)?.name ?? 'Trait'} ≥ {row.minimum}</li>
         ))}
       </ul>
-      {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule)}>Edit acquisition rule</button>}
+      {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule)}>Edit {purpose} rule</button>}
     </div>)}
   </section>
 }
 
-export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions }: FormActions & {
+export function AcquisitionRuleForm({ ability, entries, at, revision, purpose = 'acquisition', ...actions }: FormActions & {
   ability: WikiEntry
   entries: WikiEntry[]
   at: number | null
   revision?: WikiRuleRevision
+  purpose?: 'acquisition' | 'retention'
 }) {
   const [rows, setRows] = useState(() => revision ? readRows(revision.definition) : [blankRow()])
   const existingRatings = revision && ratingExpression(revision.definition)
@@ -104,7 +107,7 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
     : crypto.randomUUID())
   const traits = entries.filter(entry => entry.kind === 'trait')
   const issuers = entries.filter(entry => ['person', 'organism', 'group'].includes(entry.kind))
-  const title = revision ? 'Edit acquisition rule' : 'New acquisition rule'
+  const title = `${revision ? 'Edit' : 'New'} ${purpose} rule`
 
   function updateRow(clause: string, patch: Partial<RatingRow>) {
     setRows(current => current.map(row => row.clause === clause ? { ...row, ...patch } : row))
@@ -122,7 +125,7 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
     actions.onSave({
       op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy,
       definition: {
-        family, entry: ability.id, purpose: 'acquisition', roles: { holder: 'character' },
+        family, entry: ability.id, purpose, roles: { holder: 'character' },
         source: revision?.definition.source ?? [],
         registry: revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
         effective: revision && revisionMode === 'correction' ? {
@@ -187,6 +190,6 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, ...actions
     </fieldset>)}
     <button type="button" className="button secondary" disabled={actions.busy}
       onClick={() => setRows(current => [...current, blankRow()])}>Add rating</button>
-    <Actions {...actions} submit="Save acquisition rule" />
+    <Actions {...actions} submit={`Save ${purpose} rule`} />
   </form>
 }

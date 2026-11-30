@@ -35,9 +35,12 @@ test('rechecks grants after dated amendments and historical corrections', async 
   }
   const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Ward Step' })
   const holder = await write({ op: 'create_entry', kind: 'person', name: 'Mira' })
+  const traits: Record<string, string> = {}
   for (const name of ['Focus control', 'Ward control']) {
     const trait = await write({ op: 'create_entry', kind: 'trait', name })
-    await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0 })
+    traits[name] = trait
+    await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
+      ...(name === 'Ward control' ? { until_tick: 30 } : {}) })
   }
   await page.reload()
   await page.getByRole('link', { name: /^Definitions/ }).first().click()
@@ -58,6 +61,38 @@ test('rechecks grants after dated amendments and historical corrections', async 
   const original = (await readWiki(page, '/entries/' + holder, { at: 2 })).article!.learned_abilities![0].evaluations![0]
   expect(original.status).toBe('passed')
   await page.reload()
+  const retention = page.getByRole('region', { name: 'Retention rules', exact: true })
+  await retention.getByRole('button', { name: 'New retention rule' }).click()
+  const retentionEditor = page.getByRole('form', { name: 'New retention rule' })
+  await retentionEditor.getByLabel('Effective from').fill('20')
+  await retentionEditor.getByRole('group', { name: 'Rating 1' }).getByLabel('Trait').selectOption({ label: 'Ward control' })
+  await retentionEditor.getByRole('group', { name: 'Rating 1' }).getByLabel('Minimum rating').fill('10')
+  await retentionEditor.getByRole('button', { name: 'Save retention rule' }).click()
+  await expect(page.getByText(/Resolve continuing eligibility or save with a flag/)).toBeVisible()
+  await retentionEditor.getByLabel('Save policy').selectOption('flag')
+  await retentionEditor.screenshot({ path: info.outputPath('retention-editor.png') })
+  await retentionEditor.getByRole('button', { name: 'Save retention rule' }).click()
+  await expect(retentionEditor).toHaveCount(0)
+  const definitionUrl = page.url()
+  await page.getByRole('link', { name: 'Characters', exact: true }).click()
+  await openEntry(page, 'Mira', 'Character')
+  await showTime(page, 20)
+  await page.reload()
+  const continuing = page.getByRole('region', { name: 'Learned abilities' })
+  await expect(continuing).toContainText('Acquisition requirements met')
+  await expect(continuing).toContainText('Retention requirements unmet')
+  await page.getByRole('region', { name: 'Consistency findings' }).getByRole('link', { name: /Ward Step · Retention requirements unmet/ }).click()
+  await continuing.screenshot({ path: info.outputPath('retention-unmet.png') })
+  await showTime(page, 30)
+  await expect(continuing).toContainText('Retention needs evidence')
+  edit = (await readWiki(page, '/entries/' + holder, { at: 30 })).edit_counter!
+  await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: traits['Ward control'], value: '10', from_tick: 30 })
+  await page.reload()
+  await expect(continuing).toContainText('Retention requirements met')
+  await expect(continuing).toContainText('Earlier check · Retention needs evidence')
+  await continuing.screenshot({ path: info.outputPath('retention-rechecked.png') })
+  expect((await readWiki(page, '/entries/' + holder, { at: 30 })).article!.learned_abilities![0].evaluations).toEqual([original])
+  await page.goto(definitionUrl)
   await rules.getByRole('button', { name: 'Edit acquisition rule' }).click()
   const editor = page.getByRole('form', { name: 'Edit acquisition rule' })
   await editor.getByLabel('Revision meaning').selectOption('amendment')

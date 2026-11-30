@@ -130,6 +130,7 @@ export type WikiGrantEvaluation = {
   }[]
 }
 export type WikiLearnedAbility = {
+  retention_evaluations?: (Omit<WikiGrantEvaluation, 'learned_at' | 'source'> & { from_tick: number; until_tick: number | null })[]
   assignments?: { id: string; name: string; tick: number; required: boolean }[]
   id: string
   ability_id: string
@@ -206,7 +207,7 @@ export type WikiWorldHome = { introduction: string; cover_map_id: string | null;
 export type WikiRatingRule = {
   family: string
   entry: string
-  purpose: 'acquisition' | 'use'
+  purpose: 'acquisition' | 'retention' | 'use'
   roles: { holder: 'character'; destination?: 'place' }
   result_domain?: 'proposed_effects'
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
@@ -224,6 +225,7 @@ export type WikiRuleRevision = { id: string; revision: number; definition: WikiR
 export type WikiArticle = {
   entry: WikiEntry
   acquisition_rules?: WikiRuleRevision[]
+  retention_rules?: WikiRuleRevision[]
   activation_rules?: WikiRuleRevision[]
   quest_awards?: { id: string; ability_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }[]
   overview?: string

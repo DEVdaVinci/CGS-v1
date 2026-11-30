@@ -92,7 +92,7 @@ def preview_rating_candidate(world_id, account_id, request):
             reasons=[_reason(code, clause)], effects=effects,
         )
     if (
-        request["purpose"] != "acquisition" or definition["purpose"] != "acquisition"
+        request["purpose"] not in ("acquisition", "retention") or definition["purpose"] != request["purpose"]
         or definition["roles"] != {"holder": "character"} or definition.get("stages")
         or definition.get("result_domain", "eligibility") != "eligibility"
         or len(request["bindings"]) != 1

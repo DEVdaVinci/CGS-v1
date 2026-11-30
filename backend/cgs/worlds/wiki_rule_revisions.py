@@ -35,12 +35,12 @@ def _validate_rating_definition(wiki, definition):
     terms = effective.get("terms", [])
     if (
         definition["registry"] != RATING_REGISTRY_V1
-        or definition["purpose"] not in ("acquisition", "use")
+        or definition["purpose"] not in ("acquisition", "retention", "use")
         or definition["source"]
         or effective["kind"] != "constraints"
         or any(term["kind"] not in ("exact", "lower", "upper") for term in terms)
     ):
-        reject("UNSUPPORTED_RULE_DEFINITION", "Use an acquisition definition with supported rating conditions and dates.")
+        reject("UNSUPPORTED_RULE_DEFINITION", "Use a supported acquisition, retention or use definition with dates.")
 
     start, end = _rule_bounds(terms)
     if start > end:
@@ -53,7 +53,7 @@ def _validate_rating_definition(wiki, definition):
         definition["roles"] != {"holder": "character"} or definition.get("stages")
         or definition.get("result_domain", "eligibility") != "eligibility"
     ):
-        reject("UNSUPPORTED_RULE_DEFINITION", "Choose supported acquisition rating conditions.")
+        reject("UNSUPPORTED_RULE_DEFINITION", "Choose supported rating conditions.")
     try:
         requirements = compile_rating_requirements(definition["expression"])
     except UnsupportedEligibilityExpression as error:

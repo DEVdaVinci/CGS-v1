@@ -15,6 +15,7 @@ from .wiki_events import event_bounds
 from .wiki_layouts import place_layout
 from .wiki_maps import describe_image_map
 from .wiki_rule_revisions import latest_ability_rules
+from .wiki_retention import describe_retention
 from .wiki_records import (
     causal_accounts_for, derived_age, effective_values, family_links, incoming_links, observation_visible, propositions_for,
 )
@@ -366,6 +367,7 @@ def _learned_abilities(character, at):
     abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).prefetch_related(
         Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.order_by("-source_edit")),
         Prefetch("assignments", queryset=WikiAbilityAssignment.objects.order_by("tick", "pk")),
+        "retention_evaluations",
     ).order_by("ability__name", "id")
     return [
         {
@@ -381,6 +383,11 @@ def _learned_abilities(character, at):
                     "status": evaluation.status, "rules": evaluation.rules,
                 }
                 for evaluation in item.evaluations.all()
+            ],
+            "retention_evaluations": [
+                describe_retention(evaluation)
+                for evaluation in sorted(item.retention_evaluations.all(), key=lambda row: row.source_edit, reverse=True)
+                if evaluation.from_tick <= at and (evaluation.until_tick is None or at < evaluation.until_tick)
             ],
         }
         for item in abilities
@@ -483,6 +490,7 @@ def _author_article(entry, at, identity):
     }
     if entry.kind == WikiEntry.Kind.ABILITY:
         article["acquisition_rules"] = latest_ability_rules(entry, "acquisition")
+        article["retention_rules"] = latest_ability_rules(entry, "retention")
         article["activation_rules"] = latest_ability_rules(entry, "use")
     if entry.kind == WikiEntry.Kind.GROUP:
         article["legacy_location_review"] = any(fact.field == "located_in" for fact in facts)

@@ -319,6 +319,98 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(evaluations()[1], failed)
         self.assertEqual(failed["rules"][0]["checks"][1]["evidence"][0]["value"], "5")
 
+    def test_retention_intervals_are_separate_from_acquisition_and_recheck_missing_inputs(self):
+        from copy import deepcopy
+        from .models import WikiLearnedAbility, WikiRetentionEvaluation, WikiRuleRevision
+        from .wiki_grant_evaluations import evaluate_grant_rules
+
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b, until_tick=30)
+        expression = ward_step_expression(a, b)
+        expression["args"][1]["args"][1]["value"]["decimal"] = "5"
+        definition = {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                      "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [
+                          {"kind": "lower", "tick": 0, "inclusive": True}]},
+                      "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                    "policy": "strict", "definition": definition})
+        grant_id = self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                               "learned_at": 10})
+        acquisition = self.article(holder, 10)["learned_abilities"][0]["evaluations"]
+        retention = deepcopy(definition)
+        retention.update(family=str(uuid4()), purpose="retention")
+        retention["effective"]["terms"][0]["tick"] = 20
+        retention["expression"]["args"][1]["args"][1]["value"]["decimal"] = "10"
+        command = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                   "policy": "strict", "definition": retention}
+        rejected = self.post(command)
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        self.assertFalse(WikiRuleRevision.objects.filter(family_id=retention["family"]).exists())
+        self.assertFalse(WikiRetentionEvaluation.objects.filter(grant_id=grant_id).exists())
+        revision = self.apply({**command, "policy": "flag"})
+
+        def continuing(at):
+            article = self.article(holder, at)["learned_abilities"][0]
+            self.assertEqual(article["evaluations"], acquisition)
+            return article["retention_evaluations"]
+
+        self.assertEqual(continuing(19)[0]["status"], "outside")
+        failed = continuing(20)[0]
+        self.assertEqual((failed["from_tick"], failed["until_tick"], failed["status"]), (20, 30, "failed"))
+        self.assertEqual(failed["rules"][0]["revision_id"], revision)
+        self.assertEqual(continuing(29)[0], failed)
+        missing = continuing(30)[0]
+        self.assertEqual(missing["status"], "unresolved")
+        from .wiki_activation import evaluate_activation
+
+        resource = self.entry("Focus reserve", "resource")
+        status = self.entry("Ward status", "status_def")
+        origin = self.entry("Court")
+        destination = self.entry("Hall")
+        self.fact(holder, "resource_amount", "12", qualifier_id=resource)
+        self.fact(holder, "located_in", origin)
+
+        def constant(kind, **value):
+            return {"kind": "const", "value": {"kind": kind, **value}}
+
+        use = {"entry": ability, "roles": {"holder": "character", "destination": "place"},
+               "result_domain": "proposed_effects", "expression": {
+                   "kind": "call", "operator": "O23", "clause": str(uuid4()), "bindings": {}, "args": [
+                       {"kind": "call", "operator": "O16", "clause": str(uuid4()), "args": [], "bindings": {
+                           "resource": constant("ref", ref={"id": resource, "kind": "resource"}),
+                           "amount": constant("quantity", decimal="4", unit=resource)}},
+                       {"kind": "call", "operator": "O21", "clause": str(uuid4()), "args": [], "bindings": {
+                           "destination": {"kind": "role", "name": "destination"}}},
+                       {"kind": "call", "operator": "O22", "clause": str(uuid4()), "args": [], "bindings": {
+                           "status": constant("ref", ref={"id": status, "kind": "status_def"}),
+                           "duration": constant("quantity", decimal="3", unit="tick")}},
+                   ]}}
+
+        def activation(at):
+            return evaluate_activation(self.world, self.owner.pk, use, holder, destination, at, self.edit)
+
+        self.assertEqual(activation(19)[0], True)
+        self.assertEqual(activation(20)[:2], (False, "RETENTION_REQUIREMENT_FAILED"))
+        self.assertEqual(activation(30)[:2], (None, "RETENTION_UNRESOLVED"))
+        self.fact(holder, "actual_rating", "10", start=30, qualifier_id=b)
+        passed, archived = continuing(30)
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(archived, missing)
+        self.assertEqual(passed["rules"][0]["checks"][1]["actual"], "10")
+        self.assertEqual(continuing(29)[0]["status"], "failed")
+        grant = WikiLearnedAbility.objects.get(pk=grant_id)
+        self.assertEqual(evaluate_grant_rules(grant, "retention", 29)[0], "failed")
+        self.assertEqual(evaluate_grant_rules(grant, "retention", 30)[0], "passed")
+        self.assertEqual(self.article(ability)["retention_rules"][0]["id"], revision)
+        before = self.edit
+        self.assertEqual(activation(30)[0], True)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+        self.assertEqual(self.values(holder, 30)["resource_amount"], "12")
+
     def test_absent_quest_award_rechecks_existing_grant(self):
         holder = self.entry("Mira", "person")
         ability = self.entry("Ward Step", "ability")
