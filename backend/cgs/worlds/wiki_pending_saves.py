@@ -27,6 +27,7 @@ from .wiki_discovery import event_recheck_scope, refresh_event_discovery
 from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
 from .wiki_retention_work import GrantContinuation, NestedWorkPending, continuing_grant, merge_outputs
 from .wiki_work_budget import remaining_checks
+from .wiki_discovery_work import EventContinuation, continuing_discovery, prepared_discovery
 
 
 PHASES = ("grant", "operational", "response", "event")
@@ -131,7 +132,7 @@ def collect_validation_batch(work_id, generation):
         budget = WorkBudget(work.payload.get("profile", profile(worker=True)))
         outstanding = None
         try:
-            with work_budget(budget):
+            with work_budget(budget), prepared_discovery():
                 before = before_change(wiki, command)
                 with candidate_ids(work.payload["seed"]):
                     record_id, affected = apply_candidate(wiki, command, work.principal_id)
@@ -149,11 +150,13 @@ def collect_validation_batch(work_id, generation):
                     for identity in identities[:remaining]:
                         batch = BatchImpact({PHASES[phase]: [identity]})
                         continuation = GrantContinuation(identity, work.payload["seed"], inner["state"] if inner else None, baseline, budget) if PHASES[phase] == "grant" else None
+                        if PHASES[phase] == "event":
+                            continuation = EventContinuation(identity, work.payload["seed"], inner["state"] if inner else None, budget)
                         if inner and (str(identity) != inner["identity"] or continuation is None):
                             raise ValueError("The nested validation cursor does not match its source context.")
                         before_checks = budget.completed_checks
                         try:
-                            with transaction.atomic(), continuing_grant(continuation):
+                            with transaction.atomic(), continuing_grant(continuation if PHASES[phase] == "grant" else None), continuing_discovery(continuation if PHASES[phase] == "event" else None):
                                 if PHASES[phase] == "grant":
                                     refresh_grant_evaluations(wiki, command, affected, batch)
                                 elif PHASES[phase] == "operational":
@@ -295,6 +298,11 @@ def _publish_outputs(wiki, outputs, work=None):
         selected.append({key: value for key, value in record.items() if key != "_retention"})
     for record in serializers.deserialize("python", selected):
         record.object.save_base(raw=True, force_insert=True)
+    for update in outputs.get("updates", []):
+        if update["model"] != WikiDiscoveryRun._meta.label_lower or set(update["fields"]) != {"cursor", "checked", "complete", "last_edit"}:
+            raise ValueError("Unexpected mutable discovery checkpoint.")
+        if WikiDiscoveryRun.objects.filter(pk=update["pk"], event__wiki=wiki).update(**update["fields"]) != 1:
+            raise ValueError("The discovery checkpoint identity is unavailable.")
     for item in outputs["contexts"]:
         context, _ = WikiAnalysisContext.objects.update_or_create(wiki=wiki, consumer=item["consumer"], identity=item["identity"],
             defaults={"source_edit": wiki.edit_counter + 1, "evaluation_id": item["evaluation_id"], "fallback_reason": item["fallback_reason"]})
@@ -314,7 +322,7 @@ def publish_pending_save(work_id, generation, receipt_id):
             raise ValueError("Candidate validation is unfinished.")
         command = work.payload["request"]["command"]
         prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
-        with candidate_ids(work.payload["seed"]):
+        with candidate_ids(work.payload["seed"]), prepared_discovery():
             record_id, affected = apply_candidate(wiki, command, work.principal_id)
         for chunk in work.chunks.order_by("position").iterator(chunk_size=1):
             _publish_outputs(wiki, chunk.outputs, work)

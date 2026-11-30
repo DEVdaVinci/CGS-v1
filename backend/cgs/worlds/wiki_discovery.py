@@ -1,7 +1,9 @@
 """Independent, reviewed event associations over authored typed scopes."""
 
 from copy import deepcopy
+from contextlib import closing
 from math import prod
+from uuid import uuid5
 from django.db import transaction
 from django.db.models import Q
 from cgs.api import CgsError, resource_unavailable
@@ -233,8 +235,9 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
             digest_evidence[key].pop("frame", None)
     fingerprint = digest_json({"scope": str(plan.pk), "rule": str(rule.pk), "action": action,
         "bindings": binding, "before": before, "evidence": digest_evidence})
-    WikiRuleCandidate.objects.get_or_create(run=run, fingerprint=fingerprint, defaults={"scope_revision": plan.revision,
+    candidate, created = WikiRuleCandidate.objects.get_or_create(run=run, fingerprint=fingerprint, defaults={"id": uuid5(run.pk, fingerprint), "scope_revision": plan.revision,
         "rule_revision": rule, "action": action, "bindings": binding, "before": before, "evidence": evidence})
+    return candidate if created else None
 
 
 def _evaluate(wiki, run, revision, definition, bindings, frame, account_id):
@@ -248,11 +251,13 @@ def _evaluate(wiki, run, revision, definition, bindings, frame, account_id):
         return result, [], []
 
 
-def advance_discovery(wiki, run, account_id):
-    event, cursor = run.event, dict(run.cursor)
+def discovery_steps(wiki, run, account_id, limit=BATCH):
+    """Yield completed native steps; callers decide when their cursor is durable."""
+    event = run.event
     roles = _event_roles(event)
-    consumed, inspected = 0, 0
-    while consumed < BATCH and remaining_checks():
+    consumed = 0
+    while consumed < limit:
+        cursor = dict(run.cursor)
         plans = _plans(event, roles)
         plan = plans.filter(pk=cursor["plan"]).first() if cursor.get("plan") else plans.filter(pk__gt=cursor["after"]).first() if cursor.get("after") else plans.first()
         if plan is None:
@@ -261,7 +266,9 @@ def advance_discovery(wiki, run, account_id):
         scope_revision = _applicable(plan.revision.family, event.tick)
         if scope_revision.pk != plan.pk:
             with candidate_scope():
-                cursor = {"after": str(plan.pk)}; consumed += 1
+                run.cursor = {"after": str(plan.pk)}
+            consumed += 1
+            yield None
             continue
         rule = _applicable(plan.rule_family, event.tick)
         _, mapping, _, _ = scope_metadata(plan.revision.definition)
@@ -270,17 +277,26 @@ def advance_discovery(wiki, run, account_id):
         widths = [max(1, len(choices[name])) for name in names]
         total = prod(widths)
         offset = cursor.get("offset", 0)
-        while offset < total and consumed < BATCH and remaining_checks():
+        while offset < total and consumed < limit:
             index, bindings = offset, {}
             for name, width in reversed(list(zip(names, widths))):
                 index, position = divmod(index, width)
                 entries = choices[name]
                 bindings[name] = {"id": str(entries[position].pk), "kind": plan.revision.definition["roles"][name]} if entries else None
-            _inspect(wiki, run, plan, rule, bindings, choices, roles, account_id)
-            offset += 1; consumed += 1; inspected += 1
-        cursor = {"after": str(plan.pk)} if offset == total else {"plan": str(plan.pk), "offset": offset}
-    run.cursor = cursor
-    run.checked += inspected
+            candidate = _inspect(wiki, run, plan, rule, bindings, choices, roles, account_id)
+            offset += 1; consumed += 1
+            run.checked += 1
+            run.cursor = {"after": str(plan.pk)} if offset == total else {"plan": str(plan.pk), "offset": offset}
+            yield candidate
+
+
+def advance_discovery(wiki, run, account_id):
+    with closing(discovery_steps(wiki, run, account_id)) as steps:
+        while remaining_checks():
+            try:
+                next(steps)
+            except StopIteration:
+                break
     run.last_edit = wiki.edit_counter + 1
     run.save(update_fields=["cursor", "checked", "last_edit", "complete"])
 
@@ -292,7 +308,10 @@ def event_recheck_scope(wiki, command, record_id, impact=None):
     elif op == "review_rule_candidate":
         events = WikiEvent.objects.filter(rule_reviews__pk=record_id)
     elif op in ("continue_rule_discovery", "restart_rule_discovery"):
-        return WikiEvent.objects.none()
+        from .wiki_discovery_work import preparing_discovery
+        if not preparing_discovery():
+            return WikiEvent.objects.none()
+        return WikiEvent.objects.filter(wiki=wiki, discovery_runs__pk=record_id) if op == "continue_rule_discovery" else WikiEvent.objects.filter(wiki=wiki, pk=command["event_id"])
     else:
         if not WikiEventRulePlan.objects.filter(wiki=wiki).exists():
             return WikiEvent.objects.none()
@@ -306,6 +325,11 @@ def refresh_event_discovery(wiki, command, record_id, account_id, impact=None):
     events = event_recheck_scope(wiki, command, record_id, impact)
     from .wiki_analysis_indexes import publish_context
     for event in events:
+        from .wiki_discovery_work import event_continuation
+        continuation = event_continuation(event)
+        if continuation is not None:
+            continuation.run(wiki, event, command, record_id, account_id)
+            continue
         run = WikiDiscoveryRun.objects.create(event=event, source_edit=wiki.edit_counter + 1, last_edit=wiki.edit_counter + 1)
         advance_discovery(wiki, run, account_id)
         publish_context(wiki, "event", event)
@@ -344,9 +368,11 @@ def continue_rule_discovery(wiki, command, account_id):
         raise CgsError(409, "STALE_DISCOVERY_WORK", "The source changed. Reopen the event's current discovery.")
     if run.complete:
         reject("DISCOVERY_ALREADY_COMPLETE", "This event's discovery has finished.")
-    advance_discovery(wiki, run, account_id)
-    from .wiki_analysis_indexes import publish_context
-    publish_context(wiki, "event", run.event)
+    from .wiki_discovery_work import preparing_discovery
+    if not preparing_discovery():
+        advance_discovery(wiki, run, account_id)
+        from .wiki_analysis_indexes import publish_context
+        publish_context(wiki, "event", run.event)
     return run.pk, set()
 
 
@@ -355,9 +381,11 @@ def restart_rule_discovery(wiki, command, account_id):
     if event is None:
         raise resource_unavailable()
     run = WikiDiscoveryRun.objects.create(event=event, source_edit=wiki.edit_counter + 1, last_edit=wiki.edit_counter + 1)
-    advance_discovery(wiki, run, account_id)
-    from .wiki_analysis_indexes import publish_context
-    publish_context(wiki, "event", event)
+    from .wiki_discovery_work import preparing_discovery
+    if not preparing_discovery():
+        advance_discovery(wiki, run, account_id)
+        from .wiki_analysis_indexes import publish_context
+        publish_context(wiki, "event", event)
     return run.pk, set()
 
 

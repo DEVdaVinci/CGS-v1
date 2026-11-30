@@ -24,6 +24,10 @@ def merge_outputs(target, incoming):
     contexts.update(((row["consumer"], row["identity"]), row) for row in incoming.get("contexts", []))
     target.update(records=list(records.values()), contexts=list(contexts.values()))
     target.setdefault("retention_decisions", {}).update(incoming.get("retention_decisions", {}))
+    if "updates" in incoming:
+        updates = {(row["model"], row["pk"]): row for row in target.get("updates", [])}
+        updates.update(((row["model"], row["pk"]), row) for row in incoming["updates"])
+        target["updates"] = list(updates.values())
 
 
 @contextmanager
