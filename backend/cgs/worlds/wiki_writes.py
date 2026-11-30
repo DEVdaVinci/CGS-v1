@@ -28,8 +28,9 @@ from .wiki_rule_revisions import save_rule_revision
 from .wiki_operational_rules import record_operational_check, refresh_operational_checks
 from .wiki_repair_writes import apply_reviewed_repair, finalize_repair
 from .wiki_responses import record_property_value, refresh_response_evidence, save_response_evidence
+from .wiki_discovery import continue_rule_discovery, refresh_event_discovery, review_rule_candidate
 from .wiki_schema import (
-    ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_PERFORMERS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
+    ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_LINKS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
 
 
@@ -244,20 +245,6 @@ def _apply_transition(fact, event, mode):
         fact.save()
 
 
-EVENT_LINKS = (
-    ("participant_ids", WikiEventLink.Role.PARTICIPANT, (*ACTORS, WikiEntry.Kind.GROUP)),
-    ("performer_ids", WikiEventLink.Role.PERFORMER, EVENT_PERFORMERS),
-    ("target_ids", WikiEventLink.Role.TARGET, ENTITY_KINDS),
-    ("place_ids", WikiEventLink.Role.PLACE, (WikiEntry.Kind.PLACE,)),
-    ("item_ids", WikiEventLink.Role.ITEM, (WikiEntry.Kind.ITEM,)),
-    ("purpose_ids", WikiEventLink.Role.PURPOSE, (WikiEntry.Kind.GOAL,)),
-    ("fulfillment_ids", WikiEventLink.Role.FULFILLMENT, (WikiEntry.Kind.REQUIREMENT, WikiEntry.Kind.METHOD_STEP)),
-    ("behavior_ids", WikiEventLink.Role.BEHAVIOR, (WikiEntry.Kind.BEHAVIOR,)),
-    ("backstory_ids", WikiEventLink.Role.BACKSTORY, ENTITY_KINDS),
-    ("era_ids", WikiEventLink.Role.ERA, (WikiEntry.Kind.ERA,)),
-)
-
-
 def _save_event_details(wiki, event, command):
     event.name = _named(command["name"])
     event.significance = command.get("significance", event.significance)
@@ -272,6 +259,8 @@ def _save_event_details(wiki, event, command):
     event_bounds(event)
     if event.node_kind == WikiEvent.Kind.GROUP and (command.get("performer_ids") or command.get("target_ids")):
         reject("GROUP_EFFECT", "Record performers and targets on an action or occurrence within the group.")
+    if event.node_kind == WikiEvent.Kind.GROUP and "manual_rules" in command:
+        reject("GROUP_RULE_BINDING", "Link rules to an action or occurrence within the group.")
     if "ability_use" in command:
         use = command["ability_use"]
         if use and event.node_kind == WikiEvent.Kind.GROUP:
@@ -878,6 +867,10 @@ def save_wiki_change(world_id, account_id, request_key, payload):
                 record_id, affected = _save_map_image(wiki, command, account_id)
             elif command["op"] == "record_rule_evaluation":
                 record_id, affected = record_operational_check(wiki, command, account_id)
+            elif command["op"] == "review_rule_candidate":
+                record_id, affected = review_rule_candidate(wiki, command, account_id)
+            elif command["op"] == "continue_rule_discovery":
+                record_id, affected = continue_rule_discovery(wiki, command, account_id)
             elif command["op"] == "record_response_evidence":
                 if command["expected_edit"] != wiki.edit_counter:
                     raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
@@ -893,6 +886,7 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             refresh_grant_evaluations(wiki, command, affected)
             refresh_operational_checks(wiki, command, account_id)
             refresh_response_evidence(wiki, command, account_id)
+            refresh_event_discovery(wiki, command, record_id, account_id)
             if command["op"] == "apply_repair":
                 finalize_repair(wiki, record_id)
             wiki.edit_counter += 1
@@ -910,6 +904,9 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             if command["op"] == "apply_repair":
                 from .models import WikiRepairApplication
                 WikiRepairApplication.objects.filter(pk=record_id).update(receipt=receipt)
+            elif command["op"] == "review_rule_candidate":
+                from .models import WikiRuleAssociationReview
+                WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)
         elif receipt.input_digest != digest:
             raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
 

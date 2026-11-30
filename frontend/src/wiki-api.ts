@@ -85,6 +85,7 @@ export const eventSignificances = { major: 'Major', minor: 'Minor' } as const
 export type EventSignificance = keyof typeof eventSignificances
 
 export type WikiEvent = {
+  rule_discovery?: WikiEventDiscovery
   id: string; name: string; tick: number | null; source: string; description: string
   summary: string; method: string
   citation_id: string | null
@@ -212,9 +213,9 @@ export type WikiLibraryPurpose = 'property' | 'stimulus' | 'response' | 'emissio
 export type WikiRatingRule = {
   family: string
   entry: string
-  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | WikiLibraryPurpose
+  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | 'discovery' | WikiLibraryPurpose
   roles: Record<string, string>
-  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility' | WikiLibraryPurpose
+  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility' | 'applicability' | WikiLibraryPurpose
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
   expression: {
     kind: 'call'
@@ -239,6 +240,7 @@ export type WikiOperationalCheck = {
   snapshots: { id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }[]
 }
 export type WikiArticle = {
+  discovery_scopes?: WikiRuleRevision[]
   library_definitions?: WikiRuleRevision[]
   property_values?: WikiPropertyRecord[]
   response_history?: WikiResponseHistory[]
@@ -312,6 +314,7 @@ type TypedValue = { field: string; value: WikiValue; author_only: boolean; quali
 type FieldChange = { entry_id: string } & TypedValue
 type EventChange = FieldChange & { mode?: 'set' | 'add' | 'end'; source?: string }
 type EventDetails = {
+  manual_rules?: { family_id: string; subject_id: string }[]
   name: string; source: string; description: string; ability_use: AbilityUse | null
   citation_id?: string | null
   significance?: EventSignificance | ''
@@ -327,6 +330,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
+  | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string }
+  | { op: 'continue_rule_discovery'; run_id: string }
   | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
   | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
   | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
@@ -502,6 +507,21 @@ export function previewWikiOperational(worldId: string, token: string, edit: num
   })
 }
 
+export type WikiEventAssociation = { id: string; family_id: string; revision_id: string; bindings: Record<string, { id: string; kind: string }>; active: boolean }
+export type WikiRuleCandidate = { id: string; action: string; rule: WikiRuleRevision; scope_revision: string;
+  bindings: Record<string, { id: string; kind: string }>; before: Partial<WikiEventAssociation>;
+  evidence: { explanation: string; ambiguous: boolean; scope: WikiRuleResult; result: WikiRuleResult | null;
+    scope_bindings: Record<string, { id: string; kind: string } | null>
+    event_roles: Record<string, { id: string; kind: string }[]>; snapshots: { id: string; value: string; source: string; citation_id?: string | null }[] };
+  previous_decision: string | null }
+export type WikiEventDiscovery = { associations: WikiEventAssociation[];
+  run: { id: string; source_edit: number; complete: boolean; checked: number; more_candidates: boolean; projected: number } | null;
+  candidates: WikiRuleCandidate[]; review_offset?: number; more_reviews?: boolean
+  reviews: { id: string; candidate_id: string | null; decision: string; rationale: string;
+    before: Partial<WikiEventAssociation>; after: Partial<WikiEventAssociation>; source_edit: number; receipt_id: string | null }[] }
+export function getWikiEventRules(worldId: string, eventId: string, offset = 0, reviewOffset = 0) {
+  return request<WikiEventDiscovery>(wikiPath(worldId) + `/events/${encodeURIComponent(eventId)}/rules?offset=${offset}&review_offset=${reviewOffset}`)
+}
 export type WikiPropertyRecord = { id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null;
   source_id: string; author_only: boolean; supersedes: string | null; replaced: boolean }
 export type WikiPropertyRead = { property_id: string; property_name: string; unit_label: string; state: string; value: WikiRuleValue | null;

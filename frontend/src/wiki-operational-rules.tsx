@@ -39,11 +39,12 @@ const operators = [
 ]
 
 export function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false,
-  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices }: {
+  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds }: {
   node: Expr; onChange: (node: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; subjectKind: string; depth?: number; label?: string; disabled?: boolean
   roles?: { name: string; label: string }[]; unitChoices?: { value: string; label: string }[]
+  roleKinds?: Record<string, string>
 }) {
-  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, depth: depth + 1 }
+  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, depth: depth + 1 }
   const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'role.' + node.name : node.value.kind
   const unitControl = (value: string, update: (unit: string) => void) => unitChoices ? <select required value={value} onChange={event => update(event.currentTarget.value)}>
     <option value="">Choose a unit</option>{unitChoices.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
@@ -85,7 +86,7 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
           <option value="">Choose a field</option>
           {fields.filter(field => {
             const source = node.bindings.subject
-            const kind = source.kind === 'role' ? subjectKind : source.kind === 'const' ? source.value.ref?.kind : ''
+            const kind = source.kind === 'role' ? roleKinds?.[source.name] ?? subjectKind : source.kind === 'const' ? source.value.ref?.kind : ''
             return kind === 'entity' ? true : kind === 'character' ? field.kinds.includes('person') && field.kinds.includes('organism')
               : field.kinds.some(value => value === kind)
           }).map(field => <option key={field.key} value={field.key}>{field.label}</option>)}
@@ -183,7 +184,7 @@ function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
   if (value.kind === 'unknown') return value.reason ?? 'Unresolved'
   return String(value.value)
 }
-function RuleResult({ result, entries }: { result: WikiRuleResult; entries: WikiEntry[] }) {
+export function RuleResult({ result, entries }: { result: WikiRuleResult; entries: WikiEntry[] }) {
   return <div aria-label="Rule result" role="region">
     <p><strong>{result.applicability === 'outside' ? 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
       ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence'}</strong> · {result.outcome?.type} · Computation {result.computation}</p>

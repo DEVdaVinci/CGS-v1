@@ -541,6 +541,75 @@ class WikiRepairApplication(CreatedRecord):
     policy = models.CharField(max_length=6)
 
 
+class WikiEventRulePlan(models.Model):
+    revision = models.OneToOneField(WikiRuleRevision, primary_key=True, on_delete=models.RESTRICT)
+    wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT)
+    rule_family = models.ForeignKey(WikiRuleFamily, on_delete=models.RESTRICT, related_name="event_plans")
+
+
+class WikiEventRuleSelector(models.Model):
+    plan = models.ForeignKey(WikiEventRulePlan, on_delete=models.CASCADE, related_name="selectors")
+    entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT)
+    role = models.CharField(max_length=16)
+
+    class Meta:
+        indexes = [models.Index(fields=["entry", "role", "plan"], name="wiki_event_rule_selector")]
+
+
+class WikiEventRuleAssociation(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="rule_associations")
+    family = models.ForeignKey(WikiRuleFamily, on_delete=models.RESTRICT)
+    revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT)
+    bindings = models.JSONField()
+    source_edit = models.PositiveBigIntegerField()
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["event", "family"], name="wiki_event_rule_family")]
+
+
+class WikiDiscoveryRun(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="discovery_runs")
+    source_edit = models.PositiveBigIntegerField()
+    last_edit = models.PositiveBigIntegerField()
+    cursor = models.JSONField(default=dict)
+    complete = models.BooleanField(default=False)
+    checked = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        indexes = [models.Index(fields=["event", "-source_edit"], name="wiki_event_discovery_head")]
+
+
+class WikiRuleCandidate(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    run = models.ForeignKey(WikiDiscoveryRun, on_delete=models.RESTRICT, related_name="candidates")
+    scope_revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="discovery_candidates")
+    rule_revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="event_candidates")
+    action = models.CharField(max_length=16)
+    bindings = models.JSONField()
+    before = models.JSONField()
+    evidence = models.JSONField()
+    fingerprint = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "fingerprint"], name="wiki_discovery_candidate_key")]
+
+
+class WikiRuleAssociationReview(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="rule_reviews")
+    candidate = models.ForeignKey(WikiRuleCandidate, on_delete=models.RESTRICT, null=True, related_name="reviews")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.RESTRICT)
+    decision = models.CharField(max_length=8)
+    rationale = models.CharField(max_length=1000, blank=True)
+    source_edit = models.PositiveBigIntegerField()
+    before = models.JSONField()
+    after = models.JSONField()
+    receipt = models.OneToOneField(MutationReceipt, on_delete=models.RESTRICT, null=True)
+
+
 class WikiPropertyValue(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="property_values")

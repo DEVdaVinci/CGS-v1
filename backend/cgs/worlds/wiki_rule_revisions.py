@@ -73,7 +73,10 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
-    if definition["purpose"] in ("property", "stimulus", "response", "emission", "interception"):
+    if definition["purpose"] == "discovery":
+        from .wiki_discovery import validate_discovery_definition
+        validate_discovery_definition(wiki, definition)
+    elif definition["purpose"] in ("property", "stimulus", "response", "emission", "interception"):
         from .wiki_responses import validate_library_definition
         validate_library_definition(wiki, definition)
     elif definition["purpose"] in ("compliance", "feasibility"):
@@ -111,6 +114,9 @@ def save_rule_revision(wiki, command):
         family=family, revision=previous.revision + 1 if previous else 1,
         source_edit=wiki.edit_counter + 1, supersedes=previous, definition=definition,
     )
+    if definition["purpose"] == "discovery":
+        from .wiki_discovery import compile_event_plan
+        compile_event_plan(wiki, revision)
     return revision.pk, set()
 
 

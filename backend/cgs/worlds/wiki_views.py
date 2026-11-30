@@ -13,6 +13,8 @@ from .wiki_rule_preview import preview_rating_candidate
 from .wiki_rule_revisions import read_rule_revision
 from .wiki_schema import ResponsePreviewInput, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_responses import preview_shared_response
+from .wiki_discovery import read_event_discovery
+from .wiki_schema import DiscoveryPageQuery
 from .wiki_writes import save_wiki_change
 
 
@@ -90,6 +92,14 @@ class WikiResponsePreviewView(CgsView):
                                                         for key, value in values.validated_data.items() }))
         except ValueError as error:
             raise CgsError(422, "UNSUPPORTED_RESPONSE_PROFILE", str(error)) from error
+
+
+class WikiEventDiscoveryView(CgsView):
+    def get(self, request, world_id, event_id):
+        query = DiscoveryPageQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_event_discovery(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(event_id, "event_id"), **query.validated_data))
 
 
 class WikiRuleRevisionView(CgsView):

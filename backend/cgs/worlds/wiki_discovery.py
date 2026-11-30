@@ -1,0 +1,366 @@
+"""Independent, reviewed event associations over authored typed scopes."""
+
+from copy import deepcopy
+from math import prod
+from django.db import transaction
+from django.db.models import Q
+from cgs.api import CgsError, resource_unavailable
+from .models import (WikiDiscoveryRun, WikiEvent, WikiEventLink, WikiEventRuleAssociation, WikiEventRulePlan,
+    WikiEventRuleSelector, WikiRuleAssociationReview, WikiRuleCandidate, WikiRuleFamily, WikiRuleRevision)
+from .services import digest_json
+from .drafts import _scoped_read
+from .wiki import entry_for, reject, wiki_access
+from .wiki_expressions import InvalidExpression, validate_expression
+from .wiki_operational_rules import entry_kinds, field_type, operational_result
+from .wiki_rule_eligibility import RATING_REGISTRY_V1
+from .wiki_rule_revisions import _rule_bounds, describe_rule_revision, matches_rule_time
+from .wiki_schema import ACTORS, ENTITY_KINDS, EVENT_LINKS
+
+
+EVENT_ROLES = (*WikiEventLink.Role.values, "used_ability", "ability_actor")
+ROLE_KINDS = {role: set(kinds) for _, role, kinds in EVENT_LINKS} | {"used_ability": {"ability"}, "ability_actor": set(ACTORS)}
+BATCH = 256
+
+
+def atom(node, kind):
+    if node.get("kind") != "const" or node["value"]["kind"] != kind:
+        raise InvalidExpression(f"Choose a literal {kind} scope input.")
+    return node["value"]
+
+
+def scope_metadata(definition):
+    bindings = definition["expression"]["bindings"]
+    family = atom(bindings["rule_family"], "ref")["ref"]
+    if family["kind"] != "rule_family":
+        raise InvalidExpression("Choose an operational rule family.")
+    roles = {name: atom(bindings["role_" + name], "text")["value"] for name in definition["roles"]}
+    matches = {key[6:]: atom(value, "collection")["members"] for key, value in bindings.items() if key.startswith("match_")}
+    members = atom(bindings["node_kinds"], "collection")["members"]
+    if any(item["kind"] != "text" for item in members):
+        raise InvalidExpression("Choose typed text values for event kinds.")
+    kinds = [item["value"] for item in members]
+    return family["id"], roles, matches, kinds
+
+
+def validate_discovery_definition(wiki, definition):
+    try:
+        expression = definition["expression"]
+        if (definition["registry"] != RATING_REGISTRY_V1 or definition.get("stages")
+            or definition.get("result_domain") != "applicability" or expression["kind"] != "call"
+            or expression["operator"] != "O24" or len(expression["args"]) != 1):
+            raise InvalidExpression("Declare one typed event scope for an operational rule.")
+        family_id, roles, matches, kinds = scope_metadata(definition)
+        family = WikiRuleFamily.objects.filter(pk=family_id, entry__wiki=wiki).first()
+        rule = family.revisions.order_by("-revision").first() if family else None
+        if rule is None or rule.definition["purpose"] not in ("compliance", "feasibility"):
+            raise InvalidExpression("Choose an operational rule in this world.")
+        if (not roles or len(roles) > 8 or definition["roles"].get("subject") != rule.definition["roles"]["subject"]
+            or any(role not in EVENT_ROLES for role in roles.values())
+            or any(kind not in (*ENTITY_KINDS, "character") for kind in definition["roles"].values())):
+            raise InvalidExpression("Map the rule's subject and at most eight typed inputs to event roles.")
+        if any(not set(entry_kinds(definition["roles"][name])) & ROLE_KINDS[role] for name, role in roles.items()):
+            raise InvalidExpression("Input types must be compatible with their event roles.")
+        expected = {"rule_family", "node_kinds", *("role_" + name for name in roles), *("match_" + role for role in matches)}
+        if set(expression["bindings"]) != expected or not kinds or set(kinds) - {"action", "occurrence"}:
+            raise InvalidExpression("Choose occurrence/action kinds and supported event selectors.")
+        if sum(map(len, matches.values())) > 32:
+            raise InvalidExpression("Use at most 32 explicit scope facets.")
+        for role, members in matches.items():
+            if role not in EVENT_ROLES:
+                raise InvalidExpression("Choose a supported event role for each facet.")
+            for member in members:
+                if member["kind"] != "ref":
+                    raise InvalidExpression("Choose typed entries for scope facets.")
+                ref = member["ref"]
+                actual = entry_for(wiki, ref["id"])
+                if actual.kind not in entry_kinds(ref["kind"]) or actual.kind not in ROLE_KINDS[role]:
+                    raise InvalidExpression("Scope facet types must match their entries.")
+        if definition["effective"]["kind"] != "constraints" or any(term["kind"] not in ("exact", "lower", "upper") for term in definition["effective"]["terms"]):
+            raise InvalidExpression("Choose supported effective time bounds.")
+        start, end = _rule_bounds(definition["effective"]["terms"])
+        if start > end:
+            raise InvalidExpression("The effective scope interval is empty.")
+        for source in definition["source"]:
+            entry_for(wiki, source["id"], "source")
+            if source["kind"] != "source":
+                raise InvalidExpression("Use Source records for scope provenance.")
+        pending = [expression["args"][0]]
+        while pending:
+            node = pending.pop()
+            if node["kind"] == "const" and node["value"]["kind"] == "ref":
+                ref = node["value"]["ref"]
+                if entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
+                    raise InvalidExpression("Scope references must match this world's entries.")
+            if node["kind"] == "call":
+                pending.extend(node["args"]); pending.extend(node["bindings"].values())
+        if validate_expression(expression["args"][0], field_type, definition["roles"]) != ("boolean", None):
+            raise InvalidExpression("The event scope must return a predicate.")
+    except (InvalidExpression, KeyError, TypeError, ValueError) as error:
+        reject("INVALID_EVENT_RULE_SCOPE", str(error))
+
+
+def compile_event_plan(wiki, revision):
+    family, _, matches, _ = scope_metadata(revision.definition)
+    plan = WikiEventRulePlan.objects.create(revision=revision, wiki=wiki, rule_family_id=family)
+    WikiEventRuleSelector.objects.bulk_create([WikiEventRuleSelector(plan=plan, role=role, entry_id=item["ref"]["id"])
+        for role, members in matches.items() for item in members])
+
+
+def _association(row):
+    return ({"id": str(row.pk), "family_id": str(row.family_id), "revision_id": str(row.revision_id),
+        "bindings": row.bindings, "active": row.active} if row else {})
+
+
+def manual_associations(wiki, event, values, account_id):
+    seen = set()
+    for value in values:
+        family_id = value["family_id"]
+        if family_id in seen:
+            reject("DUPLICATE_EVENT_RULE", "Choose each operational rule once.")
+        seen.add(family_id)
+        family = WikiRuleFamily.objects.filter(pk=family_id, entry__wiki=wiki).first()
+        rule = _applicable(family, event.tick) if family else None
+        if rule is None or rule.definition["purpose"] not in ("compliance", "feasibility"):
+            raise resource_unavailable()
+        subject = entry_for(wiki, value["subject_id"])
+        kind = rule.definition["roles"]["subject"]
+        if subject.kind not in entry_kinds(kind):
+            reject("INVALID_RULE_BINDING", "Choose the rule's declared subject type.")
+        previous = WikiEventRuleAssociation.objects.filter(event=event, family=family).first()
+        before = _association(previous)
+        row, _ = WikiEventRuleAssociation.objects.update_or_create(event=event, family=family, defaults={
+            "revision": rule, "bindings": {"subject": {"id": str(subject.pk), "kind": kind}},
+            "source_edit": wiki.edit_counter + 1, "active": True})
+        if before != _association(row):
+            WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
+                source_edit=wiki.edit_counter + 1, before=before, after=_association(row))
+    # Omitted rows on an explicit full-list save end the association, retaining history.
+    for row in event.rule_associations.filter(active=True).exclude(family_id__in=seen):
+        before = _association(row)
+        row.active = False; row.source_edit = wiki.edit_counter + 1; row.save(update_fields=["active", "source_edit"])
+        WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
+            source_edit=wiki.edit_counter + 1, before=before, after=_association(row))
+
+
+def _applicable(family, tick):
+    revisions = family.revisions.order_by("-revision")
+    return next((row for row in revisions if tick is None or matches_rule_time(row.definition["effective"]["terms"], tick)), None) or revisions.first()
+
+
+def _event_roles(event):
+    roles = {}
+    for link in event.links.select_related("entry").order_by("role", "entry_id"):
+        roles.setdefault(link.role, []).append(link.entry)
+    if event.ability_id:
+        roles["used_ability"] = [event.ability]
+        roles["ability_actor"] = [event.performed_by]
+    return roles
+
+
+def _plans(event, roles):
+    match = Q(selectors__isnull=True) | Q(rule_family_id__in=event.rule_associations.filter(active=True).values("family_id"))
+    for role, entries in roles.items():
+        match |= Q(selectors__role=role, selectors__entry_id__in=[entry.pk for entry in entries])
+    return WikiEventRulePlan.objects.filter(match, wiki=event.wiki).select_related("revision__family", "rule_family").distinct().order_by("pk")
+
+
+def _replace_roles(node, bindings):
+    if node["kind"] == "role":
+        return {"kind": "const", "value": {"kind": "ref", "ref": bindings[node["name"]]}}
+    if node["kind"] == "call":
+        return {**node, "args": [_replace_roles(arg, bindings) for arg in node["args"]],
+            "bindings": {key: _replace_roles(value, bindings) for key, value in node["bindings"].items()}}
+    return node
+
+
+def _unknown_result(wiki, run, revision, reason, outside=False):
+    time = {"kind": "undefined"} if run.event.tick is None else {"kind": "constraints", "terms": [{"kind": "exact", "tick": run.event.tick}]}
+    if run.event.date_precision == "bounded":
+        time = {"kind": "constraints", "terms": [{"kind": "lower", "tick": run.event.start_tick, "inclusive": True},
+            {"kind": "upper", "tick": run.event.end_tick, "inclusive": True}]}
+    return {"kind": "result", "version": 1, "frame": {"world": str(wiki.pk), "branch": str(wiki.pk),
+        "source_edit": run.source_edit, "perspective": {"kind": "canon"},
+        "time": time},
+        "revisions": [str(revision.pk)], "applicability": "outside" if outside else "undetermined", "computation": "complete",
+        "outcome": {"type": "applicability", "value": {"kind": "boolean", "value": False} if outside else {"kind": "unknown", "reason": reason}},
+        "reasons": [], "effects": [], "coverage": "complete", "outstanding": [], "visible_dependencies": []}
+
+
+def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
+    definition = plan.revision.definition
+    _, _, matches, kinds = scope_metadata(definition)
+    outside = run.event.node_kind not in kinds or any(any(item["ref"]["id"] not in {str(entry.pk) for entry in roles.get(role, [])} for item in members) for role, members in matches.items())
+    outside |= run.event.tick is not None and not matches_rule_time(definition["effective"]["terms"], run.event.tick)
+    reason = "The event is outside this authored scope." if outside else "The event date or a required typed role is unresolved."
+    scope = _unknown_result(wiki, run, plan.revision, reason, outside)
+    result, snapshots, dependencies = None, [], []
+    ready = not outside and run.event.tick is not None and all(bindings.values())
+    if ready:
+        reason = "The authored scope needs evidence or its computation is unfinished."
+        frame = {**scope["frame"], "source_edit": wiki.edit_counter}
+        scoped_definition = {**rule.definition, "expression": _replace_roles(definition["expression"]["args"][0], bindings)}
+        scope, snapshots, dependencies = _evaluate(wiki, run, plan.revision, scoped_definition,
+            {"subject": bindings["subject"]}, frame, account_id)
+        if scope["outcome"]:
+            scope["outcome"]["type"] = "applicability"
+        scope["frame"] = {**scope["frame"], "source_edit": run.source_edit}
+        if scope["outcome"] and scope["outcome"]["value"] == {"kind": "boolean", "value": True}:
+            result, inputs, reads = _evaluate(wiki, run, rule, rule.definition,
+                {"subject": bindings["subject"]}, frame, account_id)
+            result["frame"] = {**result["frame"], "source_edit": run.source_edit}
+            snapshots += inputs; dependencies += reads
+    applicable = not outside and (scope.get("outcome") or {}).get("value") == {"kind": "boolean", "value": True}
+    old = run.event.rule_associations.filter(family=rule.family, active=True).first()
+    before = _association(old)
+    binding = {"subject": bindings["subject"]} if bindings.get("subject") else {}
+    scope_value = (scope.get("outcome") or {}).get("value", {})
+    outside |= scope_value == {"kind": "boolean", "value": False} or scope["applicability"] == "outside"
+    action = ("add" if old is None else "correct" if old.bindings != binding or old.revision_id != rule.pk else "keep") if applicable else (
+        "remove" if old and outside else "outside" if outside else "unresolved")
+    evidence = {"scope": scope, "result": result, "snapshots": snapshots, "dependencies": dependencies,
+        "event_roles": {role: [{"id": str(entry.pk), "kind": entry.kind} for entry in entries] for role, entries in roles.items()},
+        "scope_bindings": bindings, "ambiguous": len(role_choices.get("subject", [])) > 1,
+        "explanation": {"add": "An applicable rule is missing from this event.", "correct": "The saved actor binding or rule revision differs from the authored scope.",
+            "keep": "The saved association agrees with this check.", "remove": "This saved association is outside the current authored scope.",
+            "outside": "This inspected rule is outside the authored scope.", "unresolved": reason}[action]}
+    digest_evidence = deepcopy(evidence)
+    for key in ("scope", "result"):
+        if digest_evidence[key]:
+            digest_evidence[key].pop("frame", None)
+    fingerprint = digest_json({"scope": str(plan.pk), "rule": str(rule.pk), "action": action,
+        "bindings": binding, "before": before, "evidence": digest_evidence})
+    WikiRuleCandidate.objects.get_or_create(run=run, fingerprint=fingerprint, defaults={"scope_revision": plan.revision,
+        "rule_revision": rule, "action": action, "bindings": binding, "before": before, "evidence": evidence})
+
+
+def _evaluate(wiki, run, revision, definition, bindings, frame, account_id):
+    try:
+        return operational_result(wiki.pk, account_id, definition, bindings, frame, [str(revision.pk)])
+    except CgsError as error:
+        if error.envelope["code"] != "RULE_CALCULATION_FAILED":
+            raise
+        result = _unknown_result(wiki, run, revision, error.envelope["message"])
+        result.update(computation="unsupported", outcome=None, coverage="partial", outstanding=[error.envelope["message"]])
+        return result, [], []
+
+
+def advance_discovery(wiki, run, account_id):
+    event, cursor = run.event, dict(run.cursor)
+    roles = _event_roles(event)
+    consumed, inspected = 0, 0
+    while consumed < BATCH:
+        plans = _plans(event, roles)
+        plan = plans.filter(pk=cursor["plan"]).first() if cursor.get("plan") else plans.filter(pk__gt=cursor["after"]).first() if cursor.get("after") else plans.first()
+        if plan is None:
+            run.complete = True
+            break
+        scope_revision = _applicable(plan.revision.family, event.tick)
+        if scope_revision.pk != plan.pk:
+            cursor = {"after": str(plan.pk)}; consumed += 1
+            continue
+        rule = _applicable(plan.rule_family, event.tick)
+        _, mapping, _, _ = scope_metadata(plan.revision.definition)
+        names = sorted(mapping)
+        choices = {name: [entry for entry in roles.get(mapping[name], []) if entry.kind in entry_kinds(plan.revision.definition["roles"][name])] for name in names}
+        widths = [max(1, len(choices[name])) for name in names]
+        total = prod(widths)
+        offset = cursor.get("offset", 0)
+        while offset < total and consumed < BATCH:
+            index, bindings = offset, {}
+            for name, width in reversed(list(zip(names, widths))):
+                index, position = divmod(index, width)
+                entries = choices[name]
+                bindings[name] = {"id": str(entries[position].pk), "kind": plan.revision.definition["roles"][name]} if entries else None
+            _inspect(wiki, run, plan, rule, bindings, choices, roles, account_id)
+            offset += 1; consumed += 1; inspected += 1
+        cursor = {"after": str(plan.pk)} if offset == total else {"plan": str(plan.pk), "offset": offset}
+    run.cursor = cursor
+    run.checked += inspected
+    run.last_edit = wiki.edit_counter + 1
+    run.save(update_fields=["cursor", "checked", "last_edit", "complete"])
+
+
+def refresh_event_discovery(wiki, command, record_id, account_id):
+    op = command["op"]
+    if op in ("record_event", "edit_event", "correct_event_date"):
+        events = WikiEvent.objects.filter(wiki=wiki, pk=command.get("event_id", record_id)).exclude(node_kind="group")
+    elif op == "review_rule_candidate":
+        events = WikiEvent.objects.filter(rule_reviews__pk=record_id)
+    elif op == "continue_rule_discovery":
+        return
+    else:
+        if not WikiEventRulePlan.objects.filter(wiki=wiki).exists():
+            return
+        events = WikiEvent.objects.filter(wiki=wiki).exclude(node_kind="group")
+    for event in events:
+        if op in ("record_event", "edit_event") and "manual_rules" in command:
+            manual_associations(wiki, event, command["manual_rules"], account_id)
+        run = WikiDiscoveryRun.objects.create(event=event, source_edit=wiki.edit_counter + 1, last_edit=wiki.edit_counter + 1)
+        advance_discovery(wiki, run, account_id)
+
+
+def review_rule_candidate(wiki, command, account_id):
+    candidate = WikiRuleCandidate.objects.select_related("run__event", "rule_revision__family").filter(pk=command["candidate_id"], run__event__wiki=wiki).first()
+    if candidate is None:
+        raise resource_unavailable()
+    run, event = candidate.run, candidate.run.event
+    head = event.discovery_runs.order_by("-source_edit", "-created_at").first()
+    if head.pk != run.pk or candidate.reviews.exists():
+        raise CgsError(409, "STALE_RULE_CANDIDATE", "Reopen the event's current rule review.")
+    row = event.rule_associations.filter(family=candidate.rule_revision.family, active=True).first()
+    if _association(row) != candidate.before:
+        raise CgsError(409, "STALE_RULE_BINDING", "The saved rule binding changed. Reopen the event.")
+    before = _association(row)
+    if command["decision"] == "accept":
+        if candidate.action not in ("add", "correct", "remove"):
+            reject("UNRESOLVED_RULE_CANDIDATE", "Resolve the scope and binding before accepting this proposal.")
+        row, _ = WikiEventRuleAssociation.objects.update_or_create(event=event, family=candidate.rule_revision.family, defaults={
+            "revision": candidate.rule_revision, "bindings": candidate.bindings, "source_edit": wiki.edit_counter + 1,
+            "active": candidate.action != "remove"})
+    review = WikiRuleAssociationReview.objects.create(event=event, candidate=candidate, author_id=account_id,
+        decision=command["decision"], rationale=command["rationale"], source_edit=wiki.edit_counter + 1,
+        before=before, after=_association(row))
+    return review.pk, set()
+
+
+def continue_rule_discovery(wiki, command, account_id):
+    run = WikiDiscoveryRun.objects.select_related("event").filter(pk=command["run_id"], event__wiki=wiki).first()
+    if run is None:
+        raise resource_unavailable()
+    head = run.event.discovery_runs.order_by("-source_edit", "-created_at").first()
+    if head.pk != run.pk or run.last_edit != wiki.edit_counter:
+        raise CgsError(409, "STALE_DISCOVERY_WORK", "The source changed. Reopen the event's current discovery.")
+    if run.complete:
+        reject("DISCOVERY_ALREADY_COMPLETE", "This event's discovery has finished.")
+    advance_discovery(wiki, run, account_id)
+    return run.pk, set()
+
+
+def describe_event_discovery(event, offset=0, review_offset=0):
+    run = event.discovery_runs.order_by("-source_edit", "-created_at").first()
+    associations = [_association(row) for row in event.rule_associations.filter(active=True)]
+    if run is None:
+        return {"associations": associations, "run": None, "candidates": [], "reviews": []}
+    candidates = []
+    for row in run.candidates.select_related("rule_revision__family", "scope_revision").order_by("action", "id")[offset:offset + 100]:
+        previous = WikiRuleAssociationReview.objects.filter(candidate__fingerprint=row.fingerprint, event=event).order_by("-source_edit").first()
+        candidates.append({"id": str(row.pk), "action": row.action, "rule": describe_rule_revision(row.rule_revision, event.wiki_id),
+            "scope_revision": str(row.scope_revision_id), "bindings": row.bindings, "before": row.before, "evidence": row.evidence,
+            "previous_decision": previous.decision if previous else None})
+    return {"associations": associations, "run": {"id": str(run.pk), "source_edit": run.source_edit, "complete": run.complete,
+        "checked": run.checked, "projected": len(candidates), "more_candidates": run.candidates.count() > offset + 100}, "candidates": candidates,
+        "review_offset": review_offset, "more_reviews": event.rule_reviews.count() > review_offset + 100,
+        "reviews": [{"id": str(row.pk), "candidate_id": str(row.candidate_id) if row.candidate_id else None,
+            "decision": row.decision, "rationale": row.rationale, "before": row.before, "after": row.after,
+            "source_edit": row.source_edit, "receipt_id": str(row.receipt_id) if row.receipt_id else None}
+            for row in event.rule_reviews.order_by("-source_edit", "id")[review_offset:review_offset + 100]]}
+
+
+def read_event_discovery(world_id, account_id, event_id, offset=0, review_offset=0):
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        event = WikiEvent.objects.filter(pk=event_id, wiki_id=world_id).first()
+        if event is None:
+            raise resource_unavailable()
+        return describe_event_discovery(event, offset, review_offset)

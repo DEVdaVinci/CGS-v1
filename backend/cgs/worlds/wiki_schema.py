@@ -6,7 +6,7 @@ from rest_framework import serializers
 from cgs.api import StrictSerializer, TextField
 
 from .draft_validation import canonical_input
-from .models import WikiCausalTerm, WikiEntry, WikiEvent
+from .models import WikiCausalTerm, WikiEntry, WikiEvent, WikiEventLink
 
 
 MAX_CLOCK = 9_007_199_254_740_991
@@ -14,6 +14,18 @@ ACTORS = ("person", "organism")
 EVENT_PERFORMERS = (*ACTORS, "group", "item")
 DEFINITIONS = ("class", "species")
 ENTITY_KINDS = tuple(WikiEntry.Kind.values)
+EVENT_LINKS = (
+    ("participant_ids", WikiEventLink.Role.PARTICIPANT, (*ACTORS, WikiEntry.Kind.GROUP)),
+    ("performer_ids", WikiEventLink.Role.PERFORMER, EVENT_PERFORMERS),
+    ("target_ids", WikiEventLink.Role.TARGET, ENTITY_KINDS),
+    ("place_ids", WikiEventLink.Role.PLACE, (WikiEntry.Kind.PLACE,)),
+    ("item_ids", WikiEventLink.Role.ITEM, (WikiEntry.Kind.ITEM,)),
+    ("purpose_ids", WikiEventLink.Role.PURPOSE, (WikiEntry.Kind.GOAL,)),
+    ("fulfillment_ids", WikiEventLink.Role.FULFILLMENT, (WikiEntry.Kind.REQUIREMENT, WikiEntry.Kind.METHOD_STEP)),
+    ("behavior_ids", WikiEventLink.Role.BEHAVIOR, (WikiEntry.Kind.BEHAVIOR,)),
+    ("backstory_ids", WikiEventLink.Role.BACKSTORY, ENTITY_KINDS),
+    ("era_ids", WikiEventLink.Role.ERA, (WikiEntry.Kind.ERA,)),
+)
 VISUAL_ASSETS = ("image", "model_3d", "texture", "animation", "map")
 PHYSICAL_ENTITIES = (*ACTORS, *DEFINITIONS, "item", "place")
 RESOURCE_HOLDERS = (*ACTORS, "group", "place", "item")
@@ -580,6 +592,11 @@ class AbilityUse(StrictSerializer):
     actor_id = WikiRef()
 
 
+class ManualEventRule(StrictSerializer):
+    family_id = WikiRef()
+    subject_id = WikiRef()
+
+
 class EventDetails(StrictSerializer):
     name = TextField(max_length=120)
     significance = serializers.ChoiceField(choices=WikiEvent.Significance.values, allow_blank=True, required=False)
@@ -612,6 +629,7 @@ class EventChange(StateValue):
 
 
 class RecordEvent(EventDetails):
+    manual_rules = ManualEventRule(many=True, required=False, max_length=40)
     op = serializers.ChoiceField(choices=("record_event",))
     tick = ExactClock(allow_null=True)
     date_precision = serializers.ChoiceField(choices=WikiEvent.Precision.values, required=False)
@@ -627,6 +645,7 @@ class RecordEventGroup(EventDetails):
 
 
 class EditEvent(EventDetails):
+    manual_rules = ManualEventRule(many=True, required=False, max_length=40)
     op = serializers.ChoiceField(choices=("edit_event",))
     event_id = WikiRef()
     tick = ExactClock(allow_null=True, required=False)
@@ -660,6 +679,23 @@ class RecordRuleEvaluation(StrictSerializer):
 class SetRulePolicy(StrictSerializer):
     op = serializers.ChoiceField(choices=("set_rule_policy",))
     policy = serializers.ChoiceField(choices=("strict", "flag"))
+
+
+class ReviewRuleCandidate(StrictSerializer):
+    op = serializers.ChoiceField(choices=("review_rule_candidate",))
+    candidate_id = WikiRef()
+    decision = serializers.ChoiceField(choices=("accept", "reject"))
+    rationale = TextField(max_length=1000, allow_blank=True, default="")
+
+
+class ContinueRuleDiscovery(StrictSerializer):
+    op = serializers.ChoiceField(choices=("continue_rule_discovery",))
+    run_id = WikiRef()
+
+
+class DiscoveryPageQuery(StrictSerializer):
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+    review_offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
 
 
 class RecordPropertyValue(StrictSerializer):
@@ -911,6 +947,8 @@ class RemoveMapPin(StrictSerializer):
 
 
 COMMANDS = {
+    "review_rule_candidate": ReviewRuleCandidate,
+    "continue_rule_discovery": ContinueRuleDiscovery,
     "create_entry": CreateEntry,
     "rename_entry": RenameEntry,
     "set_variant_origin": SetVariantOrigin,

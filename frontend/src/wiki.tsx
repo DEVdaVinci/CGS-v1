@@ -5,7 +5,7 @@ import {
   causalPhases, getWiki, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
-  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiValue, type WikiView,
+  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
@@ -15,6 +15,7 @@ import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
 import { GrantRepairReview } from './wiki-repairs'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
 import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
+import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -31,6 +32,8 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
 }
 
 type RuleEdit =
+  | { kind: 'discovery-scope'; rule: WikiRuleRevision; scope?: WikiRuleRevision }
+  | { kind: 'rule-review'; event: WikiEvent; candidate?: WikiRuleCandidate }
   | { kind: 'library-definition'; purpose: WikiLibraryPurpose; revision?: WikiRuleRevision }
   | { kind: 'property-value'; record?: WikiPropertyRecord }
   | { kind: 'shared-preview'; emission: WikiRuleRevision }
@@ -81,6 +84,7 @@ function wikiMode(key: string, build?: boolean) {
 }
 
 type Display = {
+  worldId: string
   view: WikiView
   openEntry: (id: string, at?: number | null) => void
   entryHref: (id: string, at?: number | null) => string
@@ -589,6 +593,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         onPreview={edit && (revision => edit({ kind: 'operational-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks checks={article.rule_evaluations}
         entries={view.entries} entryHref={display.entryHref} />}
+      {!view.viewpoint && <DiscoveryScopes rules={article.operational_rules ?? []} scopes={article.discovery_scopes ?? []} entries={view.entries}
+        onEdit={edit && ((rule, scope) => edit({ kind: 'discovery-scope', rule, scope }))} />}
       {!view.viewpoint && <SharedLibraryPanel entry={article.entry} library={view.shared_library ?? []}
         values={article.property_values ?? []} history={article.response_history ?? []} entries={view.entries} href={display.entryHref}
         onDefine={edit && ((purpose, revision) => edit({ kind: 'library-definition', purpose, revision }))}
@@ -912,11 +918,12 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
             )}
           </section>
           <div className="wiki-history-target" id={panelId('events')} tabIndex={-1}>
-          <WikiTimeline key={article.entry.id} events={article.events ?? []} enclosing={article.event_ancestors ?? []}
+          <WikiTimeline key={article.entry.id} worldId={display.worldId} events={article.events ?? []} enclosing={article.event_ancestors ?? []}
             entryHref={display.entryHref}
             entries={view.entries} fields={view.fields} onFocus={onTimeline}
             onOpen={display.navigationLocked ? undefined : display.openEntry}
-            onCorrectDate={edit && ((event) => edit({ kind: 'correct-date', event }))} />
+            onCorrectDate={edit && ((event) => edit({ kind: 'correct-date', event }))}
+            onRuleReview={edit && ((event, candidate) => edit({ kind: 'rule-review', event, candidate }))} />
           </div>
           <section className="wiki-block wiki-history-target" id={panelId('evidence')} tabIndex={-1} aria-label="Attributed claims">
             <h2>Attributed claims</h2>
@@ -1390,8 +1397,9 @@ export function Wiki({ account, worldId, onAuthError }: {
                       })} />
                   </details>}
                   {editing?.kind === 'calendar' && <WikiCalendarForm {...actions} daysPerYear={view.days_per_year ?? null} />}
+                  {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
                   {(editing?.kind === 'new-event' || (editing?.kind === 'edit-event' && editing.event.node_kind !== 'group')) && (
-                    <WikiEventForm {...actions} worldId={worldId} fields={view.fields} entries={view.entries}
+                    <WikiEventForm {...actions} worldId={worldId} fields={view.fields} entries={view.entries} ruleOptions={view.operational_rules}
                       at={editing.kind === 'edit-event' ? view.at : null} events={view.timeline}
                       event={editing.kind === 'edit-event' ? editing.event : undefined}
                       parents={view.timeline?.filter((event) => event.node_kind === 'group')}
@@ -1410,10 +1418,11 @@ export function Wiki({ account, worldId, onAuthError }: {
                     event={editing.event} report={editing.report} entries={view.entries} at={view.at} />}
                   {!editing && (view.viewpoint ? <CharacterEventReports reports={view.event_reports ?? []}
                     entries={view.entries} at={view.at} entryHref={entryHref} onOpen={navigationLocked ? undefined : openEntry} /> : (
-                    <WikiTimeline events={view.timeline ?? []} entries={view.entries} fields={view.fields} reports={view.event_reports}
+                    <WikiTimeline worldId={worldId} events={view.timeline ?? []} entries={view.entries} fields={view.fields} reports={view.event_reports}
                       entryHref={entryHref}
                       eventTime={eventTime} onEventTimeChange={setEventTime}
                       currentEvent={location.eventId} onEdit={canBuild && !navigationLocked ? beginEdit : undefined}
+                      onRuleReview={canBuild && !navigationLocked ? ((event, candidate) => beginEdit({ kind: 'rule-review', event, candidate })) : undefined}
                       onFocus={(eventId) => navigate({ ...location, eventId })}
                       onOpen={navigationLocked ? undefined : openEntry} />
                   ))}
@@ -1425,6 +1434,9 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'operational-preview' && view.edit_counter !== undefined && <OperationalPreview {...actions}
                     revision={editing.revision} entries={view.entries} worldId={worldId} token={account.csrf_token}
                     edit={view.edit_counter} at={view.at} />}
+                  {editing?.kind === 'discovery-scope' && <DiscoveryScopeForm {...actions} rule={editing.rule} scope={editing.scope}
+                    entries={view.entries} fields={view.fields} at={view.at} />}
+                  {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
                   {editing?.kind === 'library-definition' && activeArticle && <LibraryDefinitionForm {...actions}
                     entry={activeArticle.entry} purpose={editing.purpose} revision={editing.revision}
                     entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
@@ -1453,8 +1465,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
                         && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview'
                         && editing.kind !== 'library-definition' && editing.kind !== 'property-value' && editing.kind !== 'shared-preview'
+                        && editing.kind !== 'discovery-scope' && editing.kind !== 'rule-review'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
+                          ruleOptions={view.operational_rules}
                           entries={view.entries} at={view.at} overview={activeArticle.overview} sections={activeArticle.sections}
                           observations={activeArticle.observations} propositions={activeArticle.propositions} relatedEvents={activeArticle.events} />
                       )}
@@ -1478,7 +1492,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                             })} />}
                           onShowHistory={(panel) => navigate({ ...location, section, history: true, historyPanel: panel })}
                           onShowOverview={showOverview}
-                          display={{ view, navigationLocked, openEntry, entryHref }}
+                          display={{ worldId, view, navigationLocked, openEntry, entryHref }}
                           onTimeline={(eventId) => {
                             setEventTime('')
                             navigate({ ...location, section: 'timeline', entryId: '', eventId })

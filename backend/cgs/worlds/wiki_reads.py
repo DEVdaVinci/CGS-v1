@@ -246,6 +246,7 @@ def _event_outline(event):
 
 
 def _serialize_events(query, outline=None):
+    from .wiki_discovery import describe_event_discovery
     events = query.prefetch_related(
         Prefetch("links", queryset=WikiEventLink.objects.order_by("role", "entry__name", "entry_id")),
         Prefetch("opened_assertions", queryset=WikiAssertion.objects.order_by("entry__name", "field", "id")),
@@ -272,6 +273,7 @@ def _serialize_events(query, outline=None):
                 if event.ability_id else None
             ),
             "changes": _event_effects(event),
+            "rule_discovery": describe_event_discovery(event),
         })
     if outline is None:
         _derive_group_dates(records)
@@ -503,6 +505,7 @@ def _author_article(entry, at, identity):
         article["retention_rules"] = latest_ability_rules(entry, "retention")
         article["activation_rules"] = latest_ability_rules(entry, "use")
     article["operational_rules"] = latest_ability_rules(entry, "compliance") + latest_ability_rules(entry, "feasibility")
+    article["discovery_scopes"] = latest_ability_rules(entry, "discovery")
     article["library_definitions"] = [row for row in describe_library(entry.wiki_id) if row["definition"]["entry"] == str(entry.pk)]
     article["response_history"] = describe_response_history(entry.wiki_id, entry.pk)
     from .models import WikiPropertyValue

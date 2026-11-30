@@ -2,7 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   canPerformEvent, eventSignificances, type EventSignificance, type WikiEntry, type WikiEvent,
   type WikiEventReport, type WikiField, type WikiValue,
+  type WikiRuleCandidate,
 } from './wiki-api'
+import { EventRuleDiscovery } from './wiki-rule-discovery'
 import { formatFieldValue, type ArticleEdit } from './wiki-forms'
 import { WorkspaceLink } from './home-masthead'
 
@@ -12,6 +14,7 @@ export type TimelineEdit =
   | { kind: 'organize'; event: WikiEvent }
 
 type TimelineProps = {
+  worldId: string
   events: WikiEvent[]; entries: WikiEntry[]; fields: WikiField[]; currentEvent?: string
   enclosing?: WikiEvent[]
   reports?: WikiEventReport[]
@@ -22,6 +25,7 @@ type TimelineProps = {
   onFocus: (id: string) => void
   onEdit?: (edit: ArticleEdit | TimelineEdit) => void
   onCorrectDate?: (event: WikiEvent) => void
+  onRuleReview?: (event: WikiEvent, candidate?: WikiRuleCandidate) => void
 }
 
 const linkLabels = {
@@ -103,7 +107,7 @@ export function CharacterEventReports({ reports, entries, at, entryHref, onOpen 
 }
 
 export function WikiTimeline({
-  events, enclosing, entries, fields, currentEvent, eventTime = '', reports = [], onEventTimeChange, onOpen, entryHref, onFocus, onEdit, onCorrectDate,
+  worldId, events, enclosing, entries, fields, currentEvent, eventTime = '', reports = [], onEventTimeChange, onOpen, entryHref, onFocus, onEdit, onCorrectDate, onRuleReview,
 }: TimelineProps) {
   const title = enclosing ? 'Dated events' : 'World timeline'
   const allEvents = enclosing ? [...events, ...enclosing] : events
@@ -306,6 +310,8 @@ export function WikiTimeline({
             </li>
           ))}</ul>
         </section>}
+        <EventRuleDiscovery key={event.rule_discovery?.run ? `${event.rule_discovery.run.id}:${event.rule_discovery.run.checked}:${event.rule_discovery.run.complete}` : event.id} worldId={worldId} event={event} entries={entries}
+          onReview={onRuleReview && (candidate => onRuleReview(event, candidate))} />
         {event.citation_id && <p className="wiki-event-source">Source article {linked(event.citation_id, null)}</p>}
         {event.source && <p className="muted wiki-event-source">Source: {event.source}</p>}
         {eventReports && <section className="wiki-event-effects" aria-label="Character reports">
