@@ -1,20 +1,19 @@
 """Authored properties, emissions and shared responses over declared contacts."""
 
 from decimal import Decimal, Inexact, localcontext
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID, uuid5
 from django.db import connection, transaction
 from django.db.models import Exists, OuterRef
 from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
 from .models import WikiAssertion, WikiEntry, WikiPropertyValue, WikiResponseEvaluation, WikiRuleRevision, WikiWorld
 from .wiki import at_tick, check_interval, entry_for, reject
-from .wiki_expressions import InvalidExpression, evaluate_expression, signature, validate_expression
+from .wiki_expressions import InvalidExpression, signature, validate_expression
 from .wiki_rule_wire import rule_validator
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_revisions import _rule_bounds, describe_rule_revision, matches_rule_time
 from .wiki_schema import ACTORS, ENTITY_KINDS
 from .wiki import wiki_access
-from .wiki_work_budget import begin_candidate_check, complete_candidate_check, candidate_scope
 
 
 LIBRARY_PURPOSES = ("property", "stimulus", "response", "emission", "interception")
@@ -311,46 +310,19 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
         interceptions = [row for row in heads(wiki.pk, "interception", tick)
                          if reference(row.definition, "emitter", "ability") == str(emission.family.entry_id)
                          and reference(row.definition, "stimulus", "stimulus") == stimulus_id]
+        from .wiki_response_steps import contact_piece, compiled_profile, response_piece, unsupported_receiver
+        from .wiki_response_work import response_cache
+        cache = response_cache()
+        capture = cache.cached if cache else lambda kind, key, producer: producer()
         grouped, emitted = {}, Decimal(0)
         for identity in direct:
-            receiver = entry_for(wiki, identity)
-            ref = {"id": identity, "kind": receiver.kind}
-            contact_id = str(uuid5(UUID(str(invocation_id)), "direct:" + identity))
-            contact = {"id": contact_id, "receiver": ref, "incoming": _quantity(amount, stimulus_id),
-                       "delivered": _quantity(amount, stimulus_id), "kind": "direct", "parent": None,
-                       "intended": identity in targets, "evidence": location_evidence.get(identity, []), "routes": []}
+            piece = capture("contacts", identity, lambda: contact_piece(wiki, identity, amount, stimulus_id, invocation_id,
+                targets, location_evidence.get(identity, []), interceptions, len(resource["contacts"])))
             emitted += amount
-            routes = [row for row in interceptions if reference(row.definition, "receiver") == identity]
-            pins.update(str(row.pk) for row in routes)
-            orders = [metadata(row.definition, "order", "quantity")["decimal"] for row in routes]
-            if len(set(map(Decimal, orders))) != len(orders):
-                contact["delivered"] = None
-                contact["routes"] = [{"revision_id": str(row.pk), "interceptor": {"id": str(row.family.entry_id), "kind": row.family.entry.kind},
-                                      "amount": metadata(row.definition, "amount", "quantity"), "profile": "one_hop"} for row in routes]
-                outstanding(f"Conflicting interception order for {receiver.name}.")
-                resource["contacts"].append(contact)
-                continue
-            remaining = amount
-            for route in sorted(routes, key=lambda row: Decimal(metadata(row.definition, "order", "quantity")["decimal"])):
-                pins.add(str(route.pk))
-                diverted = min(remaining, Decimal(metadata(route.definition, "amount", "quantity")["decimal"]))
-                barrier = route.family.entry
-                contact["routes"].append({"revision_id": str(route.pk), "interceptor": {"id": str(barrier.pk), "kind": barrier.kind},
-                                          "amount": _quantity(diverted, stimulus_id), "profile": "one_hop"})
-                if diverted:
-                    if len(resource["contacts"]) >= 255:
-                        outstanding("Additional redirected contacts exceeded the contact budget.")
-                        contact["delivered"] = None
-                        break
-                    redirected = {"id": str(uuid5(UUID(str(invocation_id)), contact_id + str(route.pk))),
-                        "receiver": {"id": str(barrier.pk), "kind": barrier.kind}, "incoming": _quantity(diverted, stimulus_id),
-                        "delivered": _quantity(diverted, stimulus_id), "kind": "redirected", "parent": contact_id,
-                        "intended": str(barrier.pk) in targets, "evidence": [], "routes": []}
-                    resource["contacts"].append(redirected)
-                    remaining -= diverted
-            if contact["delivered"] is not None:
-                contact["delivered"] = _quantity(remaining, stimulus_id)
-            resource["contacts"].append(contact)
+            pins.update(piece["pins"])
+            for message in piece["outstanding"]:
+                outstanding(message)
+            resource["contacts"].extend(piece["contacts"])
         for contact in resource["contacts"]:
             if contact["delivered"] is not None:
                 grouped.setdefault(contact["receiver"]["id"], []).append(contact)
@@ -359,87 +331,44 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
         if len(candidates) > 256:
             candidates = candidates[:256]
             outstanding("More response definitions remain beyond the library budget.")
+        profiles = {}
+        # Compile once per revision in this invocation, including branches that
+        # are not selected by the forward evaluation. Private work captures it.
+        for candidate in candidates if grouped else []:
+            profiles[str(candidate.pk)] = capture("profiles", str(candidate.pk), lambda: compiled_profile(wiki, candidate, tick))
         attempted, operations, evidence_refs = 0, [], {}
         failures = False
         for identity, contacts in sorted(grouped.items()):
-            receiver = entry_for(wiki, identity)
+            receiver_kind = contacts[0]["receiver"]["kind"]
             delivered = sum((Decimal(contact["delivered"]["decimal"]) for contact in contacts), Decimal(0))
-            applicable = []
-            for candidate in candidates:
-                _, output_id, required, units = response_profile(wiki, candidate.definition)
-                required = required | {output_id}
-                if all(receiver.kind in kinds(property_definition(wiki.pk, item, tick).definition) for item in required):
-                    applicable.append((candidate, output_id, required, units))
+            applicable = [candidate for candidate in candidates if receiver_kind in profiles[str(candidate.pk)]["allowed"]]
             if not applicable:
-                with candidate_scope():
-                    failures = True
-                    resource["receivers"].append({"subject": {"id": identity, "kind": receiver.kind}, "state": "unsupported",
-                        "delivered": _quantity(delivered, stimulus_id), "reason": "No compatible response in the searched library."})
+                row = capture("unsupported", identity, lambda: unsupported_receiver(identity, receiver_kind, _quantity(delivered, stimulus_id)))
+                failures = True
+                resource["receivers"].append(row)
                 continue
-            for candidate, output_id, required, units in applicable:
+            for candidate in applicable:
                 attempted += 1
                 if attempted > 256:
                     outstanding("Additional response invocations remain beyond this batch.")
                     break
-                ticket = begin_candidate_check()
+                profile = profiles[str(candidate.pk)]
+                competing = any(other.pk != candidate.pk and profiles[str(other.pk)]["output"] == profile["output"] for other in applicable)
+                piece = capture("invocations", identity + ":" + str(candidate.pk), lambda: response_piece(wiki, candidate,
+                    profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus_id, stage_id, invocation_id, tick))
+                row = piece["row"]
                 pins.add(str(candidate.pk))
-                resolved_stage = str(uuid5(UUID(str(invocation_id)), stage_id + identity + str(candidate.family.entry_id)))
-                # Compilation validates every branch; evaluation reads only the
-                # selected branch. An absent unused input cannot block it.
-                reads = {output_id: property_read(wiki.pk, receiver, output_id, tick)}
-                row = {"subject": {"id": identity, "kind": receiver.kind}, "response_id": str(candidate.family.entry_id),
-                       "response_name": candidate.family.entry.name, "output_label": metadata(property_definition(wiki.pk, output_id, tick).definition, "unit_label", "text")["value"],
-                       "response_revision": str(candidate.pk), "response_version": candidate.revision,
-                       "output_id": output_id, "intended": identity in targets, "delivered": _quantity(delivered, stimulus_id),
-                       "contacts": [contact["id"] for contact in contacts]}
-                competing = [other for other, output, _, _ in applicable if output == output_id and other.pk != candidate.pk]
-                if competing:
-                    row.update(state="conflict", reason="Competing responses claim this exclusive output.")
-                    failures = True
-                else:
-                    def read_property(ref, field, qualifier):
-                        property_id = qualifier["id"]
-                        if property_id not in reads:
-                            reads[property_id] = property_read(wiki.pk, receiver, property_id, tick)
-                        read = reads[property_id]
-                        return ([read["value"]] if read["state"] == "value" else []), [
-                            {"id": item["id"], "kind": "property_value"} for item in read["evidence"]], {
-                            "subject": ref, "property_id": property_id, "tick": tick, "empty": not read["evidence"]}
-                    try:
-                        delta, _, _ = evaluate_expression(candidate.definition["expression"]["args"][0],
-                            {"receiver": {"id": identity, "kind": receiver.kind}, "delivered": _quantity(delivered, stimulus_id)},
-                            read_property, units=units)
-                        before = reads[output_id]["value"]
-                        if delta["kind"] == "unknown" or before is None:
-                            row.update(state="conflict" if any(read["state"] == "conflict" for read in reads.values()) else "unresolved",
-                                       reason="A required property is missing, conflicting or unsupported.")
-                            failures = True
-                        else:
-                            after, _, _ = evaluate_expression({"kind": "call", "operator": "O09", "clause": candidate.definition["expression"]["clause"],
-                                "args": [{"kind": "const", "value": before}, {"kind": "const", "value": delta}], "bindings": {}}, {}, None, units=units)
-                            operation = {"operator": "O18", "source_clause": candidate.definition["expression"]["clause"], "stage": resolved_stage,
-                                "arguments": {"subject": {"kind": "ref", "ref": row["subject"]},
-                                    "property": {"kind": "ref", "ref": {"id": output_id, "kind": "property"}},
-                                    "before": before, "delta": delta, "after": after}}
-                            row.update(state="ready", before=before, delta=delta, after=after, proposal=operation)
-                            operations.append(operation)
-                    except InvalidExpression as error:
-                        row.update(state="unsupported", reason=str(error)); failures = True
-                row["properties"] = list(reads.values())
-                for read in reads.values():
+                failures |= row["state"] != "ready"
+                if piece["operation"] is not None:
+                    operations.append(piece["operation"])
+                for read in row["properties"]:
                     pins.add(read["definition_revision"])
                     for evidence in read["evidence"]:
                         pins.add(evidence["definition_revision"])
                         evidence_refs[evidence["id"]] = {"id": evidence["id"], "kind": "property_value"}
-                    resource["inputs"].append({"subject": {"id": identity, "kind": receiver.kind}, **read})
+                    resource["inputs"].append({"subject": row["subject"], **read})
                 resource["receivers"].append(row)
-                resource["resolved_stages"].append({"declaration_id": stage_id, "stage": {"id": resolved_stage, "mechanism_revision": str(candidate.pk),
-                    "entry": {"kind": "const", "value": {"kind": "boolean", "value": True}}, "inputs": {
-                        "receiver": {"kind": "const", "value": {"kind": "ref", "ref": row["subject"]}},
-                        "delivered": {"kind": "const", "value": row["delivered"]}},
-                    "outputs": [{"name": "increment", "domain": "quantity", "multiplicity": "one"}],
-                    "support": [], "completion": {"kind": "const", "value": {"kind": "boolean", "value": True}}, "interrupt_effects": []}})
-                complete_candidate_check(ticket)
+                resource["resolved_stages"].append(piece["stage"])
         for index, row in enumerate(resource["receivers"]):
             result["reasons"].append({"id": str(uuid5(UUID(str(invocation_id)), str(index) + row["subject"]["id"])),
                 "code": "RESPONSE_READY" if row["state"] == "ready" else "RESPONSE_" + row["state"].upper(),
@@ -459,6 +388,10 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
 
 
 def save_response_evidence(wiki, command, account_id):
+    from .wiki_response_work import prepare_response_evidence
+    prepared = prepare_response_evidence(wiki, command)
+    if prepared is not None:
+        return prepared
     resource = preview_shared_response(wiki.pk, account_id, command["emission_revision"], command["targets"], command["tick"], wiki.edit_counter, command["invocation_id"])
     resource["result"]["frame"]["source_edit"] = wiki.edit_counter + 1
     saved = WikiResponseEvaluation.objects.create(emission_id=command["emission_revision"], invocation_id=command["invocation_id"],
@@ -469,6 +402,11 @@ def save_response_evidence(wiki, command, account_id):
 
 
 def response_recheck_scope(wiki, command, impact=None):
+    if command["op"] == "record_response_evidence":
+        from .wiki_response_work import preparing_responses
+        if preparing_responses():
+            return WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki, source_edit=wiki.edit_counter + 1,
+                emission_id=command["emission_revision"], invocation_id=command["invocation_id"])
     if command["op"] not in ("save_definition_revision", "record_property_value", "record_fact", "correct_fact", "record_event", "edit_event", "correct_event_date", "rename_entry"):
         return WikiResponseEvaluation.objects.none()
     checks = WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
@@ -480,30 +418,44 @@ def response_recheck_scope(wiki, command, impact=None):
 
 def refresh_response_evidence(wiki, command, account_id, impact=None):
     checks = response_recheck_scope(wiki, command, impact)
-    from .wiki_analysis_indexes import publish_context
     for check in checks.select_related("emission__family"):
+        from .wiki_response_work import response_continuation
+        continuation = response_continuation(check)
+        if continuation is not None:
+            continuation.run(wiki, command, check, account_id)
+            continue
         emission = check.emission
         try:
             emission = selected(wiki.pk, check.emission.family.entry_id, "emission", check.tick)
             resource = preview_shared_response(wiki.pk, account_id, emission.pk, check.targets, check.tick, wiki.edit_counter, check.invocation_id)
         except InvalidExpression as error:
-            resource = {"invocation_id": str(check.invocation_id), "emission_revision": str(check.emission_id),
-                "ability_id": str(check.emission.family.entry_id), "contacts": [], "receivers": [], "inputs": [], "resolved_stages": [],
-                "result": {"kind": "result", "version": 1, "frame": {**check.result["result"]["frame"], "source_edit": wiki.edit_counter + 1},
-                    "revisions": [str(check.emission_id)], "applicability": "undetermined", "computation": "unsupported", "outcome": None,
-                    "reasons": [], "effects": [], "coverage": "partial", "outstanding": [str(error)], "visible_dependencies": []}}
-        old, new = dict(check.result), dict(resource)
-        old["result"] = {key: value for key, value in old["result"].items() if key != "frame"}
-        new["result"] = {key: value for key, value in new["result"].items() if key != "frame"}
-        if old == new:
-            publish_context(wiki, "response", check)
-            continue
-        if command.get("policy", wiki.rule_policy) == "strict" and ((resource["result"].get("outcome") or {}).get("value", {}).get("kind") == "unknown" or resource["result"]["computation"] != "complete"):
-            reject("RESPONSE_CHECK_UNRESOLVED", "Resolve the shared response check or save with a flag.")
-        resource["result"]["frame"]["source_edit"] = wiki.edit_counter + 1
-        saved = WikiResponseEvaluation.objects.create(check_id=check.check_id, emission=emission, invocation_id=check.invocation_id,
-            source_edit=wiki.edit_counter + 1, tick=check.tick, targets=check.targets, result=resource)
-        publish_context(wiki, "response", saved)
+            resource = unsupported_response_resource(wiki, check, error)
+        store_response_recheck(wiki, command, check, emission, resource)
+
+
+def unsupported_response_resource(wiki, check, error):
+    return {"invocation_id": str(check.invocation_id), "emission_revision": str(check.emission_id),
+        "ability_id": str(check.emission.family.entry_id), "contacts": [], "receivers": [], "inputs": [], "resolved_stages": [],
+        "result": {"kind": "result", "version": 1, "frame": {**check.result["result"]["frame"], "source_edit": wiki.edit_counter + 1},
+            "revisions": [str(check.emission_id)], "applicability": "undetermined", "computation": "unsupported", "outcome": None,
+            "reasons": [], "effects": [], "coverage": "partial", "outstanding": [str(error)], "visible_dependencies": []}}
+
+
+def store_response_recheck(wiki, command, check, emission, resource):
+    from .wiki_analysis_indexes import publish_context
+    old, new = dict(check.result), dict(resource)
+    old["result"] = {key: value for key, value in old["result"].items() if key != "frame"}
+    new["result"] = {key: value for key, value in new["result"].items() if key != "frame"}
+    if old == new:
+        publish_context(wiki, "response", check)
+        return check
+    if command.get("policy", wiki.rule_policy) == "strict" and ((resource["result"].get("outcome") or {}).get("value", {}).get("kind") == "unknown" or resource["result"]["computation"] != "complete"):
+        reject("RESPONSE_CHECK_UNRESOLVED", "Resolve the shared response check or save with a flag.")
+    resource["result"]["frame"]["source_edit"] = wiki.edit_counter + 1
+    saved = WikiResponseEvaluation.objects.create(check_id=check.check_id, emission=emission, invocation_id=check.invocation_id,
+        source_edit=wiki.edit_counter + 1, tick=check.tick, targets=check.targets, result=resource)
+    publish_context(wiki, "response", saved)
+    return saved
 
 
 def describe_response_history(wiki_id, entry_id):

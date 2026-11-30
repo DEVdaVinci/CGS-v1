@@ -230,6 +230,7 @@ export type WikiRatingRule = {
 export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
 export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; reason?: string; ref?: { id: string; kind: string } }
 export type WikiRuleResult = {
+  effects?: { operator: string; arguments: Record<string, WikiRuleValue> }[]
   coverage?: string; outstanding?: string[]; revisions?: string[]
   applicability: string; computation: string; outcome: { type: string; value: WikiRuleValue } | null
   reasons: { id: string; code: string; clause: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null; evidence: { id: string; kind: string }[] }[]
