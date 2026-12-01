@@ -100,6 +100,8 @@ test('read-only editors can preview from articles and the catalog without mutati
   await ownerPage.getByLabel('Username').fill('e2e-owner')
   await ownerPage.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await ownerPage.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await ownerPage.getByRole('searchbox', { name: 'Find a world', exact: true }).fill(data.title)
+  await ownerPage.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(ownerPage.getByRole('link', { name: data.title, exact: true })).toBeVisible()
   expect((await owner.request.get(`${api}/rule-work/${after.tasks[0].id}/preview`)).status()).toBe(404)
   await ownerPage.getByRole('link', { name: data.title, exact: true }).click()

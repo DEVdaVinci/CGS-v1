@@ -444,6 +444,10 @@ class WikiRef(serializers.UUIDField):
         return str(super().to_internal_value(data))
 
 
+class WikiAuthorQuery(StrictSerializer):
+    """Author-only routes accept no audience or other query overrides."""
+
+
 class WikiLocationQuery(StrictSerializer):
     at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, required=False)
     view_as = WikiRef(required=False)

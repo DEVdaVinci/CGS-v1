@@ -9,7 +9,7 @@ from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
 from .wiki_rule_revisions import read_rule_revision
-from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
+from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, WikiAuthorQuery, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_discovery import read_event_discovery
 from .wiki_schema import DiscoveryPageQuery
 from .wiki_writes import save_wiki_change
@@ -18,6 +18,11 @@ from .wiki_preview_work import start_preview, preview_result, resume_preview
 
 def _preview_reply(result):
     return Response(result, status=202 if result.get("kind") == "work_status" else 200)
+
+
+def _author_query(request):
+    query = WikiAuthorQuery(data=request.query_params.dict())
+    query.is_valid(raise_exception=True)
 
 
 def _preview_key(request):
@@ -48,11 +53,13 @@ class WikiSearchView(CgsView):
 
 class WikiHomeView(CgsView):
     def get(self, request, world_id):
+        _author_query(request)
         return Response(read_wiki_home(parse_id(world_id, "world_id"), request.user.pk))
 
 
 class WikiChangeView(CgsView):
     def post(self, request, world_id):
+        _author_query(request)
         if len(request._request.body) > 256 * 1024:
             raise CgsError(413, "CHANGE_TOO_LARGE", "The Wiki change exceeds 256 KiB.")
         request_key = parse_id(request.headers.get("Idempotency-Key"), "Idempotency-Key")
@@ -73,6 +80,7 @@ class WikiChangeView(CgsView):
 
 class WikiRuleWorkView(CgsView):
     def get(self, request, world_id, work_id):
+        _author_query(request)
         from .wiki_pending_saves import read_rule_work
         return Response(read_rule_work(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
 
@@ -85,6 +93,7 @@ class WikiPreviewResultView(CgsView):
             parse_id(work_id, "work_id"), **query.validated_data))
 
     def post(self, request, world_id, work_id):
+        _author_query(request)
         if len(request._request.body) > 256 * 1024 or request.data not in ({}, None):
             raise CgsError(422, "VALIDATION_FAILED", "Continue the captured preview without new inputs.")
         return _preview_reply(resume_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
@@ -94,6 +103,7 @@ class WikiRulePreviewView(CgsView):
     parser_classes = [JSONParser]
 
     def post(self, request, world_id):
+        _author_query(request)
         if len(request._request.body) > 256 * 1024:
             raise CgsError(413, "PREVIEW_TOO_LARGE", "The preview exceeds 256 KiB.")
         try:
@@ -122,6 +132,7 @@ class WikiGrantRepairView(CgsView):
 
 class WikiResponsePreviewView(CgsView):
     def post(self, request, world_id):
+        _author_query(request)
         if len(request._request.body) > 256 * 1024:
             raise CgsError(413, "REQUEST_TOO_LARGE", "Use a smaller response preview.")
         from .wiki_rule_wire import within_rule_shape_limits
@@ -147,6 +158,7 @@ class WikiEventDiscoveryView(CgsView):
 
 class WikiRuleRevisionView(CgsView):
     def get(self, request, world_id, revision_id):
+        _author_query(request)
         return Response(read_rule_revision(
             parse_id(world_id, "world_id"), request.user.pk, parse_id(revision_id, "revision_id"),
         ))
@@ -156,6 +168,7 @@ class WikiMapUploadView(CgsView):
     parser_classes = [MultiPartParser]
 
     def post(self, request, world_id):
+        _author_query(request)
         request_key = parse_id(request.headers.get("Idempotency-Key"), "Idempotency-Key")
         uploads = request.FILES.getlist("image")
         if len(uploads) != 1:
