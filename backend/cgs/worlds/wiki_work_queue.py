@@ -9,7 +9,7 @@ from django.utils import timezone
 from .models import MutationReceipt, WikiRuleWork, WikiWorkProcessAttempt, World
 from .services import digest_json
 from .wiki import wiki_access
-from .wiki_work_control import claim_profile, fingerprint, work_summaries
+from .wiki_work_control import PREVIEW_KINDS, claim_profile, fingerprint, work_summaries
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ def _claim(work, receipt, isolated):
             outcome="superseded", finished_at=timezone.now())
     attempt = WikiWorkProcessAttempt.objects.create(work=work, receipt=receipt, generation=work.lease_generation,
         source_edit=work.source_edit, profile=profile, cursor_digest=fingerprint(work), cursor_digest_version=2) if isolated else None
-    return SaveClaim(work.pk, work.lease_generation, receipt.pk, attempt.pk if attempt else None)
+    return SaveClaim(work.pk, work.lease_generation, receipt.pk if receipt else None, attempt.pk if attempt else None)
 
 
 def claim_save_receipt(receipt_id, *, isolated=False):
@@ -64,8 +64,8 @@ def claim_next_save(work_id=None, manual=False):
     """Lock only a ready job. Never wait for a world while holding this lock."""
     with transaction.atomic():
         now = timezone.now()
-        ready = WikiRuleWork.objects.filter(kind__in=["save_validation", "index_rebuild"], state__in=["pending", "running"],
-            original_receipt__isnull=False).filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
+        ready = WikiRuleWork.objects.filter(kind__in=["save_validation", "index_rebuild", *PREVIEW_KINDS], state__in=["pending", "running"]).filter(
+            Q(original_receipt__isnull=False) | Q(kind__in=PREVIEW_KINDS)).filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
         if not manual or work_id is None:
             ready = ready.filter(available_at__lte=now)
         if work_id is not None:
@@ -73,6 +73,12 @@ def claim_next_save(work_id=None, manual=False):
         work = work_summaries(ready, claim=True).order_by("available_at", "created_at", "pk").select_for_update(skip_locked=True, of=("self",)).first()
         if work is None:
             return None
+        if work.kind in PREVIEW_KINDS:
+            if work.control_preview_digest != digest_json(work.control_request):
+                work.available_at = now + timedelta(seconds=60)
+                work.save(update_fields=["available_at"])
+                return None
+            return _claim(work, None, True)
         receipt = MutationReceipt.objects.get(pk=work.original_receipt_id)
         if (receipt.world_id != work.wiki_id or receipt.principal_id != work.principal_id or (receipt.response_status != 202 and not (work.kind == "index_rebuild" and receipt.response_status == 200))
                 or str(receipt.result.get("record_id")) != str(work.pk) or receipt.input_digest != digest_json(work.control_request)):

@@ -214,7 +214,7 @@ class IndexProcessTests(TransactionTestCase):
             self.assertEqual(state.get_model("worlds", "WikiRuleWork").objects.get(pk=work.pk).processed, 0)
         finally:
             executor = MigrationExecutor(connection)
-            executor.migrate([("worlds", "0050_worker_cursor_digest_versions")])
+            executor.migrate([("worlds", "0051_bounded_author_previews")])
         self.assertEqual(dict(completed.process_attempts.values_list("pk", "receipt_id")), links)
         self.assertFalse(any("_index_receipt_for_upgrade" in attempt.profile for attempt in completed.process_attempts.all()))
         self.finish(work)

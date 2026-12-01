@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import type { WikiView } from '../src/wiki-api'
 
 test('resumes a shared response save through reload and preserves the exposure ledger', async ({ page }, info) => {
   test.skip(!process.env.CGS_E2E_RESPONSE_FIXTURE, 'Prepare the disposable response workload first.')
-  test.setTimeout(240_000)
+  test.setTimeout(360_000)
   page.setDefaultTimeout(15_000)
   const data = JSON.parse(process.env.CGS_E2E_RESPONSE_FIXTURE!) as { world: string; ability: string; receiver: string; edit: number }
   const wiki = `/api/v1/worlds/${data.world}/wiki`
@@ -22,8 +24,44 @@ test('resumes a shared response save through reload and preserves the exposure l
   const form = page.getByRole('form', { name: 'Preview shared response', exact: true })
   await form.getByRole('listbox', { name: 'Intended targets', exact: true }).selectOption([data.receiver])
   await form.getByLabel('Preview at time').fill('0')
+  const previewStarted = page.waitForResponse(row => row.url().endsWith('/responses/preview') && row.request().method() === 'POST', { timeout: 60_000 })
   await form.getByRole('button', { name: 'Run response preview', exact: true }).click()
+  const previewReply = await previewStarted
+  expect(previewReply.status()).toBe(202)
+  const previewWork = await previewReply.json()
+  expect(previewWork.receipt).toBeNull()
+  await expect(form.getByRole('status')).toContainText('Preview pending after')
+  await expect(form.getByRole('button', { name: 'Save preview evidence', exact: true })).toBeDisabled()
+  expect((await article(data.ability)).edit_counter).toBe(data.edit)
+  expect((await article(data.ability)).article?.response_history ?? []).toHaveLength(0)
+  await form.screenshot({ path: info.outputPath('transient-preview-pending.png') })
+  await page.reload()
+  await page.getByRole('button', { name: 'Preview shared response', exact: true }).click()
+  await expect(form.getByRole('listbox', { name: 'Intended targets', exact: true })).toHaveValues([data.receiver])
+  await expect(form.getByRole('status')).toContainText('Preview pending after')
+  for (let step = 0; step < 8 && await form.getByRole('button', { name: 'Continue preview', exact: true }).count(); step++) {
+    const continued = page.waitForResponse(row => row.url().endsWith('/rule-work/' + previewWork.id + '/preview') && row.request().method() === 'POST', { timeout: 60_000 })
+    await form.getByRole('button', { name: 'Continue preview', exact: true }).click()
+    expect([200, 202]).toContain((await continued).status())
+    await expect(form.getByRole('region', { name: 'Shared response result', exact: true }).or(form.getByRole('button', { name: 'Continue preview', exact: true }))).toBeVisible({ timeout: 60_000 })
+  }
   await expect(form.getByRole('region', { name: 'Shared response result', exact: true })).toContainText('Known emitted: 512 · Known delivered: 512', { timeout: 60_000 })
+  if (process.env.CGS_E2E_QUEUE_CONTAINER) {
+    expect(process.env.CGS_E2E_QUEUE_CONTAINER).toMatch(/^cgs-w2-/)
+    expect(new URL(page.url()).port).toBe('8076')
+    await form.getByRole('listbox', { name: 'Intended targets', exact: true }).selectOption([])
+    await form.getByRole('listbox', { name: 'Intended targets', exact: true }).selectOption([data.receiver])
+    const nextPreview = page.waitForResponse(row => row.url().endsWith('/responses/preview') && row.request().method() === 'POST', { timeout: 60_000 })
+    await form.getByRole('button', { name: 'Run response preview', exact: true }).click()
+    const queued = await nextPreview
+    expect(queued.status()).toBe(202)
+    const work = await queued.json()
+    const worker = await promisify(execFile)('docker', ['exec', process.env.CGS_E2E_QUEUE_CONTAINER, 'python', 'manage.py', 'process_rule_work', work.id, '--queue', '--steps', '32'], { timeout: 180_000, maxBuffer: 64 * 1024 })
+    await info.attach('autonomous-preview-worker', { body: worker.stdout, contentType: 'text/plain' })
+    await expect(form.getByRole('region', { name: 'Shared response result', exact: true })).toContainText('Known emitted: 512 · Known delivered: 512', { timeout: 60_000 })
+    expect((await article(data.ability)).edit_counter).toBe(data.edit)
+    expect((await article(data.ability)).article?.response_history ?? []).toHaveLength(0)
+  }
   const initial = changed()
   await form.getByRole('button', { name: 'Save preview evidence', exact: true }).click()
   const reservation = await initial

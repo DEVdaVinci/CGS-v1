@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, kindLabel, type FormActions } from './wiki-forms'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import { previewWikiResponse, type WikiEntry, type WikiLibraryPurpose, type WikiPropertyRecord, type WikiResponseHistory,
-  type WikiResponseResource, type WikiRuleRevision } from './wiki-api'
+  type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork } from './wiki-api'
 
 type Atom = { kind?: string; value?: string | boolean; decimal?: string; unit?: string; ref?: { id: string; kind: string }; members?: Atom[] }
 type Node = { kind: string; operator?: string; clause?: string; args?: Node[]; bindings?: Record<string, Node>; value?: Atom; name?: string }
@@ -206,19 +207,38 @@ export function ResponseTrace({ resource, entries, href }: { resource: WikiRespo
   </section>
 }
 
-export function SharedResponsePreview({ emission, worldId, token, edit, entries, at, href, ...actions }: FormActions & {
-  emission: WikiRuleRevision; worldId: string; token: string; edit: number; entries: WikiEntry[]; at: number | null; href: (id: string, at: number | null) => string
+type ResponseDraft = { edit: number; targets: string[]; tick: string; invocation: string; key: string; work?: WikiPreviewWork }
+function responseDraft(storageKey: string, edit: number): ResponseDraft | undefined {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as ResponseDraft | null
+    if (!draft || draft.edit !== edit || !Array.isArray(draft.targets) || draft.targets.length > 128
+      || !draft.targets.every(id => typeof id === 'string' && id.length === 36)
+      || typeof draft.tick !== 'string' || !Number.isSafeInteger(Number(draft.tick))
+      || typeof draft.invocation !== 'string' || draft.invocation.length !== 36 || typeof draft.key !== 'string' || draft.key.length !== 36) return
+    if (draft.work && (draft.work.kind !== 'work_status' || draft.work.source_edit !== edit
+      || typeof draft.work.id !== 'string' || !Array.isArray(draft.work.outstanding))) draft.work = undefined
+    return draft
+  } catch { return }
+}
+
+export function SharedResponsePreview({ emission, worldId, accountId, token, edit, entries, at, href, ...actions }: FormActions & {
+  emission: WikiRuleRevision; worldId: string; accountId: string; token: string; edit: number; entries: WikiEntry[]; at: number | null; href: (id: string, at: number | null) => string
 }) {
-  const [targets, setTargets] = useState<string[]>([]), [tick, setTick] = useState(String(at ?? 0))
-  const [invocation, setInvocation] = useState(() => crypto.randomUUID())
-  const [resource, setResource] = useState<WikiResponseResource>(), [error, setError] = useState(''), [pending, setPending] = useState(false)
-  const clear = () => { setResource(undefined); setError(''); setInvocation(crypto.randomUUID()) }
+  const storageKey = `cgs.wiki-preview.${accountId}.${worldId}.${emission.id}`
+  const [draft] = useState(() => responseDraft(storageKey, edit))
+  const [targets, setTargets] = useState<string[]>(draft?.targets ?? []), [tick, setTick] = useState(draft?.tick ?? String(at ?? 0))
+  const [invocation, setInvocation] = useState(draft?.invocation ?? crypto.randomUUID())
+  const [key, setKey] = useState(draft?.key ?? crypto.randomUUID())
+  const preview = usePreviewWork<WikiResponseResource>(worldId, draft?.work)
+  const { result: resource, error, busy: pending } = preview
+  const clear = () => { preview.reset(); setInvocation(crypto.randomUUID()); setKey(crypto.randomUUID()) }
+  useEffect(() => {
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ edit, targets, tick, invocation, key, work: preview.work })) } catch { /* Inputs remain in this form. */ }
+  }, [storageKey, edit, targets, tick, invocation, key, preview.work])
   const input = { emission_revision: emission.id, targets, tick: Number(tick), expected_edit: edit, invocation_id: invocation }
   return <form className="wiki-form" aria-label="Preview shared response" onSubmit={async event => {
-    event.preventDefault(); setPending(true); setError('')
-    try { setResource(await previewWikiResponse(worldId, token, input)) }
-    catch (failure) { setError(failure instanceof Error ? failure.message : 'The response could not be previewed.') }
-    finally { setPending(false) }
+    event.preventDefault()
+    await preview.run((_requestKey, signal) => previewWikiResponse(worldId, token, input, { key, signal }), key)
   }}><h2>Preview shared response</h2>
     <fieldset disabled={pending || actions.busy}><legend>Preview context</legend>
       <label className="field">Intended targets<select multiple value={targets} onChange={event => { setTargets(choices(event)); clear() }}>
@@ -226,11 +246,13 @@ export function SharedResponsePreview({ emission, worldId, token, edit, entries,
       <label className="field">Preview at time<input required type="number" min="0" max={Number.MAX_SAFE_INTEGER} value={tick}
         onChange={event => { setTick(event.currentTarget.value); clear() }} /></label>
     </fieldset>
-    <div className="form-actions"><button type="submit" className="button primary" disabled={pending || actions.busy}>Run response preview</button>
+    <div className="form-actions"><button type="submit" className="button primary" disabled={pending || actions.busy || Boolean(preview.work)}>Run response preview</button>
       <button type="button" className="button secondary" onClick={actions.onCancel} disabled={pending || actions.busy}>Close preview</button>
       <button type="button" className="button secondary" disabled={!resource || pending || actions.busy}
-        onClick={() => actions.onSave({ op: 'record_response_evidence', ...input })}>Save preview evidence</button></div>
-    {pending && <p role="status">Checking contacts and properties…</p>}{error && <p role="alert">{error}</p>}
+        onClick={() => { try { sessionStorage.removeItem(storageKey) } catch { /* The save keeps its own request identity. */ }
+          actions.onSave({ op: 'record_response_evidence', ...input }) }}>Save preview evidence</button></div>
+    <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={clear} />
+    {error && <p role="alert">{error}</p>}
     {resource && <ResponseTrace resource={resource} entries={entries} href={href} />}
   </form>
 }

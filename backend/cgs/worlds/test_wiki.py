@@ -36,6 +36,10 @@ class WikiTests(TransactionTestCase):
         self.inline_index_adapter = patch("cgs.worlds.wiki_work_process.resume_isolated_index", side_effect=run_claimed_rebuild)
         self.inline_index_adapter.start()
         self.addCleanup(self.inline_index_adapter.stop)
+        from .wiki_preview_work import run_claimed_preview
+        self.inline_preview_adapter = patch("cgs.worlds.wiki_work_process.resume_isolated_preview", side_effect=run_claimed_preview)
+        self.inline_preview_adapter.start()
+        self.addCleanup(self.inline_preview_adapter.stop)
         self.owner = provision("wiki-owner")
         _, created = create_world(self.owner.pk, uuid4(), "Cedar World")
         self.world = created["world"]["id"]

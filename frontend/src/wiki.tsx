@@ -1522,7 +1522,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'property-value' && activeArticle && <PropertyValueForm {...actions}
                     entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
                   {editing?.kind === 'shared-preview' && view.edit_counter !== undefined && <SharedResponsePreview {...actions}
-                    emission={editing.emission} worldId={worldId} token={account.csrf_token} edit={view.edit_counter}
+                    emission={editing.emission} worldId={worldId} accountId={account.account_id} token={account.csrf_token} edit={view.edit_counter}
                     entries={view.entries} at={view.at} href={entryHref} />}
                   {activeArticle && (
                     <div className="wiki-article">
@@ -1538,7 +1538,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                           edit={view.edit_counter} entries={view.entries} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
                         <GrantRepairReview {...actions} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
-                          baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
+                          token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'

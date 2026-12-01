@@ -4,7 +4,7 @@ from cgs.api import CgsError
 from cgs.worlds.models import WikiRuleWork
 from cgs.worlds import wiki_work_process
 from cgs.worlds.wiki_work_queue import claim_next_save
-from cgs.worlds.wiki_work_control import progress, work_summaries
+from cgs.worlds.wiki_work_control import PREVIEW_KINDS, progress, work_summaries
 
 
 class Command(BaseCommand):
@@ -20,7 +20,7 @@ class Command(BaseCommand):
     def handle(self, work_id=None, queue=False, watch=False, steps=1, until_complete=False, **options):
         if steps < 1 or (not work_id and not queue) or (watch and not queue) or (until_complete and queue):
             raise CommandError("Choose a work ID or --queue, a positive step count, and --watch only for the queue.")
-        if work_id and not WikiRuleWork.objects.filter(pk=work_id, kind__in=["save_validation", "index_rebuild"]).exists():
+        if work_id and not WikiRuleWork.objects.filter(pk=work_id, kind__in=["save_validation", "index_rebuild", *PREVIEW_KINDS]).exists():
             raise CommandError("Choose an existing Wiki analysis work ID.")
         count = 0
         while watch or until_complete or count < steps:
@@ -35,15 +35,19 @@ class Command(BaseCommand):
                 work = work_summaries(claim=True).get(pk=claim.work_id)
             else:
                 work = work_summaries(claim=True).get(pk=work_id)
-                if work.original_receipt_id is None:
+                if work.original_receipt_id is None and work.kind not in PREVIEW_KINDS:
                     raise CommandError("The original save receipt is unavailable.")
                 before = work.control_fingerprint
                 try:
-                    if work.kind == "index_rebuild":
+                    if work.kind == "index_rebuild" or work.kind in PREVIEW_KINDS:
                         claim = claim_next_save(work.pk, manual=True)
                         if claim is not None:
                             wiki_work_process.execute_claim(claim)
-                        result = wiki_work_process.receipt_result(claim.receipt_id if claim else work.original_receipt_id)
+                        if work.kind in PREVIEW_KINDS:
+                            from cgs.worlds.wiki_preview_work import preview_result
+                            result = preview_result(work.wiki_id, work.principal_id, work.pk)
+                        else:
+                            result = wiki_work_process.receipt_result(claim.receipt_id if claim else work.original_receipt_id)
                     else:
                         result = wiki_work_process.resume_isolated_save(work.original_receipt_id)
                 except CgsError as error:

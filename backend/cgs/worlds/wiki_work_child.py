@@ -36,6 +36,9 @@ def main():
             run_claimed_rebuild(claim)
         elif attempt.work.kind == "save_validation":
             run_claimed_save(claim)
+        elif attempt.work.kind.startswith("preview_"):
+            from cgs.worlds.wiki_preview_work import run_claimed_preview
+            run_claimed_preview(claim)
         else:
             return 4
         return 0

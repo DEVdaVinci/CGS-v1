@@ -8,14 +8,21 @@ from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
 
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
-from .wiki_repairs import explore_grant_repairs
-from .wiki_rule_preview import preview_rating_candidate
 from .wiki_rule_revisions import read_rule_revision
-from .wiki_schema import ResponsePreviewInput, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
-from .wiki_responses import preview_shared_response
+from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_discovery import read_event_discovery
 from .wiki_schema import DiscoveryPageQuery
 from .wiki_writes import save_wiki_change
+from .wiki_preview_work import start_preview, preview_result, resume_preview
+
+
+def _preview_reply(result):
+    return Response(result, status=202 if result.get("kind") == "work_status" else 200)
+
+
+def _preview_key(request):
+    value = request.headers.get("Idempotency-Key")
+    return parse_id(value, "Idempotency-Key") if value is not None else None
 
 
 class WikiView(CgsView):
@@ -70,6 +77,19 @@ class WikiRuleWorkView(CgsView):
         return Response(read_rule_work(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
 
 
+class WikiPreviewResultView(CgsView):
+    def get(self, request, world_id, work_id):
+        query = PreviewResultQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return _preview_reply(preview_result(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(work_id, "work_id"), **query.validated_data))
+
+    def post(self, request, world_id, work_id):
+        if len(request._request.body) > 256 * 1024 or request.data not in ({}, None):
+            raise CgsError(422, "VALIDATION_FAILED", "Continue the captured preview without new inputs.")
+        return _preview_reply(resume_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
+
+
 class WikiRulePreviewView(CgsView):
     parser_classes = [JSONParser]
 
@@ -80,9 +100,14 @@ class WikiRulePreviewView(CgsView):
             payload = request.data
         except RecursionError as exc:
             raise CgsError(422, "VALIDATION_FAILED", "The preview is nested too deeply.") from exc
-        return Response(preview_rating_candidate(
-            parse_id(world_id, "world_id"), request.user.pk, payload,
-        ))
+        from .wiki_rule_wire import within_rule_shape_limits, rule_validator
+        world_id = parse_id(world_id, "world_id")
+        if not within_rule_shape_limits(payload) or not rule_validator("Preview").is_valid(payload):
+            raise CgsError(422, "VALIDATION_FAILED", "Provide a valid version 1 rule preview.")
+        if payload["frame"]["world"] != str(world_id):
+            raise CgsError(422, "VALIDATION_FAILED", "The preview must use this Wiki's world.")
+        return _preview_reply(start_preview(world_id, request.user.pk, "preview_rule", payload,
+            payload["frame"]["source_edit"], _preview_key(request)))
 
 
 class WikiGrantRepairView(CgsView):
@@ -90,24 +115,26 @@ class WikiGrantRepairView(CgsView):
         query = WikiGrantRepairQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         options = query.validated_data
-        return Response(explore_grant_repairs(
-            parse_id(world_id, "world_id"), request.user.pk, parse_id(evaluation_id, "evaluation_id"),
-            options["base_edit"], options["from_tick"], options["keep_access"],
-        ))
+        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repairs",
+            {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
+                "start": options["from_tick"], "keep_access": options["keep_access"]}, options["base_edit"], _preview_key(request)))
 
 
 class WikiResponsePreviewView(CgsView):
     def post(self, request, world_id):
-        if request.META.get("CONTENT_LENGTH") and int(request.META["CONTENT_LENGTH"]) > 256 * 1024:
+        if len(request._request.body) > 256 * 1024:
             raise CgsError(413, "REQUEST_TOO_LARGE", "Use a smaller response preview.")
-        values = ResponsePreviewInput(data=request.data)
-        values.is_valid(raise_exception=True)
+        from .wiki_rule_wire import within_rule_shape_limits
         try:
-            return Response(preview_shared_response(parse_id(world_id, "world_id"), request.user.pk,
-                                                    **{ "emission_id" if key == "emission_revision" else key: value
-                                                        for key, value in values.validated_data.items() }))
-        except ValueError as error:
-            raise CgsError(422, "UNSUPPORTED_RESPONSE_PROFILE", str(error)) from error
+            payload = request.data
+        except RecursionError as error:
+            raise CgsError(422, "VALIDATION_FAILED", "The preview is nested too deeply.") from error
+        if not within_rule_shape_limits(payload):
+            raise CgsError(422, "VALIDATION_FAILED", "The preview exceeds its supported shape.")
+        values = ResponsePreviewInput(data=payload)
+        values.is_valid(raise_exception=True)
+        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_response",
+            values.validated_data, values.validated_data["expected_edit"], _preview_key(request)))
 
 
 class WikiEventDiscoveryView(CgsView):

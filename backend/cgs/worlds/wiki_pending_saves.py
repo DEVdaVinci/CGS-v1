@@ -32,7 +32,7 @@ from .wiki_response_work import ResponseContinuation, continuing_response, prepa
 from .wiki_publication import (capture_publication_header, ensure_publication_header,
     prepare_publication_batch, prepared_root_command, activate_generation_parents)
 from .wiki_publication_scope import activating_generation
-from .wiki_work_control import progress, work_summaries
+from .wiki_work_control import PREVIEW_KINDS, progress, work_summaries
 
 
 PHASES = ("grant", "operational", "response", "event")
@@ -404,6 +404,10 @@ def run_claimed_save(claim):
 def read_rule_work(world_id, account_id, work_id):
     with transaction.atomic():
         _scoped_read()
+        wiki_access(world_id, account_id)
+        if WikiRuleWork.objects.filter(pk=work_id, wiki_id=world_id, principal_id=account_id, kind__in=PREVIEW_KINDS).exists():
+            from .wiki_preview_work import preview_status
+            return preview_status(world_id, account_id, work_id)
         wiki_access(world_id, account_id, writing=True)
         work = work_summaries().filter(pk=work_id, wiki_id=world_id, principal_id=account_id).first()
         if work is None:

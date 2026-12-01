@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ApiError } from './api'
+import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { getWikiGrantRepairs, type WikiEntry, type WikiGrantEvaluation, type WikiRepairPreview } from './wiki-api'
 import { TimeInput, type FormActions } from './wiki-forms'
 
@@ -40,24 +40,19 @@ function RepairOptions({ preview, choices, onChoose, busy }: { preview: WikiRepa
   </ul>
 }
 
-export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy }: FormActions & {
-  evaluation: WikiGrantEvaluation; worldId: string; baseEdit: number; at: number | null; onClose: () => void; entries: WikiEntry[]
+export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token }: FormActions & {
+  evaluation: WikiGrantEvaluation; worldId: string; token: string; baseEdit: number; at: number | null; onClose: () => void; entries: WikiEntry[]
 }) {
   const [inputs, setInputs] = useState({ at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: true })
-  const [preview, setPreview] = useState<WikiRepairPreview>()
-  const [error, setError] = useState('')
+  const work = usePreviewWork<WikiRepairPreview>(worldId)
+  const { result: preview, error } = work
   const [choices, setChoices] = useState<Record<string, string>>({})
   const [source, setSource] = useState('')
   const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   useEffect(() => {
-    const controller = new AbortController()
-    getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, controller.signal)
-      .then(result => { setPreview(result); setChoices({}) }, error => {
-        if (!controller.signal.aborted) {
-          setError(error instanceof ApiError ? error.message : 'The repair preview could not be loaded.')
-        }
-      })
-    return () => controller.abort()
+    work.reset(); setChoices({})
+    void work.run((key, signal) => getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, signal, key))
+    return work.reset
   }, [worldId, evaluation.id, baseEdit, inputs])
   const selected = new Map<string, WikiRepairPreview['options'][number]['edits'][number]>()
   let missing = 0
@@ -76,8 +71,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
     <form onSubmit={event => {
       event.preventDefault()
       const values = new FormData(event.currentTarget)
-      setPreview(undefined)
-      setError('')
+      work.reset()
       setInputs({ at: Number(values.get('tick')), keepAccess: values.has('keep_access') })
     }}>
       <TimeInput name="tick" label="Check planned assignments from time" day={inputs.at} />
@@ -87,6 +81,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
         <button className="button secondary" type="button" disabled={busy} onClick={onClose}>Close repair review</button>
       </div>
     </form>
+    <PreviewProgress work={work.work} busy={work.busy} onContinue={() => work.resume(token)} onRestart={() => setInputs({ ...inputs })} />
     {error ? <p role="alert">{error}</p> : preview ? <>
       <RepairOptions preview={preview} choices={choices} busy={busy}
         onChoose={(issue, option) => setChoices(current => ({ ...current, [issue]: option }))} />

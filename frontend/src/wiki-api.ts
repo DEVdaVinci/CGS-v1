@@ -417,9 +417,10 @@ export type WikiRepairPreview = {
   }[]
 }
 
-export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal) {
+export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })
-  return request<WikiRepairPreview>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params, { signal })
+  return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
+    { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
 }
 
 export function wikiHref(worldId: string, { at = null, viewAs = '', entryId = '', section, eventId, history, historyPanel }: Partial<WikiLocation> = {}, hash = '') {
@@ -440,6 +441,25 @@ export function getWikiHome(worldId: string, signal: AbortSignal) {
 
 export function getWikiWork(worldId: string, workId: string, signal: AbortSignal) {
   return request<{ state: 'queued' | 'leased' | 'expired' | 'published' | 'failed' | 'stale' }>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId), { signal })
+}
+
+export type WikiPreviewWork = {
+  kind: 'work_status'; version: 1; id: string; source_edit: number
+  state: 'queued' | 'leased' | 'expired' | 'computed' | 'failed' | 'stale' | 'historical' | 'cancelled'
+  continuation_available: boolean; outstanding: string[]; receipt: null
+}
+export type PreviewReply<T> = T | WikiPreviewWork
+type PreviewOptions = { key?: string; signal?: AbortSignal }
+function previewHeaders(token: string, options: PreviewOptions) {
+  return { 'Content-Type': 'application/json', 'X-CSRFToken': token, ...(options.key ? { 'Idempotency-Key': options.key } : {}) }
+}
+export function getWikiPreview<T>(worldId: string, workId: string, signal: AbortSignal) {
+  return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', { signal })
+}
+export function continueWikiPreview<T>(worldId: string, workId: string, token: string, signal: AbortSignal) {
+  return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', {
+    method: 'POST', headers: previewHeaders(token, {}), body: '{}', signal,
+  })
 }
 
 export function getWiki(worldId: string, location: WikiLocation, signal: AbortSignal) {
@@ -488,11 +508,11 @@ export type WikiActivationPreview = {
   effects: { operator: string; arguments: Record<string, PreviewArgument> }[]
 }
 
-export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, holder: string, destination: string, tick: number) {
+export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, holder: string, destination: string, tick: number, options: PreviewOptions = {}) {
   const subject = { id: holder, kind: 'character' }
-  return request<WikiActivationPreview>(wikiPath(worldId) + '/evaluations/preview', {
+  return request<PreviewReply<WikiActivationPreview>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+    headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: 'use', subject,
       definition: { kind: 'saved', revision },
@@ -504,10 +524,10 @@ export function previewWikiActivation(worldId: string, token: string, edit: numb
   })
 }
 
-export function previewWikiOperational(worldId: string, token: string, edit: number, revision: WikiRuleRevision, subjectId: string, tick: number) {
+export function previewWikiOperational(worldId: string, token: string, edit: number, revision: WikiRuleRevision, subjectId: string, tick: number, options: PreviewOptions = {}) {
   const subject = { id: subjectId, kind: revision.definition.roles.subject }
-  return request<WikiRuleResult>(wikiPath(worldId) + '/evaluations/preview', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+  return request<PreviewReply<WikiRuleResult>>(wikiPath(worldId) + '/evaluations/preview', {
+    method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: revision.definition.purpose, subject,
       definition: { kind: 'saved', revision: revision.id }, bindings: { subject }, overlay: [],
@@ -548,9 +568,9 @@ export type WikiResponseResource = {
     before?: WikiRuleValue; delta?: WikiRuleValue; after?: WikiRuleValue; properties?: WikiPropertyRead[] }[]
 }
 export type WikiResponseHistory = { id: string; check_id: string; source_edit: number; tick: number; resource: WikiResponseResource }
-export function previewWikiResponse(worldId: string, token: string, input: { emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }) {
-  return request<WikiResponseResource>(wikiPath(worldId) + '/responses/preview', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token }, body: JSON.stringify(input),
+export function previewWikiResponse(worldId: string, token: string, input: { emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }, options: PreviewOptions = {}) {
+  return request<PreviewReply<WikiResponseResource>>(wikiPath(worldId) + '/responses/preview', {
+    method: 'POST', headers: previewHeaders(token, options), signal: options.signal, body: JSON.stringify(input),
   })
 }
 

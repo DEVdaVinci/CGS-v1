@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, type FormActions } from './wiki-forms'
 import { previewWikiOperational, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
   type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
@@ -198,26 +199,24 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
 }) {
   const [subject, setSubject] = useState('')
   const [tick, setTick] = useState(String(at ?? 0))
-  const [result, setResult] = useState<WikiRuleResult | null>(null)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
+  const preview = usePreviewWork<WikiRuleResult>(worldId)
+  const { result, busy: pending, error } = preview
   const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   const choices = entries.filter(entry => revision.definition.roles.subject === 'character'
     ? ['person', 'organism'].includes(entry.kind) : entry.kind === revision.definition.roles.subject)
   return <form className="wiki-form" aria-label="Evaluate operational rule" onSubmit={async event => {
-    event.preventDefault(); setPending(true); setError('')
-    try { setResult(await previewWikiOperational(worldId, token, edit, revision, subject, Number(tick))) }
-    catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to evaluate this rule.') }
-    finally { setPending(false) }
+    event.preventDefault()
+    await preview.run((key, signal) => previewWikiOperational(worldId, token, edit, revision, subject, Number(tick), { key, signal }))
   }}>
     <h2>Evaluate operational rule</h2>
-    <label className="field">Subject<select required value={subject} disabled={pending || actions.busy} onChange={event => { setSubject(event.currentTarget.value); setResult(null) }}>
+    <label className="field">Subject<select required value={subject} disabled={pending || actions.busy} onChange={event => { setSubject(event.currentTarget.value); preview.reset() }}>
       <option value="">Choose a subject</option>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
     </select></label>
     <label className="field">Evaluate at time<input required type="number" min="0" max={Number.MAX_SAFE_INTEGER}
       disabled={pending || actions.busy}
-      value={tick} onChange={event => { setTick(event.currentTarget.value); setResult(null) }} /></label>
-    <button className="button secondary" type="submit" disabled={pending || actions.busy}>Preview rule</button>
+      value={tick} onChange={event => { setTick(event.currentTarget.value); preview.reset() }} /></label>
+    <button className="button secondary" type="submit" disabled={pending || actions.busy || Boolean(preview.work)}>Preview rule</button>
+    <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {error && <p role="alert">{error}</p>}{result && <RuleResult result={result} entries={entries} />}
     <label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
       <option value="strict">Block contradictions or unresolved checks</option><option value="flag">Save and flag</option></select></label>

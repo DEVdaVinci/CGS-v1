@@ -174,7 +174,7 @@ class WorkControlTests(TransactionTestCase):
             self.assertEqual(Attempt.objects.get(pk=first.attempt_id).profile["_cursor_digest_version_for_upgrade"], 2)
             self.assertNotIn("_cursor_digest_version_for_upgrade", Attempt.objects.get(pk=second.attempt_id).profile)
         finally:
-            MigrationExecutor(connection).migrate([("worlds", "0050_worker_cursor_digest_versions")])
+            MigrationExecutor(connection).migrate([("worlds", "0051_bounded_author_previews")])
         self.assertEqual(evidence(), before)
         receipt.refresh_from_db()
         self.assertEqual((receipt.input_digest, receipt.result, receipt.response_status), original_receipt)

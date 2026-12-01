@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { ApiError } from './api'
 import { isWikiActor, previewWikiActivation, type WikiActivationPreview, type WikiEntry, type WikiRuleRevision } from './wiki-api'
 import { Actions, EntryPicker, TimeInput, type FormActions } from './wiki-forms'
+import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 
 export function ActivationRuleForm({ ability, entries, at, ...actions }: FormActions & {
   ability: WikiEntry
@@ -72,27 +72,15 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, at,
   revision: WikiRuleRevision; worldId: string; token: string; edit: number
   entries: WikiEntry[]; at: number | null; onCancel: () => void
 }) {
-  const [result, setResult] = useState<WikiActivationPreview | null>(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const preview = usePreviewWork<WikiActivationPreview>(worldId)
+  const { result, error, busy } = preview
   const name = (id: string) => entries.find(entry => entry.id === id)?.name ?? 'Record'
 
-  return <form className="wiki-form" aria-label="Preview activation" onChange={() => { setResult(null); setError('') }} onSubmit={async event => {
+  return <form className="wiki-form" aria-label="Preview activation" onChange={preview.reset} onSubmit={async event => {
     event.preventDefault()
     const input = new FormData(event.currentTarget)
-    setBusy(true)
-    setError('')
-    setResult(null)
-    try {
-      setResult(await previewWikiActivation(worldId, token, edit, revision.id,
-        String(input.get('holder')), String(input.get('destination')), Number(input.get('tick'))))
-    } catch (failure) {
-      setError(failure instanceof ApiError && failure.code === 'STALE_WIKI'
-        ? 'The Wiki has changed. Reopen the article before previewing again.'
-        : 'CGS could not preview this activation.')
-    } finally {
-      setBusy(false)
-    }
+    await preview.run((key, signal) => previewWikiActivation(worldId, token, edit, revision.id,
+      String(input.get('holder')), String(input.get('destination')), Number(input.get('tick')), { key, signal }))
   }}>
     <h2>Preview activation</h2>
     <fieldset disabled={busy}>
@@ -102,10 +90,11 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, at,
       <TimeInput name="tick" label="Use at time" day={at ?? 0} />
     </fieldset>
     <div className="form-actions">
-      <button type="submit" className="button primary" disabled={busy}>Run preview</button>
+      <button type="submit" className="button primary" disabled={busy || Boolean(preview.work)}>Run preview</button>
       <button type="button" className="button secondary" onClick={onCancel}>Close</button>
     </div>
     {error && <p role="alert">{error}</p>}
+    <PreviewProgress work={preview.work} busy={busy} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {result && <section aria-label="Proposed activation effects">
       <h3>Preview result</h3>
       <p>{result.applicability === 'outside' ? 'This activation rule is outside its effective time.'

@@ -5,6 +5,8 @@ from django.db.models import CharField, F, Func, JSONField, TextField, Value
 from .models import WikiRuleWork
 from .services import digest_json
 
+PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs")
+
 
 class JsonbFingerprint(Func):
     # PostgreSQL's built-in SHA-256; no extension or Python JSON transfer.
@@ -23,7 +25,8 @@ def work_summaries(query=None, *, claim=False):
     }
     if claim:
         fields.update(control_profile=F("payload__process_profile"), control_request=F("payload__request"),
-            control_active_receipt=F("payload__active_receipt"), control_fingerprint=JsonbFingerprint("cursor"))
+            control_active_receipt=F("payload__active_receipt"), control_preview_digest=F("payload__preview_digest"),
+            control_fingerprint=JsonbFingerprint("cursor"))
     return query.defer("cursor", "payload", "result").annotate(**fields)
 
 

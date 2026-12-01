@@ -729,6 +729,10 @@ class ResponsePreviewInput(StrictSerializer):
     invocation_id = WikiRef()
 
 
+class PreviewResultQuery(StrictSerializer):
+    historical = serializers.BooleanField(default=False)
+
+
 class RecordResponseEvidence(ResponsePreviewInput):
     op = serializers.ChoiceField(choices=("record_response_evidence",))
 
