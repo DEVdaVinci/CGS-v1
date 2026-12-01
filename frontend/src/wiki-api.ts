@@ -473,15 +473,17 @@ export function getArtifactKnowledge(worldId: string, actor: string, at: number 
   if (viewpoint) params.set('view_as', viewpoint)
   return request<{ lessons: WikiArtifactKnowledge[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/entries/' + encodeURIComponent(actor) + '/artifact-knowledge?' + params, { signal })
 }
-export type WikiActorResult = Omit<WikiActivationPreview, 'reasons'> & { kind: 'actor_result'; version: 2;
+export type WikiActorResult = Omit<WikiActivationPreview, 'reasons' | 'effects'> & { kind: 'actor_result'; version: 2;
+  effects: { operator: string; source_clause?: string; stage?: string; arguments: Record<string, WikiRuleValue> }[];
   reasons: { code: string; actual?: unknown; expected?: unknown; evidence: { id: string; kind: string }[] }[];
   context: { world: string; actor: string; learned_by: number; tick: number; evidence_version: string };
   visible_dependencies: { id: string; kind: string }[] }
 export function previewWikiActor(worldId: string, token: string, actor: string, lesson: string, tick: number, learnedBy: number,
-  bindings: Record<string, { id: string; kind: string }>, options: PreviewOptions = {}) {
+  bindings: Record<string, { id: string; kind: string }>, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}) {
   return request<PreviewReply<WikiActorResult>>(wikiPath(worldId) + '/actor-previews', {
     method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
-    body: JSON.stringify({ kind: 'actor_preview', version: 2, actor, definition_observation: lesson, tick, learned_by: learnedBy, bindings }),
+    body: JSON.stringify({ kind: 'actor_preview', version: 2, actor, definition_observation: lesson, tick, learned_by: learnedBy, bindings,
+      ...(Object.keys(inputs).length ? { inputs } : {}) }),
   })
 }
 export type PreviewReply<T> = T | WikiPreviewWork

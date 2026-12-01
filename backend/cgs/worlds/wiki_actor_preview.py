@@ -95,12 +95,15 @@ class ActorReader:
         self.actor, self.request, self.known = actor, request, known
         self.evidence, self.observations, self.beliefs, self.entries = {}, set(), set(), {str(actor.pk)}
 
+    def value_type(self, ref, key, qualifier):
+        return field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[key].many)
+
     def read(self, ref, key, qualifier):
         identities = {ref["id"], *([qualifier["id"]] if qualifier else [])}
         if not identities <= self.known:
             raise resource_unavailable()
         self.entries.update(identities)
-        kind, unit = field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[key].many)
+        kind, unit = self.value_type(ref, key, qualifier)
         values, evidence = [], []
         observations = eligible_observations(self.actor, self.request["learned_by"], captured_at=self.request.get("_captured_at"))
         observations = observations.filter(about_tick=self.request["tick"], assertion__entry_id=ref["id"],
@@ -183,6 +186,9 @@ def belief_capture_signature(actor, request):
 
 
 def evaluate_actor(world_id, account_id, request):
+    from .wiki_actor_mechanisms import MECHANISM_PROFILE, evaluate_actor_mechanism
+    if request.get("_actor_profile") == MECHANISM_PROFILE:
+        return evaluate_actor_mechanism(world_id, account_id, request)
     with transaction.atomic():
         _scoped_read()
         actor, lessons, selected = actor_scope(world_id, account_id, request, full=True)

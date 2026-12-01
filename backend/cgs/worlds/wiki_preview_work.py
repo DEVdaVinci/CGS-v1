@@ -134,10 +134,12 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             wiki=wiki, principal_id=account_id, kind="preview_actor", payload__preview_key=key).first()
         if work and work.control_actor_digest != digest:
             raise CgsError(409, "KEY_REUSED", "This preview key was used for different inputs.")
-        actor, _, _ = actor_scope(world_id, account_id, work.control_actor_scope if work else request)
+        actor, lessons, selected = actor_scope(world_id, account_id, work.control_actor_scope if work else request)
         if work is None:
             captured = WikiWorld.objects.filter(pk=world_id).annotate(captured=Now()).values_list("captured", flat=True).get().isoformat()
-            request = {**request, "_captured_at": captured, "_actor_profile": ACTOR_PROFILE, "_belief_capture_version": 2}
+            from .wiki_actor_mechanisms import MECHANISM_PROFILE
+            purpose = lessons.filter(pk=selected.pk).values_list("snapshot__definition__purpose", flat=True).get()
+            request = {**request, "_captured_at": captured, "_actor_profile": MECHANISM_PROFILE if purpose == "mechanism" else ACTOR_PROFILE, "_belief_capture_version": 2}
             try:
                 with work_budget(WorkBudget(profile())):
                     request["_belief_capture"] = belief_capture_signature(actor, request)
