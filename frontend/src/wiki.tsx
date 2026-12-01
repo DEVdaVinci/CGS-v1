@@ -1039,6 +1039,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   const key = JSON.stringify([at, viewAs, timeline, entryId, refresh])
   const view = result?.key === key ? result.view : undefined
   const failure = result?.key === key ? result.error : undefined
+  const indexWork = view?.analysis_indexes?.work
   const activeArticle = view?.article
   const requestedSection = location.section ?? (entryId ? 'all' : 'overview')
   const section = requestedSection === 'library' ? (activeArticle ? sectionFor(activeArticle.entry) : 'library')
@@ -1051,6 +1052,27 @@ export function Wiki({ account, worldId, onAuthError }: {
     storeWikiAttempt(account.account_id, worldId, null)
     setAttempt(null)
   }, [account.account_id, worldId])
+
+  useEffect(() => {
+    if (!indexWork || !['pending', 'running'].includes(indexWork.state) || saving) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    async function poll() {
+      try {
+        const state = await getWikiWork(worldId, indexWork!.id, controller.signal)
+        if (controller.signal.aborted) return
+        if (['published', 'stale', 'failed'].includes(state.state)) {
+          setRefresh(previous => previous + 1)
+          return
+        }
+      } catch (error) {
+        if (controller.signal.aborted || onAuthError(error)) return
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), 2000)
+    }
+    void poll()
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [indexWork?.id, indexWork?.state, worldId, saving, onAuthError])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1229,7 +1251,9 @@ export function Wiki({ account, worldId, onAuthError }: {
         setAttempt(acknowledged)
         storeWikiAttempt(account.account_id, worldId, acknowledged)
         setValidationProgress(saved.pending.processed)
-        setNotice(publication === undefined
+        setNotice(pending.command.op === 'rebuild_analysis_indexes'
+          ? `Rule checking setup pending · ${saved.pending.processed} contexts indexed. Authored records are unchanged.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`
+          : publication === undefined
           ? `Validation pending · ${saved.pending.processed} contexts checked${checks !== saved.pending.processed ? ` · ${checks} checking steps finished` : ''}. This proposed change has not been saved to canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`
           : `Validation complete · preparing saved results · ${publication} items ready. The proposed change is outside canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`)
         return
@@ -1393,7 +1417,9 @@ export function Wiki({ account, worldId, onAuthError }: {
           {attempt && !saving && (
             <div className="wiki-message form-actions">
               {!saveError && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
-              {!notice && validationProgress !== null && <p className="notice">{attempt.validation?.publication !== undefined
+              {!notice && validationProgress !== null && <p className="notice">{attempt.command.op === 'rebuild_analysis_indexes'
+                ? `Rule checking setup pending · ${validationProgress} contexts indexed. Authored records are unchanged.`
+                : attempt.validation?.publication !== undefined
                 ? `Validation complete · preparing saved results · ${attempt.validation.publication} items ready. The proposed change is outside canon.`
                 : `Validation pending · ${validationProgress} contexts checked${attempt.validation?.checks !== undefined && attempt.validation.checks !== validationProgress ? ` · ${attempt.validation.checks} checking steps finished` : ''}. The proposed change is outside canon.`}</p>}
               <button className="button primary" type="button" onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>

@@ -27,7 +27,8 @@ def process_profile():
 
 def _claim(work, receipt, isolated):
     profile = work.payload.setdefault("process_profile", process_profile())
-    work.original_receipt = receipt
+    if work.original_receipt_id is None:
+        work.original_receipt = receipt
     work.lease_generation += 1
     work.lease_until = timezone.now() + timedelta(seconds=profile["lease_seconds"] if isolated else 60)
     work.state = "running"
@@ -35,7 +36,7 @@ def _claim(work, receipt, isolated):
     if isolated:
         WikiWorkProcessAttempt.objects.filter(work=work, generation__lt=work.lease_generation, finished_at__isnull=True).update(
             outcome="superseded", finished_at=timezone.now())
-    attempt = WikiWorkProcessAttempt.objects.create(work=work, generation=work.lease_generation,
+    attempt = WikiWorkProcessAttempt.objects.create(work=work, receipt=receipt, generation=work.lease_generation,
         source_edit=work.source_edit, profile=profile, cursor_digest=digest_json(work.cursor)) if isolated else None
     return SaveClaim(work.pk, work.lease_generation, receipt.pk, attempt.pk if attempt else None)
 
@@ -58,21 +59,27 @@ def claim_save_receipt(receipt_id, *, isolated=False):
         return _claim(work, receipt, isolated)
 
 
-def claim_next_save(work_id=None):
+def claim_next_save(work_id=None, manual=False):
     """Lock only a ready job. Never wait for a world while holding this lock."""
     with transaction.atomic():
         now = timezone.now()
-        ready = WikiRuleWork.objects.filter(kind="save_validation", state__in=["pending", "running"],
-            available_at__lte=now, original_receipt__isnull=False).filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
+        ready = WikiRuleWork.objects.filter(kind__in=["save_validation", "index_rebuild"], state__in=["pending", "running"],
+            original_receipt__isnull=False).filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
+        if not manual or work_id is None:
+            ready = ready.filter(available_at__lte=now)
         if work_id is not None:
             ready = ready.filter(pk=work_id)
         work = ready.order_by("available_at", "created_at", "pk").select_for_update(skip_locked=True, of=("self",)).first()
         if work is None:
             return None
         receipt = MutationReceipt.objects.get(pk=work.original_receipt_id)
-        if (receipt.world_id != work.wiki_id or receipt.principal_id != work.principal_id or receipt.response_status != 202
+        if (receipt.world_id != work.wiki_id or receipt.principal_id != work.principal_id or (receipt.response_status != 202 and not (work.kind == "index_rebuild" and receipt.response_status == 200))
                 or str(receipt.result.get("record_id")) != str(work.pk) or receipt.input_digest != digest_json(work.payload["request"])):
             work.available_at = now + timedelta(seconds=60)
             work.save(update_fields=["available_at"])
             return None
+        if work.kind == "index_rebuild" and work.payload.get("active_receipt"):
+            pending = MutationReceipt.objects.filter(pk=work.payload["active_receipt"], world_id=work.wiki_id,
+                principal_id=work.principal_id, response_status=202, result__record_id=str(work.pk)).first()
+            receipt = pending or receipt
         return _claim(work, receipt, True)

@@ -30,7 +30,14 @@ def main():
         if (attempt.outcome != "claimed" or attempt.profile["memory_bytes"] != memory or attempt.profile["seconds"] != seconds
                 or attempt.work.payload.get("process_profile") != attempt.profile):
             return 4
-        run_claimed_save(SaveClaim(attempt.work_id, attempt.generation, attempt.work.original_receipt_id, attempt.pk))
+        claim = SaveClaim(attempt.work_id, attempt.generation, attempt.receipt_id or attempt.work.original_receipt_id, attempt.pk)
+        if attempt.work.kind == "index_rebuild":
+            from cgs.worlds.wiki_rule_work import run_claimed_rebuild
+            run_claimed_rebuild(claim)
+        elif attempt.work.kind == "save_validation":
+            run_claimed_save(claim)
+        else:
+            return 4
         return 0
     except MemoryError:
         return 2

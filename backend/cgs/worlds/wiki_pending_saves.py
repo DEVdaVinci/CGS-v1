@@ -216,7 +216,7 @@ def pending_result(work, receipt):
     return {"receipt_id": str(receipt.pk), "edit_counter": work.source_edit, "record_id": str(work.pk),
         "pending": {"id": str(work.pk), "state": work.state, "processed": work.processed,
             "checks": work.cursor.get("checks", work.processed), "lease_generation": work.lease_generation,
-            "validation_complete": work.cursor.get("phase") == len(PHASES),
+            "validation_complete": work.kind == "save_validation" and work.cursor.get("phase") == len(PHASES),
             "publication": work.cursor.get("publication"), "outstanding": work.result.get("outstanding")}}
 
 
@@ -415,7 +415,9 @@ def read_rule_work(world_id, account_id, work_id):
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, key)).first() if key else None
         outstanding = []
         if state in ("queued", "leased", "expired"):
-            if work.cursor.get("phase") == len(PHASES):
+            if work.kind == "index_rebuild":
+                outstanding.append(f"Index setup remains unfinished after {work.processed} completed contexts.")
+            elif work.cursor.get("phase") == len(PHASES):
                 prepared = work.cursor.get("publication", {}).get("prepared", 0)
                 outstanding.append(f"Validation is complete; saved-result publication remains unfinished after {prepared} prepared items.")
             else:

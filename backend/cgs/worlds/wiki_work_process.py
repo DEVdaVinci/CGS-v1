@@ -109,3 +109,8 @@ def resume_isolated_save(receipt_id):
         return claim
     execute_claim(claim)
     return receipt_result(receipt_id)
+
+
+def resume_isolated_index(claim):
+    execute_claim(claim)
+    return receipt_result(claim.receipt_id)

@@ -1,7 +1,7 @@
 from uuid import uuid4
 from django.core.management.base import BaseCommand, CommandError
 from cgs.api import CgsError
-from cgs.worlds.models import WikiRuleWork, WikiWorld, World
+from cgs.worlds.models import MutationReceipt, WikiRuleWork, WikiWorld, World
 from cgs.worlds.wiki_rule_work import rebuild_analysis_indexes
 
 
@@ -27,8 +27,17 @@ class Command(BaseCommand):
                 if work is None:
                     raise CommandError("Choose this world's owner-authorized work item.")
                 command["lease_generation"] = work.lease_generation
+            request_key = uuid4()
+            payload = {"expected_edit": wiki.edit_counter, "command": command}
+            before = dict(work.cursor) if work_id else {}
+            if work_id and work.payload.get("active_receipt"):
+                active = MutationReceipt.objects.filter(pk=work.payload["active_receipt"], response_status=202,
+                    world_id=world_id, principal_id=world.owner_id).first()
+                if active is not None:
+                    request_key = active.request_key
+                    payload = work.payload["active_request"]
             try:
-                result = rebuild_analysis_indexes(world_id, world.owner_id, uuid4(), {"expected_edit": wiki.edit_counter, "command": command})
+                result = rebuild_analysis_indexes(world_id, world.owner_id, request_key, payload)
             except CgsError as error:
                 raise CommandError(error.envelope["message"]) from error
             work_id = result["record_id"]
@@ -37,3 +46,5 @@ class Command(BaseCommand):
             processed += 1
             if work.state == "complete":
                 break
+            if work.cursor == before and work.result.get("outstanding"):
+                raise CommandError(work.result["outstanding"])

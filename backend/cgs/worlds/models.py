@@ -28,7 +28,7 @@ class CurrentContextManager(PublicationManager):
         from .wiki_publication_scope import published_rows
         latest = self.model.all_objects.filter(published_rows(self.model), wiki_id=OuterRef("wiki_id"),
             consumer=OuterRef("consumer"), identity=OuterRef("identity")).order_by(
-                "-source_edit", F("publication_id").asc(nulls_first=True), "pk").values("pk")[:1]
+                "-source_edit", "-index_generation", F("publication_id").asc(nulls_first=True), "pk").values("pk")[:1]
         return super().get_queryset().filter(pk=Subquery(latest))
 
 
@@ -213,6 +213,7 @@ class WikiWorld(models.Model):
     edit_counter = models.PositiveBigIntegerField(default=0)
     rule_policy = models.CharField(max_length=6, choices=(("flag", "Save and flag"), ("strict", "Block contradictions")), default="flag")
     analysis_index_version = models.PositiveSmallIntegerField(default=1)
+    analysis_generation = models.PositiveBigIntegerField(default=0)
     days_per_year = models.PositiveIntegerField(null=True, blank=True)
     introduction = models.CharField(max_length=3000, blank=True, default="", db_default="")
     featured_entry_ids = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()), blank=True)
@@ -597,13 +598,14 @@ class WikiAnalysisContext(PublicationModel):
     consumer = models.CharField(max_length=16)
     identity = models.UUIDField()
     source_edit = models.PositiveBigIntegerField()
+    index_generation = models.PositiveBigIntegerField(default=0)
     evaluation_id = models.UUIDField(null=True)
     fallback_reason = models.CharField(max_length=500, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["wiki", "consumer", "identity", "source_edit", "publication"],
             nulls_distinct=False, name="wiki_analysis_generation")]
-        indexes = [models.Index(fields=["wiki", "consumer", "identity", "-source_edit"], name="wiki_analysis_current")]
+        indexes = [models.Index(fields=["wiki", "consumer", "identity", "-source_edit", "-index_generation"], name="wiki_analysis_current")]
 
 
 class WikiAnalysisDependency(models.Model):
@@ -642,7 +644,7 @@ class WikiRuleWork(CreatedRecord):
 
     class Meta:
         indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head"),
-            models.Index(fields=["available_at", "created_at"], condition=Q(kind="save_validation", state__in=["pending", "running"]),
+            models.Index(fields=["available_at", "created_at"], condition=Q(kind__in=["save_validation", "index_rebuild"], state__in=["pending", "running"]),
                 name="wiki_save_queue_ready")]
         constraints = [models.UniqueConstraint(fields=["wiki", "source_edit"],
             condition=Q(kind="save_validation", state="complete"), name="wiki_published_save_source")]
@@ -660,6 +662,7 @@ class WikiRuleWorkChunk(models.Model):
 class WikiWorkProcessAttempt(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     work = models.ForeignKey(WikiRuleWork, on_delete=models.RESTRICT, related_name="process_attempts")
+    receipt = models.ForeignKey("MutationReceipt", null=True, on_delete=models.RESTRICT, related_name="analysis_attempts")
     generation = models.PositiveBigIntegerField()
     source_edit = models.PositiveBigIntegerField()
     profile = models.JSONField()

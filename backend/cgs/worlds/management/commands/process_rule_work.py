@@ -7,7 +7,7 @@ from cgs.worlds.wiki_work_queue import claim_next_save
 
 
 class Command(BaseCommand):
-    help = "Run isolated, source-fenced Wiki save analysis by ID or from the durable queue."
+    help = "Run isolated, source-fenced Wiki analysis by ID or from the durable queue."
 
     def add_arguments(self, parser):
         parser.add_argument("work_id", nargs="?")
@@ -19,8 +19,8 @@ class Command(BaseCommand):
     def handle(self, work_id=None, queue=False, watch=False, steps=1, until_complete=False, **options):
         if steps < 1 or (not work_id and not queue) or (watch and not queue) or (until_complete and queue):
             raise CommandError("Choose a work ID or --queue, a positive step count, and --watch only for the queue.")
-        if work_id and not WikiRuleWork.objects.filter(pk=work_id, kind="save_validation").exists():
-            raise CommandError("Choose an existing pending save work ID.")
+        if work_id and not WikiRuleWork.objects.filter(pk=work_id, kind__in=["save_validation", "index_rebuild"]).exists():
+            raise CommandError("Choose an existing Wiki analysis work ID.")
         count = 0
         while watch or until_complete or count < steps:
             if queue:
@@ -38,11 +38,17 @@ class Command(BaseCommand):
                     raise CommandError("The original save receipt is unavailable.")
                 before = dict(work.cursor)
                 try:
-                    result = wiki_work_process.resume_isolated_save(work.original_receipt_id)
+                    if work.kind == "index_rebuild":
+                        claim = claim_next_save(work.pk, manual=True)
+                        if claim is not None:
+                            wiki_work_process.execute_claim(claim)
+                        result = wiki_work_process.receipt_result(claim.receipt_id if claim else work.original_receipt_id)
+                    else:
+                        result = wiki_work_process.resume_isolated_save(work.original_receipt_id)
                 except CgsError as error:
                     raise CommandError(error.envelope["message"]) from error
                 work.refresh_from_db()
-                if work.cursor == before and work.result.get("outstanding") and "pending" in result and work.state != "running":
+                if work.cursor == before and work.result.get("outstanding") and work.state == "pending":
                     raise CommandError(work.result["outstanding"])
             self.stdout.write(f"{work.pk} {work.state}: {work.processed} contexts; {work.cursor.get('checks', work.processed)} checking steps; source {work.source_edit}; lease {work.lease_generation}")
             self.stdout.flush()
