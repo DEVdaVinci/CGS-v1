@@ -501,22 +501,22 @@ export function saveWikiChange(worldId: string, attempt: WikiAttempt, token: str
   })
 }
 
-type PreviewArgument = { kind: 'quantity'; decimal: string } | { kind: 'ref'; ref: { id: string; kind: string } }
+type PreviewArgument = { kind: 'quantity'; decimal: string } | { kind: 'ref'; ref: { id: string; kind: string } } | { kind: 'text'; value: string }
 export type WikiActivationPreview = {
   applicability: string
-  reasons: { code: string }[]
-  effects: { operator: string; arguments: Record<string, PreviewArgument> }[]
+  reasons: { code: string; actual?: unknown; expected?: unknown }[]
+  effects: { operator: string; source_clause?: string; arguments: Record<string, PreviewArgument> }[]
 }
 
-export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, holder: string, destination: string, tick: number, options: PreviewOptions = {}) {
-  const subject = { id: holder, kind: 'character' }
+export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, bindings: Record<string, { id: string; kind: string }>, tick: number, options: PreviewOptions = {}) {
+  const subject = bindings.holder
   return request<PreviewReply<WikiActivationPreview>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST',
     headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: 'use', subject,
       definition: { kind: 'saved', revision },
-      bindings: { holder: subject, destination: { id: destination, kind: 'place' } },
+      bindings,
       overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
         time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },

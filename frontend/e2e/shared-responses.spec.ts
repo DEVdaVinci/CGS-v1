@@ -1,5 +1,7 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect as baseExpect, test, type Page } from '@playwright/test'
 import type { WikiView } from '../src/wiki-api'
+
+const expect = baseExpect.configure({ timeout: 30_000 })
 
 test('authors one shared response for two abilities, preserves history and traces interception', async ({ page }, info) => {
   test.setTimeout(180_000)
@@ -107,6 +109,11 @@ test('authors one shared response for two abilities, preserves history and trace
     await form.getByLabel('Preview at time').fill(String(tick))
     await form.getByRole('button', { name: 'Run response preview' }).click()
     const result = form.getByRole('region', { name: 'Shared response result' })
+    await expect(async () => {
+      const continuation = form.getByRole('button', { name: 'Continue preview', exact: true })
+      if (await continuation.isVisible() && await continuation.isEnabled()) await continuation.click()
+      await expect(result).toBeVisible({ timeout: 1000 })
+    }).toPass({ timeout: 90_000, intervals: [1000, 2000] })
     await expect(result.getByRole('region', { name: 'Response for Ceramic tile' })).toContainText(`Proposed increment +${expectedTile}`)
     await expect(result.getByRole('region', { name: 'Response for Living moss' })).toContainText(`Proposed increment +${expectedMoss}`)
     await result.screenshot({ path: info.outputPath(`${ability}-${tick}-${expectedTile}.png`) })

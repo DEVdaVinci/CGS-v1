@@ -5,7 +5,7 @@ from uuid import uuid4
 from cgs.api import CgsError
 
 from .wiki import wiki_access
-from .wiki_activation import UnsupportedActivation, evaluate_activation
+from .wiki_expressions import InvalidExpression
 from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression
 from .wiki_rule_reads import evaluate_author_rating_requirements
 from .wiki_rule_revisions import matches_rule_time, read_rule_revision
@@ -82,20 +82,25 @@ def preview_rating_candidate(world_id, account_id, request):
     if not matches_rule_time(effective_terms, tick):
         return _result(frame, applicability="outside", revisions=revisions)
     if request["purpose"] == definition["purpose"] == "use":
-        destination = request["bindings"].get("destination")
-        if not destination or destination["kind"] != "place" or len(request["bindings"]) != 2:
-            return unsupported("UNSUPPORTED_PREVIEW_BINDING")
+        from .wiki_action_composition import evaluate_action
         try:
-            allowed, code, clause, effects = evaluate_activation(
-                world_id, account_id, definition, holder["id"], destination["id"], tick, frame["source_edit"],
+            allowed, code, clause, effects, reasons, dependencies = evaluate_action(
+                world_id, account_id, definition, request["bindings"], tick, frame["source_edit"],
             )
-        except UnsupportedActivation:
+        except InvalidExpression:
             return unsupported("UNSUPPORTED_ACTIVATION_EXPRESSION")
+        evidence = sorted({identity for dependency in dependencies for identity in dependency.get("evidence", [])})
+        if len(reasons) > 100 or len(effects) > 512 or len(evidence) > 512:
+            result = _result(frame, revisions=revisions, computation="exhausted", reasons=[_reason("ACTION_PROJECTION_LIMIT")])
+            result.update(coverage="partial", outstanding=["Action diagnostics exceed the projection limit."])
+            return result
         value = {"kind": "unknown", "reason": code} if allowed is None else {"kind": "boolean", "value": allowed}
-        return _result(
+        result = _result(
             frame, revisions=revisions, outcome={"type": "activation_eligibility", "value": value},
-            reasons=[_reason(code, clause)], effects=effects,
+            reasons=reasons, effects=effects,
         )
+        result["visible_dependencies"] = [{"id": identity, "kind": "assertion"} for identity in evidence]
+        return result
     if (
         request["purpose"] not in ("acquisition", "retention") or definition["purpose"] != request["purpose"]
         or definition["roles"] != {"holder": "character"} or definition.get("stages")

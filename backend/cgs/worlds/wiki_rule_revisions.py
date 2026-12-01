@@ -36,7 +36,7 @@ def _validate_rating_definition(wiki, definition):
     if (
         definition["registry"] != RATING_REGISTRY_V1
         or definition["purpose"] not in ("acquisition", "retention", "use")
-        or definition["source"]
+        or (definition["source"] and definition["purpose"] != "use")
         or effective["kind"] != "constraints"
         or any(term["kind"] not in ("exact", "lower", "upper") for term in terms)
     ):
@@ -47,6 +47,10 @@ def _validate_rating_definition(wiki, definition):
         reject("EMPTY_EFFECTIVE_TIME", "Choose effective dates that share at least one tick.")
 
     if definition["purpose"] == "use":
+        for source in definition["source"]:
+            if source["kind"] != "source":
+                reject("INVALID_RULE_SOURCE", "Choose a Source record for rule provenance.")
+            entry_for(wiki, source["id"], "source")
         validate_activation(wiki, definition)
         return
     if (

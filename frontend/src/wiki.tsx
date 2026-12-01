@@ -41,7 +41,7 @@ type RuleEdit =
   | { kind: 'operational-rule'; revision?: WikiRuleRevision }
   | { kind: 'operational-preview'; revision: WikiRuleRevision }
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
-  | { kind: 'activation-rule' }
+  | { kind: 'activation-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
   | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation }
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
@@ -611,7 +611,9 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           </div>
           {article.activation_rules.length === 0 && <p className="muted">No activation rules recorded.</p>}
           {article.activation_rules.map(revision => <div className="wiki-card-heading" key={revision.id}>
-            <p>Revision {revision.revision} · Reserve cost, move holder, apply timed status</p>
+            <p>Revision {revision.revision} · Ordered activation effects</p>
+            {edit && <button className="button secondary" type="button"
+              onClick={() => edit({ kind: 'activation-rule', revision })}>Edit activation composition</button>}
             {edit && <button className="button secondary" type="button"
               onClick={() => edit({ kind: 'activation-preview', revision })}>Preview activation</button>}
           </div>)}
@@ -1532,10 +1534,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                         <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
                           at={view.at} revision={editing.revision} purpose={editing.purpose} />}
                       {editing?.kind === 'activation-rule' && activeArticle &&
-                        <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} at={view.at} />}
+                        <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} />}
                       {editing?.kind === 'activation-preview' && view.edit_counter !== undefined &&
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
-                          edit={view.edit_counter} entries={view.entries} at={view.at} onCancel={actions.onCancel} />}
+                          edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
                         <GrantRepairReview {...actions} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
                           token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}

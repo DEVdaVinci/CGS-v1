@@ -1,0 +1,466 @@
+"""Typed ordered proposals over a private working frame; never a Wiki writer."""
+
+from decimal import Decimal, DecimalException, Inexact, localcontext
+from uuid import NAMESPACE_URL, uuid5
+
+from django.db import connection, transaction
+
+from cgs.api import CgsError, resource_unavailable
+from .drafts import _scoped_read
+from .models import WikiAssertion, WikiEntry, WikiLearnedAbility, WikiWorld
+from .wiki import at_tick, entry_for, typed_assertion, wiki_access
+from .wiki_expressions import UNITS, InvalidExpression, compatible, evaluate_expression, signature, validate_expression
+from .wiki_operational_rules import entry_kinds, field_type
+from .wiki_records import effective_values
+from .wiki_schema import ENTITY_KINDS, FIELDS, MAX_CLOCK, PHYSICAL
+from .wiki_work_budget import charge_nodes
+
+
+def literal(kind, **values):
+    return {"kind": "const", "value": {"kind": kind, **values}}
+
+
+def quantity(amount, unit):
+    return {"kind": "quantity", "decimal": format(Decimal(amount), "f"), "unit": unit}
+
+
+def ref_value(ref):
+    return {"kind": "ref", "ref": ref}
+
+
+def text_operand(node):
+    if node.get("kind") != "const" or node["value"].get("kind") != "text":
+        raise InvalidExpression("Choose a literal field key.")
+    return node["value"]["value"]
+
+
+def slot_type(node, subject_kind, qualifier, link=False):
+    key = text_operand(node["bindings"]["field"])
+    if key == "resource_amount":
+        if (link or not set(entry_kinds(subject_kind)) <= set(FIELDS[key].kinds)
+                or qualifier != ("ref", "resource")):
+            raise InvalidExpression("Choose a resource balance slot and its resource qualifier.")
+        source = node["bindings"].get("qualifier", {})
+        if source.get("kind") != "const" or source["value"].get("kind") != "ref":
+            raise InvalidExpression("Resource slots require a pinned resource identity for their unit.")
+        return "quantity", source["value"]["ref"]["id"]
+    return field_type(subject_kind, key, qualifier, link)
+
+
+def operands(node):
+    """Expand only the legacy implicit holder operands, without rewriting storage."""
+    bindings = dict(node["bindings"])
+    op = node["operator"]
+    if op == "O16":
+        bindings.setdefault("payer", {"kind": "role", "name": "holder"})
+    elif op in ("O21", "O22"):
+        bindings.setdefault("subject", {"kind": "role", "name": "holder"})
+    return bindings
+
+
+def compile_action(definition):
+    roles = definition["roles"]
+    if (roles.get("holder") != "character" or any(kind not in (*ENTITY_KINDS, "character") for kind in roles.values())
+            or definition.get("result_domain") != "proposed_effects" or definition.get("stages")):
+        raise InvalidExpression("Declare typed roles, a character holder and proposed effects.")
+
+    def pure(node):
+        return validate_expression(node, field_type, roles, typed_read=slot_type)
+
+    def subject(node):
+        kind = pure(node)
+        if kind[0] != "ref":
+            raise InvalidExpression("Choose a typed subject reference.")
+        return kind[1]
+
+    def visit(node):
+        if node.get("kind") != "call":
+            raise InvalidExpression("An effect group must contain operations.")
+        op, args, bindings = node["operator"], node["args"], operands(node)
+        if op == "O23" and not bindings:
+            for child in args:
+                visit(child)
+            return
+        if op == "O15" and len(args) == 3 and not bindings:
+            if pure(args[0]) != ("boolean", None):
+                raise InvalidExpression("An effect choice requires a Boolean condition.")
+            visit(args[1])
+            visit(args[2])
+            return
+        if args:
+            raise InvalidExpression("Use named typed operands for each operation.")
+        if op == "O16" and set(bindings) == {"payer", "resource", "amount"}:
+            payer = subject(bindings["payer"])
+            resource = bindings["resource"]
+            if resource.get("kind") != "const" or pure(resource) != ("ref", "resource"):
+                raise InvalidExpression("Choose a pinned resource for its quantity unit.")
+            if not set(entry_kinds(payer)) <= set(FIELDS["resource_amount"].kinds):
+                raise InvalidExpression("The payer has no supported resource balance slot.")
+            if pure(bindings["amount"]) != ("quantity", resource["value"]["ref"]["id"]):
+                raise InvalidExpression("Cost amount must use the selected resource's unit.")
+            if bindings["amount"]["kind"] == "const" and Decimal(bindings["amount"]["value"]["decimal"]) < 0:
+                raise InvalidExpression("Cost cannot be negative.")
+            return
+        if op in ("O17", "O18") and {"subject", "field", "value" if op == "O17" else "delta"} <= bindings.keys() and not bindings.keys() - {"subject", "field", "value", "delta", "qualifier"}:
+            if ("delta" in bindings) != (op == "O18") or ("value" in bindings) != (op == "O17"):
+                raise InvalidExpression("Choose a value for set or a signed delta for adjust.")
+            kind = subject(bindings["subject"])
+            key = text_operand(bindings["field"])
+            field = FIELDS.get(key)
+            if field is None or field.initial_only or field.value_kind == "reference":
+                raise InvalidExpression("Choose a mutable value field; use a link operation for relationships.")
+            if op == "O17" and field.section != PHYSICAL:
+                raise InvalidExpression("Set value requires a physical field, not an observation or editorial record.")
+            qualifier = pure(bindings["qualifier"]) if "qualifier" in bindings else None
+            target = slot_type({"bindings": bindings}, kind, qualifier)
+            value_type = pure(bindings["value" if op == "O17" else "delta"])
+            if not compatible(target, value_type) or (op == "O18" and target[0] != "quantity"):
+                raise InvalidExpression("Value and field must have compatible types and units.")
+            return
+        if op in ("O19", "O20") and {"source", "relation", "target"} <= bindings.keys() and not bindings.keys() - {"source", "relation", "target", "qualifier", "coverage"}:
+            source, target = subject(bindings["source"]), subject(bindings["target"])
+            field = FIELDS.get(text_operand(bindings["relation"]))
+            if (field is None or not field.target_kinds or field.initial_only
+                    or not set(entry_kinds(source)) <= set(field.kinds)
+                    or not set(entry_kinds(target)) <= set(field.target_kinds)):
+                raise InvalidExpression("Choose a relationship with compatible source and target types.")
+            qualifier = pure(bindings["qualifier"]) if "qualifier" in bindings else None
+            if (qualifier and qualifier != ("ref", field.qualifier_kind)) or (field.qualifier_required and not qualifier):
+                raise InvalidExpression("Choose the relationship's required typed qualifier.")
+            if "coverage" in bindings and pure(bindings["coverage"]) != ("boolean", None):
+                raise InvalidExpression("History coverage must be Boolean.")
+            return
+        if op == "O21" and set(bindings) == {"subject", "destination"}:
+            field_type(subject(bindings["subject"]), "located_in", None)
+            if pure(bindings["destination"]) != ("ref", "place"):
+                raise InvalidExpression("Movement requires a place destination; point movement needs its position contract.")
+            return
+        if op == "O22" and {"subject", "status"} <= bindings.keys() and set(bindings) in (
+                {"subject", "status", "duration"}, {"subject", "status", "start", "end"}):
+            subject(bindings["subject"])
+            if pure(bindings["status"]) != ("ref", "status_def") or any(
+                    pure(bindings[key]) != ("quantity", "tick") for key in bindings.keys() - {"subject", "status"}):
+                raise InvalidExpression("A bounded status requires a status reference and tick quantities.")
+            if "duration" in bindings and bindings["duration"]["kind"] == "const":
+                amount = Decimal(bindings["duration"]["value"]["decimal"])
+                if not 1 <= amount <= MAX_CLOCK or amount != amount.to_integral_value():
+                    raise InvalidExpression("Status duration must be a positive whole number of ticks.")
+            return
+        raise InvalidExpression("Unsupported effect operator or operands.")
+
+    # One bound covers effects and all embedded expressions together.
+    pending, count, clauses = [(definition["expression"], 0)], 0, set()
+    while pending:
+        node, depth = pending.pop()
+        charge_nodes()
+        count += 1
+        if count > 512 or depth > 32:
+            raise InvalidExpression("Composition exceeds 512 nodes or depth 32.")
+        if node["kind"] == "call":
+            if node["clause"] in clauses:
+                raise InvalidExpression("Each expression occurrence requires its own stable clause identity.")
+            clauses.add(node["clause"])
+            pending.extend((child, depth + 1) for child in (*node["args"], *node["bindings"].values()))
+    try:
+        visit(definition["expression"])
+    except (KeyError, TypeError) as error:
+        raise InvalidExpression("Provide every typed operation operand.") from error
+    return definition["expression"]["clause"]
+
+
+def validate_action(wiki, definition):
+    compile_action(definition)
+    entry_for(wiki, definition["entry"], "ability")
+    pending = [definition["expression"]]
+    while pending:
+        node = pending.pop()
+        if node["kind"] == "const" and node["value"]["kind"] == "ref":
+            ref = node["value"]["ref"]
+            if entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
+                raise InvalidExpression("Choose a reference of its declared type in this Wiki.")
+        if node["kind"] == "call":
+            pending.extend((*node["args"], *node["bindings"].values()))
+
+
+class IncompleteProposal(Exception):
+    def __init__(self, code, clause, unresolved=False):
+        self.code, self.clause, self.unresolved = code, clause, unresolved
+
+
+class WorkingFrame:
+    def __init__(self, wiki, bindings, tick):
+        self.wiki, self.bindings, self.tick = wiki, bindings, tick
+        self.cache, self.writes, self.effects, self.reasons, self.dependencies = {}, {}, [], [], []
+        self.current_clause = None
+        self.actual, self.expected, self.evidence = None, None, []
+        self.status_intervals = {}
+
+    @staticmethod
+    def key(subject, field, qualifier):
+        return subject["id"], field, qualifier["id"] if qualifier else None
+
+    def read(self, subject, field, qualifier):
+        key = self.key(subject, field, qualifier)
+        if key not in self.cache:
+            entry = entry_for(self.wiki, subject["id"])
+            facts = at_tick(WikiAssertion.objects.filter(entry=entry), self.tick)
+            rows = [row for row in effective_values(entry, facts, self.tick, evidence_field=field)
+                    if row["field"] == field and row.get("qualifier_id") == key[2]]
+            ids = sorted({identity for row in rows for identity in row.get("assertion_ids", [])})
+            evidence = [{"id": identity, "kind": "assertion"} for identity in ids]
+            atoms = []
+            descriptor = FIELDS[field]
+            for row in rows:
+                if row["state"] != "value":
+                    continue
+                if descriptor.value_kind == "reference":
+                    target = entry_for(self.wiki, row["value"])
+                    atom = ref_value({"id": str(target.pk), "kind": descriptor.target_kind or target.kind})
+                elif descriptor.value_kind in ("integer", "decimal"):
+                    unit = qualifier["id"] if field == "resource_amount" else field_type(subject["kind"], field,
+                        ("ref", qualifier["kind"]) if qualifier else None)[1]
+                    atom = quantity(row["value"], unit)
+                else:
+                    atom = {"kind": "text", "value": row["value"]}
+                if atom not in atoms:
+                    atoms.append(atom)
+            # Unknown/conflict rows must not disappear beside a known candidate.
+            if any(row["state"] == "conflict" or (row["state"] != "value" and row.get("assertion_ids")) for row in rows):
+                atoms.append({"kind": "unknown", "reason": "The field contains unresolved evidence."})
+            self.cache[key] = atoms, evidence
+        atoms, evidence = self.cache[key]
+        dependency = {"subject": subject, "field": field, "qualifier": qualifier, "tick": self.tick,
+                      "evidence": [item["id"] for item in evidence], "absent": not atoms}
+        return list(atoms), evidence, dependency
+
+    def value(self, node):
+        value, reasons, dependencies = evaluate_expression(node, self.bindings, self.read)
+        self.reasons.extend(reasons)
+        self.dependencies.extend(dependencies)
+        return value
+
+    def one(self, subject, field, qualifier, clause, code="INPUT_UNRESOLVED"):
+        atoms, evidence, dependency = self.read(subject, field, qualifier)
+        self.dependencies.append(dependency)
+        if len(atoms) != 1 or atoms[0]["kind"] == "unknown":
+            raise IncompleteProposal(code, clause, True)
+        return atoms[0], evidence
+
+    def write(self, subject, field, qualifier, atoms, mode, clause):
+        key = self.key(subject, field, qualifier)
+        previous = self.writes.get(key)
+        if previous and (mode == "set" or previous == "set"):
+            raise IncompleteProposal("AMBIGUOUS_WORKING_WRITE", clause)
+        self.writes[key] = mode
+        _, evidence, _ = self.read(subject, field, qualifier)
+        self.cache[key] = atoms, evidence
+
+    def validate_value(self, subject, field, qualifier, value):
+        entry = entry_for(self.wiki, subject["id"])
+        descriptor = FIELDS[field]
+        if value["kind"] == "quantity":
+            amount = Decimal(value["decimal"])
+            unit = qualifier["id"] if field == "resource_amount" else field_type(subject["kind"], field,
+                    ("ref", qualifier["kind"]) if qualifier else None)[1]
+            if value["unit"] != unit:
+                amount = amount * UNITS[value["unit"]][1] / UNITS[unit][1]
+            if descriptor.value_kind == "integer":
+                if amount != amount.to_integral_value():
+                    raise InvalidExpression("Integer slots cannot contain fractional quantities.")
+                raw = int(amount)
+            else:
+                raw = format(amount, "f")
+            atom = quantity(amount, unit)
+        elif value["kind"] == "ref":
+            raw, atom = value["ref"]["id"], value
+        else:
+            raw, atom = value["value"], value
+        typed_assertion(entry, field, raw, qualifier["id"] if qualifier else None, tick=self.tick)
+        return atom
+
+    def cycle(self, subject, field, qualifier, target):
+        if not (FIELDS[field].acyclic or field == "located_in"):
+            return False
+        pending, seen = [target], set()
+        while pending:
+            charge_nodes()
+            current = pending.pop()
+            if current["id"] == subject["id"]:
+                return True
+            if current["id"] in seen:
+                continue
+            seen.add(current["id"])
+            related_fields = ("parent_goal", "shared_parent_goal") if field in ("parent_goal", "shared_parent_goal") else (field,)
+            atoms = []
+            for related_field in related_fields:
+                related_atoms, _, dependency = self.read(current, related_field, qualifier)
+                self.dependencies.append(dependency)
+                atoms.extend(related_atoms)
+            if any(atom["kind"] == "unknown" for atom in atoms):
+                raise IncompleteProposal("RELATIONSHIP_HISTORY_UNRESOLVED", None, True)
+            pending.extend(atom["ref"] for atom in atoms if atom["kind"] == "ref")
+        return False
+
+    def run(self, node, stage):
+        charge_nodes()
+        op, clause, bindings = node["operator"], node["clause"], operands(node)
+        self.current_clause = clause
+        self.actual, self.expected, self.evidence = None, None, []
+        if op == "O23":
+            for child in node["args"]:
+                self.run(child, stage)
+            return
+        if op == "O15":
+            condition = self.value(node["args"][0])
+            if condition["kind"] == "unknown":
+                self.reasons.extend({"id": str(uuid5(NAMESPACE_URL, branch["clause"] + "possible")),
+                    "code": "POSSIBLE_BRANCH", "clause": branch["clause"], "actual": None,
+                    "expected": None, "evidence": [], "parents": []} for branch in node["args"][1:])
+                raise IncompleteProposal("CONDITIONAL_BRANCHES_UNRESOLVED", clause, True)
+            self.run(node["args"][1 if condition["value"] else 2], stage)
+            return
+        values = {key: self.value(value) for key, value in bindings.items()}
+        if any(value["kind"] == "unknown" for value in values.values()):
+            raise IncompleteProposal("OPERATION_INPUT_UNRESOLVED", clause, True)
+        refs = lambda key: values[key]["ref"]
+        qualifier = refs("qualifier") if "qualifier" in values else None
+        arguments = dict(values)
+        output_operator = op
+        if op == "O16":
+            payer, resource = refs("payer"), refs("resource")
+            if payer["id"] != self.bindings["holder"]["id"]:
+                raise IncompleteProposal("PAYMENT_AUTHORITY_REQUIRED", clause, True)
+            before, evidence = self.one(payer, "resource_amount", resource, clause, "BALANCE_UNRESOLVED")
+            self.actual, self.expected, self.evidence = before, values["amount"], evidence
+            cost = Decimal(values["amount"]["decimal"])
+            if cost < 0:
+                raise IncompleteProposal("NEGATIVE_COST", clause)
+            if Decimal(before["decimal"]) < cost:
+                raise IncompleteProposal("INSUFFICIENT_RESOURCE", clause)
+            after = self.validate_value(payer, "resource_amount", resource,
+                                        quantity(Decimal(before["decimal"]) - cost, resource["id"]))
+            self.write(payer, "resource_amount", resource, [after], "adjust", clause)
+            output_operator = "O18"
+            arguments = {"holder": ref_value(payer), "resource": ref_value(resource), "before": before,
+                         "delta": quantity(-cost, resource["id"]), "after": after}
+        elif op in ("O17", "O18"):
+            subject, field = refs("subject"), values["field"]["value"]
+            before, evidence = self.one(subject, field, qualifier, clause)
+            self.actual, self.expected, self.evidence = before, values.get("value", values.get("delta")), evidence
+            after = values["value"] if op == "O17" else quantity(
+                Decimal(before["decimal"]) + (Decimal(values["delta"]["decimal"]) if before["unit"] == values["delta"]["unit"]
+                    else Decimal(values["delta"]["decimal"]) * UNITS[values["delta"]["unit"]][1] / UNITS[before["unit"]][1]), before["unit"])
+            after = self.validate_value(subject, field, qualifier, after)
+            if field == "resource_amount" and Decimal(after["decimal"]) < 0:
+                raise IncompleteProposal("RESOURCE_BALANCE_POLICY_REQUIRED", clause, True)
+            self.write(subject, field, qualifier, [after], "set" if op == "O17" else "adjust", clause)
+            arguments.update(before=before, after=after)
+        elif op in ("O19", "O20"):
+            subject, target, field = refs("source"), refs("target"), values["relation"]["value"]
+            atoms, evidence, dependency = self.read(subject, field, qualifier)
+            self.actual, self.expected, self.evidence = {"kind": "collection", "members": atoms}, ref_value(target), evidence
+            self.dependencies.append(dependency)
+            if any(atom["kind"] == "unknown" for atom in atoms):
+                raise IncompleteProposal("RELATIONSHIP_HISTORY_UNRESOLVED", clause, True)
+            exists = any(atom["ref"]["id"] == target["id"] for atom in atoms)
+            if op == "O19":
+                if exists:
+                    raise IncompleteProposal("DUPLICATE_ACTIVE_LINK", clause)
+                if atoms and not FIELDS[field].many:
+                    raise IncompleteProposal("ACTIVE_LINK_CONFLICT", clause)
+                if self.cycle(subject, field, qualifier, target):
+                    raise IncompleteProposal("RELATIONSHIP_CYCLE", clause)
+                self.validate_value(subject, field, qualifier, ref_value(target))
+                atoms.append(ref_value(target))
+            else:
+                if not exists:
+                    closed = values.get("coverage") == {"kind": "boolean", "value": True}
+                    raise IncompleteProposal("ABSENT_LINK" if closed else "RELATIONSHIP_HISTORY_UNRESOLVED", clause, not closed)
+                atoms = [atom for atom in atoms if atom["ref"]["id"] != target["id"]]
+            self.write(subject, field, qualifier, atoms, "link", clause)
+        elif op == "O21":
+            subject, destination = refs("subject"), refs("destination")
+            before, evidence = self.one(subject, "located_in", None, clause, "ORIGIN_UNRESOLVED")
+            self.actual, self.expected, self.evidence = before, ref_value(destination), evidence
+            if self.cycle(subject, "located_in", None, destination):
+                raise IncompleteProposal("RELATIONSHIP_CYCLE", clause)
+            after = self.validate_value(subject, "located_in", None, ref_value(destination))
+            self.write(subject, "located_in", None, [after], "set", clause)
+            arguments.update(origin=before)
+        elif op == "O22":
+            start = Decimal(values["start"]["decimal"]) if "start" in values else Decimal(self.tick)
+            end = Decimal(values["end"]["decimal"]) if "end" in values else start + Decimal(values["duration"]["decimal"])
+            if any(value != value.to_integral_value() for value in (start, end)) or not 0 <= start < end <= MAX_CLOCK:
+                raise IncompleteProposal("STATUS_END_OUT_OF_RANGE", clause)
+            status_key = (refs("subject")["id"], refs("status")["id"])
+            if any(start < previous_end and previous_start < end for previous_start, previous_end in self.status_intervals.get(status_key, [])):
+                raise IncompleteProposal("STATUS_STACKING_POLICY_REQUIRED", clause, True)
+            self.status_intervals.setdefault(status_key, []).append((start, end))
+            arguments = {"subject": values["subject"], "status": values["status"],
+                         "start": quantity(start, "tick"), "end": quantity(end, "tick")}
+        self.effects.append({"operator": output_operator, "source_clause": clause, "stage": stage, "arguments": arguments})
+        self.reasons.append({"id": str(uuid5(NAMESPACE_URL, clause + "proposed")), "code": "OPERATION_PROPOSED",
+            "clause": clause, "actual": self.actual, "expected": self.expected, "evidence": self.evidence, "parents": []})
+
+
+def evaluate_action(world_id, account_id, definition, bindings, tick, expected_edit):
+    nested = connection.in_atomic_block
+    with transaction.atomic():
+        if not nested:
+            _scoped_read()
+        wiki_access(world_id, account_id)
+        wiki = WikiWorld.objects.get(pk=world_id)
+        if wiki.edit_counter != expected_edit:
+            raise CgsError(409, "STALE_WIKI", "This Wiki changed before you previewed.", conflict_revision=wiki.edit_counter)
+        validate_action(wiki, definition)
+        stage = definition["expression"]["clause"]
+        if set(bindings) != set(definition["roles"]) or any(
+                bindings[role]["kind"] != kind for role, kind in definition["roles"].items()):
+            raise InvalidExpression("Bind every declared role with its exact type.")
+        for ref in bindings.values():
+            if entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
+                raise resource_unavailable()
+        grant = WikiLearnedAbility.objects.filter(character_id=bindings["holder"]["id"],
+                ability_id=definition["entry"], learned_at__lte=tick).first()
+        check = grant.evaluations.order_by("-source_edit").first() if grant else None
+        code, allowed = None, False
+        if grant and grant.ended_at is not None and tick >= grant.ended_at:
+            code = "ACCESS_ENDED"
+        elif grant is None or (check and check.status == "failed"):
+            code = "GRANT_REQUIRED"
+        elif check and check.status == "unresolved":
+            code, allowed = "GRANT_UNRESOLVED", None
+        if code is None:
+            from .wiki_retention import retention_at
+            retention = retention_at(grant, tick)
+            if retention and retention.status in ("failed", "unresolved"):
+                code = "RETENTION_REQUIREMENT_FAILED" if retention.status == "failed" else "RETENTION_UNRESOLVED"
+                allowed = False if retention.status == "failed" else None
+        frame = WorkingFrame(wiki, bindings, tick)
+        clause = stage
+        if code is None:
+            try:
+                with localcontext() as context:
+                    context.prec = 50
+                    context.traps[Inexact] = True
+                    frame.run(definition["expression"], stage)
+                allowed, code = True, "ACTIVATION_READY"
+            except IncompleteProposal as error:
+                allowed, code, clause = None if error.unresolved else False, error.code, error.clause or stage
+            except (CgsError, InvalidExpression, DecimalException) as error:
+                if isinstance(error, CgsError) and error.status_code != 422:
+                    raise
+                allowed, code, clause = False, "INVALID_OPERATION_VALUE", frame.current_clause or stage
+        reason = {"id": str(uuid5(NAMESPACE_URL, clause + code)), "code": code, "clause": clause,
+                  "actual": frame.actual if allowed is not True else None,
+                  "expected": frame.expected if allowed is not True else None,
+                  "evidence": frame.evidence if allowed is not True else [], "parents": []}
+        reasons = [reason, *frame.reasons]
+        if allowed is not True:
+            # Provisional trace is evidence, never an executable effects bundle.
+            reasons.extend({"id": str(uuid5(NAMESPACE_URL, effect["source_clause"] + "provisional")),
+                "code": "PROVISIONAL_STEP", "clause": effect["source_clause"],
+                "actual": {"kind": "collection", "members": [atom for key, value in effect["arguments"].items()
+                    for atom in ({"kind": "text", "value": key}, value)]},
+                "expected": None, "evidence": [], "parents": [reason["id"]]} for effect in frame.effects)
+        return allowed, code, clause, frame.effects if allowed is True else [], reasons, frame.dependencies

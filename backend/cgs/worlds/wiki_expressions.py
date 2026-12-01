@@ -141,13 +141,18 @@ def evaluate_expression(root, roles, read, *, units=UNITS):
         if op in ("O02", "O07"):
             subject, _ = visit(bindings["subject"])
             qualifier, _ = visit(bindings["qualifier"]) if "qualifier" in bindings else (None, [])
+            if subject["kind"] == "unknown" or (qualifier and qualifier["kind"] == "unknown"):
+                reason(node, unknown)
+                return unknown, []
             values, evidence, dependency = read(subject["ref"], bindings["field"]["value"]["value"],
                                                 qualifier["ref"] if qualifier else None)
             dependencies.append(dependency)
             if op == "O02":
                 return (values[0] if len(values) == 1 else unknown), evidence
             target, _ = visit(bindings["target"])
-            if target in values:
+            if target["kind"] == "unknown":
+                value = unknown
+            elif target in values:
                 value = {"kind": "boolean", "value": True}
             else:
                 coverage, coverage_evidence = visit(bindings["coverage"])
