@@ -252,8 +252,9 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
   </div>
 }
 
-export function OperationalPreview({ revision, entries, worldId, token, edit, at, ...actions }: FormActions & {
+export function OperationalPreview({ revision, entries, worldId, token, edit, at, canSave = true, ...actions }: FormActions & {
   revision: WikiRuleRevision; entries: WikiEntry[]; worldId: string; token: string; edit: number; at: number | null
+  canSave?: boolean
 }) {
   const [subject, setSubject] = useState('')
   const [tick, setTick] = useState(String(at ?? 0))
@@ -276,13 +277,13 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
     <button className="button secondary" type="submit" disabled={pending || actions.busy || Boolean(preview.work)}>Preview rule</button>
     <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {error && <p role="alert">{error}</p>}{result && <RuleResult result={result} entries={entries} />}
-    <label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
+    {canSave && <><label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
       <option value="strict">Block contradictions or unresolved checks</option><option value="flag">Save and flag</option></select></label>
     <button className="button primary" type="button" disabled={!subject || pending || actions.busy} onClick={event => {
       if (event.currentTarget.form?.reportValidity()) actions.onSave({
         op: 'record_rule_evaluation', revision_id: revision.id, subject_id: subject, tick: Number(tick), policy,
       })
-    }}>Save finding</button>
+    }}>Save finding</button></>}
     <button className="button secondary" type="button" onClick={actions.onCancel}>Cancel</button>
   </form>
 }

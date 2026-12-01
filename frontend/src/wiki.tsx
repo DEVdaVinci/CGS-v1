@@ -48,6 +48,7 @@ type RuleEdit =
   | { kind: 'activation-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
   | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation }
+type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'shared-preview' | 'grant-repairs' }>
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
   | { kind: 'calendar' } | { kind: 'world-introduction' }
@@ -506,8 +507,9 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
   </details>
 }
 
-function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onTimeline, onCreateRelated, onLayoutEdit, mapPanel }: {
+function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel }: {
   article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit | RuleEdit) => void
+  onPreview?: (preview: RulePreview) => void
   breadcrumbs: ReactNode
   history: boolean; historyPanel?: WikiHistoryPanel; historyControls: ReactNode
   historyHref: (panel: WikiHistoryPanel) => string; onShowHistory: (panel?: WikiHistoryPanel) => void; onShowOverview: () => void
@@ -520,6 +522,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
   const isPlace = article.entry.kind === 'place'
   const isActor = isWikiActor(article.entry)
   const edit = display.navigationLocked ? undefined : onEdit
+  const preview = display.navigationLocked ? undefined : onPreview
   const values = (article.values ?? []).filter((item) => item.state !== 'unknown' || item.field === 'death_tick')
   const summary = values.find((item) => item.field === 'description')
   const specificType = values.find((item) => ['place_type', 'group_type', 'item_type', 'ability_type', 'role_category'].includes(item.field))
@@ -595,7 +598,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       )}
       {!view.viewpoint && article.operational_rules && <OperationalRules rules={article.operational_rules} entries={view.entries}
         onEdit={edit && (revision => edit({ kind: 'operational-rule', revision }))}
-        onPreview={edit && (revision => edit({ kind: 'operational-preview', revision }))} />}
+        onPreview={preview && (revision => preview({ kind: 'operational-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks checks={article.rule_evaluations}
         entries={view.entries} entryHref={display.entryHref} />}
       {!view.viewpoint && <DiscoveryScopes rules={article.operational_rules ?? []} scopes={article.discovery_scopes ?? []} entries={view.entries}
@@ -606,15 +609,15 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         </div>
         {(article.mechanism_rules ?? []).map(revision => <div key={revision.id} className="wiki-card-heading">
           <p>Revision {revision.revision} · {Object.keys(revision.definition.outputs ?? {}).join(', ') || 'Ordered effects'}</p>
-          {edit && <><button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-definition', revision })}>Edit reusable mechanism</button>
-            <button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-preview', revision })}>Preview mechanism</button></>}
+          {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-definition', revision })}>Edit reusable mechanism</button>}
+          {preview && <button type="button" className="button secondary" onClick={() => preview({ kind: 'mechanism-preview', revision })}>Preview mechanism</button>}
         </div>)}
       </section>}
       {!view.viewpoint && <SharedLibraryPanel entry={article.entry} library={view.shared_library ?? []}
         values={article.property_values ?? []} history={article.response_history ?? []} entries={view.entries} href={display.entryHref}
         onDefine={edit && ((purpose, revision) => edit({ kind: 'library-definition', purpose, revision }))}
         onValue={edit && (record => edit({ kind: 'property-value', record }))}
-        onPreview={edit && (emission => edit({ kind: 'shared-preview', emission }))} />}
+        onPreview={preview && (emission => preview({ kind: 'shared-preview', emission }))} />}
       {!view.viewpoint && article.activation_rules && (
         <section className="wiki-block" aria-label="Activation rules">
           <div className="wiki-card-heading">
@@ -628,8 +631,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
             <p>Revision {revision.revision} · Ordered activation effects</p>
             {edit && <button className="button secondary" type="button"
               onClick={() => edit({ kind: 'activation-rule', revision })}>Edit activation composition</button>}
-            {edit && <button className="button secondary" type="button"
-              onClick={() => edit({ kind: 'activation-preview', revision })}>Preview activation</button>}
+            {preview && <button className="button secondary" type="button"
+              onClick={() => preview({ kind: 'activation-preview', revision })}>Preview activation</button>}
           </div>)}
         </section>
       )}
@@ -814,10 +817,10 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                       {edit && <div className="wiki-repair-actions">
                         <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>
                         <button type="button" className="button secondary" onClick={() => edit({ kind: 'ability-assignment', learned })}>Record planned assignment</button>
-                        {learned.evaluations?.[0] && ['failed', 'unresolved'].includes(learned.evaluations[0].status) &&
-                          <button type="button" className="button secondary"
-                            onClick={() => edit({ kind: 'grant-repairs', evaluation: learned.evaluations![0] })}>Review repairs</button>}
                       </div>}
+                      {preview && learned.evaluations?.[0] && ['failed', 'unresolved'].includes(learned.evaluations[0].status) &&
+                        <button type="button" className="button secondary"
+                          onClick={() => preview({ kind: 'grant-repairs', evaluation: learned.evaluations![0] })}>Review repairs</button>}
                     </li>
                   ))}
                 </ul>
@@ -1064,6 +1067,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   const showingHistory = Boolean(location.history || at !== null)
   const navigationLocked = Boolean(editing || pinEditing || attempt || saving)
   const canBuild = Boolean(view?.can_edit && buildMode)
+  const canAnalyze = Boolean(view && !view.viewpoint && view.edit_counter !== undefined)
   const clearAttempt = useCallback(() => {
     storeWikiAttempt(account.account_id, worldId, null)
     setAttempt(null)
@@ -1527,6 +1531,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'operational-rule' && <OperationalRuleForm {...actions}
                     entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
                   {editing?.kind === 'operational-preview' && view.edit_counter !== undefined && <OperationalPreview {...actions}
+                    canSave={canBuild}
                     revision={editing.revision} entries={view.entries} worldId={worldId} token={account.csrf_token}
                     edit={view.edit_counter} at={view.at} />}
                   {editing?.kind === 'discovery-scope' && <DiscoveryScopeForm {...actions} rule={editing.rule} scope={editing.scope}
@@ -1538,6 +1543,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'property-value' && activeArticle && <PropertyValueForm {...actions}
                     entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
                   {editing?.kind === 'shared-preview' && view.edit_counter !== undefined && <SharedResponsePreview {...actions}
+                    canSave={canBuild}
                     emission={editing.emission} worldId={worldId} accountId={account.account_id} token={account.csrf_token} edit={view.edit_counter}
                     entries={view.entries} at={view.at} href={entryHref} />}
                   {activeArticle && (
@@ -1558,7 +1564,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
-                        <GrantRepairReview {...actions} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
+                        <GrantRepairReview {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
                           token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
@@ -1574,7 +1580,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                           observations={activeArticle.observations} propositions={activeArticle.propositions} relatedEvents={activeArticle.events} />
                       )}
                       {!editing && activeArticle && (
-                        <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined}
+                        <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined} onPreview={canAnalyze ? beginEdit : undefined}
                           breadcrumbs={<nav className="wiki-breadcrumbs" aria-label="Article location">
                             <WorkspaceLink className="wiki-reference" href={sectionHref('overview')} disabled={navigationLocked}
                               onFollow={() => selectSection('overview')}>World overview</WorkspaceLink>
@@ -1615,7 +1621,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {!editing && !activeArticle && section === 'definitions' && !view.viewpoint &&
                     <OperationalRules rules={view.operational_rules ?? []} entries={view.entries}
                       onEdit={canBuild ? revision => beginEdit({ kind: 'operational-rule', revision }) : undefined}
-                      onPreview={canBuild ? revision => beginEdit({ kind: 'operational-preview', revision }) : undefined} />}
+                      onPreview={canAnalyze && !navigationLocked ? revision => beginEdit({ kind: 'operational-preview', revision }) : undefined} />}
                   {!editing && <WikiDirectory key={section} section={section} entries={view.entries} currentId={entryId}
                     disabled={navigationLocked} actions={catalogActions} hrefFor={(entry) => articleHref(entry, section)}
                     onOpen={(entry) => openArticle(entry, section)} onPlaces={() => selectSection('places')} />}

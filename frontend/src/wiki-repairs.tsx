@@ -40,8 +40,9 @@ function RepairOptions({ preview, choices, onChoose, busy }: { preview: WikiRepa
   </ul>
 }
 
-export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token }: FormActions & {
+export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token, canSave = true }: FormActions & {
   evaluation: WikiGrantEvaluation; worldId: string; token: string; baseEdit: number; at: number | null; onClose: () => void; entries: WikiEntry[]
+  canSave?: boolean
 }) {
   const [inputs, setInputs] = useState({ at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: true })
   const work = usePreviewWork<WikiRepairPreview>(worldId)
@@ -85,9 +86,9 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
     {error ? <p role="alert">{error}</p> : preview ? <>
       <RepairOptions preview={preview} choices={choices} busy={busy}
         onChoose={(issue, option) => setChoices(current => ({ ...current, [issue]: option }))} />
-      {edits.length > 0 && <form aria-label="Apply reviewed repair" onSubmit={event => {
+      {edits.length > 0 && <form aria-label={canSave ? 'Apply reviewed repair' : 'Selected repair changes'} onSubmit={event => {
         event.preventDefault()
-        onSave({ op: 'apply_repair', version: 1, base_evaluation: preview.base_evaluation, edits, policy,
+        if (canSave) onSave({ op: 'apply_repair', version: 1, base_evaluation: preview.base_evaluation, edits, policy,
           ...(source ? { source: { id: source, kind: 'source' as const } } : {}) })
       }}>
         <h3>Review selected changes</h3>
@@ -100,7 +101,8 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           {edit.value?.decimal && ` → ${edit.value.decimal}`}
           {' · '}{edit.effective.terms.map(term => `${term.kind === 'lower' ? 'from' : 'at'} time ${term.tick}`).join(', ')}
         </li>)}</ul>
-        <label className="field">Repair source<select value={source} disabled={busy}
+        {missing > 0 && <p role="status">{missing} dependent choices remain unresolved.</p>}
+        {canSave && <><label className="field">Repair source<select value={source} disabled={busy}
           required={edits.some(edit => edit.field === 'actual_rating')} onChange={event => setSource(event.currentTarget.value)}>
           <option value="">Choose evidence for the correction</option>
           {entries.filter(entry => entry.kind === 'source').map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
@@ -110,10 +112,9 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           <option value="strict">Block contradictions or incomplete goals</option>
           <option value="flag">Save and flag unresolved findings</option>
         </select></label>
-        {missing > 0 && <p role="status">{missing} dependent choices remain unresolved.</p>}
         <button className="button primary" type="submit" disabled={busy || (policy === 'strict' && missing > 0)}>
           Apply reviewed repair
-        </button>
+        </button></>}
       </form>}
       <p className="muted">Coverage: acquisition rules and the listed assignments. Other dependent checks remain unverified. Fewer edits may be possible.</p>
     </> : <p role="status">Checking repair options…</p>}

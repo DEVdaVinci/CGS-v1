@@ -221,8 +221,9 @@ function responseDraft(storageKey: string, edit: number): ResponseDraft | undefi
   } catch { return }
 }
 
-export function SharedResponsePreview({ emission, worldId, accountId, token, edit, entries, at, href, ...actions }: FormActions & {
+export function SharedResponsePreview({ emission, worldId, accountId, token, edit, entries, at, href, canSave = true, ...actions }: FormActions & {
   emission: WikiRuleRevision; worldId: string; accountId: string; token: string; edit: number; entries: WikiEntry[]; at: number | null; href: (id: string, at: number | null) => string
+  canSave?: boolean
 }) {
   const storageKey = `cgs.wiki-preview.${accountId}.${worldId}.${emission.id}`
   const [draft] = useState(() => responseDraft(storageKey, edit))
@@ -248,9 +249,9 @@ export function SharedResponsePreview({ emission, worldId, accountId, token, edi
     </fieldset>
     <div className="form-actions"><button type="submit" className="button primary" disabled={pending || actions.busy || Boolean(preview.work)}>Run response preview</button>
       <button type="button" className="button secondary" onClick={actions.onCancel} disabled={pending || actions.busy}>Close preview</button>
-      <button type="button" className="button secondary" disabled={!resource || pending || actions.busy}
+      {canSave && <button type="button" className="button secondary" disabled={!resource || pending || actions.busy}
         onClick={() => { try { sessionStorage.removeItem(storageKey) } catch { /* The save keeps its own request identity. */ }
-          actions.onSave({ op: 'record_response_evidence', ...input }) }}>Save preview evidence</button></div>
+          actions.onSave({ op: 'record_response_evidence', ...input }) }}>Save preview evidence</button>}</div>
     <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={clear} />
     {error && <p role="alert">{error}</p>}
     {resource && <ResponseTrace resource={resource} entries={entries} href={href} />}
