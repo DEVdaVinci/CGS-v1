@@ -49,7 +49,7 @@ type RuleEdit =
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
   | { kind: 'activation-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
-  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation }
+  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string }
 type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'shared-preview' | 'grant-repairs' }>
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
@@ -832,7 +832,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                       </div>}
                       {preview && learned.evaluations?.[0] && ['failed', 'unresolved'].includes(learned.evaluations[0].status) &&
                         <button type="button" className="button secondary"
-                          onClick={() => preview({ kind: 'grant-repairs', evaluation: learned.evaluations![0] })}>Review repairs</button>}
+                          onClick={() => preview({ kind: 'grant-repairs', evaluation: learned.evaluations![0], holder: article.entry.id })}>Review repairs</button>}
                     </li>
                   ))}
                 </ul>
@@ -1578,8 +1578,8 @@ export function Wiki({ account, worldId, onAuthError }: {
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
-                        <GrantRepairReview {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
-                          token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
+                        <GrantRepairReview key={worldId + '.' + editing.evaluation.id} {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
+                          token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} holderId={editing.holder} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
                         && editing.kind !== 'mechanism-definition' && editing.kind !== 'mechanism-preview'

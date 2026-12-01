@@ -224,8 +224,8 @@ def run_claimed_preview(claim):
                         result = evaluate_actor(work.wiki_id, work.principal_id, request)
                     else:
                         result = preview_rating_candidate(work.wiki_id, work.principal_id, request)
-                elif work.kind == "preview_repairs":
-                    result = explore_grant_repairs(work.wiki_id, work.principal_id, **request)
+                elif work.kind in ("preview_repairs", "preview_repair_ranges"):
+                    result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
                 else:
                     raise ValueError("Unknown preview kind.")
                 budget.retain(result)

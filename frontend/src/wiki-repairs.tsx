@@ -1,27 +1,59 @@
 import { useEffect, useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
-import { getWikiGrantRepairs, type WikiEntry, type WikiGrantEvaluation, type WikiRepairPreview } from './wiki-api'
+import { getWikiGrantRepairs, wikiHref, type WikiEntry, type WikiGrantEvaluation, type WikiRepairCondition, type WikiRepairPreview } from './wiki-api'
 import { TimeInput, type FormActions } from './wiki-forms'
 
-function RepairOptions({ preview, choices, onChoose, busy }: { preview: WikiRepairPreview; choices: Record<string, string>;
+function conditionText(node: WikiRepairCondition, entries: WikiEntry[]): string {
+  const name = (id?: string) => entries.find(entry => entry.id === id)?.name ?? 'Record'
+  if (node.kind === 'const') return node.value?.kind === 'ref' ? name(node.value.ref?.id)
+    : node.value?.kind === 'quantity' ? `${node.value.decimal} ${node.value.unit === 'rating_level' ? 'rating levels' : node.value.unit}`
+    : String(node.value?.value ?? 'Unresolved value')
+  if (node.operator === 'O02' && node.bindings?.field.value?.value === 'actual_rating')
+    return name(node.bindings.qualifier?.value?.ref?.id) + ' rating'
+  const args = (node.args ?? []).map(item => conditionText(item, entries))
+  const relation = { 'O03.GE': '≥', 'O03.GT': '>', 'O03.LE': '≤', 'O03.LT': '<', 'O03.EQ': '=', 'O03.NE': '≠' }[node.operator ?? '']
+  if (relation) return args.join(' ' + relation + ' ')
+  if (node.operator === 'O04' || node.operator === 'O05') return '(' + args.join(node.operator === 'O04' ? ' and ' : ' or ') + ')'
+  if (node.operator === 'O06') return 'Not (' + args[0] + ')'
+  const arithmetic = { O09: '+', O10: '−', O11: '×', O12: '÷' }[node.operator ?? '']
+  if (arithmetic) return '(' + args.join(' ' + arithmetic + ' ') + ')'
+  if (node.operator === 'O15') return 'If ' + args[0] + ', then ' + args[1] + ', otherwise ' + args[2]
+  return 'Additional authored condition'
+}
+
+function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at, holderId }: { preview: WikiRepairPreview; choices: Record<string, string>;
+  entries: WikiEntry[]; worldId: string; at: number; holderId: string;
   onChoose: (issue: string, option: string) => void; busy: boolean }) {
-  const reasons = new Map(preview.reasons.map(reason => [reason.id, reason.actual.value]))
+  const reasons = new Map(preview.reasons.map(reason => [reason.id, reason]))
   const issues = new Map(preview.issues.map(issue => [issue.id, issue]))
   const options = new Map(preview.options.map(option => [option.id, option]))
   function issueBranch(id: string, path: string[]) {
     const issue = issues.get(id)
     if (!issue || path.includes(id)) return null
     return <li key={id}>
-      {issue.reason_ids.map(reason => <p key={reason}><strong>{reasons.get(reason)}</strong></p>)}
+      {issue.reason_ids.map(id => <div key={id}><p><strong>{reasons.get(id)?.actual.value}</strong></p>
+        {reasons.get(id)?.evidence?.filter(item => item.kind === 'operational_evaluation').map(item => <p key={item.id}>
+          <a href={wikiHref(worldId, { entryId: holderId, at, history: true }, '#wiki-rule-check-' + item.id)}>Saved dependent finding</a>
+        </p>)}</div>)}
       {issue.options.map(optionId => {
         const option = options.get(optionId)
         if (!option) return null
         const count = option.cost.distinct_edits
+        const unavailable = !count && !option.fixed_issue_ids.length && !option.downstream_issue_ids.length
         return <details className="wiki-repair-option" key={optionId}>
           <summary>{option.description} · {count} proposed {count === 1 ? 'change' : 'changes'}</summary>
-          <label><input type="radio" name={'repair-' + id} checked={choices[id] === optionId} disabled={busy}
+          {unavailable && <p role="status">This rating correction is unavailable under the listed fixed conditions.</p>}
+          <label><input type="radio" name={'repair-' + id} checked={choices[id] === optionId} disabled={busy || unavailable}
             onChange={() => onChoose(id, optionId)} /> Choose this option</label>
           <p className="muted">Conditions to verify</p>
+          <ul aria-label="Repair conditions">{option.requirements.map((requirement, index) => <li key={requirement.clause + '.' + index}>
+            <p>{conditionText(requirement.condition, entries)}</p>
+            {requirement.evidence.filter(evidence => ['operational_evaluation', 'assertion', 'source'].includes(evidence.kind)).map(evidence =>
+              <p key={evidence.id}><a href={wikiHref(worldId, { entryId: evidence.kind === 'source' ? evidence.id : requirement.subject.id,
+                at, history: evidence.kind !== 'source' }, evidence.kind === 'source' ? ''
+                  : '#' + (evidence.kind === 'assertion' ? 'wiki-record-' : 'wiki-rule-check-') + evidence.id)}>
+                {evidence.kind === 'source' ? entries.find(entry => entry.id === evidence.id)?.name ?? 'Source'
+                  : evidence.kind === 'assertion' ? 'Captured rating evidence' : 'Saved feasibility finding'}</a></p>)}</li>)}</ul>
           {option.cost.assumptions.map(assumption => <p key={assumption}>{assumption}</p>)}
           {option.downstream_issue_ids.length > 0 && <>
             <p>Follow-up checks for this option</p>
@@ -40,11 +72,15 @@ function RepairOptions({ preview, choices, onChoose, busy }: { preview: WikiRepa
   </ul>
 }
 
-export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token, canSave = true }: FormActions & {
+export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token, holderId, canSave = true }: FormActions & {
   evaluation: WikiGrantEvaluation; worldId: string; token: string; baseEdit: number; at: number | null; onClose: () => void; entries: WikiEntry[]
   canSave?: boolean
+  holderId: string
 }) {
-  const [inputs, setInputs] = useState({ at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: true })
+  const [inputs, setInputs] = useState<{ at: number; keepAccess: boolean; ratings: Record<string, string> }>({
+    at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: true, ratings: {} })
+  const [ratingDraft, setRatingDraft] = useState<Record<string, string>>({})
+  const [ratingTraits, setRatingTraits] = useState<string[]>([])
   const work = usePreviewWork<WikiRepairPreview>(worldId)
   const { result: preview, error } = work
   const [choices, setChoices] = useState<Record<string, string>>({})
@@ -52,20 +88,43 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   useEffect(() => {
     work.reset(); setChoices({})
-    void work.run((key, signal) => getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, signal, key))
+    void work.run((key, signal) => getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, signal, key, inputs.ratings))
     return work.reset
   }, [worldId, evaluation.id, baseEdit, inputs])
+  useEffect(() => {
+    if (!preview) return
+    const traits = new Set<string>()
+    for (const option of preview.options) for (const requirement of option.requirements) {
+      if (requirement.evidence.some(item => item.kind === 'operational_evaluation')) continue
+      const pending = [requirement.condition]
+      while (pending.length) {
+        const node = pending.pop()!
+        if (node.operator === 'O02' && node.bindings?.field.value?.value === 'actual_rating') {
+          const id = node.bindings.qualifier?.value?.ref?.id
+          if (id) traits.add(id)
+        }
+        pending.push(...(node.args ?? []), ...Object.values(node.bindings ?? {}))
+      }
+    }
+    setRatingTraits([...traits])
+  }, [preview])
   const selected = new Map<string, WikiRepairPreview['options'][number]['edits'][number]>()
+  const selectedIssues = new Set<string>(), fixedIssues = new Set<string>()
   let missing = 0
   function collect(issueId: string, visited: string[]) {
     if (!preview || visited.includes(issueId)) return
     const option = preview.options.find(item => item.id === choices[issueId])
     if (!option) { missing += 1; return }
+    selectedIssues.add(issueId)
+    for (const id of option.fixed_issue_ids) fixedIssues.add(id)
     for (const edit of option.edits) selected.set(JSON.stringify(edit), edit)
     for (const child of option.downstream_issue_ids) collect(child, [...visited, issueId])
   }
   for (const root of preview?.root_issue_ids ?? []) collect(root, [])
+  missing += [...selectedIssues].filter(id => !fixedIssues.has(id)).length
   const edits = [...selected.values()]
+  const proposed = Object.fromEntries(Object.entries(ratingDraft).filter(([, value]) => value.trim() !== ''))
+  const ratingsChanged = JSON.stringify(Object.entries(proposed).sort()) !== JSON.stringify(Object.entries(inputs.ratings).sort())
   return <section aria-label="Review repairs" className="wiki-form">
     <h2>Review repairs</h2>
     <p>Compare changes for the acquisition check at time {evaluation.learned_at}. This preview preserves the recorded finding and actual events.</p>
@@ -73,22 +132,30 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
       event.preventDefault()
       const values = new FormData(event.currentTarget)
       work.reset()
-      setInputs({ at: Number(values.get('tick')), keepAccess: values.has('keep_access') })
+      setInputs({ at: Number(values.get('tick')), keepAccess: values.has('keep_access'),
+        ratings: Object.fromEntries(Object.entries(ratingDraft).filter(([, value]) => value.trim() !== '')) })
     }}>
       <TimeInput name="tick" label="Check planned assignments from time" day={inputs.at} />
       <label><input name="keep_access" type="checkbox" defaultChecked /> Keep ability access</label>
+      {ratingTraits.length > 0 && <fieldset disabled={busy || work.busy}><legend>Try specific rating values</legend>
+        <p>Leave a value blank to use an admissible example. Each route uses a supplied value when it changes that rating. Update the preview before choosing the repair.</p>
+        {ratingTraits.map(id => <label className="field" key={id}>Proposed {entries.find(entry => entry.id === id)?.name ?? 'rating'}
+          <input inputMode="decimal" value={ratingDraft[id] ?? ''} pattern="-?[0-9]{1,15}(\.[0-9]{1,9})?"
+            onChange={event => { const value = event.currentTarget.value; setRatingDraft(current => ({ ...current, [id]: value })) }} /></label>)}
+      </fieldset>}
       <div className="wiki-repair-actions">
         <button className="button secondary" type="submit" disabled={busy}>Update repair preview</button>
         <button className="button secondary" type="button" disabled={busy} onClick={onClose}>Close repair review</button>
       </div>
     </form>
     <PreviewProgress work={work.work} busy={work.busy} onContinue={() => work.resume(token)} onRestart={() => setInputs({ ...inputs })} />
+    {ratingsChanged && <p role="status">Update the repair preview to check the proposed rating values before applying a correction.</p>}
     {error ? <p role="alert">{error}</p> : preview ? <>
-      <RepairOptions preview={preview} choices={choices} busy={busy}
+      <RepairOptions preview={preview} choices={choices} busy={busy || ratingsChanged} entries={entries} worldId={worldId} at={evaluation.learned_at} holderId={holderId}
         onChoose={(issue, option) => setChoices(current => ({ ...current, [issue]: option }))} />
       {edits.length > 0 && <form aria-label={canSave ? 'Apply reviewed repair' : 'Selected repair changes'} onSubmit={event => {
         event.preventDefault()
-        if (canSave) onSave({ op: 'apply_repair', version: 1, base_evaluation: preview.base_evaluation, edits, policy,
+        if (canSave && !ratingsChanged && (policy === 'flag' || missing === 0)) onSave({ op: 'apply_repair', version: 1, base_evaluation: preview.base_evaluation, edits, policy,
           ...(source ? { source: { id: source, kind: 'source' as const } } : {}) })
       }}>
         <h3>Review selected changes</h3>
@@ -101,7 +168,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           {edit.value?.decimal && ` → ${edit.value.decimal}`}
           {' · '}{edit.effective.terms.map(term => `${term.kind === 'lower' ? 'from' : 'at'} time ${term.tick}`).join(', ')}
         </li>)}</ul>
-        {missing > 0 && <p role="status">{missing} dependent choices remain unresolved.</p>}
+        {missing > 0 && <p role="status">{missing} {missing === 1 ? 'repair goal or dependent choice remains' : 'repair goals or dependent choices remain'} unresolved.</p>}
         {canSave && <><label className="field">Repair source<select value={source} disabled={busy}
           required={edits.some(edit => edit.field === 'actual_rating')} onChange={event => setSource(event.currentTarget.value)}>
           <option value="">Choose evidence for the correction</option>
@@ -112,11 +179,11 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           <option value="strict">Block contradictions or incomplete goals</option>
           <option value="flag">Save and flag unresolved findings</option>
         </select></label>
-        <button className="button primary" type="submit" disabled={busy || (policy === 'strict' && missing > 0)}>
+        <button className="button primary" type="submit" disabled={busy || ratingsChanged || (policy === 'strict' && missing > 0)}>
           Apply reviewed repair
         </button></>}
       </form>}
-      <p className="muted">Coverage: acquisition rules and the listed assignments. Other dependent checks remain unverified. Fewer edits may be possible.</p>
+      <p className="muted">Coverage: the conditions and dependent findings explicitly reported here. Other dependent checks remain unverified. Fewer edits may be possible.</p>
     </> : <p role="status">Checking repair options…</p>}
   </section>
 }

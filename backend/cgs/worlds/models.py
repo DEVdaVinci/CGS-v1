@@ -647,12 +647,12 @@ class WikiRuleWork(CreatedRecord):
 
     class Meta:
         indexes = [models.Index(fields=["wiki", "kind", "-source_edit"], name="wiki_rule_work_head"),
-            models.Index(fields=["available_at", "created_at"], condition=Q(kind__in=["save_validation", "index_rebuild", "preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response"], state__in=["pending", "running"]),
+            models.Index(fields=["available_at", "created_at"], condition=Q(kind__in=["save_validation", "index_rebuild", "preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response", "preview_repair_ranges"], state__in=["pending", "running"]),
                 name="wiki_save_queue_ready")]
         constraints = [models.UniqueConstraint(fields=["wiki", "source_edit"],
             condition=Q(kind="save_validation", state="complete"), name="wiki_published_save_source"),
             models.UniqueConstraint(F("wiki"), F("principal"), F("kind"), KeyTextTransform("preview_key", "payload"),
-                condition=Q(kind__in=["preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response"]), name="wiki_preview_request_key")]
+                condition=Q(kind__in=["preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response", "preview_repair_ranges"]), name="wiki_preview_request_key")]
 
 
 class WikiRuleWorkChunk(models.Model):

@@ -83,7 +83,7 @@ def validate_operational_definition(wiki, definition):
         reject("INVALID_TYPED_EXPRESSION", str(error))
 
 
-def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit):
+def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit, *, rating_overlay=None):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -103,6 +103,11 @@ def evaluate_operational(world_id, account_id, definition, bindings, tick, expec
             entry = entry_for(wiki, ref["id"])
             if entry.kind not in entry_kinds(ref["kind"]):
                 raise resource_unavailable()
+            if (rating_overlay is not None and ref["id"] == str(subject.pk) and field_key == "actual_rating"
+                    and qualifier and qualifier["id"] in rating_overlay):
+                atom = {"kind": "quantity", "decimal": format(rating_overlay[qualifier["id"]], "f"), "unit": "rating_level"}
+                return [atom], [], {"subject": ref, "field": field_key, "qualifier": qualifier, "tick": tick,
+                    "evidence": [], "empty": False}
             facts = at_tick(WikiAssertion.objects.filter(entry=entry), tick)
             values = [value for value in effective_values(entry, facts, tick, evidence_field=field_key)
                       if value["field"] == field_key and value.get("qualifier_id") == (qualifier["id"] if qualifier else None)]

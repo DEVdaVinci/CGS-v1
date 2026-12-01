@@ -217,9 +217,10 @@ class WikiGrantRepairView(CgsView):
         query = WikiGrantRepairQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         options = query.validated_data
-        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repairs",
+        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
             {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
-                "start": options["from_tick"], "keep_access": options["keep_access"]}, options["base_edit"], _preview_key(request)))
+                "start": options["from_tick"], "keep_access": options["keep_access"],
+                **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})}, options["base_edit"], _preview_key(request)))
 
 
 class WikiResponsePreviewView(CgsView):

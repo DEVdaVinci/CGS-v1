@@ -480,6 +480,19 @@ class WikiGrantRepairQuery(StrictSerializer):
     base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
     from_tick = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
     keep_access = serializers.BooleanField()
+    proposed_ratings = serializers.JSONField(required=False, binary=True)
+
+    def validate_proposed_ratings(self, value):
+        from .wiki import EXACT_DECIMAL
+        if not isinstance(value, dict) or len(value) > 32:
+            raise serializers.ValidationError("Provide at most 32 explicit proposed ratings.")
+        result = {}
+        for key, number in value.items():
+            identity = str(WikiRef().run_validation(key))
+            if not isinstance(number, str) or not EXACT_DECIMAL.fullmatch(number):
+                raise serializers.ValidationError("Use saved rating precision: at most 15 integer and 9 decimal digits.")
+            result[identity] = number
+        return result
 
 
 class WikiSearchQuery(StrictSerializer):

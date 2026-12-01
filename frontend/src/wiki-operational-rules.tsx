@@ -85,7 +85,7 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
         <label className="field">Amount<input required inputMode="decimal" value={node.value.decimal ?? ''}
           onChange={event => onChange(constant({ ...node.value, decimal: event.currentTarget.value }))} /></label>
         <label className="field">Unit{unitControl(node.value.unit ?? '', unit => onChange(constant({ ...node.value, unit })))}</label>
-        {!unitChoices && <p className="muted">Registered units: g, kg, tonne, cm, m. Use scalar for a dimensionless factor.</p>}
+        {!unitChoices && <p className="muted">Built-in units: g, kg, tonne for mass; cm, m for length; rating_level for rating levels; scalar for a dimensionless value.</p>}
       </>}
       {node.value.kind === 'text' && <label className="field">Text value<input required value={String(node.value.value ?? '')}
         onChange={event => onChange(text(event.currentTarget.value))} /></label>}

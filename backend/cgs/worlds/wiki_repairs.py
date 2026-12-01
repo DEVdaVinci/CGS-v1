@@ -1,6 +1,9 @@
 """Read-only repair options for a saved acquisition finding and its planned uses."""
 
 from uuid import uuid4
+from decimal import Decimal
+from itertools import chain, islice, product
+from math import prod
 
 from django.db import transaction
 from django.db.models import OuterRef, Q, Subquery
@@ -12,6 +15,7 @@ from .models import WikiEntry, WikiGrantEvaluation, WikiLearnedAbility, WikiRule
 from .wiki import wiki_access
 from .wiki_rule_eligibility import check_ratings, compile_rating_requirements
 from .wiki_rule_reads import read_effective_ratings, read_quest_evidence
+from .wiki_work_budget import candidate_scope, remaining_checks
 
 
 def _ref(record_id, kind):
@@ -31,12 +35,19 @@ def _edit(subject, field, action, value, effective, qualifier=None):
 
 class RepairTree:
     def __init__(self, evaluation, base_edit):
+        self.limit_issue = None
         self.data = {
             "kind": "repair_tree", "version": 1, "base_evaluation": str(evaluation.pk), "base_edit": base_edit,
             "root_issue_ids": [], "issues": [], "options": [], "reasons": [],
         }
 
     def issue(self, code, title, *evidence):
+        if self.limit_issue is not None:
+            return self.limit_issue
+        limited = len(self.data["issues"]) >= 99
+        if limited:
+            code, title, evidence = ("REPAIR_DIAGNOSTIC_LIMIT",
+                "Additional dependent findings exceed this projected page. Their scope remains unexamined.", ())
         reason = {
             "id": str(uuid4()), "code": code, "actual": {"kind": "text", "value": title},
             "clause": None, "expected": None, "evidence": list(evidence), "parents": [],
@@ -44,22 +55,30 @@ class RepairTree:
         issue = {"id": str(uuid4()), "reason_ids": [reason["id"]], "options": []}
         self.data["reasons"].append(reason)
         self.data["issues"].append(issue)
+        if limited:
+            self.limit_issue = issue
         return issue
 
     def option(self, issue, description, edits, *, fixed=(), children=(), assumptions=(), requirements=()):
         option = {
             "id": str(uuid4()), "description": description, "edits": edits, "requirements": list(requirements),
             "fixed_issue_ids": [item["id"] for item in fixed],
-            "downstream_issue_ids": [item["id"] for item in children],
+            "downstream_issue_ids": list(dict.fromkeys(item["id"] for item in children)),
             "cost": {"distinct_edits": len(edits), "minimum": "incomplete", "assumptions": list(assumptions)},
             "unexamined": [],
         }
+        if self.limit_issue and self.limit_issue["id"] in option["downstream_issue_ids"]:
+            option["unexamined"].append("Additional dependent findings exceeded the 100-diagnostic projection limit.")
+        # A scope marker is not a semantic issue that an arbitrary follow-up
+        # can repair. Keep it unresolved even when later branches hit the cap.
+        if issue is self.limit_issue:
+            return option
         self.data["options"].append(option)
         issue["options"].append(option["id"])
         return option
 
 
-def _rating_repairs(tree, root, evaluation):
+def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None):
     pinned = {item["revision_id"] for item in evaluation.rules}
     revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
     plans = [
@@ -73,13 +92,26 @@ def _rating_repairs(tree, root, evaluation):
         wiki_id=evaluation.grant.character.wiki_id, pk__in=traits,
     ).values_list("pk", "name"))
     names = {str(key): value for key, value in names.items()}
-    proposed = set()
+    from .wiki_repair_conditions import FixedRatingConstraints
+    fixed = FixedRatingConstraints(evaluation, traits, tree.data["base_edit"]) if fixed_constraints else None
+    groups = []
     for plan, award in plans:
         result = check_ratings(plan, ratings.get, award)
-        if result.status == "passed":
-            continue
-        unmet = [check.requirement for check in result.checks if check.status != "passed"]
-        routes = [[item] for item in unmet] if plan.mode == "any" else [unmet]
+        if result.status != "passed":
+            unmet = [check.requirement for check in result.checks if check.status != "passed"]
+            groups.append([[item] for item in unmet] if plan.mode == "any" else [unmet])
+    needed = {item.trait_id for group in groups for route in group for item in route}
+    if proposed_ratings and (not set(proposed_ratings) <= needed or not fixed_constraints):
+        raise CgsError(422, "INVALID_REPAIR_RATINGS", "Provide proposed values only for the unmet rating conditions in this review.")
+    proposed_ratings = {key: Decimal(value) for key, value in (proposed_ratings or {}).items()}
+    proposed = set()
+    if fixed_constraints and groups:
+        routes = (tuple(chain.from_iterable(parts)) for parts in islice(product(*groups), 32))
+        batches = [(routes, prod(map(len, groups)) > 32)]
+    else:
+        batches = [(group, False) for group in groups]
+    for routes, truncated in batches:
+        first_option = len(tree.data["options"])
         for route in routes:
             changes = {}
             for item in route:
@@ -91,14 +123,28 @@ def _rating_repairs(tree, root, evaluation):
                 tree.data["options"][-1]["unexamined"].append("Additional rating alternatives were outside the preview limit.")
                 return
             proposed.add(key)
+            minima, regions, exact, blocked = changes, {}, True, None
+            fixed_conditions = fixed.requirements(minima) if fixed else []
+            if fixed:
+                changes, regions, exact, blocked = fixed.constrain(changes, ratings, proposed_ratings)
             overlay = ratings | changes
-            resolved = all(check_ratings(other, overlay.get, other_award).status == "passed" for other, other_award in plans)
+            if fixed and changes:
+                if not remaining_checks():
+                    unfinished = tree.issue("REPAIR_CHECK_SCOPE_UNFINISHED", "Additional rating alternatives remain unchecked in this bounded preview.")
+                    option = tree.option(root, "Additional rating alternatives remain unexamined", [], children=[unfinished])
+                    option["unexamined"].append("The shared candidate-check budget was reached.")
+                    return
+                with candidate_scope():
+                    resolved = all(check_ratings(other, overlay.get, other_award).status == "passed" for other, other_award in plans)
+            else:
+                resolved = bool(changes) and all(check_ratings(other, overlay.get, other_award).status == "passed" for other, other_award in plans)
             edits, conditions, labels = [], [], []
-            for trait, threshold in key:
+            for trait, threshold in sorted(minima.items()):
                 value = {"kind": "quantity", "unit": "rating_level", "decimal": format(threshold, "f")}
                 qualifier = _ref(trait, "trait")
                 item = next(item for item in route if item.trait_id == trait and item.minimum == threshold)
-                edits.append(_edit(holder, "actual_rating", "set", value, _time(evaluation.learned_at), qualifier))
+                if trait in changes:
+                    edits.append(_edit(holder, "actual_rating", "set", {**value, "decimal": format(changes[trait], "f")}, _time(evaluation.learned_at), qualifier))
                 conditions.append({
                     "clause": item.clause, "subject": holder,
                     "condition": {"kind": "call", "operator": "O03.GE", "clause": item.clause, "args": [
@@ -112,12 +158,56 @@ def _rating_repairs(tree, root, evaluation):
                     "evidence": [_ref(fact.id, "assertion") for fact in evidence.get(trait, ())][:512],
                 })
                 labels.append(f"{names.get(trait, 'Rating')} ≥ {value['decimal']}")
-            tree.option(
-                root, " · ".join(labels), edits, fixed=[root] if resolved else [], requirements=conditions,
-                assumptions=["The proposed rating is supported by evidence at the grant date.",
+            children = []
+            if fixed and not fixed.complete:
+                children.append(tree.issue("FIXED_CONSTRAINT_SCOPE_UNFINISHED", "Additional recorded rating feasibility checks remain unexamined."))
+            if fixed and changes:
+                from .wiki_operational_rules import evaluate_operational
+                for check, reads in fixed.dependents:
+                    if not reads & changes.keys():
+                        continue
+                    if not remaining_checks():
+                        children.append(tree.issue("REPAIR_CHECK_SCOPE_UNFINISHED", "Dependent rating checks remain unexamined in this bounded preview."))
+                        break
+                    with candidate_scope():
+                        result, _, _, applicability = evaluate_operational(evaluation.grant.character.wiki_id, account_id,
+                            check.revision.definition, {"subject": {"id": str(evaluation.grant.character_id),
+                                "kind": check.revision.definition["roles"]["subject"]}}, evaluation.learned_at,
+                            tree.data["base_edit"], rating_overlay=overlay)
+                    if applicability == "applies" and result != {"kind": "boolean", "value": True}:
+                        feasibility = check.revision.definition["purpose"] == "feasibility"
+                        children.append(tree.issue("FIXED_FEASIBILITY_UNRESOLVED" if feasibility else "DEPENDENT_COMPLIANCE_UNRESOLVED",
+                            "A fixed feasibility condition would fail or remain unresolved." if feasibility
+                            else "A dependent compliance finding would fail or remain unresolved.",
+                            _ref(check.pk, "operational_evaluation"), _ref(check.revision_id, "definition_revision")))
+            description = " · ".join(labels)
+            if fixed_constraints and len(minima) > 1:
+                description = "All required · " + description
+            if regions:
+                description += " · " + ("numeric range " if exact else "necessary numeric region ") + "; ".join(
+                    names.get(trait, "Rating") + " " + region for trait, region in regions.items())
+            if blocked == "empty":
+                description = "No admissible value · " + description
+            elif blocked == "outside":
+                description = "Proposed value outside admissible region · " + description
+            assumptions = ["Provide evidence supporting the proposed rating at the grant date.",
                              "An acquisition check still fails after these edits." if not resolved
-                             else "All recorded acquisition rules pass with these proposed values."],
-            )
+                             else "All recorded acquisition rules pass with these proposed values."]
+            if fixed_conditions:
+                assumptions.append("The listed feasibility conditions are fixed at the grant date; the numeric region is conditional on the other proposed ratings.")
+            if fixed:
+                assumptions.append("Saved ratings permit at most 15 digits before the decimal point and 9 after it. Proposed values still require evidence.")
+            option = tree.option(root, description, edits, fixed=[root] if resolved else [], children=children,
+                requirements=conditions + fixed_conditions, assumptions=assumptions)
+            if fixed and not fixed.complete:
+                option["unexamined"].append("Additional recorded rating constraints remain outside the first 64 checked conditions.")
+            if not exact:
+                option["unexamined"].append("Some predicates cannot be reduced to a proven independent interval; inspect their concrete overlay checks.")
+            if not changes and not blocked:
+                option["unexamined"].append("No exact supported example was selected. Supply a concrete admissible value before applying a correction.")
+        if truncated:
+            for option in tree.data["options"][first_option:]:
+                option["unexamined"].append("Additional joint rating combinations remain outside the first 32 explored combinations.")
 
 
 def _replacement_grants(grant, tick):
@@ -175,7 +265,7 @@ def _end_access(tree, root, evaluation, start):
         option["unexamined"].append("More assignments may depend on this grant after the first sixteen.")
 
 
-def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access):
+def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -199,7 +289,7 @@ def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, st
             _ref(evaluation.grant_id, "grant"),
         )
         tree.data["root_issue_ids"].append(root["id"])
-        _rating_repairs(tree, root, evaluation)
+        _rating_repairs(tree, root, evaluation, fixed_constraints, account_id, proposed_ratings)
         if not keep_access:
             _end_access(tree, root, evaluation, max(start, evaluation.grant.learned_at))
         return tree.data

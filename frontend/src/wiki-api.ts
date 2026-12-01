@@ -428,16 +428,22 @@ export type WikiRepairPreview = {
   base_evaluation: string
   base_edit: number
   root_issue_ids: string[]
-  reasons: { id: string; actual: { value: string } }[]
+  reasons: { id: string; actual: { value: string }; evidence?: { id: string; kind: string }[] }[]
   issues: { id: string; reason_ids: string[]; options: string[] }[]
   options: {
     id: string; description: string; downstream_issue_ids: string[]; edits: WikiRepairEdit[]
+    fixed_issue_ids: string[]
+    requirements: { clause: string; subject: { id: string; kind: string }; condition: WikiRepairCondition;
+      evidence: { id: string; kind: string }[] }[]
     cost: { distinct_edits: number; assumptions: string[] }; unexamined: string[]
   }[]
 }
+export type WikiRepairCondition = { kind: string; operator?: string; args?: WikiRepairCondition[];
+  bindings?: Record<string, WikiRepairCondition>; value?: WikiRuleValue; name?: string }
 
-export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string) {
+export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })
+  if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
   return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
     { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
 }
