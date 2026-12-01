@@ -7,7 +7,7 @@ from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
     WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView,
-    WikiEventDiscoveryView, WikiResponsePreviewView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
+    WikiEventDiscoveryView, WikiResponsePreviewView, WikiResponseHistoryView, WikiGrantHistoryView, WikiOperationalHistoryView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
 
 
@@ -38,6 +38,9 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/artifact-disclosures", WikiGrantDisclosureView.as_view(), name="wiki-artifact-disclosure"),
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/artifact-knowledge", WikiArtifactKnowledgeView.as_view(), name="wiki-artifact-knowledge"),
     path("api/v1/worlds/<str:world_id>/wiki/responses/preview", WikiResponsePreviewView.as_view(), name="wiki-response-preview"),
+    path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/response-history", WikiResponseHistoryView.as_view(), name="wiki-response-history"),
+    path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/operational-history", WikiOperationalHistoryView.as_view(), name="wiki-operational-history"),
+    path("api/v1/worlds/<str:world_id>/wiki/grants/<str:grant_id>/history", WikiGrantHistoryView.as_view(), name="wiki-grant-history"),
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),
     path("api/v1/worlds/<str:world_id>/wiki/grant-evaluations/<str:evaluation_id>/repairs",
          WikiGrantRepairView.as_view(), name="wiki-grant-repairs"),

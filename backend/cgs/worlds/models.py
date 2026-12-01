@@ -1,10 +1,11 @@
 from uuid import uuid4
 
 from django.conf import settings
+from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.db import models
 from django.db.models import F, Q, OuterRef, Subquery
 from django.db.models.functions import Now
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 
 
 class CreatedRecord(models.Model):
@@ -577,6 +578,7 @@ class WikiGrantEvaluation(PublishedRecord):
     rules = models.JSONField()
 
     class Meta:
+        indexes = [models.Index(fields=["grant", "-source_edit", "id"], name="wiki_grant_history")]
         constraints = generation_constraints(["grant", "source_edit"], "wiki_unique_grant_evaluation")
 
 
@@ -793,6 +795,9 @@ class WikiResponseEvaluation(PublishedRecord):
     result = models.JSONField()
 
     class Meta:
+        indexes = [models.Index(fields=["emission", "-source_edit", "id"], name="wiki_response_history"),
+            # Pending GIN pages made fresh history reads scan unrelated bodies.
+            GinIndex(OpClass(KeyTransform("receivers", "result"), name="jsonb_path_ops"), name="wiki_response_receivers", fastupdate=False)]
         constraints = generation_constraints(["check_id", "source_edit"], "wiki_unique_response_evaluation")
 
 
@@ -808,6 +813,7 @@ class WikiRuleEvaluation(PublishedRecord):
     dependencies = models.JSONField(default=list)
 
     class Meta:
+        indexes = [models.Index(fields=["check_id", "-source_edit", "id"], name="wiki_check_history")]
         constraints = generation_constraints(["check_id", "source_edit"], "wiki_unique_rule_evaluation")
 
 
@@ -821,6 +827,7 @@ class WikiRetentionEvaluation(PublishedRecord):
     rules = models.JSONField()
 
     class Meta:
+        indexes = [models.Index(fields=["grant", "-source_edit", "id"], name="wiki_retention_history")]
         constraints = [
             *generation_constraints(["grant", "source_edit", "from_tick"], "wiki_unique_retention_interval"),
             models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),

@@ -71,6 +71,15 @@ for (const repair of ['rating', 'reassign', 'cancel'] as const) {
     await page.getByRole('region', { name: 'Consistency findings' }).getByRole('link', { name: /Ward Step · Acquisition requirements unmet/ }).click()
     await learned.getByRole('button', { name: 'Review repairs' }).click()
     const review = page.getByRole('region', { name: 'Review repairs' })
+    async function ready(option: ReturnType<typeof review.getByText>) {
+      await expect.poll(async () => {
+        if (await option.isVisible()) return true
+        const continuation = review.getByRole('button', { name: 'Continue preview', exact: true })
+        if (await continuation.isVisible() && await continuation.isEnabled()) await continuation.click()
+        return option.isVisible()
+      }, { timeout: 30_000, intervals: [1000] }).toBeTruthy()
+    }
+    await ready(review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true }))
     if (repair === 'rating') {
       const option = review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true })
       await option.click()
@@ -80,6 +89,7 @@ for (const repair of ['rating', 'reassign', 'cancel'] as const) {
       await review.getByLabel('Check planned assignments from time').fill('1')
       await review.getByRole('button', { name: 'Update repair preview' }).click()
       const ending = review.getByText('End access from time 1 · 1 proposed change', { exact: true })
+      await ready(ending)
       await ending.click()
       await ending.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).first().check()
       const followup = review.getByText(repair === 'reassign' ? 'Reassign to Tarin · 2 proposed changes' : 'Cancel assignment · 2 proposed changes', { exact: true })
@@ -146,9 +156,11 @@ for (const repair of ['rating', 'reassign', 'cancel'] as const) {
         await expect(findings).toContainText('Ward practice · Required commitment unresolved')
         expect(saved.assignments?.[0].cancelled).toBe(true)
         await learned.getByRole('button', { name: 'Review repairs' }).click()
+        await ready(review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true }))
         await review.getByLabel('Keep ability access').uncheck()
         await review.getByRole('button', { name: 'Update repair preview' }).click()
         const followups = review.getByText('Review assignments after access ended at time 1 · 0 proposed changes', { exact: true })
+        await ready(followups)
         await followups.click()
         await followups.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).first().check()
         const restore = review.getByText('Reassign to Tarin · 1 proposed change', { exact: true })

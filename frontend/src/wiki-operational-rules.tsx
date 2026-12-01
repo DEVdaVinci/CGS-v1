@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, type FormActions } from './wiki-forms'
-import { previewWikiOperational, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
+import { getWikiOperationalHistory, previewWikiOperational, type WikiHistoryPageInfo, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
   type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue, type WikiStage } from './wiki-api'
 import { invokeNode } from './wiki-mechanism-types'
+import { OlderChecks, useEvaluationHistory } from './wiki-history'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
@@ -289,15 +290,18 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
   </form>
 }
 
-export function OperationalChecks({ checks, entries, entryHref }: { checks: WikiOperationalCheck[]; entries: WikiEntry[];
+export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref }: {
+  worldId: string; entryId: string; checks: WikiOperationalCheck[]; historyPage?: WikiHistoryPageInfo; entries: WikiEntry[];
   entryHref: (id: string, at: number | null) => string }) {
+  const history = useEvaluationHistory(worldId + '.' + entryId, checks, historyPage,
+    (base, after, signal, focus) => getWikiOperationalHistory(worldId, entryId, base, after, signal, focus), 'wiki-rule-check-')
   const seen = new Set<string>()
   return <section className="wiki-block" aria-label="Operational findings"><h2>Operational findings</h2>
-    {checks.length === 0 && <p>No operational findings recorded.</p>}
-    {checks.map(check => {
+    {history.rows.length === 0 && <p>No operational findings recorded.</p>}
+    {history.rows.map(check => {
       const archived = seen.has(check.check_id); seen.add(check.check_id)
       return <details key={check.id} id={'wiki-rule-check-' + check.id} open={!archived}>
-        <summary>{archived ? 'Earlier check · ' : ''}{check.status} · time {check.tick}</summary>
+        <summary>{archived ? 'Earlier check · ' : ''}{check.status} · time {check.tick} · review revision {check.source_edit}</summary>
         <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
           {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>
         <RuleResult result={check.result} entries={entries} />
@@ -308,5 +312,6 @@ export function OperationalChecks({ checks, entries, entryHref }: { checks: Wiki
         </li>)}</ul>
       </details>
     })}
+    <OlderChecks label="Load older operational checks" history={history} />
   </section>
 }

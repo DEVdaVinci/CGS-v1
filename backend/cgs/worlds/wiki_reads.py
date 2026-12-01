@@ -8,7 +8,7 @@ from cgs.api import resource_unavailable
 from .drafts import _scoped_read
 from .models import (
     WikiAbilityAssignment, WikiAssertion, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport, WikiFinding,
-    WikiGrantEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiRepairApplication, WikiRuleEvaluation, WikiRuleRevision, WikiWorld,
+    WikiGrantEvaluation, WikiRetentionEvaluation, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiRepairApplication, WikiRuleEvaluation, WikiRuleRevision, WikiWorld,
 )
 from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
 from .wiki_events import event_bounds
@@ -16,8 +16,7 @@ from .wiki_layouts import place_layout
 from .wiki_maps import describe_image_map
 from .wiki_rule_revisions import latest_ability_rules
 from .wiki_retention import describe_retention
-from .wiki_operational_rules import describe_check
-from .wiki_responses import describe_library, describe_response_history
+from .wiki_responses import describe_library
 from .wiki_records import (
     causal_accounts_for, derived_age, effective_values, family_links, incoming_links, observation_visible, propositions_for,
 )
@@ -377,10 +376,13 @@ def _place_context(place, at):
 
 
 def _learned_abilities(character, at):
+    from .wiki_rule_history import HISTORY_PAGE_SIZE
+    base = WikiWorld.objects.get(pk=character.wiki_id).edit_counter
     abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).prefetch_related(
-        Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.order_by("-source_edit")),
+        Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.filter(source_edit__lte=base).order_by("-source_edit", "id")[:HISTORY_PAGE_SIZE + 1], to_attr="history_acquisition"),
         Prefetch("assignments", queryset=WikiAbilityAssignment.objects.order_by("tick", "pk")),
-        "retention_evaluations",
+        Prefetch("retention_evaluations", queryset=WikiRetentionEvaluation.objects.filter(source_edit__lte=base,
+            from_tick__lte=at).filter(Q(until_tick__isnull=True) | Q(until_tick__gt=at)).order_by("-source_edit", "id")[:HISTORY_PAGE_SIZE + 1], to_attr="history_retention"),
     ).order_by("ability__name", "id")
     return [
         {
@@ -403,13 +405,16 @@ def _learned_abilities(character, at):
                     "learned_at": evaluation.learned_at, "source": evaluation.source,
                     "status": evaluation.status, "rules": evaluation.rules,
                 }
-                for evaluation in item.evaluations.all()
+                for evaluation in item.history_acquisition[:HISTORY_PAGE_SIZE]
             ],
             "retention_evaluations": [
                 describe_retention(evaluation)
-                for evaluation in sorted(item.retention_evaluations.all(), key=lambda row: row.source_edit, reverse=True)
-                if evaluation.from_tick <= at and (evaluation.until_tick is None or at < evaluation.until_tick)
+                for evaluation in item.history_retention[:HISTORY_PAGE_SIZE]
             ],
+            "evaluation_history_pages": {phase: {"kind": "evaluation_history_page", "version": 1,
+                "base_edit": base, "more": len(rows) > HISTORY_PAGE_SIZE,
+                "next_after": str(rows[HISTORY_PAGE_SIZE - 1].pk) if len(rows) > HISTORY_PAGE_SIZE else None}
+                for phase, rows in (("acquisition", item.history_acquisition), ("retention", item.history_retention))},
         }
         for item in abilities
     ]
@@ -535,16 +540,18 @@ def _author_article(entry, at, identity):
         for row in WikiRuleRevision.objects.filter(pk__in=mechanism_ids, family__entry__wiki_id=entry.wiki_id)]
     article["discovery_scopes"] = latest_ability_rules(entry, "discovery")
     article["library_definitions"] = [row for row in describe_library(entry.wiki_id) if row["definition"]["entry"] == str(entry.pk)]
-    article["response_history"] = describe_response_history(entry.wiki_id, entry.pk)
+    from .wiki_rule_history import response_history_page
+    history = response_history_page(entry.wiki_id, entry.pk, WikiWorld.objects.get(pk=entry.wiki_id).edit_counter)
+    article["response_history"] = history["history"]
+    article["response_history_page"] = {key: value for key, value in history.items() if key != "history"}
     from .models import WikiPropertyValue
     article["property_values"] = [{"id": str(row.pk), "property_id": str(row.property_id), "value": row.value,
         "from_tick": row.from_tick, "until_tick": row.until_tick, "source_id": str(row.source_id),
         "author_only": row.author_only, "supersedes": str(row.supersedes_id) if row.supersedes_id else None,
         "replaced": hasattr(row, "successor")} for row in WikiPropertyValue.objects.filter(subject=entry)
         .select_related("successor").order_by("from_tick", "id")]
-    article["rule_evaluations"] = [describe_check(check) for check in WikiRuleEvaluation.objects.filter(
-        Q(subject=entry) | Q(revision__family__entry=entry),
-    ).select_related("revision__family").order_by("-source_edit", "id")]
+    from .wiki_rule_history import operational_article_history
+    article["rule_evaluations"], article["rule_evaluations_page"] = operational_article_history(entry, history["base_edit"])
     if entry.kind == WikiEntry.Kind.GROUP:
         article["legacy_location_review"] = any(fact.field == "located_in" for fact in facts)
     if entry.kind == WikiEntry.Kind.MAP:

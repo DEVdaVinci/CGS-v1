@@ -133,6 +133,7 @@ export type WikiGrantEvaluation = {
   }[]
 }
 export type WikiLearnedAbility = {
+  evaluation_history_pages?: { acquisition: WikiHistoryPageInfo; retention: WikiHistoryPageInfo }
   ended_at?: number | null
   repairs?: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;
     source_id: string | null; edits: WikiRepairEdit[]; policy: 'strict' | 'flag' }[]
@@ -258,8 +259,10 @@ export type WikiArticle = {
   library_definitions?: WikiRuleRevision[]
   property_values?: WikiPropertyRecord[]
   response_history?: WikiResponseHistory[]
+  response_history_page?: Omit<WikiResponseHistoryPage, 'history'>
   operational_rules?: WikiRuleRevision[]
   rule_evaluations?: WikiOperationalCheck[]
+  rule_evaluations_page?: WikiHistoryPageInfo
   entry: WikiEntry
   acquisition_rules?: WikiRuleRevision[]
   retention_rules?: WikiRuleRevision[]
@@ -647,7 +650,24 @@ export type WikiResponseResource = {
     output_label?: string; state: string; reason?: string; intended?: boolean; delivered: WikiRuleValue;
     before?: WikiRuleValue; delta?: WikiRuleValue; after?: WikiRuleValue; properties?: WikiPropertyRead[] }[]
 }
-export type WikiResponseHistory = { id: string; check_id: string; source_edit: number; tick: number; resource: WikiResponseResource }
+export type WikiResponseHistory = { id: string; check_id: string; source_edit: number; tick: number; resource: WikiResponseResource; archived?: boolean }
+export type WikiResponseHistoryPage = { kind: 'response_history_page'; version: 1; base_edit: number;
+  history: WikiResponseHistory[]; more: boolean; next_after: string | null }
+export type WikiHistoryPageInfo = { kind: 'evaluation_history_page' | 'response_history_page'; version: 1; base_edit: number; more: boolean; next_after: string | null }
+export type WikiHistoryPage<T> = WikiHistoryPageInfo & { history: T[] }
+export function getWikiGrantHistory<T>(worldId: string, grantId: string, phase: 'acquisition' | 'retention', at: number,
+  baseEdit: number, after: string, signal: AbortSignal, focus = false) {
+  return request<WikiHistoryPage<T>>(wikiPath(worldId) + '/grants/' + grantId + '/history?'
+    + new URLSearchParams({ phase, at: String(at), base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal })
+}
+export function getWikiOperationalHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
+  return request<WikiHistoryPage<WikiOperationalCheck>>(wikiPath(worldId) + '/entries/' + entryId + '/operational-history?'
+    + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal })
+}
+export function getWikiResponseHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
+  return request<WikiResponseHistoryPage>(wikiPath(worldId) + '/entries/' + entryId + '/response-history?'
+    + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal })
+}
 export function previewWikiResponse(worldId: string, token: string, input: { emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }, options: PreviewOptions = {}) {
   return request<PreviewReply<WikiResponseResource>>(wikiPath(worldId) + '/responses/preview', {
     method: 'POST', headers: previewHeaders(token, options), signal: options.signal, body: JSON.stringify(input),

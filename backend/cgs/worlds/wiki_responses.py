@@ -459,8 +459,21 @@ def store_response_recheck(wiki, command, check, emission, resource):
     return saved
 
 
-def describe_response_history(wiki_id, entry_id):
-    rows = WikiResponseEvaluation.objects.filter(emission__family__entry__wiki_id=wiki_id).select_related("emission__family").order_by("-source_edit", "id")
+def response_history_rows(wiki_id, entry_id, base_edit, focus=None):
+    # Separate indexed selector branches: a cross-relation OR otherwise makes
+    # PostgreSQL inspect every response body for the world's emission versions.
+    scope = WikiResponseEvaluation.objects.filter(emission__family__entry__wiki_id=wiki_id, source_edit__lte=base_edit)
+    if focus:
+        scope = scope.filter(pk=focus)
+    own = scope.filter(emission__family__entry_id=entry_id).order_by().values("pk")
+    response = scope.filter(result__receivers__contains=[{"response_id": str(entry_id)}]).order_by().values("pk")
+    receiver = scope.filter(result__receivers__contains=[{"subject": {"id": str(entry_id)}}]).order_by().values("pk")
+    return WikiResponseEvaluation.objects.filter(pk__in=own.union(response, receiver)).order_by("-source_edit", "id")
+
+
+def describe_response_history(wiki_id, entry_id, *, base_edit=None, offset=0, limit=20):
+    if base_edit is None:
+        base_edit = WikiWorld.objects.get(pk=wiki_id).edit_counter
+    rows = response_history_rows(wiki_id, entry_id, base_edit)[offset:offset + limit]
     return [{"id": str(row.pk), "check_id": str(row.check_id), "source_edit": row.source_edit, "tick": row.tick, "resource": row.result}
-            for row in rows if str(row.emission.family.entry_id) == str(entry_id) or any(
-                receiver.get("response_id") == str(entry_id) or receiver["subject"]["id"] == str(entry_id) for receiver in row.result.get("receivers", []))]
+            for row in rows]

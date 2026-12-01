@@ -182,6 +182,36 @@ class WikiRulePreviewView(CgsView):
             payload["frame"]["source_edit"], _preview_key(request)))
 
 
+class WikiResponseHistoryView(CgsView):
+    def get(self, request, world_id, entry_id):
+        from .wiki_schema import WikiHistoryPageQuery
+        from .wiki_rule_history import read_response_history
+        query = WikiHistoryPageQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_response_history(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(entry_id, "entry_id"), **query.validated_data))
+
+
+class WikiGrantHistoryView(CgsView):
+    def get(self, request, world_id, grant_id):
+        from .wiki_schema import WikiGrantHistoryQuery
+        from .wiki_rule_history import read_grant_history
+        query = WikiGrantHistoryQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_grant_history(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(grant_id, "grant_id"), **query.validated_data))
+
+
+class WikiOperationalHistoryView(CgsView):
+    def get(self, request, world_id, entry_id):
+        from .wiki_schema import WikiHistoryPageQuery
+        from .wiki_rule_history import read_operational_history
+        query = WikiHistoryPageQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_operational_history(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(entry_id, "entry_id"), **query.validated_data))
+
+
 class WikiGrantRepairView(CgsView):
     def get(self, request, world_id, evaluation_id):
         query = WikiGrantRepairQuery(data=request.query_params.dict())

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, kindLabel, type FormActions } from './wiki-forms'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
-import { previewWikiResponse, type WikiEntry, type WikiLibraryPurpose, type WikiPropertyRecord, type WikiResponseHistory,
+import { OlderChecks, useEvaluationHistory } from './wiki-history'
+import { getWikiResponseHistory, previewWikiResponse, type WikiEntry, type WikiLibraryPurpose, type WikiPropertyRecord, type WikiResponseHistory, type WikiResponseHistoryPage,
   type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork } from './wiki-api'
 
 type Atom = { kind?: string; value?: string | boolean; decimal?: string; unit?: string; ref?: { id: string; kind: string }; members?: Atom[] }
@@ -258,7 +259,24 @@ export function SharedResponsePreview({ emission, worldId, accountId, token, edi
   </form>
 }
 
-export function SharedLibraryPanel({ entry, library, values, history, entries, href, onDefine, onValue, onPreview }: {
+function SharedResponseHistory({ worldId, entryId, history, page, entries, href }: {
+  worldId: string; entryId: string; history: WikiResponseHistory[]; page?: Omit<WikiResponseHistoryPage, 'history'>;
+  entries: WikiEntry[]; href: (id: string, at: number | null) => string
+}) {
+  const projected = useEvaluationHistory(worldId + '.' + entryId, history, page,
+    (base, after, signal, focus) => getWikiResponseHistory(worldId, entryId, base, after, signal, focus), 'wiki-response-history-')
+  const seen = new Set<string>()
+  return <section className="wiki-block" aria-label="Shared response history"><h2>Shared response history</h2>
+    {projected.rows.map(row => { const archived = row.archived ?? seen.has(row.check_id); seen.add(row.check_id); return <details key={row.id} open={!archived} id={'wiki-response-history-' + row.id}>
+      <summary>{archived ? 'Earlier preview' : 'Saved preview'} · time {row.tick} · review revision {row.source_edit}</summary>
+      <ResponseTrace resource={row.resource} entries={entries} href={href} />
+    </details> })}
+    <OlderChecks label="Load older previews" history={projected} />
+  </section>
+}
+
+export function SharedLibraryPanel({ worldId, entry, library, values, history, historyPage, entries, href, onDefine, onValue, onPreview }: {
+  worldId: string; historyPage?: Omit<WikiResponseHistoryPage, 'history'>;
   entry: WikiEntry; library: WikiRuleRevision[]; values: WikiPropertyRecord[]; history: WikiResponseHistory[]; entries: WikiEntry[];
   href: (id: string, at: number | null) => string; onDefine?: (purpose: WikiLibraryPurpose, revision?: WikiRuleRevision) => void;
   onValue?: (record?: WikiPropertyRecord) => void; onPreview?: (emission: WikiRuleRevision) => void
@@ -269,7 +287,6 @@ export function SharedLibraryPanel({ entry, library, values, history, entries, h
   const current = own.find(row => row.definition.purpose === purpose)
   const canHaveValues = library.some(row => row.definition.purpose === 'property' && libraryMeta(row, 'kinds').members?.some(member => member.value === entry.kind))
   const name = (id: string) => entries.find(item => item.id === id)?.name ?? 'Record'
-  const seen = new Set<string>()
   return <>
     {purpose && <section className="wiki-block" aria-label="Shared library definition"><h2>{native ? kindLabel[entry.kind] : 'Emission and shared responses'}</h2>
       {current ? <>
@@ -298,11 +315,6 @@ export function SharedLibraryPanel({ entry, library, values, history, entries, h
         <button className="button secondary" type="button" onClick={() => onDefine('interception', row)}>Edit interception</button></div>)}
       <button className="button secondary" type="button" onClick={() => onDefine('interception')}>New interception</button>
     </section>}
-    {history.length > 0 && <section className="wiki-block" aria-label="Shared response history"><h2>Shared response history</h2>
-      {history.map(row => { const archived = seen.has(row.check_id); seen.add(row.check_id); return <details key={row.id} open={!archived}>
-        <summary>{archived ? 'Earlier preview' : 'Saved preview'} · time {row.tick} · review revision {row.source_edit}</summary>
-        <ResponseTrace resource={row.resource} entries={entries} href={href} />
-      </details> })}
-    </section>}
+    {history.length > 0 && <SharedResponseHistory worldId={worldId} entryId={entry.id} history={history} page={historyPage} entries={entries} href={href} />}
   </>
 }

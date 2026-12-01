@@ -2,9 +2,9 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type SignedInSession } from './api'
 import { WorkspaceLink } from './home-masthead'
 import {
-  causalPhases, getWiki, getWikiWork, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
+  causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
-  type WikiFinding, type WikiGrantEvaluation, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
+  type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
   type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
@@ -19,6 +19,7 @@ import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedRes
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
 import { WikiCheckingIndex } from './wiki-checking-index'
 import { ActorKnowledge } from './wiki-actor-knowledge'
+import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -470,7 +471,7 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
     return link.pathname + link.search + link.hash
   }
   return <details open={!archived} id={'wiki-grant-evaluation-' + evaluation.id}>
-    <summary>{archived ? 'Earlier check · ' : ''}{(purpose === 'retention' ? retentionStatus : grantStatus)[evaluation.status]} · time {evaluation.learned_at}</summary>
+    <summary>{archived ? 'Earlier check · ' : ''}{(purpose === 'retention' ? retentionStatus : grantStatus)[evaluation.status]} · time {evaluation.learned_at} · review revision {evaluation.source_edit}</summary>
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
     {evaluation.rules.map((rule) => (
       <div key={rule.revision_id}>
@@ -506,6 +507,24 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
       </div>
     ))}
   </details>
+}
+
+function GrantHistory({ learned, display, holder, at }: { learned: WikiLearnedAbility; display: Display; holder: string; at: number }) {
+  type Retention = NonNullable<WikiLearnedAbility['retention_evaluations']>[number]
+  const identity = display.worldId + '.' + learned.id + '.' + at
+  const acquisition = useEvaluationHistory(identity + '.acquisition', learned.evaluations, learned.evaluation_history_pages?.acquisition,
+    (base, after, signal, focus) => getWikiGrantHistory<WikiGrantEvaluation>(display.worldId, learned.id, 'acquisition', at, base, after, signal, focus), 'wiki-grant-evaluation-')
+  const retention = useEvaluationHistory(identity + '.retention', learned.retention_evaluations, learned.evaluation_history_pages?.retention,
+    (base, after, signal, focus) => getWikiGrantHistory<Retention>(display.worldId, learned.id, 'retention', at, base, after, signal, focus), 'wiki-grant-evaluation-')
+  return <>
+    {acquisition.rows.map((evaluation, index) => <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} holder={holder} archived={index > 0 || evaluation.id !== learned.evaluations?.[0]?.id} />)}
+    <OlderChecks label="Load older acquisition checks" history={acquisition} />
+    {retention.rows.map((evaluation, index) => <div key={evaluation.id}>
+      <p className="muted">Retention interval · {times(evaluation.from_tick, evaluation.until_tick)}</p>
+      <GrantEvaluation evaluation={{ ...evaluation, learned_at: evaluation.from_tick, source: '' }} purpose="retention" display={display} holder={holder} archived={index > 0 || evaluation.id !== learned.retention_evaluations?.[0]?.id} />
+    </div>)}
+    <OlderChecks label="Load older retention checks" history={retention} />
+  </>
 }
 
 function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel, knowledgePanel }: {
@@ -601,7 +620,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {!view.viewpoint && article.operational_rules && <OperationalRules rules={article.operational_rules} entries={view.entries}
         onEdit={edit && (revision => edit({ kind: 'operational-rule', revision }))}
         onPreview={preview && (revision => preview({ kind: 'operational-preview', revision }))} />}
-      {!view.viewpoint && article.rule_evaluations && <OperationalChecks checks={article.rule_evaluations}
+      {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
         entries={view.entries} entryHref={display.entryHref} />}
       {!view.viewpoint && <DiscoveryScopes rules={[...(article.operational_rules ?? []), ...(article.acquisition_rules ?? []),
         ...(article.retention_rules ?? []), ...(article.activation_rules ?? [])]} scopes={article.discovery_scopes ?? []} entries={view.entries}
@@ -616,8 +635,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           {preview && <button type="button" className="button secondary" onClick={() => preview({ kind: 'mechanism-preview', revision })}>Preview mechanism</button>}
         </div>)}
       </section>}
-      {!view.viewpoint && <SharedLibraryPanel entry={article.entry} library={view.shared_library ?? []}
-        values={article.property_values ?? []} history={article.response_history ?? []} entries={view.entries} href={display.entryHref}
+      {!view.viewpoint && <SharedLibraryPanel worldId={display.worldId} entry={article.entry} library={view.shared_library ?? []}
+        values={article.property_values ?? []} history={article.response_history ?? []} historyPage={article.response_history_page} entries={view.entries} href={display.entryHref}
         onDefine={edit && ((purpose, revision) => edit({ kind: 'library-definition', purpose, revision }))}
         onValue={edit && (record => edit({ kind: 'property-value', record }))}
         onPreview={preview && (emission => preview({ kind: 'shared-preview', emission }))} />}
@@ -795,17 +814,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                         <button type="button" className="wiki-reference" disabled={display.navigationLocked}
                           onClick={() => display.openEntry(learned.ability_id)}>{entryName(view, learned.ability_id)}</button>
                         <p className="muted">Learned at time {learned.learned_at}{learned.source ? ' · ' + learned.source : ''}</p>
-                        {learned.evaluations?.map((evaluation, index) => (
-                          <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display}
-                            holder={article.entry.id} archived={index > 0} />
-                        ))}
-                        {learned.retention_evaluations?.map((evaluation, index) => (
-                          <div key={evaluation.id}>
-                            <p className="muted">Retention interval · {times(evaluation.from_tick, evaluation.until_tick)}</p>
-                            <GrantEvaluation evaluation={{ ...evaluation, learned_at: evaluation.from_tick, source: '' }}
-                              purpose="retention" display={display} holder={article.entry.id} archived={index > 0} />
-                          </div>
-                        ))}
+                        <GrantHistory learned={learned} display={display} holder={article.entry.id} at={view.at ?? 0} />
                         {learned.ended_at !== null && learned.ended_at !== undefined && <p>Access ended at time {learned.ended_at}. Acquisition history is preserved.</p>}
                         {learned.repairs?.map(repair => <p key={repair.id}>
                           Reviewed repair saved · revision {repair.source_edit}{' · '}

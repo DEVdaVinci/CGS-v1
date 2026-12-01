@@ -448,6 +448,22 @@ class WikiAuthorQuery(StrictSerializer):
     """Author-only routes accept no audience or other query overrides."""
 
 
+class WikiHistoryPageQuery(StrictSerializer):
+    base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    after = WikiRef(required=False)
+    focus = WikiRef(required=False)
+
+    def validate(self, attrs):
+        if attrs.get("after") and attrs.get("focus"):
+            raise serializers.ValidationError("Choose an older page or one linked saved record.")
+        return attrs
+
+
+class WikiGrantHistoryQuery(WikiHistoryPageQuery):
+    phase = serializers.ChoiceField(choices=("acquisition", "retention"))
+    at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+
+
 class WikiLocationQuery(StrictSerializer):
     at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, required=False)
     view_as = WikiRef(required=False)
