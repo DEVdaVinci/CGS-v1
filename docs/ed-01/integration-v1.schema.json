@@ -533,6 +533,16 @@
     "Definition": {
       "type": "object",
       "properties": {
+        "format_version": {
+          "const": 2
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Node"
+          },
+          "maxProperties": 128
+        },
         "family": {
           "type": "string",
           "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
@@ -717,6 +727,13 @@
     "Preview": {
       "type": "object",
       "properties": {
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          },
+          "maxProperties": 128
+        },
         "kind": {
           "const": "preview"
         },
@@ -1464,6 +1481,11 @@
     "Stage": {
       "type": "object",
       "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
         "id": {
           "$ref": "#/$defs/Id"
         },

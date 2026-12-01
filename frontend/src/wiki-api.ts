@@ -1,4 +1,5 @@
 import { request } from './api'
+import type { Expr } from './wiki-operational-rules'
 
 export type WikiKind = 'person' | 'place' | 'group' | 'class' | 'ability' | 'item'
   | 'species' | 'organism' | 'culture' | 'role' | 'resource' | 'body_part' | 'trait' | 'goal'
@@ -211,9 +212,12 @@ type EventReportInput = Omit<WikiEventReport, 'id' | 'event_id'> & { event_id: s
 export type WikiWorldHome = { introduction: string; cover_map_id: string | null; featured: WikiEntry[] }
 export type WikiLibraryPurpose = 'property' | 'stimulus' | 'response' | 'emission' | 'interception'
 export type WikiRatingRule = {
+  format_version?: 2
+  outputs?: Record<string, Expr>
+  stages?: WikiStage[]
   family: string
   entry: string
-  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | 'discovery' | WikiLibraryPurpose
+  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | 'discovery' | 'mechanism' | WikiLibraryPurpose
   roles: Record<string, string>
   result_domain?: 'proposed_effects' | 'compliance' | 'feasibility' | 'applicability' | WikiLibraryPurpose
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
@@ -228,7 +232,12 @@ export type WikiRatingRule = {
   source: unknown[]
 }
 export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
-export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; reason?: string; ref?: { id: string; kind: string } }
+export type WikiStage = {
+  id: string; name?: string; mechanism_revision: string; entry: Expr; inputs: Record<string, Expr>
+  outputs: { name: string; domain: string; multiplicity: 'one' | 'optional' | 'many' }[]
+  support: Expr[]; completion: Expr; interrupt_effects: Expr[]
+}
+export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; reason?: string; ref?: { id: string; kind: string }; members?: WikiRuleValue[] }
 export type WikiRuleResult = {
   effects?: { operator: string; arguments: Record<string, WikiRuleValue> }[]
   coverage?: string; outstanding?: string[]; revisions?: string[]
@@ -241,6 +250,8 @@ export type WikiOperationalCheck = {
   snapshots: { id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }[]
 }
 export type WikiArticle = {
+  mechanism_rules?: WikiRuleRevision[]
+  mechanism_dependencies?: WikiRuleRevision[]
   discovery_scopes?: WikiRuleRevision[]
   library_definitions?: WikiRuleRevision[]
   property_values?: WikiPropertyRecord[]
@@ -290,6 +301,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
+  mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
   rule_policy?: 'strict' | 'flag'
@@ -504,11 +516,13 @@ export function saveWikiChange(worldId: string, attempt: WikiAttempt, token: str
 type PreviewArgument = { kind: 'quantity'; decimal: string } | { kind: 'ref'; ref: { id: string; kind: string } } | { kind: 'text'; value: string }
 export type WikiActivationPreview = {
   applicability: string
+  computation?: string; coverage?: string; outstanding?: string[]
   reasons: { code: string; actual?: unknown; expected?: unknown }[]
   effects: { operator: string; source_clause?: string; arguments: Record<string, PreviewArgument> }[]
+  outcome?: { type: string; value: WikiRuleValue } | null
 }
 
-export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, bindings: Record<string, { id: string; kind: string }>, tick: number, options: PreviewOptions = {}) {
+export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, bindings: Record<string, { id: string; kind: string }>, tick: number, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}) {
   const subject = bindings.holder
   return request<PreviewReply<WikiActivationPreview>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST',
@@ -516,11 +530,23 @@ export function previewWikiActivation(worldId: string, token: string, edit: numb
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: 'use', subject,
       definition: { kind: 'saved', revision },
-      bindings,
+      bindings, ...(Object.keys(inputs).length ? { inputs } : {}),
       overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
         time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
     }),
+  })
+}
+
+export function previewWikiMechanism(worldId: string, token: string, edit: number, revision: WikiRuleRevision,
+  subject: { id: string; kind: string }, bindings: Record<string, { id: string; kind: string }>, inputs: Record<string, WikiRuleValue>,
+  tick: number, options: PreviewOptions = {}) {
+  return request<PreviewReply<WikiActivationPreview>>(wikiPath(worldId) + '/evaluations/preview', {
+    method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
+    body: JSON.stringify({ kind: 'preview', version: 1, purpose: 'mechanism', subject, bindings, inputs,
+      definition: { kind: 'saved', revision: revision.id }, overlay: [],
+      frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
+        time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } } }),
   })
 }
 

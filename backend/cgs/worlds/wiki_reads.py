@@ -505,6 +505,18 @@ def _author_article(entry, at, identity):
         article["retention_rules"] = latest_ability_rules(entry, "retention")
         article["activation_rules"] = latest_ability_rules(entry, "use")
     article["operational_rules"] = latest_ability_rules(entry, "compliance") + latest_ability_rules(entry, "feasibility")
+    article["mechanism_rules"] = latest_ability_rules(entry, "mechanism")
+    from .wiki_mechanisms import nodes, roots
+    mechanism_ids = set()
+    for revision in [*article["mechanism_rules"], *article.get("activation_rules", [])]:
+        definition = revision["definition"]
+        if definition.get("format_version") != 2:
+            continue
+        mechanism_ids.update(stage["mechanism_revision"] for stage in definition.get("stages", []))
+        mechanism_ids.update(node["value"]["ref"]["id"] for root in roots(definition) for node in nodes(root)
+            if node["kind"] == "const" and node["value"]["kind"] == "ref" and node["value"]["ref"]["kind"] == "definition_revision")
+    article["mechanism_dependencies"] = [{"id": str(row.pk), "revision": row.revision, "definition": row.definition}
+        for row in WikiRuleRevision.objects.filter(pk__in=mechanism_ids, family__entry__wiki_id=entry.wiki_id)]
     article["discovery_scopes"] = latest_ability_rules(entry, "discovery")
     article["library_definitions"] = [row for row in describe_library(entry.wiki_id) if row["definition"]["entry"] == str(entry.pk)]
     article["response_history"] = describe_response_history(entry.wiki_id, entry.pk)
@@ -599,6 +611,9 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 can_edit=can_edit(membership), edit_counter=wiki.edit_counter if wiki else 0,
                 rule_policy=wiki.rule_policy if wiki else "flag",
                 shared_library=describe_library(world_id),
+                mechanisms=[{"id": str(row.pk), "revision": row.revision, "definition": row.definition}
+                    for row in WikiRuleRevision.objects.filter(family__entry__wiki_id=world_id, definition__purpose="mechanism")
+                    .order_by("family_id", "-revision").distinct("family_id")],
                 checked_scope="temporal_and_references",
                 days_per_year=wiki.days_per_year if wiki else None,
                 world_introduction=wiki.introduction if wiki else "",

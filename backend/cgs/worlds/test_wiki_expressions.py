@@ -17,6 +17,19 @@ def quantity(value, unit="kg"):
 
 
 class TypedExpressionTests(TestCase):
+    def test_collection_transport_does_not_infer_set_or_sequence_comparison(self):
+        value = literal("collection", members=[quantity("1")["value"]])
+        with self.assertRaisesRegex(InvalidExpression, "comparison profile"):
+            validate_expression(call("O03.EQ", value, value), lambda *args: None, {})
+
+    def test_conflicting_relationship_candidates_do_not_become_a_false_lookup(self):
+        target = {"id": str(uuid4()), "kind": "place"}
+        expression = call("O07", subject=literal("ref", ref={"id": str(uuid4()), "kind": "place"}),
+            field=literal("text", value="located_in"), target=literal("ref", ref=target), coverage=literal("boolean", value=True))
+        validate_expression(expression, lambda *args: ("ref", "place"), {})
+        value = evaluate_expression(expression, {}, lambda *args: ([{"kind": "unknown", "reason": "Conflicting locations"}], [], {}))[0]
+        self.assertEqual(value["kind"], "unknown")
+
     def run_expression(self, expression):
         validate_expression(expression, lambda *args: None, {})
         return evaluate_expression(expression, {}, lambda *args: ([], [], {}))[0]

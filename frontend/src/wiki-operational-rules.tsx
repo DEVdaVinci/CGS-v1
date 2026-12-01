@@ -2,10 +2,13 @@ import { useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, type FormActions } from './wiki-forms'
 import { previewWikiOperational, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
-  type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
+  type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue, type WikiStage } from './wiki-api'
+import { invokeNode } from './wiki-mechanism-types'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
+  | { kind: 'stage_output'; stage: string; port: string }
+  | { kind: 'stage_milestone'; stage: string; milestone: 'started' | 'qualified_output' | 'completed' | 'failed' | 'skipped' }
 const constant = (value: WikiRuleValue): Expr => ({ kind: 'const', value })
 const text = (value: string) => constant({ kind: 'text', value })
 const quantity = () => constant({ kind: 'quantity', decimal: '0', unit: 'kg' })
@@ -17,6 +20,7 @@ function fresh(operator: string, role = 'subject'): Expr {
   if (operator === 'text') return text('')
   if (operator === 'boolean') return constant({ kind: 'boolean', value: true })
   if (operator === 'ref') return ref()
+  if (operator === 'collection') return constant({ kind: 'collection', members: [] })
   if (operator === 'subject') return { kind: 'role', name: 'subject' }
   if (operator.startsWith('role.')) return { kind: 'role', name: operator.slice(5) }
   if (operator === 'O02' || operator === 'O07') return call(operator, [], {
@@ -40,13 +44,14 @@ const operators = [
 ]
 
 export function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false,
-  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds }: {
+  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds, stages, mechanisms }: {
   node: Expr; onChange: (node: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; subjectKind: string; depth?: number; label?: string; disabled?: boolean
   roles?: { name: string; label: string }[]; unitChoices?: { value: string; label: string }[]
   roleKinds?: Record<string, string>
+  stages?: WikiStage[]; mechanisms?: WikiRuleRevision[]
 }) {
-  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, depth: depth + 1 }
-  const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'role.' + node.name : node.value.kind
+  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, stages, mechanisms, depth: depth + 1 }
+  const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'role.' + node.name : node.kind === 'const' ? node.value.kind : node.kind
   const unitControl = (value: string, update: (unit: string) => void) => unitChoices ? <select required value={value} onChange={event => update(event.currentTarget.value)}>
     <option value="">Choose a unit</option>{unitChoices.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
   </select> : <input required value={value} onChange={event => update(event.currentTarget.value)} />
@@ -58,9 +63,21 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
     </select></label>
   )
   return <fieldset disabled={disabled}><legend>{label}</legend>
-    <label className="field">Expression<select value={selected} onChange={event => onChange(fresh(event.currentTarget.value, roles[0].name))}>
+    <label className="field">Expression<select value={selected} onChange={event => {
+      const choice = event.currentTarget.value
+      if (choice === 'stage_output') onChange({ kind: 'stage_output', stage: stages?.[0]?.id ?? '', port: stages?.[0]?.outputs[0]?.name ?? '' })
+      else if (choice === 'stage_milestone') onChange({ kind: 'stage_milestone', stage: stages?.[0]?.id ?? '', milestone: 'completed' })
+      else if (choice === 'O04.at_least') onChange(call(choice, [{ kind: 'stage_milestone', stage: stages?.[0]?.id ?? '', milestone: 'completed' }], { count: constant({ kind: 'quantity', decimal: '1', unit: 'scalar' }) }))
+      else if (choice === 'O01.available') onChange(call(choice, [{ kind: 'stage_output', stage: stages?.[0]?.id ?? '', port: stages?.[0]?.outputs[0]?.name ?? '' }]))
+      else if (choice === 'O01.first_resolved') onChange(call(choice, [0, 1].map(index => ({ kind: 'stage_output', stage: stages?.[index]?.id ?? '', port: stages?.[index]?.outputs[0]?.name ?? '' }))))
+      else if (choice === 'O24' && mechanisms?.[0]) onChange(invokeNode(mechanisms[0], roleKinds ?? {}, Object.keys(mechanisms[0].definition.outputs ?? {})[0] ?? ''))
+      else onChange(fresh(choice, roles[0]?.name ?? 'subject'))
+    }}>
       {operators.filter(([value]) => value !== 'subject').map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       {roles.map(role => <option key={role.name} value={'role.' + role.name}>{role.label}</option>)}
+      {stages && <><option value="stage_output">Stage output</option><option value="stage_milestone">Stage milestone</option><option value="O01.available">Named output is available</option><option value="O01.first_resolved">Prefer first available stage output</option><option value="O04.at_least">At least K distinct stages</option></>}
+      {mechanisms && <option value="O24">Shared mechanism output</option>}
+      <option value="collection">Bounded collection</option>
     </select></label>
     {depth >= 32 ? <p>The expression has reached the supported nesting limit.</p> : node.kind === 'const' ? <>
       {node.value.kind === 'quantity' && <>
@@ -75,8 +92,42 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
         onChange={event => onChange(constant({ kind: 'boolean', value: event.currentTarget.value === 'true' }))}>
         <option value="true">True</option><option value="false">False</option></select></label>}
       {node.value.kind === 'ref' && entrySelect(node, onChange, 'Referenced entry')}
+      {node.value.kind === 'collection' && <>
+        {(node.value.members ?? []).map((member, index) => <div key={index}>
+          <ExpressionEditor {...context} label={`Member ${index + 1}`} node={{ kind: 'const', value: member }} onChange={next => {
+            if (next.kind === 'const') onChange(constant({ ...node.value, members: node.value.members?.map((value, position) => position === index ? next.value : value) }))
+          }} />
+          <button type="button" className="button secondary" onClick={() => onChange(constant({ ...node.value, members: node.value.members?.filter((_, position) => position !== index) }))}>Remove member</button>
+        </div>)}
+        <button type="button" className="button secondary" onClick={() => onChange(constant({ ...node.value, members: [...node.value.members ?? [], { kind: 'quantity', decimal: '0', unit: 'scalar' }] }))}>Add member</button>
+      </>}
+    </> : node.kind === 'stage_output' || node.kind === 'stage_milestone' ? <>
+      <label className="field">Referenced stage<select required value={node.stage} onChange={event => onChange(node.kind === 'stage_output'
+        ? { ...node, stage: event.currentTarget.value, port: stages?.find(stage => stage.id === event.currentTarget.value)?.outputs[0]?.name ?? '' }
+        : { ...node, stage: event.currentTarget.value })}><option value="">Choose a stage</option>
+        {stages?.map((stage, index) => <option key={stage.id} value={stage.id}>{stage.name ?? `Stage ${index + 1}`}</option>)}</select></label>
+      {node.kind === 'stage_output' ? <label className="field">Output port<select required value={node.port} onChange={event => onChange({ ...node, port: event.currentTarget.value })}>
+        <option value="">Choose a port</option>{stages?.find(stage => stage.id === node.stage)?.outputs.map(port => <option key={port.name} value={port.name}>{port.name} · {port.domain} · {port.multiplicity}</option>)}
+      </select></label> : <label className="field">Milestone<select value={node.milestone} onChange={event => onChange({ ...node, milestone: event.currentTarget.value as typeof node.milestone })}>
+        {['started', 'qualified_output', 'completed', 'failed', 'skipped'].map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}
+      </select></label>}
     </> : node.kind === 'call' ? <>
-      {['O02', 'O07'].includes(node.operator) ? <>
+      {node.operator === 'O24' ? <>
+        <label className="field">Mechanism revision<select required value={node.bindings.definition.kind === 'const' ? node.bindings.definition.value.ref?.id ?? '' : ''}
+          onChange={event => {
+            const revision = mechanisms?.find(row => row.id === event.currentTarget.value)
+            if (revision) onChange(invokeNode(revision, roleKinds ?? {}, Object.keys(revision.definition.outputs ?? {})[0] ?? ''))
+          }}><option value="">Choose a mechanism</option>{mechanisms?.map(revision => <option key={revision.id} value={revision.id}>
+            {entries.find(entry => entry.id === revision.definition.entry)?.name ?? 'Mechanism'} · revision {revision.revision}
+          </option>)}</select></label>
+        <label className="field">Named output<select required value={node.bindings.output?.kind === 'const' ? String(node.bindings.output.value.value) : ''}
+          onChange={event => binding('output', text(event.currentTarget.value))}>
+          <option value="">Choose an output</option>{Object.keys(mechanisms?.find(row => row.id === (node.bindings.definition.kind === 'const' ? node.bindings.definition.value.ref?.id : ''))?.definition.outputs ?? {})
+            .map(name => <option key={name} value={name}>{name}</option>)}
+        </select></label>
+        {Object.entries(node.bindings).filter(([name]) => !['definition', 'output'].includes(name)).map(([name, value]) =>
+          <ExpressionEditor {...context} key={name} label={`Input ${name}`} node={value} onChange={next => binding(name, next)} />)}
+      </> : ['O02', 'O07'].includes(node.operator) ? <>
         <ExpressionEditor {...context} label="Read from" node={node.bindings.subject} onChange={next => binding('subject', next)} />
         <label className="field">Field<select required
           value={node.bindings.field.kind === 'const' ? String(node.bindings.field.value.value) : ''}
@@ -107,10 +158,17 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
         </>}
       </> : <>
         {node.args.map((arg, index) => <ExpressionEditor key={index} {...context}
-          label={node.operator === 'O15' ? ['If', 'Then', 'Otherwise'][index] : `Operand ${index + 1}`}
+          label={node.operator === 'O15' ? ['If', 'Then', 'Otherwise'][index] : node.operator === 'O01.first_resolved' ? `Preference ${index + 1}` : `Operand ${index + 1}`}
           node={arg} onChange={next => onChange({ ...node, args: node.args.map((item, position) => position === index ? next : item) })} />)}
-        {['O04', 'O05'].includes(node.operator) && <button type="button" className="button secondary"
-          onClick={() => onChange({ ...node, args: [...node.args, fresh('O03.GE', roles[0].name)] })}>Add condition</button>}
+        {['O04', 'O05', 'O04.at_least'].includes(node.operator) && <button type="button" className="button secondary"
+          onClick={() => onChange({ ...node, args: [...node.args, node.operator === 'O04.at_least'
+            ? { kind: 'stage_milestone', stage: stages?.find(stage => !node.args.some(arg => arg.kind === 'stage_milestone' && arg.stage === stage.id))?.id ?? '', milestone: 'completed' }
+            : fresh('O03.GE', roles[0]?.name ?? 'subject')] })}>Add condition</button>}
+        {node.operator === 'O01.first_resolved' && <button type="button" className="button secondary" onClick={() => onChange({ ...node, args: [...node.args,
+          { kind: 'stage_output', stage: '', port: '' }] })}>Add output preference</button>}
+        {node.operator === 'O04.at_least' && <label className="field">Required distinct branches<input type="number" min="1" step="1"
+          value={node.bindings.count.kind === 'const' ? node.bindings.count.value.decimal : ''}
+          onChange={event => binding('count', constant({ kind: 'quantity', decimal: event.currentTarget.value, unit: 'scalar' }))} /></label>}
         {node.operator === 'O08' && <label className="field">Convert to unit{unitControl(
           node.bindings.unit.kind === 'const' ? String(node.bindings.unit.value.value) : '', unit => binding('unit', text(unit)))}</label>}
       </>}

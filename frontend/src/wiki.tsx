@@ -12,6 +12,7 @@ import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
+import { ComposedActivationForm } from './wiki-action-composition'
 import { GrantRepairReview } from './wiki-repairs'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
 import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
@@ -26,6 +27,7 @@ import {
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const panelKeys = Object.keys(wikiHistoryPanels) as WikiHistoryPanel[]
 const panelId = (panel: WikiHistoryPanel) => 'wiki-history-' + panel
+const mechanismChoices = (view: WikiView) => [...new Map([...(view.mechanisms ?? []), ...(view.article?.mechanism_dependencies ?? [])].map(row => [row.id, row])).values()]
 
 function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
   if (panel === 'health') return isWikiActor(entry)
@@ -33,6 +35,8 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
 }
 
 type RuleEdit =
+  | { kind: 'mechanism-definition'; revision?: WikiRuleRevision }
+  | { kind: 'mechanism-preview'; revision: WikiRuleRevision }
   | { kind: 'discovery-scope'; rule: WikiRuleRevision; scope?: WikiRuleRevision }
   | { kind: 'rule-review'; event: WikiEvent; candidate?: WikiRuleCandidate }
   | { kind: 'library-definition'; purpose: WikiLibraryPurpose; revision?: WikiRuleRevision }
@@ -596,6 +600,16 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         entries={view.entries} entryHref={display.entryHref} />}
       {!view.viewpoint && <DiscoveryScopes rules={article.operational_rules ?? []} scopes={article.discovery_scopes ?? []} entries={view.entries}
         onEdit={edit && ((rule, scope) => edit({ kind: 'discovery-scope', rule, scope }))} />}
+      {!view.viewpoint && <section className="wiki-block" aria-label="Reusable mechanisms">
+        <div className="wiki-card-heading"><h2>Reusable mechanisms</h2>
+          {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-definition' })}>New reusable mechanism</button>}
+        </div>
+        {(article.mechanism_rules ?? []).map(revision => <div key={revision.id} className="wiki-card-heading">
+          <p>Revision {revision.revision} · {Object.keys(revision.definition.outputs ?? {}).join(', ') || 'Ordered effects'}</p>
+          {edit && <><button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-definition', revision })}>Edit reusable mechanism</button>
+            <button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-preview', revision })}>Preview mechanism</button></>}
+        </div>)}
+      </section>}
       {!view.viewpoint && <SharedLibraryPanel entry={article.entry} library={view.shared_library ?? []}
         values={article.property_values ?? []} history={article.response_history ?? []} entries={view.entries} href={display.entryHref}
         onDefine={edit && ((purpose, revision) => edit({ kind: 'library-definition', purpose, revision }))}
@@ -1534,7 +1548,12 @@ export function Wiki({ account, worldId, onAuthError }: {
                         <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
                           at={view.at} revision={editing.revision} purpose={editing.purpose} />}
                       {editing?.kind === 'activation-rule' && activeArticle &&
-                        <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} />}
+                        <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
+                      {editing?.kind === 'mechanism-definition' && activeArticle &&
+                        <ComposedActivationForm {...actions} purpose="mechanism" ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
+                      {editing?.kind === 'mechanism-preview' && view.edit_counter !== undefined &&
+                        <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
+                          edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'activation-preview' && view.edit_counter !== undefined &&
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
@@ -1543,6 +1562,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                           token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
+                        && editing.kind !== 'mechanism-definition' && editing.kind !== 'mechanism-preview'
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
                         && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview'
                         && editing.kind !== 'library-definition' && editing.kind !== 'property-value' && editing.kind !== 'shared-preview'

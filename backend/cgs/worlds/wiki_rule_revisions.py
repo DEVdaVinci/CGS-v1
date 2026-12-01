@@ -77,7 +77,17 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
-    if definition["purpose"] == "discovery":
+    if ("outputs" in definition or "format_version" in definition) and (
+            definition.get("format_version") != 2 or definition["purpose"] not in ("use", "mechanism")):
+        reject("UNSUPPORTED_DEFINITION_FORMAT", "Named outputs require the registered version 2 mechanism/composition reader.")
+    if definition["purpose"] == "mechanism":
+        from .wiki_mechanisms import MechanismCompiler
+        from .wiki_expressions import InvalidExpression
+        try:
+            MechanismCompiler(wiki).definition(definition)
+        except InvalidExpression as error:
+            reject("INVALID_MECHANISM", str(error))
+    elif definition["purpose"] == "discovery":
         from .wiki_discovery import validate_discovery_definition
         validate_discovery_definition(wiki, definition)
     elif definition["purpose"] in ("property", "stimulus", "response", "emission", "interception"):

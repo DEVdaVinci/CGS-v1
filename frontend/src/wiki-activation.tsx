@@ -1,20 +1,22 @@
 import { useState } from 'react'
-import { isWikiActor, previewWikiActivation, type WikiActivationPreview, type WikiEntry, type WikiField, type WikiRuleRevision } from './wiki-api'
+import { isWikiActor, previewWikiActivation, previewWikiMechanism, type WikiActivationPreview, type WikiEntry, type WikiField, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
 import { Actions, EntryPicker, TimeInput, type FormActions } from './wiki-forms'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ComposedActivationForm } from './wiki-action-composition'
+import { ExpressionEditor } from './wiki-operational-rules'
 
-export function ActivationRuleForm({ ability, entries, fields, at, revision, ...actions }: FormActions & {
+export function ActivationRuleForm({ ability, entries, fields, at, revision, mechanisms = [], ...actions }: FormActions & {
   ability: WikiEntry
   entries: WikiEntry[]
   at: number | null
   fields: WikiField[]
   revision?: WikiRuleRevision
+  mechanisms?: WikiRuleRevision[]
 }) {
   const [family] = useState(() => crypto.randomUUID())
   const [clauses] = useState(() => Array.from({ length: 4 }, () => crypto.randomUUID()))
   const [composed, setComposed] = useState(Boolean(revision))
-  if (composed) return <ComposedActivationForm {...actions} ability={ability} entries={entries} fields={fields} at={at} revision={revision} />
+  if (composed) return <ComposedActivationForm {...actions} ability={ability} entries={entries} fields={fields} at={at} revision={revision} mechanisms={mechanisms} />
   return <form className="wiki-form" aria-label="New activation rule" onSubmit={event => {
     event.preventDefault()
     const values = new FormData(event.currentTarget)
@@ -83,6 +85,11 @@ const previewStatus: Record<string, string> = {
   RELATIONSHIP_CYCLE: 'The proposed relationship creates a cycle.',
   ABSENT_LINK: 'The relationship to end is absent from the confirmed history.',
   RELATIONSHIP_HISTORY_UNRESOLVED: 'The relationship history needs evidence.',
+  MECHANISM_READY: 'The named mechanism outputs are ready.',
+  MECHANISM_OUTPUT_UNRESOLVED: 'A named mechanism output needs evidence.',
+  MECHANISM_CONDITION_UNRESOLVED: 'The mechanism readiness predicate needs evidence.',
+  MECHANISM_CONDITION_FAILED: 'The mechanism readiness predicate is not met.',
+  AMBIGUOUS_PARALLEL_WRITE: 'Concurrent stages write the same slot. Declare their order or combination.',
 }
 
 export function ActivationPreview({ revision, worldId, token, edit, entries, fields, at, onCancel }: {
@@ -91,6 +98,9 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
   fields: WikiField[]
 }) {
   const preview = usePreviewWork<WikiActivationPreview>(worldId)
+  const [collections, setCollections] = useState<Record<string, WikiRuleValue>>({})
+  const [unresolved, setUnresolved] = useState<Record<string, boolean>>({})
+  const mechanism = revision.definition.purpose === 'mechanism'
   const { result, error, busy } = preview
   const name = (id: string) => entries.find(entry => entry.id === id)?.name ?? 'Record'
   const describe = (value: unknown) => {
@@ -98,18 +108,42 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     return atom.kind === 'quantity' ? atom.decimal : atom.kind === 'ref' ? name(atom.ref?.id ?? '') : atom.value ?? 'See evidence'
   }
 
-  return <form className="wiki-form" aria-label="Preview activation" onChange={preview.reset} onSubmit={async event => {
+  const displayValue = (value: WikiRuleValue): string => value.kind === 'quantity' ? `${value.decimal} ${entries.find(entry => entry.id === value.unit)?.name ?? value.unit ?? ''}`
+    : value.kind === 'ref' ? name(value.ref?.id ?? '') : value.kind === 'collection' ? `[${(value.members ?? []).map(displayValue).join(', ')}]`
+      : value.kind === 'unknown' ? 'Unresolved' : String(value.value ?? '')
+  const pairs = (value?: WikiRuleValue) => Object.fromEntries((value?.members ?? []).flatMap((atom, index, members) => index % 2 ? [] : [[String(atom.value), members[index + 1]]])) as Record<string, WikiRuleValue>
+  return <form className="wiki-form" aria-label={mechanism ? 'Preview mechanism' : 'Preview activation'} onChange={preview.reset} onSubmit={async event => {
     event.preventDefault()
     const input = new FormData(event.currentTarget)
-    const bindings = Object.fromEntries(Object.entries(revision.definition.roles).map(([name, kind]) => [name, { kind, id: String(input.get(name)) }]))
-    await preview.run((key, signal) => previewWikiActivation(worldId, token, edit, revision.id,
-      bindings, Number(input.get('tick')), { key, signal }))
+    const bindings: Record<string, { kind: string; id: string }> = {}
+    const inputs: Record<string, WikiRuleValue> = {}
+    for (const [name, domain] of Object.entries(revision.definition.roles)) {
+      if (input.get('unresolved.' + name)) inputs[name] = { kind: 'unknown', reason: 'This required input is unresolved in the author preview.' }
+      else if (domain.startsWith('quantity:')) inputs[name] = { kind: 'quantity', decimal: String(input.get(name)), unit: domain.slice(9) }
+      else if (domain === 'boolean') inputs[name] = { kind: 'boolean', value: input.get(name) === 'true' }
+      else if (domain === 'text') inputs[name] = { kind: 'text', value: String(input.get(name)) }
+      else if (domain.startsWith('many:')) inputs[name] = collections[name] ?? { kind: 'collection', members: [] }
+      else bindings[name] = { kind: domain.replace(/^ref:/, ''), id: String(input.get(name)) }
+    }
+    await preview.run((key, signal) => mechanism ? previewWikiMechanism(worldId, token, edit, revision,
+      { id: revision.definition.entry, kind: entries.find(entry => entry.id === revision.definition.entry)?.kind ?? 'process' }, bindings, inputs, Number(input.get('tick')), { key, signal })
+      : previewWikiActivation(worldId, token, edit, revision.id, bindings, Number(input.get('tick')), { key, signal }, inputs))
   }}>
-    <h2>Preview activation</h2>
+    <h2>{mechanism ? 'Preview mechanism' : 'Preview activation'}</h2>
     <fieldset disabled={busy}>
       <legend>Activation inputs</legend>
-      {Object.entries(revision.definition.roles).map(([role, kind]) => <EntryPicker key={role} name={role}
-        label={role.charAt(0).toUpperCase() + role.slice(1)} entries={entries.filter(entry => kind === 'character' ? isWikiActor(entry) : entry.kind === kind)} />)}
+      {Object.entries(revision.definition.roles).map(([role, domain]) => {
+        const label = role.charAt(0).toUpperCase() + role.slice(1)
+        return <div key={role}>{unresolved[role] ? <p>{label} is unresolved.</p> : domain.startsWith('quantity:') ? <label className="field">{label} · {domain.slice(9)}<input required name={role} inputMode="decimal" defaultValue="0" /></label>
+          : domain === 'boolean' ? <label className="field">{label}<select name={role}><option value="true">True</option><option value="false">False</option></select></label>
+            : domain === 'text' ? <label className="field">{label}<input name={role} defaultValue="" /></label>
+              : domain.startsWith('many:') ? <ExpressionEditor entries={entries} fields={fields} subjectKind="character" label={label}
+                node={{ kind: 'const', value: collections[role] ?? { kind: 'collection', members: [] } }} onChange={next => { preview.reset(); if (next.kind === 'const') setCollections({ ...collections, [role]: next.value }) }} />
+                : <EntryPicker name={role} label={label} entries={entries.filter(entry => domain.replace(/^ref:/, '') === 'character' ? isWikiActor(entry) : entry.kind === domain.replace(/^ref:/, ''))} />}
+          {role !== 'holder' && <label><input type="checkbox" name={'unresolved.' + role} checked={Boolean(unresolved[role])}
+            onChange={event => setUnresolved({ ...unresolved, [role]: event.currentTarget.checked })} />{label} unresolved</label>}
+        </div>
+      })}
       <TimeInput name="tick" label="Use at time" day={at ?? 0} />
     </fieldset>
     <div className="form-actions">
@@ -120,6 +154,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     <PreviewProgress work={preview.work} busy={busy} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {result && <section aria-label="Proposed activation effects">
       <h3>Preview result</h3>
+      {result.coverage === 'partial' && <p role="status">Preview incomplete. {(result.outstanding ?? []).join(' ')}</p>}
       <p>{result.applicability === 'outside' ? 'This activation rule is outside its effective time.'
         : previewStatus[result.reasons[0]?.code] ?? 'CGS cannot evaluate this activation.'}</p>
       {result.effects.length > 0 && <ol>
@@ -134,6 +169,20 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
           return <li key={key}>Apply {refName('status')} from time {amount('start')} until time {amount('end')} (exclusive)</li>
         })}
       </ol>}
+      {result.reasons.some(reason => reason.code.startsWith('STAGE_')) && <section aria-label="Stage results"><h4>Stage results</h4>
+        <ul>{result.reasons.filter(reason => reason.code.startsWith('STAGE_')).map((reason, index) => {
+          const data = pairs(reason.actual as WikiRuleValue | undefined)
+          return <li key={index}><strong>{data.stage_name?.value ?? 'Stage'}</strong> · {reason.code.slice(6).toLowerCase()}
+            <ul>{Object.entries(pairs(data.outputs)).map(([name, value]) => <li key={name}>{name}: {displayValue(value)}</li>)}</ul>
+          </li>
+        })}</ul>
+      </section>}
+      {result.outcome?.type === 'mechanism_outputs' && <section aria-label="Mechanism outputs"><h4>Mechanism outputs</h4>
+        <ul>{Object.entries(pairs(result.outcome.value)).map(([name, value]) => <li key={name}>{name}: {displayValue(value)}</li>)}</ul>
+      </section>}
+      {result.reasons.filter(reason => reason.code === 'NAMED_OUTPUTS').map((reason, index) => <section key={index} aria-label="Composition outputs"><h4>Composition outputs</h4>
+        <ul>{Object.entries(pairs(reason.actual as WikiRuleValue)).map(([name, value]) => <li key={name}>{name}: {displayValue(value)}</li>)}</ul>
+      </section>)}
       {result.reasons.filter(reason => ['PROVISIONAL_STEP', 'POSSIBLE_BRANCH'].includes(reason.code)).map((reason, index) => <p key={index}>
         {reason.code === 'PROVISIONAL_STEP' ? 'Provisional preceding step; excluded from the effects bundle.' : 'Possible branch; unresolved condition.'}
         {Boolean(reason.actual) && <><br /><span>{(() => {

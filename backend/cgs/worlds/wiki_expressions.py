@@ -16,6 +16,8 @@ COMPARISONS = {"EQ", "NE", "LT", "LE", "GT", "GE"}
 
 
 def compatible(left, right, *, units=UNITS):
+    if left[0] == right[0] == "collection":
+        return left[1] is None or right[1] is None or compatible(left[1], right[1], units=units)
     return left == right or (left[0] == right[0] == "quantity" and left[1] in units and right[1] in units
                              and units[left[1]][0] == units[right[1]][0])
 
@@ -38,10 +40,18 @@ def signature(value):
         return kind, value["ref"]["kind"]
     if kind in ("boolean", "text"):
         return kind, None
+    if kind == "collection":
+        types = []
+        for member in value["members"]:
+            charge_nodes()
+            types.append(signature(member))
+        if len(types) > 512 or any(item != types[0] for item in types):
+            raise InvalidExpression("A bounded collection needs homogeneous typed members.")
+        return "collection", types[0] if types else None
     raise InvalidExpression("Choose a supported typed literal.")
 
 
-def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None):
+def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None, special_type=None):
     remaining = 512
 
     def visit(node, depth=0):
@@ -50,6 +60,10 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None)
         remaining -= 1
         if remaining < 0 or depth > 32:
             raise InvalidExpression("Expression exceeds 512 nodes or depth 32.")
+        if special_type is not None:
+            result = special_type(node, lambda item: visit(item, depth + 1))
+            if result is not None:
+                return result
         if node["kind"] == "const":
             return signature(node["value"])
         if node["kind"] == "role":
@@ -80,6 +94,8 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None)
             return result
         types = [child(arg) for arg in args]
         if op.startswith("O03.") and op[4:] in COMPARISONS and len(types) == 2 and not bindings:
+            if types[0][0] == "collection" or types[1][0] == "collection":
+                raise InvalidExpression("Collection equality/order needs a registered comparison profile.")
             if not compatible(*types, units=units) or (op[4:] not in ("EQ", "NE") and types[0][0] != "quantity"):
                 raise InvalidExpression("Comparison operands need compatible types and units.")
             return "boolean", None
@@ -104,9 +120,10 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None)
                 raise InvalidExpression("Conversion requires compatible registered units.")
             return result
         if op == "O15" and len(types) == 3 and not bindings:
-            if types[0] != ("boolean", None) or types[1] != types[2]:
+            if types[0] != ("boolean", None) or (types[1] != types[2] and not (
+                    types[1][0] == types[2][0] == "collection" and compatible(types[1], types[2], units=units))):
                 raise InvalidExpression("Conditional branches need identical result types.")
-            return types[1]
+            return types[2] if types[1] == ("collection", None) else types[1]
         raise InvalidExpression("Unsupported operator or operand shape.")
 
     try:
@@ -115,7 +132,7 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None)
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
-def evaluate_expression(root, roles, read, *, units=UNITS):
+def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
@@ -132,11 +149,15 @@ def evaluate_expression(root, roles, read, *, units=UNITS):
 
     def visit(node):
         charge_nodes()
+        if special_value is not None:
+            result = special_value(node, lambda item: visit(item)[0])
+            if result is not None:
+                return result, []
         if node["kind"] == "const":
             return node["value"], []
         if node["kind"] == "role":
             value = roles[node["name"]]
-            return (value if "decimal" in value or "value" in value else {"kind": "ref", "ref": value}), []
+            return (value if "id" not in value else {"kind": "ref", "ref": value}), []
         op, bindings = node["operator"], node["bindings"]
         if op in ("O02", "O07"):
             subject, _ = visit(bindings["subject"])
@@ -154,6 +175,8 @@ def evaluate_expression(root, roles, read, *, units=UNITS):
                 value = unknown
             elif target in values:
                 value = {"kind": "boolean", "value": True}
+            elif any(value["kind"] == "unknown" for value in values):
+                value = unknown
             else:
                 coverage, coverage_evidence = visit(bindings["coverage"])
                 evidence = evidence + coverage_evidence

@@ -58,14 +58,14 @@ def operands(node):
     return bindings
 
 
-def compile_action(definition):
-    roles = definition["roles"]
-    if (roles.get("holder") != "character" or any(kind not in (*ENTITY_KINDS, "character") for kind in roles.values())
-            or definition.get("result_domain") != "proposed_effects" or definition.get("stages")):
+def compile_action(definition, *, input_types=None, special_type=None, effect_call=None):
+    roles = definition["roles"] if input_types is None else input_types
+    if ((input_types is None and (roles.get("holder") != "character" or any(kind not in (*ENTITY_KINDS, "character") for kind in roles.values())))
+            or definition.get("result_domain") != "proposed_effects" or (definition.get("stages") and input_types is None)):
         raise InvalidExpression("Declare typed roles, a character holder and proposed effects.")
 
     def pure(node):
-        return validate_expression(node, field_type, roles, typed_read=slot_type)
+        return validate_expression(node, field_type, roles, typed_read=slot_type, special_type=special_type)
 
     def subject(node):
         kind = pure(node)
@@ -77,6 +77,9 @@ def compile_action(definition):
         if node.get("kind") != "call":
             raise InvalidExpression("An effect group must contain operations.")
         op, args, bindings = node["operator"], node["args"], operands(node)
+        if op == "O24" and effect_call is not None:
+            effect_call(node, pure)
+            return
         if op == "O23" and not bindings:
             for child in args:
                 visit(child)
@@ -169,6 +172,10 @@ def compile_action(definition):
 
 
 def validate_action(wiki, definition):
+    if definition.get("format_version") == 2:
+        from .wiki_mechanisms import MechanismCompiler
+        compiler = MechanismCompiler(wiki)
+        return compiler, compiler.definition(definition)
     compile_action(definition)
     entry_for(wiki, definition["entry"], "ability")
     pending = [definition["expression"]]
@@ -194,6 +201,10 @@ class WorkingFrame:
         self.current_clause = None
         self.actual, self.expected, self.evidence = None, None, []
         self.status_intervals = {}
+        self.special_value, self.invoke = None, None
+        self.authorized_payer_id = bindings.get("holder", {}).get("id")
+        self.write_log = []
+        self.read_hook = None
 
     @staticmethod
     def key(subject, field, qualifier):
@@ -229,12 +240,14 @@ class WorkingFrame:
                 atoms.append({"kind": "unknown", "reason": "The field contains unresolved evidence."})
             self.cache[key] = atoms, evidence
         atoms, evidence = self.cache[key]
+        if self.read_hook is not None:
+            self.read_hook(key, atoms)
         dependency = {"subject": subject, "field": field, "qualifier": qualifier, "tick": self.tick,
                       "evidence": [item["id"] for item in evidence], "absent": not atoms}
         return list(atoms), evidence, dependency
 
     def value(self, node):
-        value, reasons, dependencies = evaluate_expression(node, self.bindings, self.read)
+        value, reasons, dependencies = evaluate_expression(node, self.bindings, self.read, special_value=self.special_value)
         self.reasons.extend(reasons)
         self.dependencies.extend(dependencies)
         return value
@@ -252,6 +265,7 @@ class WorkingFrame:
         if previous and (mode == "set" or previous == "set"):
             raise IncompleteProposal("AMBIGUOUS_WORKING_WRITE", clause)
         self.writes[key] = mode
+        self.write_log.append(key)
         _, evidence, _ = self.read(subject, field, qualifier)
         self.cache[key] = atoms, evidence
 
@@ -306,6 +320,9 @@ class WorkingFrame:
         op, clause, bindings = node["operator"], node["clause"], operands(node)
         self.current_clause = clause
         self.actual, self.expected, self.evidence = None, None, []
+        if op == "O24" and self.invoke is not None:
+            self.invoke(node, stage)
+            return
         if op == "O23":
             for child in node["args"]:
                 self.run(child, stage)
@@ -328,7 +345,7 @@ class WorkingFrame:
         output_operator = op
         if op == "O16":
             payer, resource = refs("payer"), refs("resource")
-            if payer["id"] != self.bindings["holder"]["id"]:
+            if payer["id"] != self.authorized_payer_id:
                 raise IncompleteProposal("PAYMENT_AUTHORITY_REQUIRED", clause, True)
             before, evidence = self.one(payer, "resource_amount", resource, clause, "BALANCE_UNRESOLVED")
             self.actual, self.expected, self.evidence = before, values["amount"], evidence
@@ -403,7 +420,7 @@ class WorkingFrame:
             "clause": clause, "actual": self.actual, "expected": self.expected, "evidence": self.evidence, "parents": []})
 
 
-def evaluate_action(world_id, account_id, definition, bindings, tick, expected_edit):
+def evaluate_action(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -412,9 +429,13 @@ def evaluate_action(world_id, account_id, definition, bindings, tick, expected_e
         wiki = WikiWorld.objects.get(pk=world_id)
         if wiki.edit_counter != expected_edit:
             raise CgsError(409, "STALE_WIKI", "This Wiki changed before you previewed.", conflict_revision=wiki.edit_counter)
-        validate_action(wiki, definition)
-        stage = definition["expression"]["clause"]
-        if set(bindings) != set(definition["roles"]) or any(
+        compiled = validate_action(wiki, definition)
+        stage = definition["expression"].get("clause", definition.get("family"))
+        typed_bindings = None
+        if definition.get("format_version") == 2:
+            from .wiki_mechanisms import bind_inputs
+            typed_bindings = bind_inputs(wiki, definition, bindings, inputs or {})
+        elif inputs or set(bindings) != set(definition["roles"]) or any(
                 bindings[role]["kind"] != kind for role, kind in definition["roles"].items()):
             raise InvalidExpression("Bind every declared role with its exact type.")
         for ref in bindings.values():
@@ -443,7 +464,19 @@ def evaluate_action(world_id, account_id, definition, bindings, tick, expected_e
                 with localcontext() as context:
                     context.prec = 50
                     context.traps[Inexact] = True
-                    frame.run(definition["expression"], stage)
+                    if typed_bindings is not None:
+                        from .wiki_mechanisms import MechanismRuntime
+                        compiler, plan = compiled
+                        try:
+                            outputs = MechanismRuntime(frame, compiler).execute(plan, typed_bindings, stage)
+                            if outputs:
+                                from .wiki_mechanisms import collection
+                                frame.reasons.append({"id": str(uuid5(NAMESPACE_URL, stage + "outputs")), "code": "NAMED_OUTPUTS",
+                                    "clause": stage, "actual": collection(outputs), "expected": None, "evidence": [], "parents": []})
+                        finally:
+                            frame.dependencies.extend({"definition_revision": identity} for identity in sorted(compiler.pins))
+                    else:
+                        frame.run(definition["expression"], stage)
                 allowed, code = True, "ACTIVATION_READY"
             except IncompleteProposal as error:
                 allowed, code, clause = None if error.unresolved else False, error.code, error.clause or stage

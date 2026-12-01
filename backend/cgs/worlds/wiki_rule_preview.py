@@ -32,6 +32,19 @@ def _reason(code, clause=None, actual=None, expected=None, evidence=()):
     }
 
 
+def project_author_result(frame, *, revisions, reasons, effects, outcome, dependencies=(), computation="complete", limit_code="ACTION_PROJECTION_LIMIT"):
+    revisions = list(dict.fromkeys(revisions))
+    evidence = sorted({identity for dependency in dependencies for identity in dependency.get("evidence", [])})
+    if (len(revisions) > 512 or len(reasons) > 100 or len(effects) > 512 or len(evidence) > 512
+            or any(len(reason["evidence"]) > 512 for reason in reasons)):
+        result = _result(frame, revisions=revisions[:512], computation="exhausted", reasons=[_reason(limit_code)])
+        result.update(coverage="partial", outstanding=["Definition, diagnostic, effect or evidence projection limit reached."])
+        return result
+    result = _result(frame, revisions=revisions, reasons=reasons, effects=effects, outcome=outcome, computation=computation)
+    result["visible_dependencies"] = [{"id": identity, "kind": "assertion"} for identity in evidence]
+    return result
+
+
 def preview_rating_candidate(world_id, account_id, request):
     wiki_access(world_id, account_id)
     if not within_rule_shape_limits(request) or not rule_validator("Preview").is_valid(request):
@@ -61,8 +74,15 @@ def preview_rating_candidate(world_id, account_id, request):
         revisions.append(saved["id"])
     else:
         definition = selection["definition"]
+    if request.get("inputs") and definition.get("format_version") != 2:
+        return unsupported("UNSUPPORTED_TYPED_INPUT_FORMAT")
+    if "outputs" in definition and definition.get("format_version") != 2:
+        return unsupported("UNSUPPORTED_DEFINITION_FORMAT")
     if definition["registry"] != RATING_REGISTRY_V1:
         return unsupported("UNSUPPORTED_OPERATOR_REGISTRY")
+    if request["purpose"] == definition["purpose"] == "mechanism":
+        from .wiki_mechanisms import mechanism_preview
+        return mechanism_preview(world_id, account_id, definition, request, revisions)
     if request["purpose"] in ("compliance", "feasibility") and definition["purpose"] == request["purpose"]:
         from .wiki_operational_rules import operational_result
         if request["bindings"].get("subject") != request["subject"]:
@@ -85,22 +105,15 @@ def preview_rating_candidate(world_id, account_id, request):
         from .wiki_action_composition import evaluate_action
         try:
             allowed, code, clause, effects, reasons, dependencies = evaluate_action(
-                world_id, account_id, definition, request["bindings"], tick, frame["source_edit"],
+                world_id, account_id, definition, request["bindings"], tick, frame["source_edit"], request.get("inputs"),
             )
         except InvalidExpression:
             return unsupported("UNSUPPORTED_ACTIVATION_EXPRESSION")
-        evidence = sorted({identity for dependency in dependencies for identity in dependency.get("evidence", [])})
-        if len(reasons) > 100 or len(effects) > 512 or len(evidence) > 512:
-            result = _result(frame, revisions=revisions, computation="exhausted", reasons=[_reason("ACTION_PROJECTION_LIMIT")])
-            result.update(coverage="partial", outstanding=["Action diagnostics exceed the projection limit."])
-            return result
         value = {"kind": "unknown", "reason": code} if allowed is None else {"kind": "boolean", "value": allowed}
-        result = _result(
-            frame, revisions=revisions, outcome={"type": "activation_eligibility", "value": value},
-            reasons=reasons, effects=effects,
-        )
-        result["visible_dependencies"] = [{"id": identity, "kind": "assertion"} for identity in evidence]
-        return result
+        unsupported = any(reason["code"] in ("STAGE_PREDICATE_UNSUPPORTED", "STAGE_CALCULATION_UNSUPPORTED") for reason in reasons)
+        return project_author_result(frame, revisions=[*revisions, *(item["definition_revision"] for item in dependencies if "definition_revision" in item)],
+            reasons=reasons, effects=[] if unsupported else effects, dependencies=dependencies,
+            outcome={"type": "activation_eligibility", "value": value}, computation="unsupported" if unsupported else "complete")
     if (
         request["purpose"] not in ("acquisition", "retention") or definition["purpose"] != request["purpose"]
         or definition["roles"] != {"holder": "character"} or definition.get("stages")
