@@ -38,7 +38,7 @@ def references(value):
 
 class CompositionReader(ActorReader):
     def value_type(self, ref, key, qualifier):
-        if key == "resource_amount":
+        if key in ("resource_amount", "movement_amount"):
             if not qualifier or qualifier["kind"] != "resource" or not set(entry_kinds(ref["kind"])) <= set(FIELDS[key].kinds):
                 raise InvalidExpression("Choose a typed resource balance and resource qualifier.")
             # This is the registered balance-slot unit, not a lookup of the
@@ -81,7 +81,7 @@ class ActorWorkingFrame(WorkingFrame):
             raise InvalidExpression("Choose the field's required qualifier.")
         if value["kind"] == "quantity":
             amount = Decimal(value["decimal"])
-            unit = qualifier["id"] if field == "resource_amount" else field_type(subject["kind"], field,
+            unit = qualifier["id"] if field in ("resource_amount", "movement_amount") else field_type(subject["kind"], field,
                 ("ref", qualifier["kind"]) if qualifier else None)[1]
             if value["unit"] != unit:
                 amount = amount * UNITS[value["unit"]][1] / UNITS[unit][1]

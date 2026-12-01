@@ -183,7 +183,7 @@ class AnalysisIndexTests(TransactionTestCase):
         self.apply({"op": "rebuild_analysis_indexes", "work_id": str(work.pk), "lease_generation": work.lease_generation})
         work.refresh_from_db()
         self.assertEqual((work.state, work.processed), ("complete", 257))
-        self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 1)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 2)
         self.assertEqual(self.edit, before)
         self.assertEqual(WikiRuleEvaluation.objects.count(), 257)
         self.assertEqual(WikiAnalysisContext.objects.filter(consumer="operational").count(), 257)
@@ -241,7 +241,7 @@ class AnalysisIndexTests(TransactionTestCase):
         call_command("rebuild_analysis_indexes", self.world, until_ready=True, stdout=stream)
         self.assertIn("complete: 3 contexts", stream.getvalue())
         self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
-        self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 1)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 2)
 
     def test_strict_rejection_keeps_canon_context_and_dependencies_together(self):
         ability, a, b = self.entry("Ward", "ability"), self.entry("A", "trait"), self.entry("B", "trait")

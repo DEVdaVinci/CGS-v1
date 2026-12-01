@@ -238,7 +238,8 @@ export function OperationalRules({ rules, entries, onEdit, onPreview }: { rules:
 const codes: Record<string, string> = { CONDITION_MET: 'Condition met', CONDITION_UNMET: 'Condition unmet', INPUT_UNRESOLVED: 'Needs evidence' }
 function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
   if (!value) return '—'
-  if (value.kind === 'quantity') return `${value.decimal} ${value.unit}`
+  if (value.kind === 'quantity') return `${value.decimal} ${entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
+  if (value.kind === 'collection') return '[' + (value.members ?? []).map(member => showValue(member, entries)).join(', ') + ']'
   if (value.kind === 'ref') return entries.find(item => item.id === value.ref?.id)?.name ?? 'Referenced entry'
   if (value.kind === 'unknown') return value.reason ?? 'Unresolved'
   return String(value.value)

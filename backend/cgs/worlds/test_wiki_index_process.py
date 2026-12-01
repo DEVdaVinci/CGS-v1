@@ -70,7 +70,7 @@ class IndexProcessTests(TransactionTestCase):
         self.assertEqual(WikiAnalysisContext.objects.count(), 3)
         self.assertEqual(set(WikiRuleEvaluation.objects.values_list("pk", flat=True)), ids)
         self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
-        self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 1)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 2)
         self.assertEqual(work.process_attempts.count(), 3)
         self.assertEqual(len(set(work.process_attempts.values_list("receipt_id", flat=True))), 3)
         self.assertEqual(self.post({"op": "rebuild_analysis_indexes"}, key=key).json(), first.json())

@@ -1,12 +1,18 @@
 import { useRef, useState } from 'react'
 import { Actions, type FormActions } from './wiki-forms'
 import { ExpressionEditor, RuleResult, type Expr } from './wiki-operational-rules'
-import { canPerformEvent, getWikiEventRules, isWikiActor, type WikiEntry, type WikiEvent, type WikiField, type WikiRatingRule, type WikiRuleCandidate, type WikiRuleRevision } from './wiki-api'
+import { inputNode } from './wiki-mechanism-types'
+import { canPerformEvent, getWikiEventRules, isWikiActor, type WikiEntry, type WikiEvent, type WikiField, type WikiRatingRule, type WikiRuleCandidate, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
 
 const eventRoles = { performer: 'Performer', participant: 'Participant', target: 'Target', place: 'Place', item: 'Item',
   behavior: 'Recorded behavior', purpose: 'Purpose', fulfillment: 'Fulfillment', backstory: 'Backstory', era: 'Era', used_ability: 'Used ability', ability_actor: 'Ability performer' }
 const constant = (value: object) => ({ kind: 'const', value })
 const text = (value: string) => constant({ kind: 'text', value })
+const primaryRoleLabel = (purpose: string) => ['acquisition', 'retention', 'use'].includes(purpose) ? 'Holder' : 'Subject'
+const referenceKind = (domain: string) => domain.startsWith('ref:') ? domain.slice(4) : domain.includes(':') || ['boolean', 'text'].includes(domain) ? null : domain
+const domainLabel = (domain: string, entries: WikiEntry[]): string => domain.startsWith('many:') ? 'Collection of ' + domainLabel(domain.slice(5), entries)
+  : domain.startsWith('quantity:') ? 'Quantity in ' + (entries.find(entry => entry.id === domain.slice(9))?.name ?? domain.slice(9))
+    : domain.replace(/^ref:/, '')
 function fitsRole(entry: WikiEntry, role: string) {
   if (role === 'performer') return canPerformEvent(entry)
   if (role === 'participant') return isWikiActor(entry) || entry.kind === 'group'
@@ -22,14 +28,34 @@ function meta(scope: WikiRuleRevision | undefined, key: string) {
 export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...actions }: FormActions & {
   rule: WikiRuleRevision; scope?: WikiRuleRevision; entries: WikiEntry[]; fields: WikiField[]; at: number | null
 }) {
+  const primary = ['acquisition', 'retention', 'use'].includes(rule.definition.purpose) ? 'holder' : 'subject'
   const [family] = useState(scope?.definition.family ?? crypto.randomUUID())
   const [clause] = useState(scope?.definition.expression.clause ?? crypto.randomUUID())
-  const [roles, setRoles] = useState(() => Object.entries(scope?.definition.roles ?? { subject: rule.definition.roles.subject })
-    .sort(([left], [right]) => left === 'subject' ? -1 : right === 'subject' ? 1 : left.localeCompare(right)).map(([name, kind]) =>
-    ({ name, kind, from: meta(scope, 'role_' + name)?.value ?? 'performer' })))
+  const [roles, setRoles] = useState(() => Object.entries(scope?.definition.roles ?? rule.definition.roles).filter(([, kind]) => referenceKind(kind))
+    .sort(([left], [right]) => left === primary ? -1 : right === primary ? 1 : left.localeCompare(right)).map(([name, kind]) =>
+    ({ name, kind: referenceKind(kind)!, from: meta(scope, 'role_' + name)?.value ?? (name === 'holder' && rule.definition.purpose === 'use' ? 'ability_actor' : 'performer') })))
+  const [inputs, setInputs] = useState<Record<string, Expr>>(() => Object.fromEntries(Object.entries(rule.definition.roles)
+    .filter(([, domain]) => !referenceKind(domain)).map(([name, domain]) => [name,
+      scope?.definition.expression.bindings['input_' + name] as Expr ?? inputNode(domain)])))
   const [facets, setFacets] = useState(() => Object.keys(scope?.definition.expression.bindings ?? {}).filter(key => key.startsWith('match_')).map(key =>
     ({ role: key.slice(6), ids: meta(scope, key)?.members?.map(member => member.ref!.id) ?? [] })))
   const [expression, setExpression] = useState<Expr>(() => scope ? scope.definition.expression.args[0] as Expr : { kind: 'const', value: { kind: 'boolean', value: true } })
+  const unitNames = new Set(['g', 'kg', 'tonne', 'cm', 'm', 'scalar', 'tick', 'rating_level',
+    ...entries.filter(entry => entry.kind === 'resource').map(entry => entry.id)])
+  for (const domain of Object.values(rule.definition.roles)) {
+    const single = domain.replace(/^(many:)+/, '')
+    if (single.startsWith('quantity:')) unitNames.add(single.slice(9))
+  }
+  const pending = [expression, ...Object.values(inputs)]
+  while (pending.length) {
+    const node = pending.pop()!
+    if (node.kind === 'call') pending.push(...node.args, ...Object.values(node.bindings))
+    else if (node.kind === 'const') {
+      if (node.value.kind === 'quantity' && node.value.unit) unitNames.add(node.value.unit)
+      if (node.value.kind === 'collection') pending.push(...(node.value.members ?? []).map(value => ({ kind: 'const' as const, value })))
+    }
+  }
+  const units = [...unitNames].map(value => ({ value, label: entries.find(entry => entry.id === value)?.name ?? value }))
   const [kinds, setKinds] = useState(() => meta(scope, 'node_kinds')?.members?.map(item => item.value!) ?? ['occurrence', 'action'])
   const [inputError, setInputError] = useState('')
   const title = scope ? 'Edit event discovery scope' : 'New event discovery scope'
@@ -50,6 +76,7 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
         rule_family: constant({ kind: 'ref', ref: { id: rule.definition.family, kind: 'rule_family' } }),
         node_kinds: constant({ kind: 'collection', members: kinds.map(value => ({ kind: 'text', value })) }),
         ...Object.fromEntries(roles.map(role => ['role_' + role.name, text(role.from)])),
+        ...Object.fromEntries(Object.entries(inputs).map(([name, value]) => ['input_' + name, value])),
         ...Object.fromEntries(Object.entries(matches).map(([role, ids]) => ['match_' + role, constant({ kind: 'collection', members: ids.map(id =>
           ({ kind: 'ref', ref: { id, kind: entries.find(entry => entry.id === id)!.kind } })) })])),
       } } as unknown as WikiRatingRule['expression'],
@@ -83,9 +110,14 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
       <button type="button" className="button secondary" onClick={() => setFacets(facets.filter((_, i) => i !== index))}>Remove facet</button>
     </fieldset>)}
     <button type="button" className="button secondary" disabled={actions.busy} onClick={() => setFacets([...facets, { role: 'behavior', ids: [] }])}>Require event facet</button>
-    <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={rule.definition.roles.subject}
-      roles={roles.map(role => ({ name: role.name, label: role.name === 'subject' ? 'Rule subject' : role.name }))}
-      roleKinds={Object.fromEntries(roles.map(role => [role.name, role.kind]))} disabled={actions.busy} label="Applies when" />
+    <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={referenceKind(rule.definition.roles[primary])!}
+      roles={roles.map(role => ({ name: role.name, label: role.name === primary ? 'Rule ' + primary : role.name }))}
+      roleKinds={Object.fromEntries(roles.map(role => [role.name, role.kind]))} unitChoices={units} disabled={actions.busy} label="Applies when" />
+    {Object.entries(inputs).map(([name, value]) => <fieldset key={name}><legend>Rule input {name} · {domainLabel(rule.definition.roles[name], entries)}</legend>
+      <ExpressionEditor node={value} onChange={next => setInputs({ ...inputs, [name]: next })} entries={entries} fields={fields}
+        subjectKind={referenceKind(rule.definition.roles[primary])!} roles={roles.map(role => ({ name: role.name, label: role.name }))}
+        roleKinds={Object.fromEntries(roles.map(role => [role.name, role.kind]))} unitChoices={units} disabled={actions.busy} label={'Value for ' + name} />
+    </fieldset>)}
     {(!scope || scope.definition.effective.terms.some(term => term.kind === 'lower')) && <label className="field">Effective from<input name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required defaultValue={scope?.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0} /></label>}
     <label className="field">Scope source<select name="source" defaultValue={(scope?.definition.source[0] as { id?: string } | undefined)?.id ?? ''}>
       <option value="">No source selected</option>{entries.filter(entry => entry.kind === 'source').map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
@@ -100,7 +132,8 @@ export function DiscoveryScopes({ rules, scopes, entries, onEdit }: { rules: Wik
     {rules.map(rule => <div key={rule.id}><p>{entries.find(entry => entry.id === rule.definition.entry)?.name} · Rule revision {rule.revision}</p>
       {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule)}>New event discovery scope</button>}
       {scopes.filter(scope => (scope.definition.expression.bindings.rule_family as { value: { ref: { id: string } } }).value.ref.id === rule.definition.family).map(scope =>
-        <div key={scope.id}><p>Scope revision {scope.revision} · Subject from {meta(scope, 'role_subject')?.value}</p>
+        <div key={scope.id}><p>Scope revision {scope.revision} · {primaryRoleLabel(rule.definition.purpose)} from {meta(scope,
+          'role_' + (['acquisition', 'retention', 'use'].includes(rule.definition.purpose) ? 'holder' : 'subject'))?.value}</p>
           {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule, scope)}>Edit event discovery scope</button>}</div>)}
     </div>)}
   </section>
@@ -109,6 +142,14 @@ export function DiscoveryScopes({ rules, scopes, entries, onEdit }: { rules: Wik
 const actionName: Record<string, string> = { add: 'Missing rule', correct: 'Binding correction', remove: 'Review stale association', keep: 'Association confirmed', outside: 'Outside scope', unresolved: 'Needs evidence' }
 function Binding({ values, entries }: { values: Record<string, { id: string; kind: string } | null> | undefined; entries: WikiEntry[] }) {
   return <>{Object.entries(values ?? {}).map(([role, value]) => <span key={role}>{role}: {value ? entries.find(entry => entry.id === value.id)?.name ?? 'Record' : 'Unresolved'} </span>)}</>
+}
+
+function TypedInputs({ values, entries }: { values?: Record<string, WikiRuleValue>; entries: WikiEntry[] }) {
+  const show = (value: WikiRuleValue): string => value.kind === 'collection' ? '[' + (value.members ?? []).map(show).join(', ') + ']'
+    : value.kind === 'quantity' ? value.decimal + ' ' + (entries.find(entry => entry.id === value.unit)?.name ?? value.unit)
+      : value.kind === 'ref' ? entries.find(entry => entry.id === value.ref?.id)?.name ?? 'Referenced entry'
+        : value.kind === 'unknown' ? value.reason ?? 'Unresolved' : String(value.value)
+  return <>{Object.entries(values ?? {}).map(([name, value]) => <span key={name}>{name}: {show(value)} </span>)}</>
 }
 
 export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worldId: string; event: WikiEvent; entries: WikiEntry[];
@@ -132,11 +173,12 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
     <p>{data.run?.complete ? 'Discovery batch complete' : 'Discovery unfinished'} · {data.run?.checked ?? 0} contexts inspected</p>
     <p aria-live="polite">Candidate page {Math.floor(offset / 100) + 1} · {data.candidates.length} shown{paging ? ' · Loading' : ''}</p>
     {!data.run?.complete && onReview && <button type="button" className="button secondary" onClick={() => onReview()}>Continue discovery</button>}
-    {data.associations.map(row => <p key={row.id}>Saved rule · <Binding values={row.bindings} entries={entries} /></p>)}
+    {data.associations.map(row => <p key={row.id}>Saved rule · <Binding values={row.bindings} entries={entries} /><TypedInputs values={row.inputs} entries={entries} /></p>)}
     {data.candidates.map(candidate => <div key={candidate.id} role="region" aria-label={actionName[candidate.action] + ' for ' + (entries.find(entry => entry.id === candidate.rule.definition.entry)?.name ?? 'rule')}>
       <p><strong>{actionName[candidate.action]}</strong> · {entries.find(entry => entry.id === candidate.rule.definition.entry)?.name} · Rule revision {candidate.rule.revision}</p>
       <p>{candidate.evidence.explanation}</p><p>Proposed <Binding values={candidate.bindings} entries={entries} /></p>
       <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>
+      <p><TypedInputs values={candidate.inputs} entries={entries} /></p>
       {candidate.before.bindings && <p>Saved <Binding values={candidate.before.bindings} entries={entries} /></p>}
       {candidate.evidence.ambiguous && <p role="status">Several actors fit this event role. This is one possible binding; review the alternatives.</p>}
       {candidate.previous_decision && <p>Earlier decision: {candidate.previous_decision}. Objective applicability was checked again.</p>}
@@ -149,7 +191,7 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
     {error && <p role="alert">{error}</p>}
     {!!data.reviews.length && <details><summary>Rule review history</summary>{data.reviews.map(review => <div key={review.id}>
       <p>{review.decision} · Revision {review.source_edit} · {review.rationale}</p>
-      <p>Before <Binding values={review.before.bindings} entries={entries} /> → After <Binding values={review.after.bindings} entries={entries} /></p>
+      <p>Before <Binding values={review.before.bindings} entries={entries} /><TypedInputs values={review.before.inputs} entries={entries} /> → After <Binding values={review.after.bindings} entries={entries} /><TypedInputs values={review.after.inputs} entries={entries} /></p>
     </div>)}{(data.review_offset ?? 0) > 0 && <button type="button" className="button secondary" disabled={paging}
       onClick={() => { void loadPage(offset, Math.max(0, (data.review_offset ?? 0) - 100)) }}>Newer decisions</button>}
     {data.more_reviews && <button type="button" className="button secondary" disabled={paging}
@@ -168,7 +210,7 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
   }}><h2>{candidate ? 'Review discovered rule' : 'Continue event discovery'}</h2><p>{event.name}</p>
     {candidate ? <>
       <p>{candidate.evidence.explanation}</p><p>Before <Binding values={candidate.before.bindings} entries={entries} /></p>
-      <p>Proposed <Binding values={candidate.bindings} entries={entries} /></p>
+      <p>Proposed <Binding values={candidate.bindings} entries={entries} /><TypedInputs values={candidate.inputs} entries={entries} /></p>
       <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>
       {candidate.evidence.ambiguous && <p>Several actors fit this role. Accepting selects this exact binding.</p>}
       <h3>Scope evidence</h3><RuleResult result={candidate.evidence.scope} entries={entries} />

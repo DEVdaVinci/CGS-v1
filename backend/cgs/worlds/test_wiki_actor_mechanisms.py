@@ -189,6 +189,33 @@ class ActorMechanismTests(TransactionTestCase):
         self.assertEqual(result["outcome"]["value"]["kind"], "unknown")
         self.assertEqual(result["effects"], [])
 
+    def test_movement_amount_requires_disclosure_and_keeps_its_captured_nominal_unit(self):
+        from .test_wiki_expressions import literal
+        movement = self.entry("Private movement", "resource_mv")
+        private_amount = self.fact(movement, "movement_amount", "99", qualifier_id=self.resource, author_only=True)
+        amount = self.fact(movement, "movement_amount", "7", qualifier_id=self.resource)
+        definition = self.definition("Disclosed movement reading", {}, literal("boolean", value=True))
+        definition["outputs"] = {"amount": call("O02", subject=ref("resource_mv", movement),
+            field=text("movement_amount"), qualifier=ref("resource", self.resource))}
+        self.lesson = self.teach(self.save(definition))
+        hidden = self.preview(bindings={}, inputs={})
+        self.assertEqual(hidden["outcome"]["value"]["members"][1]["kind"], "unknown")
+        self.assertNotIn(amount, str(hidden))
+        self.assertNotIn(private_amount, str(hidden))
+        observation = self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+            "source_id": amount, "learned_at": 5, "about_tick": 0})
+        before = self.canon()
+        with patch("cgs.worlds.wiki_action_composition.effective_values", side_effect=AssertionError("Canonical values read")), patch(
+                "cgs.worlds.wiki.unit_at", side_effect=AssertionError("Canonical units read")):
+            disclosed = self.preview(bindings={}, inputs={})
+        self.assertEqual(disclosed["outcome"]["value"]["members"][1], quantity("7", self.resource)["value"])
+        self.assertIn({"id": observation, "kind": "observation"}, disclosed["visible_dependencies"])
+        self.assertEqual(self.canon(), before)
+        self.apply({"op": "correct_fact", "assertion_id": private_amount, "value": "100"})
+        self.assertEqual(self.preview(bindings={}, inputs={}), disclosed)
+        self.apply({"op": "correct_fact", "assertion_id": amount, "value": "88"})
+        self.assertEqual(self.preview(bindings={}, inputs={}), disclosed)
+
     def test_existing_pure_profile_request_is_not_silently_upgraded_to_composition(self):
         from .models import WikiRuleWork
         from .services import digest_json

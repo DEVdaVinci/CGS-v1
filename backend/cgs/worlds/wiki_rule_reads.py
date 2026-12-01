@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import connection, transaction
 
 from cgs.api import CgsError, resource_unavailable
 
@@ -63,8 +63,10 @@ def evaluate_author_rating_requirements(
     world_id, account_id, holder_id, at, expression, *, expected_edit=None, ability_id=None,
 ):
     """Resolve rating clauses against the same dated values shown in the author Wiki."""
+    nested = connection.in_atomic_block
     with transaction.atomic():
-        _scoped_read()
+        if not nested:
+            _scoped_read()
         wiki_access(world_id, account_id)
         if expected_edit is not None:
             edit = WikiWorld.objects.filter(pk=world_id).values_list("edit_counter", flat=True).first() or 0

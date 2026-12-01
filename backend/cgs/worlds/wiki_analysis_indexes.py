@@ -11,7 +11,7 @@ from .wiki_schema import ACTORS, DEFINITIONS, FIELDS
 from .wiki_work_budget import charge_nodes
 
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 MAX_DEPENDENCIES = 512
 INHERITANCE = ("character_class", "species", "extra_class", "inherits_from")
 
@@ -90,26 +90,52 @@ class Dependencies:
                     for identity in self.sources(entry, start, end):
                         self.add("slot:" + field, identity, start, end)
 
-    def tree(self, node, bindings, start, end):
+    def addresses(self, node, bindings):
+        if node["kind"] == "role":
+            return bindings.get(node["name"], [None])
+        if node["kind"] == "const" and node["value"]["kind"] == "ref":
+            return [node["value"]["ref"]["id"]]
+        return [None]
+
+    def definition(self, definition, bindings, start, end, depth=0):
+        from .wiki_mechanisms import roots
+        if depth > 32:
+            self.fallback("Nested mechanism dependencies exceed the selective profile.")
+            return
+        for root in roots(definition):
+            self.tree(root, bindings, start, end, depth)
+        for stage in definition.get("stages", []):
+            self.mechanism(stage["mechanism_revision"], stage["inputs"], bindings, start, end, depth)
+
+    def mechanism(self, identity, inputs, bindings, start, end, depth):
+        revision = WikiRuleRevision.objects.filter(pk=identity, family__entry__wiki=self.wiki).first()
+        if revision is None:
+            self.fallback("A mechanism dependency requires its compatible definition reader.")
+            return
+        self.add("definition-family:" + str(revision.family_id))
+        child = {name: self.addresses(value, bindings) for name, value in inputs.items()}
+        self.definition(revision.definition, child, start, end, depth + 1)
+
+    def tree(self, node, bindings, start, end, depth=0):
         pending = [node]
         while pending and not self.fallback_reason:
             current = pending.pop()
             charge_nodes()
             if current["kind"] != "call":
                 continue
-            if current["operator"] in ("O02", "O07"):
-                subject = current["bindings"]["subject"]
-                field = current["bindings"]["field"]["value"]["value"]
-                if subject["kind"] == "role":
-                    subjects = bindings.get(subject["name"], [])
-                elif subject["kind"] == "const" and subject["value"]["kind"] == "ref":
-                    subjects = [subject["value"]["ref"]["id"]]
-                else:
-                    # A dynamic address remains subscribed even when its branch
-                    # was not visited or its endpoint is currently undefined.
-                    subjects = [None]
+            operator, values = current["operator"], current["bindings"]
+            if operator == "O24" and "definition" in values:
+                self.mechanism(values["definition"]["value"]["ref"]["id"],
+                    {key: value for key, value in values.items() if key not in ("definition", "output")}, bindings, start, end, depth)
+            if operator in ("O02", "O07", "O16", "O17", "O18", "O19", "O20", "O21"):
+                default = {"kind": "role", "name": "holder"}
+                subject = values.get("payer", default) if operator == "O16" else values.get("source", default) if operator in ("O19", "O20") else values.get("subject", default)
+                field = "resource_amount" if operator == "O16" else "located_in" if operator == "O21" else values["relation" if operator in ("O19", "O20") else "field"]["value"]["value"]
+                subjects = self.addresses(subject, bindings)
                 for identity in subjects:
                     self.field(identity, field, start, end)
+                if operator in ("O19", "O21"):
+                    self.field(None, field, start, end)  # Potential cycle path.
             pending.extend(current["args"]); pending.extend(current["bindings"].values())
 
 
@@ -193,7 +219,7 @@ def _response_dependencies(deps, check):
 
 
 def _event_dependencies(deps, event):
-    from .wiki_discovery import _event_roles, _plans, scope_metadata
+    from .wiki_discovery import _event_roles, _plans, input_expressions, scope_metadata
     roles = _event_roles(event)
     plans = list(_plans(event, roles)[:513])
     if len(plans) > 512:
@@ -206,12 +232,35 @@ def _event_dependencies(deps, event):
         _, mapping, _, _ = scope_metadata(plan.revision.definition)
         bindings = {name: [str(entry.pk) for entry in roles.get(role, [])] for name, role in mapping.items()}
         deps.tree(plan.revision.definition["expression"]["args"][0], bindings, start, end)
+        for expression in input_expressions(plan.revision.definition).values():
+            deps.tree(expression, bindings, start, end)
         revisions = list(plan.rule_family.revisions.order_by("-revision")[:513])
         if len(revisions) > 512:
             deps.fallback("More event rule revisions remain than the selective index profile supports.")
             return
         for row in revisions:
-            deps.tree(row.definition["expression"], {"subject": bindings.get("subject", [])}, start, end)
+            deps.definition(row.definition, bindings, start, end)
+            phase = row.definition["purpose"]
+            if phase in ("acquisition", "retention"):
+                from .wiki_rule_eligibility import compile_rating_requirements
+                requirements = compile_rating_requirements(row.definition["expression"])
+                for holder in bindings.get("holder", []):
+                    if requirements.quest_issuer:
+                        deps.add(f"quest:{row.definition['entry']}:{requirements.quest_issuer[0]}", holder, start, end)
+            if phase == "use":
+                ability = row.definition["entry"]
+                for phase in ("acquisition", "retention"):
+                    deps.add(f"definition-entry:{ability}:{phase}")
+                for holder in bindings.get("holder", []):
+                    deps.add("grant-holder:" + ability, holder)
+                grants = list(WikiLearnedAbility.objects.filter(ability_id=ability,
+                    character_id__in=bindings.get("holder", [])).select_related("ability", "character")[:513])
+                if len(grants) > 512:
+                    deps.fallback("More use grants remain than the selective index profile supports.")
+                    return
+                for grant in grants:
+                    for phase in ("acquisition", "retention"):
+                        _grant_dependencies(deps, grant, phase)
     for row in event.rule_associations.filter(active=True):
         deps.add("definition-family:" + str(row.family_id))
 
@@ -366,6 +415,9 @@ class Impact:
         if op == "apply_repair":
             grant = WikiGrantEvaluation.objects.get(pk=command["base_evaluation"]).grant_id
             self.forced_grants.add(str(grant))
+        for grant in WikiLearnedAbility.objects.filter(pk__in=self.forced_grants):
+            add("grant:" + str(grant.pk))
+            add("grant-holder:" + str(grant.ability_id), grant.character_id)
         if op in ("record_event", "edit_event", "correct_event_date", "organize_event", "restart_rule_discovery"):
             self.forced_events |= Q(pk=command.get("event_id", record_id))
         if op == "review_rule_candidate":

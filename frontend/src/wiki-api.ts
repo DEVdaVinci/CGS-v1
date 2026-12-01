@@ -603,10 +603,11 @@ export function previewWikiOperational(worldId: string, token: string, edit: num
   })
 }
 
-export type WikiEventAssociation = { id: string; family_id: string; revision_id: string; bindings: Record<string, { id: string; kind: string }>; active: boolean }
+export type WikiEventAssociation = { id: string; family_id: string; revision_id: string; bindings: Record<string, { id: string; kind: string }>; active: boolean; inputs_version?: 1; inputs?: Record<string, WikiRuleValue> }
 export type WikiAnalysisIndexes = { ready: boolean; contexts: number; fallbacks: number;
   work: { id: string; source_edit: number; state: string; lease_generation: number; processed: number; phase: string; fallback_count: number } | null }
 export type WikiRuleCandidate = { id: string; action: string; rule: WikiRuleRevision; scope_revision: string;
+  inputs_version?: 1; inputs?: Record<string, WikiRuleValue>;
   bindings: Record<string, { id: string; kind: string }>; before: Partial<WikiEventAssociation>;
   evidence: { explanation: string; ambiguous: boolean; scope: WikiRuleResult; result: WikiRuleResult | null;
     scope_bindings: Record<string, { id: string; kind: string } | null>

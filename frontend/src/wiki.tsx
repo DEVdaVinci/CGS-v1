@@ -603,7 +603,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         onPreview={preview && (revision => preview({ kind: 'operational-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks checks={article.rule_evaluations}
         entries={view.entries} entryHref={display.entryHref} />}
-      {!view.viewpoint && <DiscoveryScopes rules={article.operational_rules ?? []} scopes={article.discovery_scopes ?? []} entries={view.entries}
+      {!view.viewpoint && <DiscoveryScopes rules={[...(article.operational_rules ?? []), ...(article.acquisition_rules ?? []),
+        ...(article.retention_rules ?? []), ...(article.activation_rules ?? [])]} scopes={article.discovery_scopes ?? []} entries={view.entries}
         onEdit={edit && ((rule, scope) => edit({ kind: 'discovery-scope', rule, scope }))} />}
       {!view.viewpoint && <section className="wiki-block" aria-label="Reusable mechanisms">
         <div className="wiki-card-heading"><h2>Reusable mechanisms</h2>

@@ -36,10 +36,10 @@ def text_operand(node):
 
 def slot_type(node, subject_kind, qualifier, link=False):
     key = text_operand(node["bindings"]["field"])
-    if key == "resource_amount":
+    if key in ("resource_amount", "movement_amount"):
         if (link or not set(entry_kinds(subject_kind)) <= set(FIELDS[key].kinds)
                 or qualifier != ("ref", "resource")):
-            raise InvalidExpression("Choose a resource balance slot and its resource qualifier.")
+            raise InvalidExpression("Choose a resource amount slot and its resource qualifier.")
         source = node["bindings"].get("qualifier", {})
         if source.get("kind") != "const" or source["value"].get("kind") != "ref":
             raise InvalidExpression("Resource slots require a pinned resource identity for their unit.")
@@ -228,7 +228,7 @@ class WorkingFrame:
                     target = entry_for(self.wiki, row["value"])
                     atom = ref_value({"id": str(target.pk), "kind": descriptor.target_kind or target.kind})
                 elif descriptor.value_kind in ("integer", "decimal"):
-                    unit = qualifier["id"] if field == "resource_amount" else field_type(subject["kind"], field,
+                    unit = qualifier["id"] if field in ("resource_amount", "movement_amount") else field_type(subject["kind"], field,
                         ("ref", qualifier["kind"]) if qualifier else None)[1]
                     atom = quantity(row["value"], unit)
                 else:
@@ -274,7 +274,7 @@ class WorkingFrame:
         descriptor = FIELDS[field]
         if value["kind"] == "quantity":
             amount = Decimal(value["decimal"])
-            unit = qualifier["id"] if field == "resource_amount" else field_type(subject["kind"], field,
+            unit = qualifier["id"] if field in ("resource_amount", "movement_amount") else field_type(subject["kind"], field,
                     ("ref", qualifier["kind"]) if qualifier else None)[1]
             if value["unit"] != unit:
                 amount = amount * UNITS[value["unit"]][1] / UNITS[unit][1]
