@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CGS actor knowledge previews v2",
-  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }],
+  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }],
   "$defs": {
     "ActorRequest": {
       "type": "object",
       "properties": {
         "kind": { "const": "actor_preview" }, "version": { "const": 2 },
+        "query_mode": { "const": "response" },
         "actor": { "$ref": "integration-v1.schema.json#/$defs/Id" },
         "definition_observation": { "$ref": "integration-v1.schema.json#/$defs/Id" },
         "learned_by": { "$ref": "integration-v1.schema.json#/$defs/Tick" },
@@ -76,6 +77,24 @@
       },
       "required": ["kind", "grant", "holder", "ability", "acquired_at", "ended_at", "assessment_tick", "acquisition", "retention", "status", "reason"],
       "additionalProperties": false
+    },
+    "PropertyReading": {
+      "type": "object", "properties": {
+        "kind": { "const": "property_reading" },
+        "subject": { "$ref": "integration-v1.schema.json#/$defs/Ref" },
+        "property": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "value": { "$ref": "integration-v1.schema.json#/$defs/Value" },
+        "about_tick": { "$ref": "integration-v1.schema.json#/$defs/Tick" }
+      }, "required": ["kind", "subject", "property", "value", "about_tick"], "additionalProperties": false
+    },
+    "PropertyReadingDisclosure": {
+      "type": "object", "properties": {
+        "kind": { "const": "property_reading_disclosure" }, "version": { "const": 1 },
+        "requires_author_only": { "type": "boolean" },
+        "source_edit": { "type": "integer", "minimum": 0 },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "disclosure": { "$ref": "#/$defs/PropertyReading" }
+      }, "required": ["kind", "version", "source_edit", "digest", "disclosure", "requires_author_only"], "additionalProperties": false
     },
     "ActorWork": {
       "type": "object",

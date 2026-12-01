@@ -28,7 +28,7 @@ export function ActorInput({ label, domain, value, entries, onChange, depth = 0 
       </div>)}
       <button type="button" className="button secondary" disabled={(value.members?.length ?? 0) >= 512 || depth >= 31}
         onClick={() => onChange({ kind: 'collection', members: [...(value.members ?? []), emptyActorInput(domain.slice(5))] })}>Add {label} member</button>
-    </> : domain.startsWith('quantity:') ? <label className="field">{label} · {entries.find(item => item.id === domain.slice(9) && item.kind === 'resource')?.name ?? domain.slice(9)}
+    </> : domain.startsWith('quantity:') ? <label className="field">{label} · {entries.find(item => item.id === domain.slice(9))?.name ?? domain.slice(9)}
       <input required inputMode="decimal" value={value.decimal ?? ''} onChange={event => onChange({ kind: 'quantity', decimal: event.currentTarget.value, unit: domain.slice(9) })} /></label>
       : domain === 'boolean' ? <label className="field">{label}<select value={String(value.value ?? false)} onChange={event => onChange({ kind: 'boolean', value: event.currentTarget.value === 'true' })}>
         <option value="true">True</option><option value="false">False</option></select></label>

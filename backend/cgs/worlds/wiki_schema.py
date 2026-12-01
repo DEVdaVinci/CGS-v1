@@ -819,10 +819,21 @@ class GrantDisclosureInput(StrictSerializer):
     tick = ExactClock()
 
 
+class PropertyDisclosureQuery(StrictSerializer):
+    subject = WikiRef()
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class PropertyDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("property_reading",))
+    property_value = WikiRef()
+    tick = ExactClock()
+
+
 class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
-    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award", "grant_assessment"))
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award", "grant_assessment", "property_value"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -830,10 +841,21 @@ class RecordArtifactObservation(StrictSerializer):
     author_only = serializers.BooleanField(default=False)
 
     assessment_tick = ExactClock(required=False)
+    about_tick = ExactClock(required=False)
     disclosure_digest = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     supersedes = WikiRef(required=False, allow_null=True)
 
     def validate(self, attrs):
+        if attrs["source_kind"] == "property_value":
+            if "about_tick" not in attrs or "disclosure_digest" not in attrs:
+                raise serializers.ValidationError("Review the exact dated property reading before teaching it.")
+            if attrs["about_tick"] > attrs["learned_at"]:
+                raise serializers.ValidationError("A reading cannot be learned before its observation time.")
+            if "assessment_tick" in attrs or "supersedes" in attrs:
+                raise serializers.ValidationError("Grant assessment fields do not apply to a property reading.")
+            return attrs
+        if "about_tick" in attrs:
+            raise serializers.ValidationError("A point reading time applies only to property-value lessons.")
         if attrs["source_kind"] == "grant_assessment":
             if "assessment_tick" not in attrs or "disclosure_digest" not in attrs:
                 raise serializers.ValidationError("Review the dated grant assessment before disclosing it.")

@@ -346,8 +346,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
-      assessment_tick?: number; disclosure_digest?: string; supersedes?: string | null }
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_value'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
+      assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
   | { op: 'restart_rule_discovery'; event_id: string }
   | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string }
@@ -464,11 +464,24 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
   state: 'queued' | 'leased' | 'expired' | 'computed' | 'failed' | 'stale' | 'historical' | 'cancelled'
   continuation_available: boolean; outstanding: string[]
 }
-export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'unsupported_artifact'; learned_at: number;
+export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'unsupported_artifact'; learned_at: number;
   learning_note?: string; learning_source_id?: string | null; author_only?: boolean; revision?: string; entry?: string;
   purpose?: string; roles?: Record<string, string>; holder?: string; ability?: string; issuer?: string;
   effective?: { from_tick: number; until_tick: number | null }; grant?: string; acquired_at?: number; ended_at?: number | null;
-  assessment_tick?: number; acquisition?: string; retention?: string; status?: string; reason?: string; supersedes?: string | null }
+  assessment_tick?: number; acquisition?: string; retention?: string; status?: string; reason?: string; supersedes?: string | null;
+  subject?: { id: string; kind: string }; property?: string; value?: WikiRuleValue; about_tick?: number; stimulus?: string }
+export type WikiPropertyReadingDisclosure = { kind: 'property_reading_disclosure'; version: 1; source_edit: number; digest: string; requires_author_only: boolean;
+  disclosure: { kind: 'property_reading'; subject: { id: string; kind: string }; property: string; value: WikiRuleValue; about_tick: number } }
+export type WikiDisclosureProperty = { id: string; property: string; name: string; from_tick: number; until_tick: number | null; author_only: boolean; superseded: boolean }
+export function getDisclosureProperties(worldId: string, subject: string, offset: number, signal: AbortSignal) {
+  return request<{ readings: WikiDisclosureProperty[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/artifact-disclosures?'
+    + new URLSearchParams({ subject, offset: String(offset) }), { signal })
+}
+export function previewPropertyReading(worldId: string, token: string, propertyValue: string, tick: number, signal: AbortSignal) {
+  return request<WikiPropertyReadingDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token }, signal,
+    body: JSON.stringify({ kind: 'property_reading', property_value: propertyValue, tick }) })
+}
 export type WikiGrantDisclosure = { kind: 'grant_assessment_disclosure'; version: 1; source_edit: number; digest: string;
   disclosure: { kind: 'grant_assessment'; grant: string; holder: string; ability: string; acquired_at: number; ended_at: number | null;
     assessment_tick: number; acquisition: string; retention: string; status: string; reason: string } }
@@ -493,11 +506,11 @@ export type WikiActorResult = Omit<WikiActivationPreview, 'reasons' | 'effects'>
   context: { world: string; actor: string; learned_by: number; tick: number; evidence_version: string };
   visible_dependencies: { id: string; kind: string }[] }
 export function previewWikiActor(worldId: string, token: string, actor: string, lesson: string, tick: number, learnedBy: number,
-  bindings: Record<string, { id: string; kind: string }>, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}) {
+  bindings: Record<string, { id: string; kind: string }>, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}, queryMode?: 'response') {
   return request<PreviewReply<WikiActorResult>>(wikiPath(worldId) + '/actor-previews', {
     method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({ kind: 'actor_preview', version: 2, actor, definition_observation: lesson, tick, learned_by: learnedBy, bindings,
-      ...(Object.keys(inputs).length ? { inputs } : {}) }),
+      ...(Object.keys(inputs).length ? { inputs } : {}), ...(queryMode ? { query_mode: queryMode } : {}) }),
   })
 }
 export type PreviewReply<T> = T | WikiPreviewWork

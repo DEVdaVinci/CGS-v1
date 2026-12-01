@@ -45,17 +45,18 @@ def contact_piece(wiki, identity, amount, stimulus, invocation, targets, evidenc
     return piece
 
 
-def compiled_profile(wiki, candidate, tick):
+def compiled_profile(wiki, candidate, tick, *, property_resolver=None):
     from .wiki_responses import response_profile, property_definition, kinds, metadata
-    _, output, required, units = response_profile(wiki, candidate.definition)
+    resolve = property_resolver or (lambda identity: property_definition(wiki.pk, identity, tick))
+    _, output, required, units = response_profile(wiki, candidate.definition, property_resolver=property_resolver)
     required = required | {output}
     allowed = None
     for identity in sorted(required):
-        compatible = set(kinds(property_definition(wiki.pk, identity, tick).definition))
+        compatible = set(kinds(resolve(identity).definition))
         allowed = compatible if allowed is None else allowed & compatible
     return {"output": output, "allowed": sorted(allowed),
         "units": {key: [dimension, str(factor)] for key, (dimension, factor) in units.items()},
-        "label": metadata(property_definition(wiki.pk, output, tick).definition, "unit_label", "text")["value"]}
+        "label": metadata(resolve(output).definition, "unit_label", "text")["value"]}
 
 
 def unsupported_receiver(identity, kind, delivered):
@@ -65,13 +66,15 @@ def unsupported_receiver(identity, kind, delivered):
 
 
 @candidate_check
-def response_piece(wiki, candidate, profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus, stage_id, invocation, tick):
+def response_piece(wiki, candidate, profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus, stage_id, invocation, tick,
+                   *, property_reader=None, evidence_kind="property_value"):
     from .wiki_responses import property_read, _quantity
     receiver = entry_for(wiki, identity)
     output = profile["output"]
     units = {key: (dimension, Decimal(factor)) for key, (dimension, factor) in profile["units"].items()}
     resolved_stage = str(uuid5(UUID(str(invocation)), stage_id + identity + str(candidate.family.entry_id)))
-    reads = {output: property_read(wiki.pk, receiver, output, tick)}
+    resolve = property_reader or property_read
+    reads = {output: resolve(wiki.pk, receiver, output, tick)}
     row = {"subject": {"id": identity, "kind": receiver_kind}, "response_id": str(candidate.family.entry_id),
         "response_name": candidate.family.entry.name, "output_label": profile["label"],
         "response_revision": str(candidate.pk), "response_version": candidate.revision,
@@ -84,10 +87,10 @@ def response_piece(wiki, candidate, profile, identity, receiver_kind, delivered,
         def read_property(ref, field, qualifier):
             property_id = qualifier["id"]
             if property_id not in reads:
-                reads[property_id] = property_read(wiki.pk, receiver, property_id, tick)
+                reads[property_id] = resolve(wiki.pk, receiver, property_id, tick)
             read = reads[property_id]
             return ([read["value"]] if read["state"] == "value" else []), [
-                {"id": item["id"], "kind": "property_value"} for item in read["evidence"]], {
+                {"id": item["id"], "kind": evidence_kind} for item in read["evidence"]], {
                 "subject": ref, "property_id": property_id, "tick": tick, "empty": not read["evidence"]}
         try:
             delta, _, _ = evaluate_expression(candidate.definition["expression"]["args"][0],

@@ -131,7 +131,7 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
         wiki_access(world_id, account_id)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
         work = work_summaries().select_for_update(of=("self",)).filter(
-            wiki=wiki, principal_id=account_id, kind__in=("preview_actor", "preview_actor_use"), payload__preview_key=key).first()
+            wiki=wiki, principal_id=account_id, kind__in=("preview_actor", "preview_actor_use", "preview_actor_response"), payload__preview_key=key).first()
         if work and work.control_actor_digest != digest:
             raise CgsError(409, "KEY_REUSED", "This preview key was used for different inputs.")
         actor, lessons, selected = actor_scope(world_id, account_id, work.control_actor_scope if work else request)
@@ -139,9 +139,13 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             captured = WikiWorld.objects.filter(pk=world_id).annotate(captured=Now()).values_list("captured", flat=True).get().isoformat()
             from .wiki_actor_mechanisms import MECHANISM_PROFILE
             from .wiki_grant_knowledge import USE_PROFILE
+            from .wiki_actor_responses import RESPONSE_PROFILE
             purpose = lessons.filter(pk=selected.pk).values_list("snapshot__definition__purpose", flat=True).get()
+            if request.get("query_mode") and purpose != "response":
+                raise CgsError(422, "INVALID_ACTOR_QUERY_MODE", "Choose a taught response for this conditional response query.")
             request = {**request, "_captured_at": captured,
-                "_actor_profile": MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
+                "_actor_profile": RESPONSE_PROFILE if purpose == "response" and request.get("query_mode") == "response"
+                    else MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
                 "_belief_capture_version": 2}
             try:
                 with work_budget(WorkBudget(profile())):
@@ -150,7 +154,8 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
                 raise CgsError(422, "ACTOR_CAPTURE_UNFINISHED", "The permitted belief capture exceeded its bounded profile; no preview was created.") from error
             scope = {key: request[key] for key in ("actor", "definition_observation", "learned_by", "tick", "_captured_at")}
             work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id,
-                kind="preview_actor_use" if request["_actor_profile"] == USE_PROFILE else "preview_actor",
+                kind="preview_actor_response" if request["_actor_profile"] == RESPONSE_PROFILE
+                    else "preview_actor_use" if request["_actor_profile"] == USE_PROFILE else "preview_actor",
                 source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter, payload={"request": request, "preview_key": key,
                     "preview_digest": digest_json(request), "actor_digest": digest, "actor_scope": scope,
                     "profile": profile(worker=True), "process_profile": process_profile()})
@@ -213,7 +218,7 @@ def run_claimed_preview(claim):
                     with continuing_response(cache):
                         result = preview_shared_response(work.wiki_id, work.principal_id,
                             **{"emission_id" if key == "emission_revision" else key: value for key, value in request.items()})
-                elif work.kind in ("preview_rule", "preview_actor", "preview_actor_use"):
+                elif work.kind in ("preview_rule", "preview_actor", "preview_actor_use", "preview_actor_response"):
                     if work.payload.get("actor_scope"):
                         from .wiki_actor_preview import evaluate_actor
                         result = evaluate_actor(work.wiki_id, work.principal_id, request)

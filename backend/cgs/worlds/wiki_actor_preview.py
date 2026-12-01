@@ -186,6 +186,9 @@ def belief_capture_signature(actor, request):
 
 
 def evaluate_actor(world_id, account_id, request):
+    from .wiki_actor_responses import RESPONSE_PROFILE, evaluate_actor_response
+    if request.get("_actor_profile") == RESPONSE_PROFILE:
+        return evaluate_actor_response(world_id, account_id, request)
     from .wiki_actor_mechanisms import MECHANISM_PROFILE, evaluate_actor_mechanism
     from .wiki_grant_knowledge import USE_PROFILE
     if request.get("_actor_profile") in (MECHANISM_PROFILE, USE_PROFILE):

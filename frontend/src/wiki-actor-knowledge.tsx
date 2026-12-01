@@ -3,8 +3,12 @@ import { getArtifactKnowledge, getWiki, isWikiActor, previewWikiActor, wikiHref,
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ActorInput, emptyActorInput, referenceDomain } from './wiki-actor-inputs'
 import { assessmentExplanation, assessmentStatus, GrantAssessmentFields, type GrantLessonFields } from './wiki-grant-knowledge'
+import { PropertyReadingFields, type PropertyLessonFields } from './wiki-property-knowledge'
 
-type ActorDraft = { selected: string; tick: string; learnedBy: string; bindings: Record<string, string>; inputs?: Record<string, WikiRuleValue>; key: string; work?: WikiPreviewWork }
+type ActorDraft = { selected: string; tick: string; learnedBy: string; bindings: Record<string, string>; inputs?: Record<string, WikiRuleValue>; key: string; work?: WikiPreviewWork; queryMode?: 'response' }
+function queryRoles(lesson?: WikiArtifactKnowledge): Record<string, string> {
+  return lesson?.purpose === 'response' && lesson.stimulus ? { receiver: 'entity', delivered: 'quantity:' + lesson.stimulus } : lesson?.roles ?? {}
+}
 function readDraft(key: string, article: WikiArticle): ActorDraft | undefined {
   try {
     const item = JSON.parse(sessionStorage.getItem(key) ?? 'null') as ActorDraft | null
@@ -23,8 +27,9 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
   worldId: string; accountId: string; token: string; article: WikiArticle; entries: WikiEntry[]; at: number | null;
   viewpoint?: string; onSave?: (command: WikiCommand) => void; busy: boolean
 }) {
-  const [teaching, setTeaching] = useState(false), [kind, setKind] = useState<'definition_revision' | 'quest_award' | 'grant_assessment'>('definition_revision')
+  const [teaching, setTeaching] = useState(false), [kind, setKind] = useState<'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_value'>('definition_revision')
   const [grantFields, setGrantFields] = useState<GrantLessonFields>()
+  const [propertyFields, setPropertyFields] = useState<PropertyLessonFields>(), [protectedReading, setProtectedReading] = useState(false)
   const [owner, setOwner] = useState(''), [revision, setRevision] = useState(''), [award, setAward] = useState('')
   const [rules, setRules] = useState<WikiRuleRevision[]>([]), [loading, setLoading] = useState(false), [error, setError] = useState('')
   const [learned, setLearned] = useState(String(at ?? 0)), [note, setNote] = useState(''), [source, setSource] = useState(''), [privateLesson, setPrivateLesson] = useState(false)
@@ -33,17 +38,20 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
   const [selected, setSelected] = useState(draft?.selected ?? ''), [tick, setTick] = useState(draft?.tick ?? String(at ?? 0)), [learnedBy, setLearnedBy] = useState(draft?.learnedBy ?? String(at ?? 0))
   const [bindings, setBindings] = useState<Record<string, string>>(draft?.bindings ?? {})
   const [inputs, setInputs] = useState<Record<string, WikiRuleValue>>(draft?.inputs ?? {})
-  const [requestKey, setRequestKey] = useState(draft?.key ?? crypto.randomUUID())
+  const [requestKey, setRequestKey] = useState(() => draft && !draft.work && draft.queryMode !== 'response'
+    && article.artifact_knowledge?.find(item => item.id === draft.selected)?.purpose === 'response' ? crypto.randomUUID() : draft?.key ?? crypto.randomUUID())
   const preview = usePreviewWork<WikiActorResult>(worldId, draft?.work)
   function resetPreview() { preview.reset(); setRequestKey(crypto.randomUUID()) }
   useEffect(() => {
-    try { sessionStorage.setItem(storageKey, JSON.stringify({ selected, tick, learnedBy, bindings, inputs, key: requestKey, work: preview.work })) }
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ selected, tick, learnedBy, bindings, inputs, key: requestKey, work: preview.work,
+      queryMode: article.artifact_knowledge?.find(item => item.id === selected)?.purpose === 'response' ? 'response' : undefined })) }
     catch { /* The server retains the captured request even if browser storage is unavailable. */ }
-  }, [storageKey, selected, tick, learnedBy, bindings, inputs, requestKey, preview.work])
+  }, [storageKey, selected, tick, learnedBy, bindings, inputs, requestKey, preview.work, article.artifact_knowledge])
   const [extra, setExtra] = useState<WikiArtifactKnowledge[]>([]), [more, setMore] = useState(Boolean(article.more_artifact_knowledge)), [paging, setPaging] = useState(false)
   const pageRequest = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => pageRequest.current?.abort(), [])
   const lessons = [...(article.artifact_knowledge ?? []), ...extra], lesson = lessons.find(item => item.id === selected)
+  const roles = queryRoles(lesson)
   const [inputContext, setInputContext] = useState<{ at: number; entries: WikiEntry[] }>()
   const contextTime = Number(learnedBy)
   const inputContextReady = inputContext?.at === contextTime || viewpoint === article.entry.id && at === contextTime
@@ -73,7 +81,7 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
   function valueText(value: unknown): string {
     if (!value || typeof value !== 'object') return ''
     const atom = value as WikiRuleValue
-    if (atom.kind === 'quantity') return atom.decimal + ' ' + (atom.unit === 'rating_level' ? 'rating levels' : entries.find(item => item.id === atom.unit && item.kind === 'resource')?.name ?? atom.unit)
+    if (atom.kind === 'quantity') return atom.decimal + ' ' + (atom.unit === 'rating_level' ? 'rating levels' : knownInputs.find(item => item.id === atom.unit)?.name ?? entries.find(item => item.id === atom.unit)?.name ?? atom.unit)
     if (atom.kind === 'ref') return name(atom.ref?.id)
     if (atom.kind === 'collection') return '[' + (atom.members ?? []).map(valueText).join(', ') + ']'
     if (atom.kind === 'unknown') return 'unknown'
@@ -107,7 +115,13 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
     MECHANISM_CALCULATION_UNSUPPORTED: 'The mechanism could not complete its required calculation.',
     STAGE_CALCULATION_UNSUPPORTED: 'A stage calculation could not produce an exact supported result.',
     STAGE_PREDICATE_UNSUPPORTED: 'A stage condition could not be calculated.',
-    WORKING_REFERENCE_UNRESOLVED: 'The relevant relationship history is incomplete.' }
+    WORKING_REFERENCE_UNRESOLVED: 'The relevant relationship history is incomplete.',
+    CONDITIONAL_RESPONSE_READY: 'The taught response predicts this change for the supplied delivered amount.',
+    PROPERTY_READING_REQUIRED: 'A required point property reading has not been learned.',
+    PROPERTY_READING_CONFLICT: 'Permitted point readings conflict.', PROPERTY_READING_TYPE_UNRESOLVED: 'The reading and taught property unit do not agree.',
+    PROPERTY_PROFILE_KNOWLEDGE_REQUIRED: 'A required property definition has not been learned.',
+    PROPERTY_PROFILE_CONFLICT: 'The permitted property definitions conflict.', DELIVERY_INPUT_UNRESOLVED: 'The given delivered amount is unresolved.',
+    RECEIVER_OUTSIDE_PROFILE: 'This receiver is outside the taught response property profile.' }
   useEffect(() => {
     if (!owner || !teaching || kind !== 'definition_revision') return
     const controller = new AbortController()
@@ -115,7 +129,7 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
     void getWiki(worldId, { section: 'definitions', entryId: owner, at: null, viewAs: '' }, controller.signal).then(view => {
       const item = view.article
       if (!controller.signal.aborted && item) setRules([...(item.acquisition_rules ?? []), ...(item.retention_rules ?? []),
-        ...(item.activation_rules ?? []), ...(item.operational_rules ?? []), ...(item.mechanism_rules ?? [])])
+        ...(item.activation_rules ?? []), ...(item.operational_rules ?? []), ...(item.mechanism_rules ?? []), ...(item.library_definitions ?? [])])
     }).catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Could not load definitions.') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
@@ -123,21 +137,23 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
   function choose(id: string) {
     resetPreview(); setSelected(id)
     const chosen = lessons.find(item => item.id === id)
-    setBindings(Object.fromEntries(Object.entries(chosen?.roles ?? {}).filter(([, type]) => referenceDomain(type)).map(([role, type]) =>
+    setBindings(Object.fromEntries(Object.entries(queryRoles(chosen)).filter(([, type]) => referenceDomain(type)).map(([role, type]) =>
       [role, type.replace(/^ref:/, '') === 'character' ? article.entry.id : ''])))
-    setInputs(Object.fromEntries(Object.entries(chosen?.roles ?? {}).filter(([, type]) => !referenceDomain(type)).map(([role, type]) => [role, emptyActorInput(type)])))
+    setInputs(Object.fromEntries(Object.entries(queryRoles(chosen)).filter(([, type]) => !referenceDomain(type)).map(([role, type]) => [role, emptyActorInput(type)])))
     setLearnedBy(String(Math.max(at ?? 0, chosen?.learned_at ?? 0)))
   }
   return <section className="wiki-block" aria-label="Rule and award knowledge">
-    <h2>Rule and award knowledge</h2>
-    <p className="muted">Knowing an article does not teach its rules or awards. Each lesson records what was disclosed and when.</p>
+    <h2>Rule, award and property knowledge</h2>
+    <p className="muted">Each lesson records what was disclosed and when. Knowing an article does not teach its rules or property values.</p>
     {lessons.length ? <ul className="wiki-records">{lessons.map(item => <li className="wiki-record" key={item.id} id={'wiki-record-' + item.id}>
       <div><strong>{item.kind === 'definition_revision' ? name(item.entry) + ' · ' + item.purpose : item.kind === 'quest_award'
         ? name(item.ability) + ' · Award from ' + name(item.issuer) : item.kind === 'grant_assessment'
-          ? name(item.ability) + ' · Grant assessment at time ' + item.assessment_tick : 'Lesson needs a compatible reader'}</strong>
+          ? name(item.ability) + ' · Grant assessment at time ' + item.assessment_tick : item.kind === 'property_reading'
+            ? name(item.subject?.id) + ' · ' + name(item.property) + ' reading at time ' + item.about_tick : 'Lesson needs a compatible reader'}</strong>
         <p>Learned at time {item.learned_at}{item.author_only ? ' · Author only' : ''}</p>
         {item.learning_note && <p>{item.learning_note}</p>}
         {item.learning_source_id && <p>Learning source: {name(item.learning_source_id)}</p>}
+        {item.kind === 'property_reading' && <p>Captured {valueText(item.value)}.</p>}
         {item.kind === 'quest_award' && item.effective && <p>Effective from {item.effective.from_tick}{item.effective.until_tick === null ? '' : ' until ' + item.effective.until_tick}</p>}
         {item.kind === 'grant_assessment' && <>
           <p>Holder: {name(item.holder)} · Acquired at {item.acquired_at}{item.ended_at === null ? '' : ` · Ended at ${item.ended_at}`}</p>
@@ -150,45 +166,54 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
     </li>)}</ul> : <p>No rule or award lessons recorded at this time.</p>}
     {more && <button type="button" className="button secondary" disabled={paging || busy} onClick={() => void loadMore()}>{paging ? 'Loading lessons…' : 'Load more lessons'}</button>}
     {error && <p role="alert">{error}</p>}
-    {onSave && <button type="button" className="button secondary" disabled={busy} onClick={() => { setGrantFields(undefined); setTeaching(!teaching) }}>Record rule or award knowledge</button>}
+    {onSave && <><button type="button" className="button secondary" disabled={busy} onClick={() => {
+      setGrantFields(undefined); setPropertyFields(undefined); setProtectedReading(false); if (kind === 'property_value') setKind('definition_revision'); setTeaching(!teaching)
+    }}>Record rule or award knowledge</button><button type="button" className="button secondary" disabled={busy} onClick={() => {
+      setGrantFields(undefined); setPropertyFields(undefined); setProtectedReading(false); setKind('property_value'); setTeaching(true)
+    }}>Record property reading</button></>}
     {teaching && onSave && <form className="wiki-form" aria-label="Record artifact knowledge" onSubmit={event => {
       event.preventDefault()
       if (kind === 'grant_assessment' && !grantFields) return
+      if (kind === 'property_value' && (!propertyFields || protectedReading && !privateLesson)) return
       onSave({ op: 'record_artifact_observation', observer_id: article.entry.id, source_kind: kind,
-        source_id: kind === 'definition_revision' ? revision : award, learned_at: Number(learned), learning_note: note,
-        learning_source_id: source || null, author_only: privateLesson, ...(kind === 'grant_assessment' ? grantFields : {}) })
+        source_id: kind === 'definition_revision' ? revision : kind === 'property_value' ? propertyFields!.source_id : award, learned_at: Number(learned), learning_note: note,
+        learning_source_id: source || null, author_only: privateLesson, ...(kind === 'grant_assessment' ? grantFields : kind === 'property_value' ? propertyFields : {}) })
       setTeaching(false)
     }}>
-      <label className="field">Lesson type<select value={kind} onChange={event => { setGrantFields(undefined); setKind(event.currentTarget.value as typeof kind) }}>
-        <option value="definition_revision">Rule definition</option><option value="quest_award">Quest award</option><option value="grant_assessment">Grant and dated assessment</option></select></label>
+      <label className="field">Lesson type<select value={kind} onChange={event => { setGrantFields(undefined); setPropertyFields(undefined); setProtectedReading(false); setKind(event.currentTarget.value as typeof kind) }}>
+        <option value="definition_revision">Rule definition</option><option value="quest_award">Quest award</option><option value="grant_assessment">Grant and dated assessment</option><option value="property_value">Dated property reading</option></select></label>
       {kind === 'definition_revision' ? <>
         <label className="field">Definition article<select required value={owner} onChange={event => setOwner(event.currentTarget.value)}>
           <option value="">Choose an article</option>{entries.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label className="field">Captured definition<select required value={revision} disabled={loading} onChange={event => setRevision(event.currentTarget.value)}>
           <option value="">{loading ? 'Loading definitions…' : 'Choose a definition'}</option>{rules.map(item => <option key={item.id} value={item.id}>{item.definition.purpose} · revision {item.revision}</option>)}</select></label>
-      </> : kind === 'grant_assessment' ? <GrantAssessmentFields worldId={worldId} token={token} observer={article.entry.id}
+      </> : kind === 'property_value' ? <PropertyReadingFields worldId={worldId} token={token} observer={article.entry.id}
+        entries={entries} at={at ?? 0} onChange={setPropertyFields} onProtectionChange={setProtectedReading} /> : kind === 'grant_assessment' ? <GrantAssessmentFields worldId={worldId} token={token} observer={article.entry.id}
         entries={entries} lessons={lessons} at={at ?? 0} onChange={setGrantFields} /> : <label className="field">Award to disclose<select required value={award} onChange={event => setAward(event.currentTarget.value)}>
         <option value="">Choose an award</option>{article.quest_awards?.map(item => <option key={item.id} value={item.id}>{name(item.ability_id)} · {name(item.issuer_id)} · from {item.from_tick}</option>)}</select></label>}
-      <label className="field">Learned at time<input type="number" min={kind === 'grant_assessment' ? grantFields?.assessment_tick ?? 0 : 0} max="9007199254740991" required value={learned} onChange={event => setLearned(event.currentTarget.value)} /></label>
+      <label className="field">Learned at time<input type="number" min={kind === 'grant_assessment' ? grantFields?.assessment_tick ?? 0 : kind === 'property_value' ? propertyFields?.about_tick ?? 0 : 0} max="9007199254740991" required value={learned} onChange={event => setLearned(event.currentTarget.value)} /></label>
       <label className="field">Learning source<select value={source} onChange={event => setSource(event.currentTarget.value)}><option value="">No source article</option>
         {entries.filter(item => item.kind === 'source').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label className="field">How they learned it<input maxLength={500} value={note} onChange={event => setNote(event.currentTarget.value)} /></label>
       <label><input type="checkbox" checked={privateLesson} onChange={event => setPrivateLesson(event.currentTarget.checked)} /> Author only</label>
       {error && <p role="alert">{error}</p>}
-      <button type="submit" className="button primary" disabled={busy || loading || kind === 'grant_assessment' && !grantFields}>Save knowledge</button>
+      <button type="submit" className="button primary" disabled={busy || loading || kind === 'grant_assessment' && !grantFields
+        || kind === 'property_value' && (!propertyFields || protectedReading && !privateLesson)}>Save knowledge</button>
     </form>}
     {lesson && <form className="wiki-form" aria-label="Check actor knowledge" onSubmit={event => {
       event.preventDefault()
       void preview.run((key, signal) => previewWikiActor(worldId, token, article.entry.id, selected, Number(tick), Number(learnedBy),
-        Object.fromEntries(Object.entries(lesson.roles ?? {}).filter(([role, type]) => referenceDomain(type) && !inputs[role]).map(([role, type]) =>
-          [role, { id: bindings[role], kind: type.replace(/^ref:/, '') }])), { key, signal }, inputs), requestKey)
+        Object.fromEntries(Object.entries(roles).filter(([role, type]) => referenceDomain(type) && !inputs[role]).map(([role, type]) =>
+          [role, { id: bindings[role], kind: type === 'entity' ? knownInputs.find(item => item.id === bindings[role])?.kind ?? 'entity' : type.replace(/^ref:/, '') }])),
+        { key, signal }, inputs, lesson.purpose === 'response' ? 'response' : undefined), requestKey)
     }}>
       <h3>Check as {article.entry.name}</h3>
+      {lesson.purpose === 'response' && <p>Conditional response: given the delivered amount below, predict the change for this known receiver. Actual arrival and interception require their own evidence.</p>}
       <label className="field">Rule time<input type="number" min="0" max="9007199254740991" required value={tick} onChange={event => { setTick(event.currentTarget.value); resetPreview() }} /></label>
       <label className="field">Knowledge as of time<input type="number" min="0" max="9007199254740991" required value={learnedBy} onChange={event => { setLearnedBy(event.currentTarget.value); resetPreview() }} /></label>
-      {Object.entries(lesson.roles ?? {}).map(([role, type]) => referenceDomain(type) && lesson.purpose !== 'mechanism' ? <label className="field" key={role}>Bind {role}<select required value={bindings[role] ?? ''}
+      {Object.entries(roles).map(([role, type]) => referenceDomain(type) && lesson.purpose !== 'mechanism' ? <label className="field" key={role}>Bind {role}<select required value={bindings[role] ?? ''}
         onChange={event => { setBindings({ ...bindings, [role]: event.currentTarget.value }); resetPreview() }}>
-        <option value="">Choose a known entry</option>{knownInputs.filter(item => type.replace(/^ref:/, '') === 'character' ? isWikiActor(item) : item.kind === type.replace(/^ref:/, '')).map(item =>
+        <option value="">Choose a known entry</option>{knownInputs.filter(item => type === 'entity' || (type.replace(/^ref:/, '') === 'character' ? isWikiActor(item) : item.kind === type.replace(/^ref:/, ''))).map(item =>
           <option key={item.id} value={item.id}>{item.name}</option>)}</select></label> : <ActorInput key={role} label={'Input ' + role} domain={type} entries={knownInputs}
             value={inputs[role] ?? (referenceDomain(type) ? { kind: 'ref', ref: { id: bindings[role] ?? '', kind: type.replace(/^ref:/, '') } } : emptyActorInput(type))}
             onChange={value => { resetPreview(); if (referenceDomain(type) && value.kind === 'ref') {
@@ -201,6 +226,7 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
       {preview.result && <div aria-label="Actor knowledge result">
         <h3>{preview.result.computation === 'unsupported' ? 'This knowledge check could not complete' : preview.result.reasons[0]?.code === 'MECHANISM_READY'
           ? 'Mechanism proposals from permitted knowledge' : preview.result.reasons[0]?.code === 'ACTIVATION_READY' ? 'Activation proposed from permitted knowledge'
+          : preview.result.reasons[0]?.code === 'CONDITIONAL_RESPONSE_READY' ? 'Conditional response from permitted knowledge'
           : preview.result.outcome?.value.kind === 'unknown' || preview.result.reasons[0]?.code === 'MECHANISM_OUTPUT_UNRESOLVED'
           ? 'Unknown from permitted knowledge' : preview.result.outcome?.value.kind === 'boolean' ? preview.result.outcome.value.value ? 'Condition met from permitted knowledge'
             : lesson.purpose === 'mechanism' ? 'Mechanism conditions unmet from permitted knowledge' : 'Condition unmet from permitted knowledge' : 'Knowledge check complete'}</h3>
@@ -209,7 +235,7 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, at
           {preview.result.effects.map((effect, index) => <li key={index}>
             {effect.arguments.before && effect.arguments.after ? <p>
               {valueText(effect.arguments.holder ?? effect.arguments.subject)}{' · '}
-              {valueText(effect.arguments.resource ?? effect.arguments.field)}: {valueText(effect.arguments.before)} → {valueText(effect.arguments.after)}
+              {valueText(effect.arguments.resource ?? effect.arguments.property ?? effect.arguments.field)}: {valueText(effect.arguments.before)} → {valueText(effect.arguments.after)}
             </p> : <p>{Object.entries(effect.arguments).map(([key, value]) => key.replaceAll('_', ' ') + ': ' + valueText(value)).join(' · ')}</p>}
           </li>)}
         </ol></section>}

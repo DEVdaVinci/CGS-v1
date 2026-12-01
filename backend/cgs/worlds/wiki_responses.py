@@ -64,10 +64,11 @@ def property_definition(wiki_id, property_id, at=None):
     return selected(wiki_id, property_id, "property", at)
 
 
-def response_profile(wiki, definition):
+def response_profile(wiki, definition, *, property_resolver=None):
     stimulus = reference(definition, "stimulus", "stimulus")
     output = reference(definition, "output", "property")
-    output_definition = property_definition(wiki.pk, output)
+    resolve = property_resolver or (lambda identity: property_definition(wiki.pk, identity))
+    output_definition = resolve(output)
     output_unit = unit(output_definition.definition)
     # This conversion belongs only to the authored response, never to the
     # global unit registry. Its expression supplies the counter conversion law.
@@ -78,7 +79,7 @@ def response_profile(wiki, definition):
         if subject_kind != "entity" or field != "property" or qualifier != ("ref", "property") or link:
             raise InvalidExpression("Read a declared receiver property in this response.")
         ref = literal(node["bindings"]["qualifier"], "ref")["ref"]
-        declared = property_definition(wiki.pk, ref["id"])
+        declared = resolve(ref["id"])
         properties.add(ref["id"])
         return "quantity", unit(declared.definition)
     formula = definition["expression"]["args"][0]

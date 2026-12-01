@@ -5,7 +5,7 @@ from django.db.models import CharField, F, Func, JSONField, TextField, Value
 from .models import WikiRuleWork
 from .services import digest_json
 
-PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use")
+PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response")
 
 
 class JsonbFingerprint(Func):
