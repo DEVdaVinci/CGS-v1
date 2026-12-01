@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CGS actor knowledge previews v2",
-  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }],
+  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }],
   "$defs": {
     "ActorRequest": {
       "type": "object",
@@ -47,6 +47,34 @@
         "visible_dependencies": { "type": "array", "maxItems": 512, "items": { "$ref": "integration-v1.schema.json#/$defs/Ref" } }
       },
       "required": ["kind", "version", "context", "revisions", "applicability", "computation", "outcome", "reasons", "effects", "coverage", "outstanding", "visible_dependencies"],
+      "additionalProperties": false
+    },
+    "GrantAssessmentDisclosure": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "grant_assessment_disclosure" }, "version": { "const": 1 },
+        "source_edit": { "type": "integer", "minimum": 0 },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "disclosure": { "$ref": "#/$defs/GrantAssessment" }
+      },
+      "required": ["kind", "version", "source_edit", "digest", "disclosure"], "additionalProperties": false
+    },
+    "GrantAssessment": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "grant_assessment" },
+        "grant": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "holder": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "ability": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "acquired_at": { "$ref": "integration-v1.schema.json#/$defs/Tick" },
+        "ended_at": { "oneOf": [{ "$ref": "integration-v1.schema.json#/$defs/Tick" }, { "type": "null" }] },
+        "assessment_tick": { "$ref": "integration-v1.schema.json#/$defs/Tick" },
+        "acquisition": { "enum": ["passed", "failed", "unresolved", "outside"] },
+        "retention": { "enum": ["passed", "failed", "unresolved", "outside"] },
+        "status": { "enum": ["passed", "failed", "unresolved"] },
+        "reason": { "enum": ["GRANT_ASSESSMENT_PASSED", "GRANT_ASSESSMENT_FAILED", "GRANT_ASSESSMENT_UNRESOLVED", "GRANT_NOT_YET_EFFECTIVE", "ACCESS_ENDED"] }
+      },
+      "required": ["kind", "grant", "holder", "ability", "acquired_at", "ended_at", "assessment_tick", "acquisition", "retention", "status", "reason"],
       "additionalProperties": false
     },
     "ActorWork": {

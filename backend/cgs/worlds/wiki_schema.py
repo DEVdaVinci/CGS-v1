@@ -808,15 +808,40 @@ class ArtifactKnowledgeQuery(StrictSerializer):
     offset = serializers.IntegerField(min_value=0, max_value=9007199254740991, default=0)
 
 
+class GrantDisclosureQuery(StrictSerializer):
+    holder = WikiRef()
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class GrantDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("grant_assessment",))
+    grant = WikiRef()
+    tick = ExactClock()
+
+
 class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
-    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award"))
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award", "grant_assessment"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)
     learning_note = TextField(max_length=500, allow_blank=True, default="")
     author_only = serializers.BooleanField(default=False)
+
+    assessment_tick = ExactClock(required=False)
+    disclosure_digest = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+    supersedes = WikiRef(required=False, allow_null=True)
+
+    def validate(self, attrs):
+        if attrs["source_kind"] == "grant_assessment":
+            if "assessment_tick" not in attrs or "disclosure_digest" not in attrs:
+                raise serializers.ValidationError("Review the dated grant assessment before disclosing it.")
+            if attrs["assessment_tick"] > attrs["learned_at"]:
+                raise serializers.ValidationError("The grant assessment cannot be learned before its assessment time.")
+        elif any(key in attrs for key in ("assessment_tick", "disclosure_digest", "supersedes")):
+            raise serializers.ValidationError("Assessment review fields apply only to grant-assessment lessons.")
+        return attrs
 
 
 class RecordObservation(StrictSerializer):

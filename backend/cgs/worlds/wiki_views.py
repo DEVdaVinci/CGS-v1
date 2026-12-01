@@ -109,6 +109,29 @@ class WikiArtifactKnowledgeView(CgsView):
             parse_id(entry_id, "entry_id"), **query.validated_data))
 
 
+class WikiGrantDisclosureView(CgsView):
+    parser_classes = [JSONParser]
+
+    def get(self, request, world_id):
+        from .wiki_schema import GrantDisclosureQuery
+        from .wiki_grant_knowledge import list_grants_for_disclosure
+        form = GrantDisclosureQuery(data=request.query_params.dict())
+        form.is_valid(raise_exception=True)
+        return Response(list_grants_for_disclosure(parse_id(world_id, "world_id"), request.user.pk,
+            form.validated_data["holder"], form.validated_data["offset"]))
+
+    def post(self, request, world_id):
+        _author_query(request)
+        if len(request._request.body) > 4096:
+            raise CgsError(413, "DISCLOSURE_TOO_LARGE", "Choose one grant and assessment time.")
+        from .wiki_schema import GrantDisclosureInput
+        from .wiki_grant_knowledge import preview_grant_disclosure
+        form = GrantDisclosureInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        return Response(preview_grant_disclosure(parse_id(world_id, "world_id"), request.user.pk,
+            form.validated_data["grant"], form.validated_data["tick"]))
+
+
 class WikiActorPreviewView(CgsView):
     parser_classes = [JSONParser]
 

@@ -346,7 +346,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean }
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
+      assessment_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
   | { op: 'restart_rule_discovery'; event_id: string }
   | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string }
@@ -463,10 +464,23 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
   state: 'queued' | 'leased' | 'expired' | 'computed' | 'failed' | 'stale' | 'historical' | 'cancelled'
   continuation_available: boolean; outstanding: string[]
 }
-export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'unsupported_artifact'; learned_at: number;
+export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'unsupported_artifact'; learned_at: number;
   learning_note?: string; learning_source_id?: string | null; author_only?: boolean; revision?: string; entry?: string;
   purpose?: string; roles?: Record<string, string>; holder?: string; ability?: string; issuer?: string;
-  effective?: { from_tick: number; until_tick: number | null } }
+  effective?: { from_tick: number; until_tick: number | null }; grant?: string; acquired_at?: number; ended_at?: number | null;
+  assessment_tick?: number; acquisition?: string; retention?: string; status?: string; reason?: string; supersedes?: string | null }
+export type WikiGrantDisclosure = { kind: 'grant_assessment_disclosure'; version: 1; source_edit: number; digest: string;
+  disclosure: { kind: 'grant_assessment'; grant: string; holder: string; ability: string; acquired_at: number; ended_at: number | null;
+    assessment_tick: number; acquisition: string; retention: string; status: string; reason: string } }
+export type WikiDisclosureGrant = { id: string; ability: string; ability_name: string; acquired_at: number; ended_at: number | null }
+export function getDisclosureGrants(worldId: string, holder: string, offset: number, signal: AbortSignal) {
+  return request<{ grants: WikiDisclosureGrant[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/artifact-disclosures?'
+    + new URLSearchParams({ holder, offset: String(offset) }), { signal })
+}
+export function previewGrantDisclosure(worldId: string, token: string, grant: string, tick: number, signal: AbortSignal) {
+  return request<WikiGrantDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token }, body: JSON.stringify({ kind: 'grant_assessment', grant, tick }) })
+}
 export function getArtifactKnowledge(worldId: string, actor: string, at: number | null, viewpoint: string | undefined, offset: number, signal: AbortSignal) {
   const params = new URLSearchParams({ offset: String(offset) })
   if (at !== null) params.set('at', String(at))

@@ -11,7 +11,8 @@ from .wiki import entry_for, typed_value
 from .wiki_actor_evidence import known_entries_for
 from .wiki_actor_preview import ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
 from .wiki_artifact_knowledge import public_artifact
-from .wiki_action_composition import IncompleteProposal, WorkingFrame, quantity
+from .wiki_action_composition import IncompleteProposal, WorkingFrame, compile_action, quantity
+from .wiki_grant_knowledge import USE_PROFILE, actor_grant_gate
 from .wiki_expressions import UNITS, InvalidExpression
 from .wiki_mechanisms import MechanismCompiler, MechanismRuntime, bind_inputs, collection
 from .wiki_operational_rules import entry_kinds, field_type
@@ -150,6 +151,10 @@ def reason(code, identity, *, actual=None, expected=None, evidence=()):
 
 def evaluate_actor_mechanism(world_id, account_id, request):
     from cgs.api import CgsError
+    profile = request.get("_actor_profile", MECHANISM_PROFILE)
+    activation = profile == USE_PROFILE
+    purpose = "use" if activation else "mechanism"
+    outcome_type = "activation_eligibility" if activation else "mechanism_outputs"
     with transaction.atomic():
         _scoped_read()
         actor, lessons, selected = actor_scope(world_id, account_id, request, full=True)
@@ -178,29 +183,56 @@ def evaluate_actor_mechanism(world_id, account_id, request):
         frame = ActorWorkingFrame(wiki, request["bindings"], request["tick"], reader)
         try:
             definition = public.get("definition")
-            if definition is None or definition.get("format_version") != 2 or definition["purpose"] != "mechanism":
-                raise InvalidExpression("Choose a captured version 2 mechanism definition.")
+            if (definition is None or definition.get("format_version", 1) not in ((1, 2) if activation else (2,))
+                    or definition["purpose"] != purpose):
+                raise InvalidExpression("Choose a captured definition supported by this actor profile.")
             terms = definition["effective"].get("terms", [])
             if definition["effective"]["kind"] != "constraints" or any(term["kind"] not in ("exact", "lower", "upper") for term in terms):
                 raise InvalidExpression("This time constraint needs its registered actor time profile.")
             result["applicability"] = "applies" if matches_rule_time(terms, request["tick"]) else "outside"
             if result["applicability"] == "applies":
-                plan = compiler.definition(definition)
-                values = bind_inputs(wiki, definition, request["bindings"], request.get("inputs", {}))
+                legacy = definition.get("format_version", 1) == 1
+                if legacy:
+                    from .wiki_rule_eligibility import RATING_REGISTRY_V1
+                    if (definition["registry"] != RATING_REGISTRY_V1 or request.get("inputs") or
+                            set(request["bindings"]) != set(definition["roles"]) or any(
+                                request["bindings"][name]["kind"] != kind for name, kind in definition["roles"].items())):
+                        raise InvalidExpression("Bind every required legacy activation role with its declared type.")
+                    compile_action(definition)
+                else:
+                    plan = compiler.definition(definition) if not activation else None
+                    values = bind_inputs(wiki, definition, request["bindings"], request.get("inputs", {}))
+                if activation:
+                    holder = request["bindings"].get("holder") if legacy else values.get("holder", {}).get("ref")
+                    gate, allowed, evidence = actor_grant_gate(lessons, request, definition, reader, captured, artifacts, holder)
+                    if allowed is not True:
+                        frame.evidence = evidence
+                        raise IncompleteProposal(gate, definition["family"], allowed is None)
+                    frame.authorized_payer_id = holder["id"]
+                    frame.reasons.append(reason(gate, definition["family"], evidence=evidence))
+                    if not legacy:
+                        plan = compiler.definition(definition)
                 with localcontext() as context:
                     context.prec = 50; context.traps[Inexact] = True
-                    outputs = MechanismRuntime(frame, compiler).execute(plan, values, definition["family"])
-                code = "MECHANISM_READY"
+                    if legacy:
+                        frame.run(definition["expression"], definition["family"])
+                        outputs = {}
+                    else:
+                        outputs = MechanismRuntime(frame, compiler).execute(plan, values, definition["family"])
+                code = "ACTIVATION_READY" if activation else "MECHANISM_READY"
                 if any(value["kind"] == "unknown" for value in outputs.values()):
                     code = "MECHANISM_OUTPUT_UNRESOLVED"; frame.effects = []
-                result.update(outcome={"type": "mechanism_outputs", "value": collection(outputs)}, effects=frame.effects,
+                if activation and outputs:
+                    frame.reasons.append(reason("NAMED_OUTPUTS", definition["family"], actual=collection(outputs)))
+                outcome = (UNKNOWN if code == "MECHANISM_OUTPUT_UNRESOLVED" else {"kind": "boolean", "value": True}) if activation else collection(outputs)
+                result.update(outcome={"type": outcome_type, "value": outcome}, effects=frame.effects,
                     reasons=[reason(code, definition["family"]), *frame.reasons])
         except MissingMechanismKnowledge as error:
-            result.update(outcome={"type": "mechanism_outputs", "value": UNKNOWN},
+            result.update(outcome={"type": outcome_type, "value": UNKNOWN},
                 reasons=[reason("MECHANISM_KNOWLEDGE_REQUIRED", error.identity, expected={"kind": "ref", "ref": {"id": error.identity, "kind": "definition_revision"}})],
                 outstanding=[str(error)])
         except IncompleteProposal as error:
-            result.update(outcome={"type": "mechanism_outputs", "value": UNKNOWN if error.unresolved else {"kind": "boolean", "value": False}},
+            result.update(outcome={"type": outcome_type, "value": UNKNOWN if error.unresolved else {"kind": "boolean", "value": False}},
                 reasons=[reason(error.code, definition["family"], actual=frame.actual, expected=frame.expected, evidence=frame.evidence),
                     *[{**item, "code": "PROVISIONAL_STEP"} if item["code"] == "OPERATION_PROPOSED" else item for item in frame.reasons]])
         except (InvalidExpression, DecimalException) as error:
@@ -209,7 +241,7 @@ def evaluate_actor_mechanism(world_id, account_id, request):
             result.update(computation="unsupported", outcome=None, effects=[],
                 reasons=[reason("MECHANISM_CALCULATION_UNSUPPORTED", definition["family"]),
                     *[{**item, "code": "PROVISIONAL_STEP"} if item["code"] == "OPERATION_PROPOSED" else item
-                        for item in result["reasons"] if item["code"] != "MECHANISM_READY"]],
+                        for item in result["reasons"] if item["code"] not in ("MECHANISM_READY", "ACTIVATION_READY")]],
                 outstanding=["A stage calculation could not complete under the captured exact calculation profile."])
         result["revisions"] = list(dict.fromkeys([*result["revisions"], *sorted(compiler.pins)]))
         result["visible_dependencies"] = [{"id": identity, "kind": "artifact_observation"} for identity in sorted(artifacts)] + [
@@ -219,9 +251,9 @@ def evaluate_actor_mechanism(world_id, account_id, request):
                 visible_dependencies=result["visible_dependencies"][:512], coverage="partial", outstanding=["The permitted mechanism projection limit was reached."])
         public_request = {key: value for key, value in request.items() if not key.startswith("_")}
         evidence = sorted(reader.evidence.values(), key=lambda item: item["id"])
-        result["context"]["evidence_version"] = digest_json({"profile": MECHANISM_PROFILE, "request": public_request, "artifacts": captured, "values": evidence})
+        result["context"]["evidence_version"] = digest_json({"profile": profile, "request": public_request, "artifacts": captured, "values": evidence})
         actor_validator("ActorResult").validate(result)
         authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
-        return {"public": result, "authorization": authorization, "capture": {"profile": MECHANISM_PROFILE, "artifacts": captured, "values": evidence}}
+        return {"public": result, "authorization": authorization, "capture": {"profile": profile, "artifacts": captured, "values": evidence}}

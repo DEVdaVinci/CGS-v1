@@ -187,7 +187,8 @@ def belief_capture_signature(actor, request):
 
 def evaluate_actor(world_id, account_id, request):
     from .wiki_actor_mechanisms import MECHANISM_PROFILE, evaluate_actor_mechanism
-    if request.get("_actor_profile") == MECHANISM_PROFILE:
+    from .wiki_grant_knowledge import USE_PROFILE
+    if request.get("_actor_profile") in (MECHANISM_PROFILE, USE_PROFILE):
         return evaluate_actor_mechanism(world_id, account_id, request)
     with transaction.atomic():
         _scoped_read()

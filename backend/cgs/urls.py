@@ -7,7 +7,7 @@ from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
     WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView,
-    WikiEventDiscoveryView, WikiResponsePreviewView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView,
+    WikiEventDiscoveryView, WikiResponsePreviewView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
 
 
@@ -35,6 +35,7 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>/preview", WikiPreviewResultView.as_view(), name="wiki-preview-result"),
     path("api/v1/worlds/<str:world_id>/wiki/evaluations/preview", WikiRulePreviewView.as_view(), name="wiki-rule-preview"),
     path("api/v1/worlds/<str:world_id>/wiki/actor-previews", WikiActorPreviewView.as_view(), name="wiki-actor-preview"),
+    path("api/v1/worlds/<str:world_id>/wiki/artifact-disclosures", WikiGrantDisclosureView.as_view(), name="wiki-artifact-disclosure"),
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/artifact-knowledge", WikiArtifactKnowledgeView.as_view(), name="wiki-artifact-knowledge"),
     path("api/v1/worlds/<str:world_id>/wiki/responses/preview", WikiResponsePreviewView.as_view(), name="wiki-response-preview"),
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),
