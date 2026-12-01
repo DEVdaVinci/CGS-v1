@@ -399,9 +399,9 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
     const details = { value, author_only, source, citation_id }
     const unit = values.has('bind_unit') ? { bind_unit: true } : {}
     if (fact) {
-      const start = standaloneHealthFact ? Number(values.get('corrected_start')) : fact.from_tick
+      const start = standaloneHealthFact ? Number(values.get('corrected_start')) : fact.declared_interval.from_tick
       return actions.onSave({ op: 'correct_fact', assertion_id: fact.id, ...details, ...unit,
-        ...(start !== fact.from_tick ? { from_tick: start } : {}) })
+        ...(start !== fact.declared_interval.from_tick ? { from_tick: start } : {}) })
     }
     const dates = {
       date_precision: precision, tick: optionalTime(values, 'tick'),
@@ -427,7 +427,7 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
   return (
     <form className="wiki-form" aria-label={title} onSubmit={submit}>
       <h2>{title}</h2>
-      {record ? <p className="muted">{fieldName(field, entry.kind)}{fact && ' from time ' + fact.from_tick}</p> : (
+      {record ? <p className="muted">{fieldName(field, entry.kind)}{fact && ' from time ' + fact.declared_interval.from_tick}</p> : (
         <label className="field">Field
           <select value={fieldKey} onChange={(event) => setFieldKey(event.target.value)}>
             {validFields.map((item) => <option key={item.key} value={item.key}>
@@ -441,7 +441,7 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
         {subjectEvents.length > 0 && <p>Review these events after changing the individual: {subjectEvents.map((item) => item.name).join(', ')}.</p>}
       </div>}
       {standaloneHealthFact && <TimeInput name="corrected_start"
-        label={field.initial_only ? 'Condition start time' : 'Effective from'} day={fact.from_tick} />}
+        label={field.initial_only ? 'Condition start time' : 'Effective from'} day={fact.declared_interval.from_tick} />}
       <ValueInput key={fieldKey} field={field} entries={entries} entryId={entry.id} name="value" initial={record?.value} />
       {!record && <QualifierInput key={'qualifier-' + fieldKey} field={field} entries={entries} name="qualifier_id"
         initial={fieldKey === initialField ? initialQualifier : undefined} />}
@@ -583,7 +583,7 @@ export function EventContextFields({ worldId, entries, fields, at, event, events
     const name = entries.find((item) => item.id === fact.value)?.name
     const qualifier = entries.find((item) => item.id === fact.qualifier_id)?.name
     const value = name ?? formatFieldValue(definition, fact.value)
-    return [definition?.label ?? fact.field, qualifier, value, 'from time ' + fact.from_tick].filter((part) => part != null).join(' · ')
+    return [definition?.label ?? fact.field, qualifier, value, 'from time ' + fact.declared_interval.from_tick].filter((part) => part != null).join(' · ')
   }
 
   return (
@@ -846,7 +846,7 @@ export function WikiEvidenceForm({ edit, entries, at, ...actions }: FormActions 
       <TimeInput
         name="tick" label={date ? 'Corrected event time' : 'Learned at'}
         day={edit.kind === 'correct-date' ? edit.event.tick : at === null ? null
-          : Math.max(at, 'from_tick' in edit.source ? edit.source.from_tick : edit.source.tick ?? edit.source.start_tick ?? 0)}
+          : Math.max(at, 'declared_interval' in edit.source ? edit.source.declared_interval.from_tick : edit.source.tick ?? edit.source.start_tick ?? 0)}
       />
       {edit.kind === 'observe' && <>
         <TimeInput name="about_tick" label="About time (optional)" optional />

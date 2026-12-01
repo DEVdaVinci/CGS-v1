@@ -662,8 +662,8 @@ test('reopens and extends the upgraded legacy Wiki and Draft', async ({ page, br
   await expect(historicalFacts).toContainText('Later inventory')
   const cart = (await readWiki(page, '/entries/' + cartId, { at: 4 })).article!
   expect(cart.assertions?.filter(row => row.field === 'item_type')).toMatchObject([
-    { value: 'Vehicle', from_tick: 1, until_tick: 4 },
-    { value: 'Tool', from_tick: 4, until_tick: null },
+    { declared_interval: expect.objectContaining({ from_tick: 1, until_tick: 4 }), value: 'Vehicle', },
+    { declared_interval: expect.objectContaining({ from_tick: 4, until_tick: null }), value: 'Tool', },
   ])
   await sections.getByRole('link', { name: 'Timeline', exact: true }).click()
   const arrival = page.getByRole('article', { name: 'Archive arrival', exact: true })
@@ -848,8 +848,8 @@ test('authors the Lucidchart measurements, visual links, species distributions, 
     .getByRole('link', { name: 'Cedar stewardship', exact: true })).toBeVisible()
   const era = (await readWiki(page, '/entries/' + eraId, { at: 2 })).article!
   expect(era.assertions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'era_start', value: 1, from_tick: 0 }),
-    expect.objectContaining({ field: 'era_end', value: 9, from_tick: 0 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 0 }), field: 'era_start', value: 1, }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 0 }), field: 'era_end', value: 9, }),
   ]))
   await createEntry(page, 'Cedar Gate', 'Place')
   await fact(page, 'Status', 'Blocked')
@@ -1033,7 +1033,7 @@ test('authors structured characters, defaults, goals, and beliefs through the Wi
   await page.reload()
   for (const hash of hashes) await expect(page.locator(hash)).toContainText('Secured')
   const stored = (await readWiki(page, '/entries/' + gateId, { at: 12 })).article?.assertions
-  expect(stored).toContainEqual(expect.objectContaining({ field: 'status', from_tick: 11, event_id: occurrenceId, value: 'Secured' }))
+  expect(stored).toContainEqual(expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 11 }), field: 'status', event_id: occurrenceId, value: 'Secured' }))
   await expect(page.getByRole('region', { name: 'Attributed claims' })).toContainText('Locked')
   await showAs(page, 'Mira', 11)
   await expect(page.getByRole('region', { name: 'Beliefs', exact: true })).toContainText('Locked')
@@ -1197,11 +1197,11 @@ test('reopens separate dimensions, mass and sourced weight across the core profi
     const saved = (await readWiki(page, '/entries/' + entryId, { at: 5 })).article!
     for (const field of dimensions) {
       if (!isBodyPart) expect(saved.assertions).toContainEqual(expect.objectContaining({
-        field: field.field, value: field.value, from_tick: 4, until_tick: null,
+        declared_interval: expect.objectContaining({ from_tick: 4, until_tick: null }), field: field.field, value: field.value,
       }))
     }
     expect(saved.assertions).toContainEqual(expect.objectContaining({
-      field: 'weight_measure', value: '320.25', unit: 'newtons', from_tick: 5, until_tick: null,
+      declared_interval: expect.objectContaining({ from_tick: 5, until_tick: null }), field: 'weight_measure', value: '320.25', unit: 'newtons',
       qualifier_id: scaleId, citation_id: sourceId,
     }))
     if (type === 'Vehicle') expect(saved.entry).toMatchObject({ kind: 'item', catalog_type: 'vehicle' })
@@ -1218,7 +1218,7 @@ test('reopens separate dimensions, mass and sourced weight across the core profi
         const row = facts.locator('dt').filter({ has: page.getByRole('link', { name: rating.name, exact: true }) }).locator('..')
         await expect(row.locator('dd')).toHaveText(rating.value + ' ' + rating.unit)
         expect(rated.assertions).toContainEqual(expect.objectContaining({
-          field: 'actual_rating', value: rating.value, unit: rating.unit, from_tick: 6,
+          declared_interval: expect.objectContaining({ from_tick: 6 }), field: 'actual_rating', value: rating.value, unit: rating.unit,
           qualifier_id: ratingIds.get(rating.name), citation_id: sourceId,
         }))
       }
@@ -1346,8 +1346,8 @@ test('reopens a dated Place hierarchy and overlapping territories from the Wiki'
     await expect(facts.getByRole('region', { name: 'Physical traits and condition' })).toContainText('Painted oak with brass clasps')
     await expect(facts.getByRole('region', { name: 'Visual references' }).getByRole('link', { name: 'Survey cabinet model' })).toBeVisible()
     expect((await readWiki(page, '/entries/' + assetOwnerId, { at: 6 })).article?.assertions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ field: 'texture', value: textureId, from_tick: 5 }),
-      expect.objectContaining({ field: 'animation', value: animationId, from_tick: 6 }),
+      expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 5 }), field: 'texture', value: textureId, }),
+      expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 6 }), field: 'animation', value: animationId, }),
     ]))
     for (const [assetName, assetId, locator] of [
       ['Survey oak finish', textureId, 'surveys/oak-finish.png'],
@@ -1748,8 +1748,8 @@ test('keeps a species default, average, weighted population and typical items se
     expect.objectContaining({ field: 'width_cm', value: '26.5' }),
     expect.objectContaining({ field: 'length_cm', value: '172.5' }),
     expect.objectContaining({ field: 'mass_kg', value: '55.25' }),
-    expect.objectContaining({ field: 'power_average', from_tick: 2, value: '12.5', unit: 'points', citation_id: expect.any(String) }),
-    expect.objectContaining({ field: 'power_distribution', from_tick: 2, unit: 'points', citation_id: expect.any(String) }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 2 }), field: 'power_average', value: '12.5', unit: 'points', citation_id: expect.any(String) }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 2 }), field: 'power_distribution', unit: 'points', citation_id: expect.any(String) }),
   ]))
   const powerDistribution = stored.find(row => row.field === 'power_distribution')!
   expect(JSON.parse(String(powerDistribution.value))).toEqual([{ value: '10', weight: '3' }, { value: '20', weight: '1' }])
@@ -1981,8 +1981,8 @@ test('reopens a Source with independent authorship, custody and recording date',
     const id = new URL(page.url()).searchParams.get('entry')!
     const source = (await readWiki(page, '/entries/' + id, { at: 4 })).article!
     expect(source.assertions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ field: 'source_medium', value: medium, from_tick: 4 }),
-      expect.objectContaining({ field: 'source_locator', value: locator, from_tick: 4 }),
+      expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 4 }), field: 'source_medium', value: medium, }),
+      expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 4 }), field: 'source_locator', value: locator, }),
     ]))
   }
 })
@@ -2066,7 +2066,7 @@ test('follows a goal motivation to a stored actor value and preference', async (
     .getByRole('link', { name: 'Nesting survey', exact: true })).toBeVisible()
   const records = (await readWiki(page, '/entries/' + motivationId, { at: 2 })).article!.assertions!
   for (const field of ['motivation_value', 'motivation_preference', 'motivation_subject']) {
-    expect(records).toContainEqual(expect.objectContaining({ field, citation_id: sourceId, from_tick: 2 }))
+    expect(records).toContainEqual(expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 2 }), field, citation_id: sourceId, }))
   }
   await facts.getByRole('link', { name: 'Leave the nesting site undisturbed', exact: true }).click()
   await expect(facts.getByRole('link', { name: 'Dusk pier', exact: true })).toBeVisible()
@@ -2080,7 +2080,7 @@ test('follows a goal motivation to a stored actor value and preference', async (
   await showTime(page, 6)
   await expect(facts.getByRole('link', { name: 'Guard the nesting site', exact: true })).toHaveCount(0)
   expect((await readWiki(page, '/entries/' + goalId, { at: 6 })).article!.assertions).toContainEqual(
-    expect.objectContaining({ field: 'goal_motivation', value: motivationId, from_tick: 2, until_tick: 6, citation_id: sourceId }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 2, until_tick: 6 }), field: 'goal_motivation', value: motivationId, citation_id: sourceId }),
   )
 })
 
@@ -2133,14 +2133,14 @@ test('reopens independent mental state, resource balances and a sourced goal pri
 
   const saved = (await readWiki(page, '/entries/' + actorId, { at: 5 })).article!.assertions!
   expect(saved.filter(record => record.field === 'mood')).toMatchObject([
-    { value: 'Apprehensive', from_tick: 1, until_tick: 5, citation_id: diaryId },
-    { value: 'Relieved', from_tick: 5, until_tick: null, citation_id: diaryId },
+    { declared_interval: expect.objectContaining({ from_tick: 1, until_tick: 5 }), value: 'Apprehensive', citation_id: diaryId },
+    { declared_interval: expect.objectContaining({ from_tick: 5, until_tick: null }), value: 'Relieved', citation_id: diaryId },
   ])
   expect(saved.filter(record => record.field === 'resource_amount')).toEqual(expect.arrayContaining([
-    expect.objectContaining({ value: '150.5', unit: 'joules', from_tick: 1, citation_id: diaryId }),
-    expect.objectContaining({ value: '8', unit: 'points', from_tick: 1, until_tick: 5, citation_id: diaryId }),
-    expect.objectContaining({ value: '5', unit: 'points', from_tick: 5, citation_id: diaryId }),
-    expect.objectContaining({ value: '20.75', unit: 'credits', from_tick: 1, citation_id: diaryId }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 1 }), value: '150.5', unit: 'joules', citation_id: diaryId }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 1, until_tick: 5 }), value: '8', unit: 'points', citation_id: diaryId }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 5 }), value: '5', unit: 'points', citation_id: diaryId }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 1 }), value: '20.75', unit: 'credits', citation_id: diaryId }),
   ]))
   await createEntry(page, 'Finish the marsh survey', 'Goal')
   const goalId = new URL(page.url()).searchParams.get('entry')!
@@ -2154,8 +2154,8 @@ test('reopens independent mental state, resource balances and a sourced goal pri
   await expect(facts.getByRole('region', { name: 'Mind and goals', exact: true })).toContainText('8')
   const priority = (await readWiki(page, '/entries/' + goalId, { at: 5 })).article!.assertions!.filter(record => record.field === 'priority')
   expect(priority).toMatchObject([
-    { value: 4, from_tick: 2, until_tick: 5, citation_id: diaryId },
-    { value: 8, from_tick: 5, until_tick: null, citation_id: diaryId },
+    { declared_interval: expect.objectContaining({ from_tick: 2, until_tick: 5 }), value: 4, citation_id: diaryId },
+    { declared_interval: expect.objectContaining({ from_tick: 5, until_tick: null }), value: 8, citation_id: diaryId },
   ])
 })
 
@@ -2448,8 +2448,8 @@ test('opens names, titles and changing nationalities from saved profiles', async
   await expect(facts.getByRole('link', { name: 'Tidewatch tradition', exact: true })).toBeVisible()
   const affiliations = (await readWiki(page, '/entries/' + actorId, { at: 7 })).article!.assertions!
   expect(affiliations).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'culture', from_tick: 3, until_tick: null }),
-    expect.objectContaining({ field: 'place_affiliation', from_tick: 3, until_tick: 7 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 3, until_tick: null }), field: 'culture', }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 3, until_tick: 7 }), field: 'place_affiliation', }),
   ]))
   expect(affiliations.some(record => record.field === 'located_in')).toBe(false)
   for (const url of [cultureUrl, stationUrl]) {
@@ -2727,8 +2727,8 @@ test('keeps nonliving creation, destruction and species extinction independent',
   const item = (await readWiki(page, '/entries/' + itemId, { at: 42 })).article!
   expect(item.age_years).toBe(2)
   expect(item.assertions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'creation_tick', value: 2, from_tick: 1 }),
-    expect.objectContaining({ field: 'destruction_tick', value: 25, from_tick: 5 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 1 }), field: 'creation_tick', value: 2, }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 5 }), field: 'destruction_tick', value: 25, }),
   ]))
 
   await createEntry(page, 'Distant marsh fern', 'Species')
@@ -2749,8 +2749,8 @@ test('keeps nonliving creation, destruction and species extinction independent',
   await expect(identity).toContainText('39')
   const species = (await readWiki(page, '/entries/' + speciesId, { at: 7 })).article!
   expect(species.assertions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'creation_tick', value: 3, from_tick: 1 }),
-    expect.objectContaining({ field: 'extinction_window', value: '30:39', from_tick: 7 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 1 }), field: 'creation_tick', value: 3, }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 7 }), field: 'extinction_window', value: '30:39', }),
   ]))
   expect(species.assertions?.some(row => row.field === 'extinction_tick')).toBe(false)
 })
@@ -2926,9 +2926,9 @@ test('reopens six distinct sourced capability measurements at two dates', async 
   await expect(measure('Mental bandwidth')).toContainText('12.5 index units')
   const context = (await readWiki(page, '/entries/' + contextId, { at: 6 })).article!
   expect(context.assertions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'processing_speed', from_tick: 5, value: '21.5', unit: 'index units', citation_id: revisedId }),
-    expect.objectContaining({ field: 'processing_overload', from_tick: 6, value: '25.5', event_id: assessment.id }),
-    expect.objectContaining({ field: 'emotional_stress', from_tick: 6, value: '26.5', event_id: assessment.id }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 5 }), field: 'processing_speed', value: '21.5', unit: 'index units', citation_id: revisedId }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 6 }), field: 'processing_overload', value: '25.5', event_id: assessment.id }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 6 }), field: 'emotional_stress', value: '26.5', event_id: assessment.id }),
   ]))
   const analyst = context.observations.find(item => item.field === 'processing_cost')!.observer_id
   await showAs(page, 'Archive analyst', 6)
@@ -3147,8 +3147,8 @@ test('corrects independent relationship limits from both party articles', async 
   await expect(findings).toContainText('No findings')
   const definition = (await readWiki(page, '/entries/' + typeId, { at: 8 })).article!
   expect(definition.assertions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'first_party_limit', id: activePolicyId.First, from_tick: 5, until_tick: 12, value: 2 }),
-    expect.objectContaining({ field: 'second_party_limit', id: activePolicyId.Second, from_tick: 5, until_tick: 12, value: 2 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 5, until_tick: 12 }), field: 'first_party_limit', id: activePolicyId.First, value: 2 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 5, until_tick: 12 }), field: 'second_party_limit', id: activePolicyId.Second, value: 2 }),
   ]))
 })
 
@@ -3244,9 +3244,9 @@ test('authors and reopens separate relationship terms through the participants a
   await expect(facts).toContainText('Requires a second reviewer')
   const termId = new URL(page.url()).searchParams.get('entry')!
   expect((await readWiki(page, '/entries/' + termId, { at: 5 })).article!.assertions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ field: 'declared_authority', value: 'Approve an equipment inspection', from_tick: 2 }),
-    expect.objectContaining({ field: 'declared_benefit', value: 'Use the shared register', from_tick: 2 }),
-    expect.objectContaining({ field: 'declared_limitation', value: 'Requires a second reviewer', from_tick: 4 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 2 }), field: 'declared_authority', value: 'Approve an equipment inspection', }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 2 }), field: 'declared_benefit', value: 'Use the shared register', }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 4 }), field: 'declared_limitation', value: 'Requires a second reviewer', }),
   ]))
   await showTime(page, 3)
   await expect(facts).toContainText('2 credits')
@@ -3297,7 +3297,7 @@ test('follows dated parentage, declared and derived siblings, and named relation
     parents: [], siblings: [{ entry_id: childId, declared: true, shared_parent_ids: [] }],
   })
   expect((await readWiki(page, '/entries/' + childId, { at: 3 })).article!.assertions).toContainEqual(
-    expect.objectContaining({ field: 'sibling', value: siblingId, from_tick: 3 }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 3 }), field: 'sibling', value: siblingId, }),
   )
   await page.goto(parentUrl)
   await showTime(page, 3)
@@ -3944,7 +3944,7 @@ test('classifies parallel events and corrects several saved effects together', a
     expect(record).toMatchObject({ field: 'status', value })
     const article = (await readWiki(page, '/entries/' + id, { at: 8 })).article!
     expect(article.assertions).toContainEqual(expect.objectContaining({
-      id: record.id, field: 'status', value, from_tick: 8, event_id: circulation!.id,
+      id: record.id, declared_interval: expect.objectContaining({ from_tick: 8 }), field: 'status', value, event_id: circulation!.id,
     }))
   }
   const pumpPath = '/entries/' + ids.get('Circulation pump')
@@ -4232,8 +4232,8 @@ test('recovers a Timeline save with exactly one event and one dated effect', asy
 
   const records = (await readWiki(page, '/entries/' + placeId, { at: 6 })).article?.assertions?.filter(row => row.field === 'status')
   expect(records).toEqual([
-    expect.objectContaining({ value: 'Closed', from_tick: 1, until_tick: 6, event_id: null }),
-    expect.objectContaining({ value: 'Open', from_tick: 6, until_tick: null, event_id: attempts[0].id }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 1, until_tick: 6 }), value: 'Closed', event_id: null }),
+    expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 6, until_tick: null }), value: 'Open', event_id: attempts[0].id }),
   ])
 })
 
@@ -4351,7 +4351,7 @@ test('uses the redesigned Wiki catalogs, global search, contextual history, and 
         .getByText('Mass (kg)', { exact: true }).locator('..')
       await expect(massRow.locator('dd')).toHaveText(expectedMass)
       expect((await readWiki(page, '/entries/' + articleId, { at: 7 })).article?.assertions).toContainEqual(
-        expect.objectContaining({ field: 'mass_kg', value: expectedMass, from_tick: 7 }),
+        expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 7 }), field: 'mass_kg', value: expectedMass, }),
       )
     }
   }
@@ -5191,9 +5191,12 @@ test('preserves qualified physical traits, item links and ability domains', asyn
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
   }
   const savedFacts = async (name: string) => (await readWiki(page, '/entries/' + ids[name], { at: 4 })).article!.assertions!
-  const citedFact = (field: string, value: string | number, extra = {}) => expect.objectContaining({
-    field, value, from_tick: 2, citation_id: ids['Survey ledger'], ...extra,
-  })
+  const citedFact = (field: string, value: string | number, extra: Record<string, unknown> = {}) => {
+    const { until_tick, ...details } = extra
+    return expect.objectContaining({ field, value, citation_id: ids['Survey ledger'], ...details,
+      declared_interval: expect.objectContaining({ from_tick: 2, ...('until_tick' in extra ? { until_tick } : {}) }),
+    })
+  }
 
   await openRecord('Station discipline')
   await fact(page, 'Physical trait', 'Striped badge', {
@@ -5397,7 +5400,7 @@ test('reopens independent society, territory and map associations from Wiki page
   ] as const) {
     const saved = (await readWiki(page, '/entries/' + ids[name], { at: 4 })).article!.assertions
     expect(saved).toEqual(expect.arrayContaining(fields.map(([field, value, until_tick = null]) =>
-      expect.objectContaining({ field, value, from_tick: 3, until_tick })
+      expect.objectContaining({ declared_interval: expect.objectContaining({ from_tick: 3, until_tick }), field, value })
     )))
   }
 })
@@ -5421,7 +5424,7 @@ test('reopens dated visual descriptions across all supported Wiki types', async 
     await expect(facts).toContainText(appearance)
     const saved = (await readWiki(page, '/entries/' + entryId, { at: 4 })).article!.assertions
     expect(saved).toContainEqual(expect.objectContaining({
-      field: 'appearance', value: appearance, from_tick: 2, until_tick: 5,
+      declared_interval: expect.objectContaining({ from_tick: 2, until_tick: 5 }), field: 'appearance', value: appearance,
     }))
     await showTime(page, 5)
     await expect(facts).not.toContainText(appearance)

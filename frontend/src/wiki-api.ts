@@ -1,4 +1,4 @@
-import { request } from './api'
+import { ApiError, request } from './api'
 import type { Expr } from './wiki-operational-rules'
 
 export type WikiKind = 'person' | 'place' | 'group' | 'class' | 'ability' | 'item'
@@ -56,11 +56,21 @@ export type WikiLocation = {
   historyPanel?: WikiHistoryPanel
 }
 export type WikiAssertion = {
-  id: string; field: string; value: WikiValue; from_tick: number; until_tick: number | null
+  id: string; field: string; value: WikiValue
+  declared_interval: { from_tick: number; until_tick: number | null }
+  effective_interval: {
+    start: { kind: 'tick'; tick: number }
+    end: { kind: 'tick'; tick: number } | { kind: 'unbounded' }
+    start_inclusive: true; end_inclusive: false
+  }
   author_only: boolean; source: string; event_id: string | null
   citation_id: string | null
   qualifier_id?: string | null
   unit?: string | null
+}
+export function assertionIntervalText(fact: WikiAssertion) {
+  const { start, end } = fact.effective_interval
+  return 'From time ' + start.tick + (end.kind === 'tick' ? ' until time ' + end.tick : '')
 }
 export type WikiClaim = {
   id: string; field: string; value: WikiValue; tick: number | null; speaker_id: string | null
@@ -277,6 +287,7 @@ export type WikiArticle = {
   discoveries?: WikiDiscovery[]
   values?: WikiEffectiveValue[]
   assertions?: WikiAssertion[]
+  overview_assertion_ids?: string[]
   claims?: WikiClaim[]
   relationship_history?: {
     id: string; field: string; other_id: string; outgoing: boolean; kind: 'fact' | 'claim'
@@ -306,6 +317,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
+  read_version: 2
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
@@ -540,7 +552,12 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   const params = location.at === null ? new URLSearchParams({ overview: 'true' }) : new URLSearchParams({ at: String(location.at) })
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
-  return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), { signal })
+  return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
+    signal, headers: { 'X-CGS-Wiki-Read-Version': '2' },
+  }).then(view => {
+    if (view.read_version !== 2) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    return view
+  })
 }
 
 export function searchWiki(worldId: string, query: string, signal: AbortSignal) {

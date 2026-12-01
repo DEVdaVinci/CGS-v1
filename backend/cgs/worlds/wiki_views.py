@@ -8,6 +8,8 @@ from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
 
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
+from .wiki import wiki_access
+from .wiki_read_contract import project_wiki_read, require_compatible_reader
 from .wiki_rule_revisions import read_rule_revision
 from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, WikiAuthorQuery, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_discovery import read_event_discovery
@@ -32,14 +34,17 @@ def _preview_key(request):
 
 class WikiView(CgsView):
     def get(self, request, world_id, entry_id=None, timeline=False):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
         query = WikiLocationQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
-        return Response(read_wiki(
-            parse_id(world_id, "world_id"), request.user.pk, query.validated_data["at"],
+        return Response(project_wiki_read(read_wiki(
+            world_id, request.user.pk, query.validated_data["at"],
             observer_id=query.validated_data.get("view_as"),
             entry_id=parse_id(entry_id, "entry_id") if entry_id is not None else None,
             timeline=timeline,
-        ))
+        )))
 
 
 class WikiSearchView(CgsView):

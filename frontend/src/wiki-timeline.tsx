@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
-  canPerformEvent, eventSignificances, type EventSignificance, type WikiEntry, type WikiEvent,
+  assertionIntervalText, canPerformEvent, eventSignificances, type EventSignificance, type WikiEntry, type WikiEvent,
   type WikiEventReport, type WikiField, type WikiValue,
   type WikiRuleCandidate,
 } from './wiki-api'
@@ -276,10 +276,9 @@ export function WikiTimeline({
                 <button type="button" className="wiki-reference" onClick={() => focus(id)}>{index.get(id)?.name ?? 'Cause event'}</button>
               </li>)}
               {event.cause_state.map((fact) => <li key={fact.id}>
-                {linked(fact.entry_id, fact.from_tick)} · {definitions.get(fact.field)?.label ?? fact.field}
-                {fact.qualifier_id && <> · {linked(fact.qualifier_id, fact.from_tick)}</>}
-                {' · '}{displayValue(fact.field, fact.value, fact.from_tick, fact.unit)} · From time {fact.from_tick}
-                {fact.until_tick !== null && ' until time ' + fact.until_tick}
+                {linked(fact.entry_id, fact.declared_interval.from_tick)} · {definitions.get(fact.field)?.label ?? fact.field}
+                {fact.qualifier_id && <> · {linked(fact.qualifier_id, fact.declared_interval.from_tick)}</>}
+                {' · '}{displayValue(fact.field, fact.value, fact.declared_interval.from_tick, fact.unit)} · {assertionIntervalText(fact)}
               </li>)}
             </ul>
           </section>

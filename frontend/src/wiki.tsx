@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type SignedInSession } from './api'
 import { WorkspaceLink } from './home-masthead'
 import {
-  causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
+  assertionIntervalText, causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
   type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView,
@@ -165,7 +165,7 @@ function findingEvidenceLabel(view: WikiView, article: WikiArticle, finding: Wik
       ? entryName(view, fact.value) ?? 'Unavailable entry'
       : String(formatFieldValue(field, fact.value))
     const text = value.length > 64 ? value.slice(0, 63) + '…' : value
-    return fieldLabel(view, fact.field) + ' · ' + text + (fact.unit ? ' ' + fact.unit : '') + ' · Time ' + fact.from_tick
+    return fieldLabel(view, fact.field) + ' · ' + text + (fact.unit ? ' ' + fact.unit : '') + ' · ' + assertionIntervalText(fact)
   }
   const field = finding.record_fields?.[id]
   const owner = finding.record_entries?.[id]
@@ -369,7 +369,7 @@ function ArticleOverview({ article, display, onEditVariant }: {
     'source_medium', 'source_tick', 'source_creator', 'source_custodian', 'source_person', 'source_locator',
   ]
   const identity = identityFields.flatMap((key) => {
-    const records = article.assertions?.filter((fact) => fact.field === key && fact.until_tick === null) ?? []
+    const records = article.assertions?.filter((fact) => fact.field === key && article.overview_assertion_ids?.includes(fact.id)) ?? []
     if (!view.fields.find((field) => field.key === key)?.many) return records.length === 1 ? records : []
     return Array.from(new Map(records.map((fact) => [JSON.stringify([fact.qualifier_id, fact.value]), fact])).values())
   })
@@ -388,7 +388,7 @@ function ArticleOverview({ article, display, onEditVariant }: {
               {fact.qualifier_id && <> · <EntryReference {...display} id={fact.qualifier_id} /></>}
             </dt>
             <dd><ValueText {...display} field={fact.field} value={fact.value} unit={fact.unit} />
-              <small>Recorded from time {fact.from_tick}</small>
+              <small>{assertionIntervalText(fact)}</small>
             </dd>
           </div>)}
         </dl>
@@ -930,7 +930,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                     <div>
                       <strong>{fieldLabel(view, fact.field)}</strong>
                       <div><ValueText {...display} field={fact.field} value={fact.value} unit={fact.unit} /></div>
-                      <p className="muted">{times(fact.from_tick, fact.until_tick)}{fact.author_only ? ' · Author only' : ''}</p>
+                      <p className="muted">{assertionIntervalText(fact)}{fact.author_only ? ' · Author only' : ''}</p>
                       {fact.citation_id && <p>Source article <EntryReference {...display} id={fact.citation_id} at={null} /></p>}
                       {fact.source && <p className="muted">Source: {fact.source}</p>}
                       {fact.event_id && <button type="button" className="wiki-reference" disabled={display.navigationLocked}
@@ -1050,7 +1050,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   const [attempt, setAttempt] = useState(() => readWikiAttempt(account.account_id, worldId))
   const [location, setLocation] = useState(() => attempt?.location ?? initialLocation())
   const [refresh, setRefresh] = useState(0)
-  const [result, setResult] = useState<{ key: string; view?: WikiView; error?: 'unavailable' | 'connection' } | null>(null)
+  const [result, setResult] = useState<{ key: string; view?: WikiView; error?: 'unavailable' | 'connection' | 'reader' } | null>(null)
   const [editing, setEditing] = useState<WikiEdit | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -1124,7 +1124,8 @@ export function Wiki({ account, worldId, onAuthError }: {
         setLocation((previous) => ({ ...previous, entryId: '', history: false }))
         return
       }
-      setResult({ key, error: unavailable ? 'unavailable' : 'connection' })
+      setResult({ key, error: unavailable ? 'unavailable'
+        : error instanceof ApiError && error.code === 'WIKI_READER_UPDATE_REQUIRED' ? 'reader' : 'connection' })
     })
     return () => controller.abort()
   }, [worldId, at, viewAs, entryId, timeline, key, clearAttempt, onAuthError])
@@ -1416,11 +1417,14 @@ export function Wiki({ account, worldId, onAuthError }: {
       {!view && !failure && <p className="muted" role="status">Loading Wiki…</p>}
       {failure && (
         <section className="error-state">
-          <h1>{failure === 'unavailable' ? 'Wiki unavailable' : 'Couldn’t load the Wiki'}</h1>
+          <h1>{failure === 'unavailable' ? 'Wiki unavailable'
+            : failure === 'reader' ? 'Wiki reader update required' : 'Couldn’t load the Wiki'}</h1>
+          {failure === 'reader' && <p>Reopen the Wiki with the current app to read its saved history.</p>}
           <button className="button secondary" type="button" onClick={() => {
+            if (failure === 'reader') { window.location.reload(); return }
             if (failure === 'unavailable') navigate({ at: null, viewAs: '', entryId: '' })
             setRefresh((previous) => previous + 1)
-          }}>{failure === 'unavailable' ? 'Open Wiki home' : 'Try again'}</button>
+          }}>{failure === 'unavailable' ? 'Open Wiki home' : failure === 'reader' ? 'Reload Wiki' : 'Try again'}</button>
         </section>
       )}
       {view && (

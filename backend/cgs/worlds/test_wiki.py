@@ -48,7 +48,7 @@ class WikiTests(TransactionTestCase):
         self.edit = 0
 
     def sign_in(self, account):
-        browser = Client(enforce_csrf_checks=True)
+        browser = Client(enforce_csrf_checks=True, headers={"X-CGS-Wiki-Read-Version": "2"})
         browser.force_login(account)
         return browser, browser.get(SESSION).json()["csrf_token"]
 
@@ -1519,7 +1519,7 @@ class WikiTests(TransactionTestCase):
         self.assertEqual({field for field in fields if earlier[field] != later[field]}, {"processing_cost"})
         self.assertEqual(later["processing_cost"], "7.25")
         costs = [fact for fact in self.article(context, 5)["assertions"] if fact["field"] == "processing_cost"]
-        self.assertEqual([(fact["unit"], fact["citation_id"], fact["from_tick"], fact["until_tick"]) for fact in costs],
+        self.assertEqual([(fact["unit"], fact["citation_id"], fact["declared_interval"]["from_tick"], fact["declared_interval"]["until_tick"]) for fact in costs],
                          [("index units", first_source, 2, 5), ("index units", second_source, 5, None)])
         self.assertEqual(self.article(actor, 5)["incoming_links"][0]["entry_id"], context)
 
@@ -2032,7 +2032,7 @@ class WikiTests(TransactionTestCase):
         self.event("The gate closes unseen", 20, (gate, "status", "Closed"))
         self.assertEqual(self.values(gate, 9)["status"], "Closed")
         self.assertEqual(self.values(gate, 10)["status"], "Open")
-        opened = next(fact for fact in self.article(gate)["assertions"] if fact["from_tick"] == 10)
+        opened = next(fact for fact in self.article(gate)["assertions"] if fact["declared_interval"]["from_tick"] == 10)
         learned = self.apply({
             "op": "record_observation", "observer_id": mira, "source_kind": "assertion",
             "source_id": opened["id"], "learned_at": 11,
