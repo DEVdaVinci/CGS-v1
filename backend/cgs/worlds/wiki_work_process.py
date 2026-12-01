@@ -11,10 +11,10 @@ from django.db import connection, transaction
 from django.utils import timezone
 from cgs.api import CgsError
 from .models import MutationReceipt, WikiRuleWork, WikiWorkProcessAttempt
-from .services import digest_json
 from .wiki import wiki_access
 from .wiki_work_queue import SaveClaim, claim_save_receipt
 from .wiki_work_slots import process_slot
+from .wiki_work_control import attempt_progressed, JsonbFingerprint, work_summaries
 
 
 def receipt_result(receipt_id):
@@ -26,7 +26,7 @@ def receipt_result(receipt_id):
             _error(receipt)
         if receipt.response_status == 200:
             return {"receipt_id": str(receipt.pk), **receipt.result}
-        return pending_result(WikiRuleWork.objects.get(pk=receipt.result["record_id"]), receipt)
+        return pending_result(work_summaries().get(pk=receipt.result["record_id"]), receipt)
 
 
 def execute_claim(claim):
@@ -44,7 +44,7 @@ def _execute_claim(claim, slot):
             return
         if not sys.platform.startswith("linux") or not hasattr(os, "wait4"):
             raise CgsError(503, "WORK_PROCESS_UNAVAILABLE", "Isolated analysis requires the configured Linux worker.")
-        work = WikiRuleWork.objects.get(pk=claim.work_id)
+        work = WikiRuleWork.objects.only("state", "lease_generation").get(pk=claim.work_id)
         if work.state != "running" or work.lease_generation != claim.generation:
             boundary = "lost_lease"
             return
@@ -86,9 +86,10 @@ def _execute_claim(claim, slot):
             except ProcessLookupError:
                 pass
         with transaction.atomic():
-            work = WikiRuleWork.objects.select_for_update().get(pk=claim.work_id)
+            work = WikiRuleWork.objects.defer("cursor", "payload").annotate(
+                control_fingerprint=JsonbFingerprint("cursor")).select_for_update().get(pk=claim.work_id)
             current = work.lease_generation == claim.generation
-            progressed = digest_json(work.cursor) != attempt.cursor_digest
+            progressed = attempt_progressed(work, attempt)
             if current and work.state in ("running", "pending"):
                 work.state = "pending"; work.lease_until = None
                 work.available_at = timezone.now() + timedelta(seconds=1 if boundary == "capacity" else 0 if progressed and boundary is None else 30)

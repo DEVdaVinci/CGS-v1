@@ -32,6 +32,7 @@ from .wiki_response_work import ResponseContinuation, continuing_response, prepa
 from .wiki_publication import (capture_publication_header, ensure_publication_header,
     prepare_publication_batch, prepared_root_command, activate_generation_parents)
 from .wiki_publication_scope import activating_generation
+from .wiki_work_control import progress, work_summaries
 
 
 PHASES = ("grant", "operational", "response", "event")
@@ -213,11 +214,12 @@ def _error(receipt):
 
 
 def pending_result(work, receipt):
+    phase, checks, publication, outstanding = progress(work)
     return {"receipt_id": str(receipt.pk), "edit_counter": work.source_edit, "record_id": str(work.pk),
         "pending": {"id": str(work.pk), "state": work.state, "processed": work.processed,
-            "checks": work.cursor.get("checks", work.processed), "lease_generation": work.lease_generation,
-            "validation_complete": work.kind == "save_validation" and work.cursor.get("phase") == len(PHASES),
-            "publication": work.cursor.get("publication"), "outstanding": work.result.get("outstanding")}}
+            "checks": checks, "lease_generation": work.lease_generation,
+            "validation_complete": work.kind == "save_validation" and phase == len(PHASES),
+            "publication": publication, "outstanding": outstanding}}
 
 
 def reserve_pending_save(world_id, account_id, request_key, payload, seed):
@@ -234,7 +236,7 @@ def reserve_pending_save(world_id, account_id, request_key, payload, seed):
                 _error(receipt)
             if receipt.response_status == 200:
                 return {"receipt_id": str(receipt.pk), **receipt.result}
-            return pending_result(WikiRuleWork.objects.get(pk=receipt.result["record_id"]), receipt)
+            return pending_result(work_summaries().get(pk=receipt.result["record_id"]), receipt)
         if wiki.edit_counter != payload["expected_edit"]:
             raise CgsError(409, "STALE_WIKI", "The Wiki changed before validation could be reserved.", conflict_revision=wiki.edit_counter)
         work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="save_validation",
@@ -403,27 +405,28 @@ def read_rule_work(world_id, account_id, work_id):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id, writing=True)
-        work = WikiRuleWork.objects.select_related("wiki").filter(pk=work_id, wiki_id=world_id, principal_id=account_id).first()
+        work = work_summaries().filter(pk=work_id, wiki_id=world_id, principal_id=account_id).first()
         if work is None:
             raise resource_unavailable()
         state = {"pending": "queued", "running": "leased", "complete": "published", "rejected": "failed", "stale": "stale"}.get(work.state, "failed")
-        if work.state not in ("complete", "rejected") and work.source_edit != work.wiki.edit_counter:
+        if work.state not in ("complete", "rejected") and work.source_edit != work.control_source_edit:
             state = "stale"
         elif state == "leased" and (work.lease_until is None or work.lease_until <= timezone.now()):
             state = "expired"
-        key = work.payload.get("request_key")
-        receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, key)).first() if key else None
+        key = work.control_request_key
+        receipt = MutationReceipt.objects.only("pk").filter(**_scope(world_id, account_id, key)).first() if key else None
+        phase, checks, publication, detail = progress(work)
         outstanding = []
         if state in ("queued", "leased", "expired"):
             if work.kind == "index_rebuild":
                 outstanding.append(f"Index setup remains unfinished after {work.processed} completed contexts.")
-            elif work.cursor.get("phase") == len(PHASES):
-                prepared = work.cursor.get("publication", {}).get("prepared", 0)
+            elif phase == len(PHASES):
+                prepared = (publication or {}).get("prepared", 0)
                 outstanding.append(f"Validation is complete; saved-result publication remains unfinished after {prepared} prepared items.")
             else:
-                outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts and {work.cursor.get('checks', work.processed)} checking steps.")
-        if work.result.get("outstanding"):
-            outstanding.append(work.result["outstanding"])
+                outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts and {checks} checking steps.")
+        if detail:
+            outstanding.append(detail)
         return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state, "source_edit": work.source_edit,
             "continuation_available": state in ("queued", "expired"), "outstanding": outstanding,
             "receipt": str(receipt.pk) if receipt else None}

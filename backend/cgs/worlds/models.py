@@ -667,6 +667,7 @@ class WikiWorkProcessAttempt(CreatedRecord):
     source_edit = models.PositiveBigIntegerField()
     profile = models.JSONField()
     cursor_digest = models.CharField(max_length=64)
+    cursor_digest_version = models.PositiveSmallIntegerField(default=1, db_default=1)
     pid = models.PositiveBigIntegerField(null=True)
     peak_memory_bytes = models.PositiveBigIntegerField(default=0)
     elapsed_seconds = models.FloatField(default=0)

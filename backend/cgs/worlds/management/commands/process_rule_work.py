@@ -4,6 +4,7 @@ from cgs.api import CgsError
 from cgs.worlds.models import WikiRuleWork
 from cgs.worlds import wiki_work_process
 from cgs.worlds.wiki_work_queue import claim_next_save
+from cgs.worlds.wiki_work_control import progress, work_summaries
 
 
 class Command(BaseCommand):
@@ -31,12 +32,12 @@ class Command(BaseCommand):
                     sleep(1)
                     continue
                 wiki_work_process.execute_claim(claim)
-                work = WikiRuleWork.objects.get(pk=claim.work_id)
+                work = work_summaries(claim=True).get(pk=claim.work_id)
             else:
-                work = WikiRuleWork.objects.get(pk=work_id)
+                work = work_summaries(claim=True).get(pk=work_id)
                 if work.original_receipt_id is None:
                     raise CommandError("The original save receipt is unavailable.")
-                before = dict(work.cursor)
+                before = work.control_fingerprint
                 try:
                     if work.kind == "index_rebuild":
                         claim = claim_next_save(work.pk, manual=True)
@@ -47,10 +48,10 @@ class Command(BaseCommand):
                         result = wiki_work_process.resume_isolated_save(work.original_receipt_id)
                 except CgsError as error:
                     raise CommandError(error.envelope["message"]) from error
-                work.refresh_from_db()
-                if work.cursor == before and work.result.get("outstanding") and work.state == "pending":
-                    raise CommandError(work.result["outstanding"])
-            self.stdout.write(f"{work.pk} {work.state}: {work.processed} contexts; {work.cursor.get('checks', work.processed)} checking steps; source {work.source_edit}; lease {work.lease_generation}")
+                work = work_summaries(claim=True).get(pk=work.pk)
+                if work.control_fingerprint == before and work.control_outstanding and work.state == "pending":
+                    raise CommandError(work.control_outstanding)
+            self.stdout.write(f"{work.pk} {work.state}: {work.processed} contexts; {progress(work)[1]} checking steps; source {work.source_edit}; lease {work.lease_generation}")
             self.stdout.flush()
             count += 1
             if not queue and work.state in ("complete", "stale", "rejected", "running"):
