@@ -253,7 +253,8 @@ class PreviewWorkTests(TransactionTestCase):
             self.assertEqual(Work.objects.get(pk=completed.pk).state, "archived")
             self.assertIn("compatible", Work.objects.get(pk=pending.pk).result["outstanding"])
         finally:
-            MigrationExecutor(connection).migrate([("worlds", "0051_bounded_author_previews")])
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes("worlds"))
         pending.refresh_from_db()
         self.assertEqual((pending.cursor, pending.payload), (cursor, payload))
         self.assertEqual(preview_result(self.world, self.owner.pk, completed.pk), finished)

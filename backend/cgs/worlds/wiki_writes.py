@@ -868,6 +868,9 @@ def apply_candidate(wiki, command, account_id):
         wiki.rule_policy = command["policy"]
         wiki.save(update_fields=["rule_policy"])
         record_id, affected = wiki.pk, set()
+    elif command["op"] == "record_artifact_observation":
+        from .wiki_artifact_knowledge import record_artifact_observation
+        record_id, affected = record_artifact_observation(wiki, command)
     else:
         record_id, affected = OPERATIONS[command["op"]](wiki, command)
     if command["op"] in ("record_event", "edit_event") and "manual_rules" in command:

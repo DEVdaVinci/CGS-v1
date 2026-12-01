@@ -4,7 +4,7 @@ import os
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from cgs.worlds.models import WikiRuleWork, WikiWorld, World
+from cgs.worlds.models import WikiArtifactObservation, WikiRuleWork, WikiWorld, World
 from cgs.worlds.services import create_world
 from cgs.worlds.wiki_reads import read_wiki
 from cgs.worlds.wiki_schema import WikiWriteInput
@@ -79,6 +79,24 @@ elif mode == "award":
         "issuer_id": data["issuer"], "source_id": data["private"], "from_tick": 0})
 elif mode == "disclose":
     write({"op": "set_discovery", "entry_id": data["notice"], "observer_id": data["holder"], "learned_at": 5})
+elif mode == "actor_pending":
+    from unittest.mock import patch
+    from cgs.worlds.wiki_preview_work import preview_result, start_actor_preview
+    lesson = WikiArtifactObservation.objects.get(observer_id=data["holder"], definition_revision_id=data["revision"], author_only=False)
+    key = uuid4()
+    bindings = {"holder": {"id": data["holder"], "kind": "character"}}
+    with patch("cgs.worlds.wiki_preview_work.resume_preview", side_effect=lambda world, principal, work: preview_result(world, principal, work)):
+        pending = start_actor_preview(data["world"], owner.pk, {"kind": "actor_preview", "version": 2,
+            "actor": data["holder"], "definition_observation": str(lesson.pk), "learned_by": 5, "tick": 0, "bindings": bindings}, key)
+    data["actor_pending"] = {"selected": str(lesson.pk), "tick": "0", "learnedBy": "5",
+        "bindings": {"holder": data["holder"]}, "key": str(key), "work": pending}
+elif mode == "artifact_pages":
+    lesson = WikiArtifactObservation.objects.get(observer_id=data["holder"], quest_award_id=data["award"], author_only=False)
+    WikiArtifactObservation.objects.bulk_create([WikiArtifactObservation(observer_id=lesson.observer_id,
+        quest_award_id=lesson.quest_award_id, format_version=lesson.format_version, snapshot=lesson.snapshot,
+        public_refs=lesson.public_refs, source_edit=lesson.source_edit, learned_at=6,
+        learning_note="Private paging lesson" if private else "Disclosed paging lesson", author_only=private)
+        for private, count in ((True, 105), (False, 102)) for _ in range(count)])
 elif mode != "audit":
     raise ValueError("Unknown audience fixture operation")
 

@@ -17,7 +17,7 @@ from .wiki_preview_work import start_preview, preview_result, resume_preview
 
 
 def _preview_reply(result):
-    return Response(result, status=202 if result.get("kind") == "work_status" else 200)
+    return Response(result, status=202 if result.get("kind") in ("work_status", "actor_work") else 200)
 
 
 def _author_query(request):
@@ -97,6 +97,31 @@ class WikiPreviewResultView(CgsView):
         if len(request._request.body) > 256 * 1024 or request.data not in ({}, None):
             raise CgsError(422, "VALIDATION_FAILED", "Continue the captured preview without new inputs.")
         return _preview_reply(resume_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
+
+
+class WikiArtifactKnowledgeView(CgsView):
+    def get(self, request, world_id, entry_id):
+        from .wiki_schema import ArtifactKnowledgeQuery
+        from .wiki_reads import read_artifact_knowledge
+        query = ArtifactKnowledgeQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_artifact_knowledge(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(entry_id, "entry_id"), **query.validated_data))
+
+
+class WikiActorPreviewView(CgsView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, world_id):
+        _author_query(request)
+        if len(request._request.body) > 256 * 1024:
+            raise CgsError(413, "PREVIEW_TOO_LARGE", "The preview exceeds 256 KiB.")
+        try:
+            payload = request.data
+        except RecursionError as exc:
+            raise CgsError(422, "VALIDATION_FAILED", "The preview is nested too deeply.") from exc
+        from .wiki_preview_work import start_actor_preview
+        return _preview_reply(start_actor_preview(parse_id(world_id, "world_id"), request.user.pk, payload, _preview_key(request)))
 
 
 class WikiRulePreviewView(CgsView):

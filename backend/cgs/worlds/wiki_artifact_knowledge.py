@@ -1,0 +1,200 @@
+"""Explicit immutable lessons, distinct from knowing an article or possessing a grant."""
+from copy import deepcopy
+import json
+
+from django.db.models import BooleanField, F, Func
+from cgs.api import resource_unavailable
+from .models import (WikiArtifactObservation, WikiAssertion, WikiEntry, WikiEvent,
+                     WikiQuestAward, WikiRuleFamily, WikiRuleRevision)
+from .wiki import entry_for, reject
+from .wiki_operational_rules import entry_kinds
+from .wiki_schema import ACTORS, ENTITY_KINDS
+from .wiki_work_budget import charge_nodes
+
+
+def _walk(value):
+    pending = [value]
+    while pending:
+        current = pending.pop()
+        charge_nodes()
+        yield current
+        if isinstance(current, dict):
+            pending.extend(current.values())
+        elif isinstance(current, list):
+            pending.extend(current)
+
+
+def definition_references(wiki, definition, *, author_only=False):
+    """Validate core references without disclosing provenance or other revision bodies."""
+    entry_for(wiki, definition["entry"])
+    refs = {definition["entry"]}
+    def reference(identity, kind):
+        if kind in (*ENTITY_KINDS, "character", "entity"):
+            entry = entry_for(wiki, identity)
+            if kind != "entity" and entry.kind not in entry_kinds(kind):
+                reject("INVALID_KNOWLEDGE_REFERENCE", "A lesson reference has the wrong type.")
+            refs.add(str(entry.pk))
+        elif kind == "definition_revision":
+            row = WikiRuleRevision.objects.filter(pk=identity, family__entry__wiki=wiki).first()
+            if row is None:
+                raise resource_unavailable()
+            refs.add(str(row.family.entry_id))
+        elif kind == "rule_family":
+            row = WikiRuleFamily.objects.filter(pk=identity, entry__wiki=wiki).first()
+            if row is None:
+                raise resource_unavailable()
+            refs.add(str(row.entry_id))
+        elif kind == "assertion":
+            row = WikiAssertion.objects.filter(pk=identity, entry__wiki=wiki).first()
+            if row is None:
+                raise resource_unavailable()
+            if row.author_only and not author_only:
+                reject("PRIVATE_KNOWLEDGE_REFERENCE", "This source reference cannot be disclosed as a public lesson.")
+            refs.add(str(row.entry_id))
+        elif kind == "quest_award":
+            row = WikiQuestAward.objects.filter(pk=identity, holder__wiki=wiki).first()
+            if row is None:
+                raise resource_unavailable()
+            refs.update(map(str, (row.holder_id, row.ability_id, row.issuer_id)))
+        elif kind == "event":
+            if not WikiEvent.objects.filter(pk=identity, wiki=wiki).exists():
+                raise resource_unavailable()
+        elif kind != "stage":
+            reject("UNSUPPORTED_KNOWLEDGE_REFERENCE", "This reference needs a registered captured-knowledge profile.")
+
+    core = {key: value for key, value in definition.items() if key != "source"}
+    for value in _walk(core):
+        if isinstance(value, dict) and value.get("kind") == "ref":
+            reference(value["ref"]["id"], value["ref"]["kind"])
+    for stage in definition.get("stages", []):
+        reference(stage["mechanism_revision"], "definition_revision")
+    if len(refs) > 512:
+        reject("KNOWLEDGE_REFERENCE_LIMIT", "A lesson has more than 512 referenced identities.")
+    return sorted(refs)
+
+
+def record_artifact_observation(wiki, command):
+    observer = entry_for(wiki, command["observer_id"])
+    if observer.kind not in ACTORS:
+        reject("INVALID_OBSERVER", "Choose a character or organism who learns this artifact.")
+    revision = award = None
+    if command["source_kind"] == "definition_revision":
+        revision = WikiRuleRevision.objects.filter(pk=command["source_id"], family__entry__wiki=wiki).first()
+        if revision is None:
+            raise resource_unavailable()
+        refs = definition_references(wiki, revision.definition, author_only=command["author_only"])
+        snapshot = {"kind": "definition_revision", "revision": str(revision.pk), "definition": deepcopy(revision.definition)}
+    else:
+        award = WikiQuestAward.objects.filter(pk=command["source_id"], holder__wiki=wiki, ability__wiki=wiki,
+                                             issuer__wiki=wiki, source__wiki=wiki, source__kind="source").first()
+        if award is None:
+            raise resource_unavailable()
+        refs = sorted(map(str, (award.holder_id, award.ability_id, award.issuer_id)))
+        snapshot = {"kind": "quest_award", "holder": str(award.holder_id), "ability": str(award.ability_id),
+            "issuer": str(award.issuer_id), "effective": {"from_tick": award.from_tick, "until_tick": award.until_tick}}
+    if not command["author_only"] and WikiEntry.objects.filter(wiki=wiki, pk__in=refs, author_only=True).exists():
+        reject("PRIVATE_KNOWLEDGE_REFERENCE", "Mark the lesson author only to include a protected identity.")
+    learning_source = entry_for(wiki, command["learning_source_id"], "source") if command.get("learning_source_id") else None
+    observation = WikiArtifactObservation.objects.create(observer=observer, definition_revision=revision, quest_award=award,
+        snapshot=snapshot, public_refs=refs, source_edit=wiki.edit_counter + 1, learned_at=command["learned_at"],
+        learning_source=learning_source, learning_note=command["learning_note"], author_only=command["author_only"])
+    return observation.pk, set()
+
+
+class VisibleArtifactReferences(Func):
+    """Filter protected references in SQL before counting or paging public lessons."""
+    output_field = BooleanField()
+
+    def as_sql(self, compiler, connection, **extra_context):
+        refs, refs_params = compiler.compile(self.source_expressions[0])
+        wiki, wiki_params = compiler.compile(self.source_expressions[1])
+        entries = connection.ops.quote_name(WikiEntry._meta.db_table)
+        from .models import WikiRuleWork
+        work = connection.ops.quote_name(WikiRuleWork._meta.db_table)
+        identifier = r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        sql = f"""(jsonb_typeof({refs}) = 'array' AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof({refs}) = 'array' THEN {refs} ELSE '[]'::jsonb END) AS ref(id)
+            WHERE NOT EXISTS (SELECT 1 FROM {entries} AS known_entry
+                LEFT JOIN {work} AS known_generation ON known_generation.id = known_entry.publication_id
+                WHERE known_entry.id = CASE WHEN ref.id ~ '{identifier}' THEN ref.id::uuid ELSE NULL END
+                AND known_entry.wiki_id = {wiki} AND NOT known_entry.author_only
+                AND (known_entry.publication_id IS NULL OR known_generation.state = 'complete'))))"""
+        return sql, [*refs_params, *refs_params, *refs_params, *wiki_params]
+
+
+def eligible_artifacts(observer, learned_by, *, captured_at=None):
+    query = WikiArtifactObservation.objects.filter(observer=observer, learned_at__lte=learned_by, author_only=False)
+    if captured_at is not None:
+        query = query.filter(created_at__lte=captured_at)
+    return query.alias(_visible_refs=VisibleArtifactReferences(F("public_refs"), F("observer__wiki_id"))).filter(
+        _visible_refs=True).order_by("learned_at", "id")
+
+
+def public_references(wiki_id, identities):
+    return {str(identity) for identity in WikiEntry.objects.filter(wiki_id=wiki_id, pk__in=identities, author_only=False).values_list("pk", flat=True)}
+
+
+def artifact_visible(row, available):
+    return not row.author_only and set(row.public_refs) <= available
+
+
+def public_artifact(row, known_ids=()):
+    if row.format_version != 1:
+        return {"id": str(row.pk), "kind": "unsupported_artifact", "learned_at": row.learned_at}
+    snapshot = deepcopy(row.snapshot)
+    if snapshot["kind"] == "definition_revision":
+        # Provenance is an independently permitted link, like W1 citations.
+        snapshot["definition"]["source"] = [source for source in snapshot["definition"]["source"] if source["id"] in known_ids]
+    result = {"id": str(row.pk), "format_version": 1, "learned_at": row.learned_at,
+        "learning_note": row.learning_note, **snapshot}
+    if row.learning_source_id and str(row.learning_source_id) in known_ids:
+        result["learning_source_id"] = str(row.learning_source_id)
+    return result
+
+
+def describe_artifact(row, *, author=False, known_ids=()):
+    data = public_artifact(row, known_ids)
+    if data["kind"] == "definition_revision":
+        definition = data.pop("definition")
+        data.update(entry=definition["entry"], purpose=definition["purpose"], roles=definition["roles"])
+    if author:
+        data.update(source_id=str(row.definition_revision_id or row.quest_award_id), source_edit=row.source_edit,
+            learning_source_id=str(row.learning_source_id) if row.learning_source_id else None, author_only=row.author_only)
+    return data
+
+
+def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100):
+    """Project a bounded metadata page without transferring stored expression trees."""
+    fields = ("id", "format_version", "learned_at", "learning_note", "learning_source_id", "author_only",
+        "source_edit", "definition_revision_id", "quest_award_id", "snapshot__kind", "snapshot__revision",
+        "snapshot__definition__entry", "snapshot__definition__purpose", "snapshot__definition__roles",
+        "snapshot__holder", "snapshot__ability", "snapshot__issuer", "snapshot__effective")
+    if not author:
+        query = query.filter(author_only=False).alias(_visible_refs=VisibleArtifactReferences(F("public_refs"), F("observer__wiki_id"))).filter(_visible_refs=True)
+    result, retained = [], 0
+    for row in query.values(*fields)[offset:offset + limit + 1].iterator(chunk_size=16):
+        if len(result) == limit:
+            return result, True
+        data = {"id": str(row["id"]), "format_version": row["format_version"], "learned_at": row["learned_at"],
+            "learning_note": row["learning_note"], "kind": row["snapshot__kind"] if row["format_version"] == 1 else "unsupported_artifact"}
+        if data["kind"] == "definition_revision":
+            data.update(revision=row["snapshot__revision"], entry=row["snapshot__definition__entry"],
+                purpose=row["snapshot__definition__purpose"], roles=row["snapshot__definition__roles"])
+        elif data["kind"] == "quest_award":
+            data.update(holder=row["snapshot__holder"], ability=row["snapshot__ability"], issuer=row["snapshot__issuer"], effective=row["snapshot__effective"])
+        source = str(row["learning_source_id"]) if row["learning_source_id"] else None
+        if author:
+            data.update(source_id=str(row["definition_revision_id"] or row["quest_award_id"]), source_edit=row["source_edit"],
+                learning_source_id=source, author_only=row["author_only"])
+        elif source in available:
+            data["learning_source_id"] = source
+        size = len(json.dumps(data, separators=(",", ":")).encode())
+        if size > 256 * 1024:
+            data = {"id": data["id"], "kind": "unsupported_artifact", "learned_at": data["learned_at"],
+                    "outstanding": "This lesson exceeds the metadata projection profile."}
+            size = len(json.dumps(data).encode())
+        if result and retained + size > 256 * 1024:
+            return result, True
+        result.append(data)
+        retained += size
+    return result, False

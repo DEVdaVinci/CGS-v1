@@ -206,7 +206,7 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
 
 
 def operational_recheck_scope(wiki, command, impact=None):
-    if command["op"] in ("record_rule_evaluation", "record_learned_ability", "correct_learned_ability"):
+    if command["op"] in ("record_rule_evaluation", "record_learned_ability", "correct_learned_ability", "record_artifact_observation"):
         return WikiRuleEvaluation.objects.none()
     checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
     identities = impact.identities("operational") if impact is not None else None

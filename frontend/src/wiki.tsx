@@ -18,6 +18,7 @@ import { OperationalChecks, OperationalPreview, OperationalRuleForm, Operational
 import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
 import { WikiCheckingIndex } from './wiki-checking-index'
+import { ActorKnowledge } from './wiki-actor-knowledge'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -246,7 +247,7 @@ function Propositions({ article, display, edit }: { article: WikiArticle; displa
       </div>
       {!records.length && <p className="muted">{goal ? 'No desired state recorded.' : 'No beliefs recorded for this time.'}</p>}
       {records.length > 0 && <ul className="wiki-records">{records.map((record) => (
-        <li className="wiki-record" key={record.id}>
+        <li className="wiki-record" key={record.id} id={'wiki-record-' + record.id}>
           <div>
             <strong>{record.kind === 'desired_state' ? 'Desired state' : 'Belief'}</strong>
             {' · '}<EntryReference {...display} id={record.holder_id} />
@@ -507,7 +508,7 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
   </details>
 }
 
-function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel }: {
+function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel, knowledgePanel }: {
   article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit | RuleEdit) => void
   onPreview?: (preview: RulePreview) => void
   breadcrumbs: ReactNode
@@ -517,6 +518,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
   onCreateRelated: (type: WikiEntryTemplate, ownerId: string) => void
   onLayoutEdit?: (edit: LayoutEdit) => void
   mapPanel?: ReactNode
+  knowledgePanel?: ReactNode
 }) {
   const { view } = display
   const isPlace = article.entry.kind === 'place'
@@ -988,6 +990,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         <CausalAccounts article={article} display={display} edit={edit} />
         <LastSightings article={article} display={display} />
         <Observations article={article} display={display} />
+        {knowledgePanel}
       </>}
       {!view.viewpoint && history && Boolean(article.discoveries?.length) && (
         <section className="wiki-block" aria-label="Recorded discoveries">
@@ -1019,6 +1022,7 @@ function timeOfChange(command: WikiCommand) {
     case 'correct_event_date':
       return command.tick
     case 'record_observation':
+    case 'record_artifact_observation':
     case 'record_learned_ability':
     case 'correct_learned_ability':
       return command.learned_at
@@ -1581,6 +1585,9 @@ export function Wiki({ account, worldId, onAuthError }: {
                       )}
                       {!editing && activeArticle && (
                         <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined} onPreview={canAnalyze ? beginEdit : undefined}
+                          knowledgePanel={isWikiActor(activeArticle.entry) && (!view.viewpoint || view.viewpoint.id === activeArticle.entry.id) &&
+                            <ActorKnowledge key={activeArticle.entry.id + ':' + (view.viewpoint?.id ?? 'author') + ':' + view.at + ':' + JSON.stringify(activeArticle.artifact_knowledge)} worldId={worldId} accountId={account.account_id} token={account.csrf_token}
+                              article={activeArticle} entries={view.entries} at={view.at} viewpoint={view.viewpoint?.id} onSave={canBuild ? save : undefined} busy={navigationLocked} />}
                           breadcrumbs={<nav className="wiki-breadcrumbs" aria-label="Article location">
                             <WorkspaceLink className="wiki-reference" href={sectionHref('overview')} disabled={navigationLocked}
                               onFollow={() => selectSection('overview')}>World overview</WorkspaceLink>

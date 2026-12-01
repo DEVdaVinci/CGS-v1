@@ -5,7 +5,7 @@ from django.db.models import CharField, F, Func, JSONField, TextField, Value
 from .models import WikiRuleWork
 from .services import digest_json
 
-PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs")
+PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor")
 
 
 class JsonbFingerprint(Func):
@@ -22,6 +22,8 @@ def work_summaries(query=None, *, claim=False):
         "control_publication": F("cursor__publication"),
         "control_request_key": F("payload__request_key"),
         "control_outstanding": F("result__outstanding"), "control_source_edit": F("wiki__edit_counter"),
+        "control_actor_scope": F("payload__actor_scope"), "control_actor_digest": F("payload__actor_digest"),
+        "control_actor_authorization": F("result__actor_authorization"),
     }
     if claim:
         fields.update(control_profile=F("payload__process_profile"), control_request=F("payload__request"),

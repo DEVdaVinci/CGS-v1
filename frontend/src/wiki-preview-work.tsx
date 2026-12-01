@@ -3,7 +3,7 @@ import { ApiError } from './api'
 import { continueWikiPreview, getWikiPreview, type PreviewReply, type WikiPreviewWork } from './wiki-api'
 
 function isWork<T>(value: PreviewReply<T>): value is WikiPreviewWork {
-  return typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'work_status'
+  return typeof value === 'object' && value !== null && 'kind' in value && (value.kind === 'work_status' || value.kind === 'actor_work')
 }
 function message(error: unknown) {
   return error instanceof ApiError && error.code === 'STALE_WIKI'

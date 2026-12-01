@@ -802,6 +802,23 @@ class CorrectClaim(StrictSerializer):
     bind_unit = serializers.BooleanField(required=False)
 
 
+class ArtifactKnowledgeQuery(StrictSerializer):
+    at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, allow_null=True, required=False, default=None)
+    view_as = WikiRef(required=False)
+    offset = serializers.IntegerField(min_value=0, max_value=9007199254740991, default=0)
+
+
+class RecordArtifactObservation(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_artifact_observation",))
+    observer_id = WikiRef()
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award"))
+    source_id = WikiRef()
+    learned_at = ExactClock()
+    learning_source_id = WikiRef(required=False, allow_null=True)
+    learning_note = TextField(max_length=500, allow_blank=True, default="")
+    author_only = serializers.BooleanField(default=False)
+
+
 class RecordObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_observation",))
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -988,6 +1005,7 @@ COMMANDS = {
     "record_claim": RecordClaim,
     "correct_claim": CorrectClaim,
     "record_observation": RecordObservation,
+    "record_artifact_observation": RecordArtifactObservation,
     "record_event_report": RecordEventReport,
     "correct_event_report": CorrectEventReport,
     "record_proposition": RecordProposition,

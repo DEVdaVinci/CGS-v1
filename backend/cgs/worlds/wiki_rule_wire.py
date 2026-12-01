@@ -12,6 +12,18 @@ def rule_validator(message):
     return Draft202012Validator({"$ref": f"#/$defs/{message}", "$defs": definitions})
 
 
+@cache
+def actor_validator(message):
+    directory = Path(__file__).resolve().parents[3] / "docs/ed-01"
+    definitions = json.loads((directory / "integration-v1.schema.json").read_text(encoding="utf-8"))["$defs"]
+    actor = json.loads((directory / "actor-preview-v2.schema.json").read_text(encoding="utf-8"))["$defs"]
+    def local(value):
+        if isinstance(value, dict):
+            return {key: item.replace("integration-v1.schema.json#/$defs/", "#/$defs/") if key == "$ref" else local(item) for key, item in value.items()}
+        return [local(item) for item in value] if isinstance(value, list) else value
+    return Draft202012Validator({"$ref": f"#/$defs/{message}", "$defs": {**definitions, **local(actor)}})
+
+
 def within_rule_shape_limits(request):
     pending = [(request, 0)]
     count = 0

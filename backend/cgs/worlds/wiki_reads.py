@@ -96,25 +96,31 @@ def read_wiki_home(world_id, account_id):
         return {**_world_home(wiki), "can_edit": can_edit(membership)}
 
 
-def _visible_event_reports(observer, at):
-    return WikiEventReport.objects.filter(
+def _visible_event_reports(observer, at, *, captured_at=None):
+    query = WikiEventReport.objects.filter(
         event__wiki_id=observer.wiki_id, observer=observer, learned_at__lte=at, author_only=False,
     )
+    return query.filter(created_at__lte=captured_at) if captured_at is not None else query
 
 
-def _known_entries(observer, at):
-    explicit = WikiDiscovery.objects.filter(observer=observer, learned_at__lte=at).values_list("subject_id", flat=True)
+def _known_entries(observer, at, *, captured_at=None):
+    from .wiki_artifact_knowledge import eligible_artifacts
+    from .wiki_actor_evidence import eligible_observations
+    discoveries = WikiDiscovery.objects.filter(observer=observer, learned_at__lte=at, subject__author_only=False, subject__wiki_id=observer.wiki_id)
+    if captured_at is not None:
+        discoveries = discoveries.filter(created_at__lte=captured_at)
+    explicit = discoveries.values_list("subject_id", flat=True)
     known = {str(observer.pk), *(str(subject) for subject in explicit)}
-    disclosed = _visible_event_reports(observer, at).filter(
+    disclosed = _visible_event_reports(observer, at, captured_at=captured_at).filter(
         known_entries__wiki_id=observer.wiki_id, known_entries__author_only=False,
     ).values_list("known_entries__pk", flat=True)
     known.update(str(entry_id) for entry_id in disclosed)
     # A recorded observation can establish identity as well as a value. Admit
     # the evidence only when every identity it names is eligible for projection.
     evidence = []
-    observations = WikiObservation.objects.filter(
-        observer=observer, learned_at__lte=at, author_only=False,
-    ).select_related("assertion", "claim")
+    observations = eligible_observations(observer, at, captured_at=captured_at).select_related("assertion", "claim").only("id", "observer_id", "value", "learned_at", "created_at", "author_only",
+        "assertion_id", "claim_id", "assertion__entry_id", "assertion__field", "assertion__qualifier_id", "assertion__author_only",
+        "claim__entry_id", "claim__field", "claim__qualifier_id", "claim__speaker_id", "claim__author_only")
     for observation in observations:
         source = observation.assertion or observation.claim
         if source.author_only:
@@ -137,6 +143,9 @@ def _known_entries(observer, at):
         for identities in evidence:
             if identities <= allowed:
                 known.update(identities)
+    lessons = eligible_artifacts(observer, at, captured_at=captured_at).values_list("public_refs", flat=True).iterator(chunk_size=100)
+    for identities in lessons:
+        known.update(identities)
     return known
 
 
@@ -457,6 +466,8 @@ def _relationship_history(entry):
 
 
 def _author_article(entry, at, identity):
+    from .models import WikiArtifactObservation
+    from .wiki_artifact_knowledge import artifact_metadata
     facts = list(WikiAssertion.objects.filter(entry=entry).order_by("field", "from_tick", "id"))
     claims = WikiClaim.objects.filter(entry=entry).prefetch_related(Prefetch(
         "additional_citations", queryset=WikiEntry.objects.order_by("name", "id"),
@@ -506,6 +517,11 @@ def _author_article(entry, at, identity):
         article["activation_rules"] = latest_ability_rules(entry, "use")
     article["operational_rules"] = latest_ability_rules(entry, "compliance") + latest_ability_rules(entry, "feasibility")
     article["mechanism_rules"] = latest_ability_rules(entry, "mechanism")
+    if entry.kind in ACTORS:
+        lessons = WikiArtifactObservation.objects.filter(observer=entry).order_by("learned_at", "id")
+        if at is not None:
+            lessons = lessons.filter(learned_at__lte=at)
+        article["artifact_knowledge"], article["more_artifact_knowledge"] = artifact_metadata(lessons, author=True)
     from .wiki_mechanisms import nodes, roots
     mechanism_ids = set()
     for revision in [*article["mechanism_rules"], *article.get("activation_rules", [])]:
@@ -567,11 +583,44 @@ def _author_article(entry, at, identity):
     return article
 
 
+def read_artifact_knowledge(world_id, account_id, entry_id, at=None, view_as=None, offset=0):
+    from .models import WikiArtifactObservation
+    from .wiki_actor_evidence import known_entries_for
+    from .wiki_artifact_knowledge import artifact_metadata, eligible_artifacts
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        entries = WikiEntry.objects.filter(wiki_id=world_id, pk=entry_id, kind__in=ACTORS)
+        if view_as is not None:
+            if str(view_as) != str(entry_id) or at is None:
+                raise resource_unavailable()
+            entries = entries.filter(author_only=False)
+        entry = entries.first()
+        if entry is None:
+            raise resource_unavailable()
+        if view_as is not None:
+            query = eligible_artifacts(entry, at)
+            sources = list(query.values_list("learning_source_id", flat=True)[offset:offset + 101])
+            available = known_entries_for(entry, at, [str(identity) for identity in sources if identity])
+        else:
+            query = WikiArtifactObservation.objects.filter(observer=entry).order_by("learned_at", "id")
+            if at is not None:
+                query = query.filter(learned_at__lte=at)
+            available = ()
+        rows, more = artifact_metadata(query, author=view_as is None, available=available, offset=offset)
+        return {"lessons": rows, "more": more, "next_offset": offset + len(rows)}
+
+
 def _character_article(entry, observer, at, visible_ids):
+    from .wiki_artifact_knowledge import artifact_metadata, eligible_artifacts
     observations = _observations_about(entry).filter(observer=observer, learned_at__lte=at)
     knowledge = [_serialize_observation(o, visible_ids=visible_ids) for o in observations if observation_visible(o, visible_ids)]
+    lessons, more_lessons = [], False
+    if entry.pk == observer.pk:
+        lessons, more_lessons = artifact_metadata(eligible_artifacts(observer, at), available=visible_ids)
     return {
         "entry": _describe_entry(entry), "observations": knowledge,
+        "artifact_knowledge": lessons, "more_artifact_knowledge": more_lessons,
         "last_sightings": _last_sightings(entry, at, knowledge),
         "propositions": propositions_for(entry, at, observer, visible_ids),
         "causal_accounts": causal_accounts_for(entry, at, observer, visible_ids),

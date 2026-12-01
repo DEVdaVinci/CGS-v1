@@ -108,6 +108,8 @@ def _record_grant_evaluation(wiki, grant, policy, *, recheck=False):
 
 def grant_recheck_scope(wiki, command, affected, impact=None):
     grants = WikiLearnedAbility.objects.filter(character__wiki=wiki).select_related("character", "ability")
+    if command["op"] == "record_artifact_observation":
+        return grants.none(), wiki.rule_policy
     operation = command["op"]
     if operation == "save_definition_revision":
         if command["definition"]["purpose"] not in ("acquisition", "retention"):

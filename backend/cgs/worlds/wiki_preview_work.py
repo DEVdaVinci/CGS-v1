@@ -2,7 +2,7 @@
 
 import json
 from datetime import timedelta
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.utils import timezone
@@ -25,7 +25,10 @@ def _guard(work, wiki, generation):
     if (work.state != "running" or work.lease_generation != generation or not work.lease_until
             or work.lease_until <= timezone.now()):
         raise CgsError(409, "STALE_ANALYSIS_WORK", "This preview lease expired or was replaced.")
-    if wiki.edit_counter != work.source_edit:
+    if work.payload.get("actor_scope"):
+        from .wiki_actor_preview import actor_scope
+        actor_scope(work.wiki_id, work.principal_id, work.payload["actor_scope"])
+    elif wiki.edit_counter != work.source_edit:
         raise _stale()
     if digest_json(work.payload["request"]) != work.payload["preview_digest"]:
         raise CgsError(409, "PREVIEW_INPUT_CHANGED", "The captured preview input changed.")
@@ -36,10 +39,23 @@ def _owned(world_id, account_id, work_id):
     work = work_summaries().filter(pk=work_id, wiki_id=world_id, principal_id=account_id, kind__in=PREVIEW_KINDS).first()
     if work is None:
         raise resource_unavailable()
+    if work.control_actor_scope:
+        from .wiki_actor_preview import actor_scope, authorize_result
+        if work.control_actor_authorization:
+            authorize_result(world_id, account_id, work.control_actor_scope, work.control_actor_authorization)
+        else:
+            actor_scope(world_id, account_id, work.control_actor_scope)
     return work
 
 
 def describe_preview(work):
+    if work.control_actor_scope:
+        state = {"pending": "queued", "running": "leased", "complete": "computed", "rejected": "failed", "stale": "stale"}.get(work.state, "failed")
+        if state == "leased" and (not work.lease_until or work.lease_until <= timezone.now()):
+            state = "expired"
+        return {"kind": "actor_work", "version": 2, "id": str(work.pk), "state": state,
+            "continuation_available": state in ("queued", "expired") and work.available_at <= timezone.now(),
+            "outstanding": ["The captured knowledge preview is unfinished. No authored state has changed."] if state in ("queued", "leased", "expired") else []}
     current = work.source_edit == work.control_source_edit
     state = {"pending": "queued", "running": "leased", "complete": "computed", "rejected": "failed", "stale": "stale"}.get(work.state, "failed")
     if not current:
@@ -64,7 +80,7 @@ def preview_result(world_id, account_id, work_id, *, historical=False):
     with transaction.atomic():
         _scoped_read()
         work = _owned(world_id, account_id, work_id)
-        if work.source_edit != work.control_source_edit and not (historical and work.state == "complete"):
+        if not work.control_actor_scope and work.source_edit != work.control_source_edit and not (historical and work.state == "complete"):
             raise _stale()
         if work.state == "rejected":
             data = WikiRuleWork.objects.values_list("result", flat=True).get(pk=work.pk)
@@ -72,7 +88,8 @@ def preview_result(world_id, account_id, work_id, *, historical=False):
             raise CgsError(data["error_status"], error["code"], error["message"], error.get("field_errors", ()),
                 conflict_revision=error.get("conflict_revision"))
         if work.state == "complete":
-            return WikiRuleWorkChunk.objects.get(work=work, position=0).outputs
+            field = "outputs__public" if work.control_actor_scope else "outputs"
+            return WikiRuleWorkChunk.objects.values_list(field, flat=True).get(work=work, position=0)
         return describe_preview(work)
 
 
@@ -101,6 +118,39 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
     return resume_preview(world_id, account_id, work.pk)
 
 
+def start_actor_preview(world_id, account_id, request, request_key=None):
+    from django.db.models.functions import Now
+    from .wiki_actor_preview import ACTOR_PROFILE, actor_scope, belief_capture_signature, validate_request
+    validate_request(request)
+    digest = digest_json(request)
+    key = str(request_key or uuid4())
+    with transaction.atomic():
+        world = World.objects.select_for_update().filter(pk=world_id).first()
+        if world is None:
+            raise resource_unavailable()
+        wiki_access(world_id, account_id)
+        wiki, _ = WikiWorld.objects.get_or_create(world=world)
+        work = work_summaries().select_for_update(of=("self",)).filter(
+            wiki=wiki, principal_id=account_id, kind="preview_actor", payload__preview_key=key).first()
+        if work and work.control_actor_digest != digest:
+            raise CgsError(409, "KEY_REUSED", "This preview key was used for different inputs.")
+        actor, _, _ = actor_scope(world_id, account_id, work.control_actor_scope if work else request)
+        if work is None:
+            captured = WikiWorld.objects.filter(pk=world_id).annotate(captured=Now()).values_list("captured", flat=True).get().isoformat()
+            request = {**request, "_captured_at": captured, "_actor_profile": ACTOR_PROFILE, "_belief_capture_version": 2}
+            try:
+                with work_budget(WorkBudget(profile())):
+                    request["_belief_capture"] = belief_capture_signature(actor, request)
+            except WorkBudgetExceeded as error:
+                raise CgsError(422, "ACTOR_CAPTURE_UNFINISHED", "The permitted belief capture exceeded its bounded profile; no preview was created.") from error
+            scope = {key: request[key] for key in ("actor", "definition_observation", "learned_by", "tick", "_captured_at")}
+            work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="preview_actor",
+                source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter, payload={"request": request, "preview_key": key,
+                    "preview_digest": digest_json(request), "actor_digest": digest, "actor_scope": scope,
+                    "profile": profile(worker=True), "process_profile": process_profile()})
+    return resume_preview(world_id, account_id, work.pk)
+
+
 def resume_preview(world_id, account_id, work_id):
     from .wiki_work_process import resume_isolated_preview
     with transaction.atomic():
@@ -111,7 +161,10 @@ def resume_preview(world_id, account_id, work_id):
             pk=work_id, wiki_id=world_id, principal_id=account_id, kind__in=PREVIEW_KINDS).first()
         if work is None:
             raise resource_unavailable()
-        if work.source_edit != work.control_source_edit:
+        if work.control_actor_scope:
+            from .wiki_actor_preview import actor_scope
+            actor_scope(world_id, account_id, work.control_actor_scope)
+        elif work.source_edit != work.control_source_edit:
             raise _stale()
         live = work.state == "running" and work.lease_until and work.lease_until > timezone.now()
         if work.state in ("complete", "rejected", "stale") or live:
@@ -154,8 +207,12 @@ def run_claimed_preview(claim):
                     with continuing_response(cache):
                         result = preview_shared_response(work.wiki_id, work.principal_id,
                             **{"emission_id" if key == "emission_revision" else key: value for key, value in request.items()})
-                elif work.kind == "preview_rule":
-                    result = preview_rating_candidate(work.wiki_id, work.principal_id, request)
+                elif work.kind in ("preview_rule", "preview_actor"):
+                    if work.payload.get("actor_scope"):
+                        from .wiki_actor_preview import evaluate_actor
+                        result = evaluate_actor(work.wiki_id, work.principal_id, request)
+                    else:
+                        result = preview_rating_candidate(work.wiki_id, work.principal_id, request)
                 elif work.kind == "preview_repairs":
                     result = explore_grant_repairs(work.wiki_id, work.principal_id, **request)
                 else:
@@ -170,6 +227,9 @@ def run_claimed_preview(claim):
             wiki = WikiWorld.objects.get(pk=work.wiki_id)
             current = WikiRuleWork.objects.select_for_update().get(pk=work.pk)
             _guard(current, wiki, claim.generation)
+            if result is not None and work.payload.get("actor_scope"):
+                from .wiki_actor_preview import authorize_result
+                authorize_result(work.wiki_id, work.principal_id, work.payload["actor_scope"], result["authorization"])
             checks = current.processed + budget.completed_checks
             cursor = {"checks": checks}
             if result is None and cache is not None:
@@ -182,6 +242,8 @@ def run_claimed_preview(claim):
             current.lease_until = None
             current.available_at = timezone.now() + timedelta(seconds=1 if changed else 30)
             current.result = {"budget": budget.evidence(), "outstanding": outstanding}
+            if result is not None and work.payload.get("actor_scope"):
+                current.result["actor_authorization"] = result["authorization"]
             current.save(update_fields=["cursor", "processed", "state", "lease_until", "available_at", "result"])
     except CgsError as error:
         _failed(claim, error)

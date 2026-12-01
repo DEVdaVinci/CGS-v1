@@ -306,6 +306,8 @@ def advance_discovery(wiki, run, account_id):
 
 def event_recheck_scope(wiki, command, record_id, impact=None):
     op = command["op"]
+    if op == "record_artifact_observation":
+        return WikiEvent.objects.none()
     if op in ("record_event", "edit_event", "correct_event_date"):
         events = WikiEvent.objects.filter(wiki=wiki, pk=command.get("event_id", record_id)).exclude(node_kind="group")
     elif op == "review_rule_candidate":
