@@ -132,7 +132,7 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
-def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None):
+def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None, lookup_audit=None):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
@@ -185,6 +185,7 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
                 return (values[0] if len(values) == 1 else unknown), evidence
             if target is None:
                 target, _ = visit(bindings["target"])
+            certificate = None
             if target["kind"] == "unknown":
                 value = unknown
             elif target in values:
@@ -194,7 +195,10 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
             else:
                 coverage, coverage_evidence = visit(bindings["coverage"])
                 evidence = evidence + coverage_evidence
+                certificate = {"value": coverage, "evidence": coverage_evidence}
                 value = {"kind": "boolean", "value": False} if coverage == {"kind": "boolean", "value": True} else unknown
+            if lookup_audit is not None:
+                lookup_audit(node, subject["ref"], qualifier["ref"] if qualifier else None, target, values, certificate)
             reason(node, value, value, target, evidence)
             return value, evidence
         if op == "O15":

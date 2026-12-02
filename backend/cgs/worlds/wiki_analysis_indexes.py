@@ -165,8 +165,9 @@ def _grant_dependencies(deps, grant, phase):
 
 def _operational_dependencies(deps, check):
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
-    if check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1:
-        deps.fallback("Temporal occurrence contexts retain conservative canonical invalidation until their selective shared-inventory index is verified.")
+    if (check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1 or
+            any(row.get("kind") == "canonical_temporal_expression_snapshot" for row in check.snapshots)):
+        deps.fallback("Temporal canonical contexts retain conservative invalidation until their selective shared-inventory index is verified.")
         return
     deps.add("definition-family:" + str(check.revision.family_id))
     revisions = list(check.revision.family.revisions.order_by("-revision")[:513])

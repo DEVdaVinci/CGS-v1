@@ -273,8 +273,15 @@ export type WikiRuleResult = {
   reasons: { id: string; code: string; clause: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null; evidence: { id: string; kind: string }[] }[]
 }
 export type WikiTemporalEvidence = {
-  kind: 'canonical_temporal_expression_snapshot'; version: 1; id: string
+  kind: 'canonical_temporal_expression_snapshot'; version: 1 | 2; id: string
   regions: { state: string }[]
+  fixed_reads?: { key: string; values: WikiRuleValue[]; search_disposition: string;
+    dependency: { subject: { id: string }; field: string; tick: number; empty: boolean };
+    evidence: { id: string; entry_id: string; value: WikiValue; source: string; citation_id: string | null }[] }[]
+  diagnostics?: { reasons: { id: string; code: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null }[];
+    lookups?: { clause: string; subject: { id: string }; field: string; target: WikiRuleValue;
+      query: { kind: 'tick'; tick: number }; search_disposition: string; coverage_evaluated: boolean;
+      coverage: { value: WikiRuleValue } | null }[] }[]
   positions: { events: { id: string; name: string; date_precision: string }[] }[]
   reads: { snapshot: { captures: {
     declarations?: { id: string; entry_id: string; field: string; value: WikiValue; from_tick: number | null; until_tick: number | null; opened_by_id: string | null }[]
@@ -360,7 +367,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
-  read_version: 5
+  read_version: 6
   history_authoring?: boolean
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
@@ -583,7 +590,7 @@ export function getHistoryEvidence<T = WikiHistoryRecord>(worldId: string, kind:
   const params = new URLSearchParams({ kind })
   for (const [key, value] of Object.entries(scope)) if (value !== undefined) params.set(key, String(value))
   return request<WikiHistoryEvidence<T>>(wikiPath(worldId) + '/history-evidence?' + params,
-    { signal, headers: { 'X-CGS-Wiki-Read-Version': '5' } })
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': '6' } })
 }
 export type WikiStateQuestion = { entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null; query: WikiHistoryPosition }
 export type WikiStateResult = { kind: 'canonical_slot_states'; version: 1; source_edit: number; computation: 'complete';
@@ -672,9 +679,9 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': '5' },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': '6' },
   }).then(view => {
-    if (view.read_version !== 5) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    if (view.read_version !== 6) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
 }

@@ -37,7 +37,7 @@ class _ActiveInheritanceCycle(Exception):
 
 def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
                                  *, qualifier_id=None, member_value=None, field_catalog=FIELDS,
-                                 actor_kinds=ACTORS, definition_kinds=DEFINITIONS):
+                                 actor_kinds=ACTORS, definition_kinds=DEFINITIONS, lookup_search=False):
     """Evaluate one scalar/member with authorized, guarded coverage callbacks.
 
     ``coverage(frame, purpose, entry_id, field, qualifier, member, fact)`` returns
@@ -45,6 +45,12 @@ def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
     Purposes are standing_value, own_absence, and parent_collection. Numeric
     declarations remain positive roots. An empty inventory never creates an
     absence or all-member completeness certificate.
+
+    lookup_search is a private candidate-search mode for a named O07 lookup.
+    It may inspect past an unproved negative own-field lookup, but cannot
+    bypass an uncertain positive/override, standing persistence or parent
+    configuration. An empty search still requires the caller's certificate;
+    it establishes no canonical absence and supplies no reusable coverage.
     """
     if field not in field_catalog or subject_id not in entry_kinds or not callable(coverage):
         raise ValueError("Choose an authorized typed inventory and coverage resolver.")
@@ -99,7 +105,7 @@ def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
                             own.append(proxy)
             if own or own_unknown:
                 result = _direct_values(own, field_catalog), own_unknown
-            elif not established("own_absence", identity, field, qualifier_id, member_value):
+            elif not established("own_absence", identity, field, qualifier_id, member_value) and not lookup_search:
                 result = {}, True
             elif not field_catalog[field].inherited or entry_kinds[identity] not in (*actor_kinds, *definition_kinds):
                 result = {}, False
@@ -142,7 +148,7 @@ def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
         if unknown:
             return RegionalValue("undetermined", evidence=tuple(sorted(evidence)))
         if not values:
-            return RegionalValue("absent", evidence=tuple(sorted(evidence)))
+            return RegionalValue("absent", evidence=tuple(sorted(evidence)), details={"search_disposition": "searched_no_match"} if lookup_search else None)
         value, unit = next(iter(values))
         return RegionalValue.known({"value": value, "unit": unit}, tuple(sorted(evidence)))
 

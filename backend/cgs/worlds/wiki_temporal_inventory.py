@@ -174,7 +174,7 @@ class _Coverage:
         return self._walk(frame, scopes, bases, need_initial=collection)
 
 
-def prepare_captured_temporal_slot(snapshot):
+def prepare_captured_temporal_slot(snapshot, *, lookup_search=False):
     if (snapshot.get("kind") != KIND or snapshot.get("version") != 2 or snapshot.get("perspective") != "canon"
             or snapshot.get("region_profile") != REGION_PROFILE or snapshot.get("precedence_profile") != PRECEDENCE_PROFILE):
         raise ValueError("This inventory requires its compatible pinned region and precedence readers.")
@@ -183,7 +183,7 @@ def prepare_captured_temporal_slot(snapshot):
     slot = snapshot["slot"]
     evaluate = prepare_inherited_inventory(slot["entry_id"], slot["field"], facts.values(), kinds, coverage,
         qualifier_id=slot["qualifier_id"], member_value=slot["member_value"], field_catalog=catalog,
-        actor_kinds=tuple(snapshot["actor_kinds"]), definition_kinds=tuple(snapshot["definition_kinds"]))
+        actor_kinds=tuple(snapshot["actor_kinds"]), definition_kinds=tuple(snapshot["definition_kinds"]), lookup_search=lookup_search)
     return graph, evaluate
 
 

@@ -38,7 +38,7 @@ test('reopens compatible article and Timeline reads and rejects stale readers un
   const read = async (suffix: string, at = 0) => {
     const response = await page.request.get(api + suffix, { params: { at } })
     expect(response.status()).toBe(200)
-    const body = await response.json(); expect(body.read_version).toBe(5)
+    const body = await response.json(); expect(body.read_version).toBe(6)
     return body
   }
   const before = await read('/entries/' + door)

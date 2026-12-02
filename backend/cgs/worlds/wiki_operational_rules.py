@@ -1,15 +1,12 @@
 """Author-scoped typed operational rules; no credential or load fixture branches."""
 
-from decimal import Decimal
-
 from django.db import connection, transaction
 
 from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
 from .models import WikiAssertion, WikiEntry, WikiRuleEvaluation, WikiRuleRevision, WikiWorld
-from .wiki import at_tick, entry_for, reject, wiki_access
+from .wiki import entry_for, reject, wiki_access
 from .wiki_expressions import InvalidExpression, evaluate_expression, validate_expression
-from .wiki_records import effective_values
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_revisions import _rule_bounds, matches_rule_time
 from .wiki_schema import ACTORS, ENTITY_KINDS, FIELDS, MEASURED_FIELDS
@@ -86,7 +83,7 @@ def validate_operational_definition(wiki, definition):
         reject("INVALID_TYPED_EXPRESSION", str(error))
 
 
-def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit, *, rating_overlay=None):
+def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit, *, rating_overlay=None, replan_temporal=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -101,6 +98,9 @@ def evaluate_operational(world_id, account_id, definition, bindings, tick, expec
         subject = entry_for(wiki, bindings["subject"]["id"])
         if subject.kind not in entry_kinds(bindings["subject"]["kind"]):
             raise resource_unavailable()
+        from .wiki_fixed_temporal import NeedsJointFixedRead, capture_numeric_read, slot_has_history, world_has_history
+        history = world_has_history(wiki) if replan_temporal else False
+        classified = {}
 
         def read(ref, field_key, qualifier):
             entry = entry_for(wiki, ref["id"])
@@ -111,30 +111,13 @@ def evaluate_operational(world_id, account_id, definition, bindings, tick, expec
                 atom = {"kind": "quantity", "decimal": format(rating_overlay[qualifier["id"]], "f"), "unit": "rating_level"}
                 return [atom], [], {"subject": ref, "field": field_key, "qualifier": qualifier, "tick": tick,
                     "evidence": [], "empty": False}
-            facts = at_tick(WikiAssertion.objects.filter(entry=entry), tick)
-            values = [value for value in effective_values(entry, facts, tick, evidence_field=field_key)
-                      if value["field"] == field_key and value.get("qualifier_id") == (qualifier["id"] if qualifier else None)]
-            ids = {fact_id for value in values for fact_id in value.get("assertion_ids", [])}
-            evidence = [{"id": str(fact.pk), "kind": "assertion", "entry_id": str(fact.entry_id),
-                         "value": fact.value, "from_tick": fact.from_tick, "until_tick": fact.until_tick,
-                         "source": fact.source, "citation_id": str(fact.citation_id) if fact.citation_id else None}
-                        for fact in WikiAssertion.objects.filter(pk__in=ids).order_by("pk")]
-            kind, unit = field_type(ref["kind"], field_key, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[field_key].many)
-            atoms = []
-            for value in values:
-                if value["state"] != "value":
-                    continue
-                if kind == "quantity":
-                    atom = {"kind": kind, "decimal": format(Decimal(value["value"]), "f"), "unit": unit}
-                elif kind == "ref":
-                    atom = {"kind": kind, "ref": {"id": value["value"], "kind": unit}}
-                else:
-                    atom = {"kind": kind, "value": value["value"]}
-                if atom not in atoms:
-                    atoms.append(atom)
-            dependency = {"subject": ref, "field": field_key, "qualifier": qualifier, "tick": tick,
-                          "evidence": sorted(ids), "empty": not atoms}
-            return atoms, evidence, dependency
+            key = str(entry.pk), field_key, qualifier["id"] if qualifier else None
+            if history:
+                if key not in classified:
+                    classified[key] = slot_has_history(wiki, entry, field_key, key[2], tick=tick)
+                if classified[key]:
+                    raise NeedsJointFixedRead()
+            return capture_numeric_read(entry, ref, field_key, qualifier, tick)
 
         if not matches_rule_time(definition["effective"]["terms"], tick):
             return None, [], [], "outside"
@@ -153,9 +136,12 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions)
-    value, reasons, dependencies, applicability = evaluate_operational(
-        world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"],
-    )
+    from .wiki_fixed_temporal import NeedsJointFixedRead
+    try:
+        value, reasons, dependencies, applicability = evaluate_operational(
+            world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"], replan_temporal=True)
+    except NeedsJointFixedRead:
+        return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions, fixed_registry=True)
     snapshots = {item["id"]: item for reason in reasons for item in reason["evidence"]}
     for reason in reasons:
         reason["evidence"] = [{"id": identity, "kind": "assertion"}
@@ -185,7 +171,8 @@ def record_operational_check(wiki, command, account_id):
     subject = entry_for(wiki, command["subject_id"])
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
     from .wiki_temporal_work import preparing_temporal
-    if revision.definition["registry"] == TEMPORAL_REGISTRY_V1 and preparing_temporal() == "candidate":
+    from .wiki_fixed_temporal import world_has_history
+    if preparing_temporal() == "candidate" and (revision.definition["registry"] == TEMPORAL_REGISTRY_V1 or world_has_history(wiki)):
         row = WikiRuleEvaluation.objects.create(revision=revision, subject=subject, tick=command.get("tick"),
             occurrence_id=command.get("occurrence_id"), source_edit=wiki.edit_counter + 1, result={},
             snapshots=[{"kind": "temporal_check_inputs", "version": 1, "bindings": command.get("bindings")}])
@@ -239,7 +226,8 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
     root_placeholder = previous is not None and not previous.result
     unchanged = previous and not root_placeholder and (previous.revision_id, previous.result["outcome"], previous.result["reasons"], previous.dependencies) == (
         revision.pk, result["outcome"], result["reasons"], dependencies)
-    if temporal and previous and not root_placeholder:
+    joint_capture = snapshots and snapshots[0].get("kind") == "canonical_temporal_expression_snapshot"
+    if (temporal or joint_capture) and previous and not root_placeholder:
         unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
     if unchanged:
         return previous

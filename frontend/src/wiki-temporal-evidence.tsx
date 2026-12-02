@@ -1,9 +1,11 @@
-import { effectiveIntervalText, type WikiEntry, type WikiTemporalEnd, type WikiTemporalEvidence, type WikiTemporalPoint } from './wiki-api'
+import { useState } from 'react'
+import { effectiveIntervalText, type WikiEntry, type WikiRuleValue, type WikiTemporalEnd, type WikiTemporalEvidence, type WikiTemporalPoint } from './wiki-api'
 
 export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: {
   capture: WikiTemporalEvidence; entries: WikiEntry[]; entryHref: (id: string, at: number | null) => string
   onOccurrence?: (id: string) => void
 }) {
+  const [caseLimit, setCaseLimit] = useState(8)
   const inventories = capture.reads.flatMap(read => read.snapshot.captures)
   const events = new Map([...capture.positions.flatMap(position => position.events),
     ...inventories.flatMap(inventory => inventory.events ?? [])].map(event => [event.id, event]))
@@ -16,6 +18,14 @@ export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: 
   const name = (id: string) => entries.find(entry => entry.id === id)?.name ?? 'Captured entry'
   const eventName = (id: string) => events.get(id)?.name ?? 'Captured occurrence'
   const source = (id: string) => <a href={entryHref(id, null)}>Source · {name(id)}</a>
+  function valueText(value: WikiRuleValue | null): string {
+    if (!value) return '—'
+    if (value.kind === 'quantity') return `${value.decimal} ${entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
+    if (value.kind === 'ref') return name(value.ref?.id ?? '')
+    if (value.kind === 'unknown') return value.reason ?? 'Unresolved'
+    if (value.kind === 'collection') return '[' + (value.members ?? []).map(valueText).join(', ') + ']'
+    return String(value.value)
+  }
   return <section aria-label="Captured temporal evidence">
     <p>{capture.regions.length} feasible temporal {capture.regions.length === 1 ? 'case' : 'cases'} retained.
       {' '}The capture preserves its original declarations and evidence.</p>
@@ -52,5 +62,28 @@ export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: 
         {row.selection === 'collection' ? ' · Whole collection' : ' · Selected field or member'}
         {row.initial_state_complete && ' · Initial state accounted for'} · {source(row.source_id)}</li>)}
     </ul>
+    {capture.version === 2 && <>
+      {!!capture.fixed_reads?.length && <ul aria-label="Captured exact-time reads">{capture.fixed_reads.map(row => <li key={row.key}>
+        {name(row.dependency.subject.id)} · {row.dependency.field.replaceAll('_', ' ')} · time {row.dependency.tick}
+        {' · '}{row.values.length ? row.values.map(valueText).join(', ') : 'No matching recorded value'}
+        {row.evidence.map(fact => <span key={fact.id}>{' · '}<a href={entryHref(fact.entry_id, row.dependency.tick) + '#wiki-record-' + fact.id}>Captured source</a></span>)}
+      </li>)}</ul>}
+      {!!capture.diagnostics?.length && <details open aria-label="Captured condition results"><summary>Checks in the captured histories</summary>
+        <p>Showing {Math.min(caseLimit, capture.diagnostics.length)} of {capture.diagnostics.length} captured cases.</p>
+        {capture.diagnostics.slice(0, caseLimit).map((row, index) => <section key={index} aria-label={'Captured case ' + (index + 1)}>
+          <h4>Captured case {index + 1}</h4>
+          <ul>{row.reasons.filter(reason => reason.actual || reason.expected).map(reason => <li key={reason.id}>
+            {reason.code === 'CONDITION_MET' ? 'Condition met' : reason.code === 'CONDITION_UNMET' ? 'Condition not met' : 'Needs evidence'}
+            {' · Actual '}{valueText(reason.actual)}{' · Required '}{valueText(reason.expected)}
+          </li>)}</ul>
+          {!!row.lookups?.length && <ul aria-label="Captured lookup scope">{row.lookups.map((lookup, position) => <li key={position}>
+            {name(lookup.subject.id)} · {lookup.field.replaceAll('_', ' ')} · Target {valueText(lookup.target)} · time {lookup.query.tick}
+            {' · '}{lookup.search_disposition === 'matching' ? 'Link established' : lookup.search_disposition === 'searched_no_match' ? 'No matching link' : 'Matching candidates unresolved'}
+            {lookup.coverage_evaluated && <> · Scoped completeness: {valueText(lookup.coverage?.value ?? null)}</>}
+          </li>)}</ul>}
+        </section>)}
+        {caseLimit < capture.diagnostics.length && <button type="button" className="button secondary" onClick={() => setCaseLimit(current => current + 8)}>Show more captured cases</button>}
+      </details>}
+    </>}
   </section>
 }

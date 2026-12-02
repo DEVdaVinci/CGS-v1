@@ -33,7 +33,7 @@ class WikiReadContractTests(TransactionTestCase):
                               "changes": [{"entry_id": door, "field": "status", "value": "Open"}]})
         before = self.stored()
         for suffix in ("", "/timeline", "/entries/" + door):
-            for version in ("", "1", "2", "3", "4", "6"):
+            for version in ("", "1", "2", "3", "4", "5", "7"):
                 response = self.browser.get(self.path + suffix, headers={"X-CGS-Wiki-Read-Version": version})
                 self.assertEqual(response.status_code, 426, response.json())
                 self.assertEqual(response.json()["code"], "WIKI_READER_UPDATE_REQUIRED")
@@ -50,7 +50,7 @@ class WikiReadContractTests(TransactionTestCase):
             self.assertNotIn(closed, article["overview_assertion_ids"])
             self.assertEqual(article, self.article(door, tick))
         timeline = self.browser.get(self.path + "/timeline").json()
-        self.assertEqual(timeline["read_version"], 5)
+        self.assertEqual(timeline["read_version"], 6)
         self.assertEqual(timeline["timeline"][0]["id"], opening)
         self.assertEqual(timeline["timeline"][0]["changes"][0]["previous_value"], "Closed")
         cause = timeline["timeline"][0]["cause_state"][0]

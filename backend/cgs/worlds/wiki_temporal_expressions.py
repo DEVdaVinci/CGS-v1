@@ -122,10 +122,16 @@ def _atom(packet, kind):
 
 def replay_temporal_expression(snapshot, *, progress=None):
     """Replay only captured inputs. Callers reauthorize historical access."""
-    if (snapshot.get("kind") != "canonical_temporal_expression_snapshot" or snapshot.get("version") != 1
-            or snapshot.get("profile") != EXPRESSION_PROFILE or snapshot["definition"]["registry"] != TEMPORAL_REGISTRY_V1):
+    from .wiki_fixed_temporal import FIXED_EXPRESSION_PROFILE
+    from .wiki_rule_eligibility import RATING_REGISTRY_V1
+    variant = snapshot.get("version"), snapshot.get("profile"), snapshot.get("definition", {}).get("registry")
+    fixed = variant == (2, FIXED_EXPRESSION_PROFILE, RATING_REGISTRY_V1)
+    if (snapshot.get("kind") != "canonical_temporal_expression_snapshot" or
+            variant not in ((1, EXPRESSION_PROFILE, TEMPORAL_REGISTRY_V1), (2, FIXED_EXPRESSION_PROFILE, RATING_REGISTRY_V1))
+            or (fixed and snapshot["frame"]["time"]["kind"] != "constraints")):
         raise ValueError("Retain the compatible temporal expression provider.")
     points, constraints, readers = set(), {}, {}
+    fixed_reads = {row["key"]: row for row in snapshot.get("fixed_reads", [])} if fixed else {}
 
     def merge(graph, query):
         def alias(name):
@@ -142,9 +148,10 @@ def replay_temporal_expression(snapshot, *, progress=None):
         captured = row["snapshot"]
         if captured["world"] != snapshot["frame"]["world"] or captured["source_edit"] != snapshot["source_edit"]:
             raise ValueError("Use one captured canonical source for the entire expression.")
-        graph, reader = prepare_captured_temporal_slot(captured)
+        search = fixed and row.get("lookup_search") is True
+        graph, reader = prepare_captured_temporal_slot(captured, lookup_search=search)
         merge(graph, captured["query"])
-        readers[row["key"]] = reader, row["type"]
+        readers[row["key"]] = reader, row["type"], search
     graph = SharedPlacement(points, [UpperBound(*key, tuple(sorted(refs))) for key, refs in sorted(constraints.items())])
     definition, roles = snapshot["definition"], snapshot["bindings"]
     unknown = {"kind": "unknown", "reason": "Required temporal evidence is unresolved."}
@@ -189,6 +196,7 @@ def replay_temporal_expression(snapshot, *, progress=None):
         lower, upper = _rule_bounds(selected["effective"]["terms"])
 
         def expression(node, position):
+            lookups = []
             def scoped(child):
                 if not _scope(child):
                     return None
@@ -200,9 +208,12 @@ def replay_temporal_expression(snapshot, *, progress=None):
                 if position is None:
                     return [unknown], [], {"subject": ref, "field": field, "qualifier": qualifier, "query": None}
                 key = _read_key(ref, field, qualifier, position, member_value, link)
+                if key in fixed_reads:
+                    captured = fixed_reads[key]
+                    return captured["values"], captured["evidence"], captured["dependency"]
                 if key not in readers:
                     raise _NeedRead(key, ref, field, qualifier, position, member_value, link)
-                reader, kind = readers[key]
+                reader, kind, search = readers[key]
                 value = reader(_QueryFrame(frame, position))
                 refs = [{"id": identity, "kind": "temporal_evidence"} for identity in value.evidence]
                 if value.state == "conflict":
@@ -212,6 +223,9 @@ def replay_temporal_expression(snapshot, *, progress=None):
                               "evidence": list(value.evidence), "temporal": True, "empty": value.state == "absent"}
                 if link:
                     dependency["member_value"] = member_value
+                    if search:
+                        dependency["search_disposition"] = "searched_no_match" if value.state == "absent" else "uncertain" if value.state != "value" else "matching_candidates"
+                        dependency["closure"] = "caller_lookup_certificate"
                 return ([] if link and value.state == "absent" else [atom]), refs, dependency
 
             def lookup(ref, field, qualifier, target):
@@ -219,7 +233,18 @@ def replay_temporal_expression(snapshot, *, progress=None):
                     return [unknown], [], {"subject": ref, "field": field, "qualifier": qualifier, "query": position}
                 member = target["ref"]["id"] if snapshot["field_catalog"][field]["many"] else None
                 return read(ref, field, qualifier, member, True)
-            return evaluate_expression(node, roles, read, scoped_evaluation=scoped, lookup=lookup)
+            def audit_lookup(clause, subject, qualifier, target, values, certificate):
+                lookups.append({"clause": clause["clause"], "subject": subject,
+                    "field": clause["bindings"]["field"]["value"]["value"], "qualifier": qualifier,
+                    "target": target, "query": position,
+                    "search_disposition": "matching" if target in values else "uncertain" if any(value["kind"] == "unknown" for value in values) else "searched_no_match",
+                    "coverage_operand": clause["bindings"]["coverage"], "coverage_evaluated": certificate is not None,
+                    "coverage": certificate})
+            result = evaluate_expression(node, roles, read, scoped_evaluation=scoped, lookup=lookup,
+                lookup_audit=audit_lookup if fixed else None)
+            if fixed:
+                lookup_traces.extend(lookups)
+            return result
 
         if governing is None:
             applies = lower == 0 and upper == MAX_CLOCK
@@ -230,10 +255,13 @@ def replay_temporal_expression(snapshot, *, progress=None):
             applies = frame.test(UpperBound(ZERO, point, -lower)) and frame.test(UpperBound(point, ZERO, upper))
             if not applies:
                 return RegionalValue("absent", details={"applicability": "outside"})
+        lookup_traces = []
         value, reasons, dependencies = expression(selected["expression"], query)
         evidence = tuple(sorted({ref["id"] for reason in reasons for ref in reason["evidence"]}))
         details = {"applicability": "applies", "conditions": [_term(term) for term in frame.conditions],
                    "reasons": reasons, "dependencies": dependencies, "conflicts": conflicts}
+        if fixed:
+            details["lookups"] = lookup_traces
         if conflicts:
             return RegionalValue("conflict", evidence=evidence, details=details)
         return (RegionalValue("undetermined", evidence=evidence, details=details) if value["kind"] == "unknown" else
@@ -249,7 +277,7 @@ def replay_temporal_expression(snapshot, *, progress=None):
 
 @candidate_check
 @bounded_temporal_profile
-def temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions, *, revision_candidates=()):
+def temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions, *, revision_candidates=(), fixed_registry=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -265,7 +293,15 @@ def temporal_operational_result(world_id, account_id, definition, bindings, fram
             wiki = WikiWorld.objects.get(pk=world_id)
             if wiki.edit_counter != frame["source_edit"]:
                 raise CgsError(409, "STALE_WIKI", "Reopen the current temporal source.")
-            validate_temporal_definition(wiki, definition)
+            from .wiki_fixed_temporal import FIXED_EXPRESSION_PROFILE, capture_numeric_read, slot_has_history
+            if fixed_registry:
+                from .wiki_operational_rules import validate_operational_definition
+                from .wiki_rule_eligibility import RATING_REGISTRY_V1
+                if definition["registry"] != RATING_REGISTRY_V1 or frame["time"]["kind"] != "constraints" or revision_candidates:
+                    reject("INVALID_FIXED_RULE_PROVIDER", "Retain the stored exact-time registry and governing revision.")
+                validate_operational_definition(wiki, definition)
+            else:
+                validate_temporal_definition(wiki, definition)
             for candidate in revision_candidates:
                 validate_temporal_definition(wiki, candidate["definition"])
                 if candidate["definition"]["roles"] != definition["roles"]:
@@ -279,9 +315,12 @@ def temporal_operational_result(world_id, account_id, definition, bindings, fram
                 elif entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
                     raise resource_unavailable()
             visible = temporal_visible_source(world_id, frame["source_edit"], nested=nested)
-            snapshot = {"kind": "canonical_temporal_expression_snapshot", "version": 1, "profile": EXPRESSION_PROFILE,
+            snapshot = {"kind": "canonical_temporal_expression_snapshot", "version": 2 if fixed_registry else 1,
+                "profile": FIXED_EXPRESSION_PROFILE if fixed_registry else EXPRESSION_PROFILE,
                 "source_edit": visible, "definition": definition, "bindings": bindings, "frame": frame, "reads": [], "positions": [],
                 "revision_candidates": list(revision_candidates), "field_catalog": {}}
+            if fixed_registry:
+                snapshot["fixed_reads"] = []
             snapshot = json.loads(json.dumps(snapshot))
             from .wiki_temporal_work import temporal_continuation
             cache = temporal_continuation()
@@ -323,14 +362,21 @@ def temporal_operational_result(world_id, account_id, definition, bindings, fram
                         progress=cache.progress() if cache is not None else None)
                     break
                 except _NeedRead as needed:
-                    if len(snapshot["reads"]) >= MAX_READS:
+                    if len(snapshot["reads"]) + len(snapshot.get("fixed_reads", [])) >= MAX_READS:
                         raise TemporalProfileExceeded("temporal expression reads")
                     kind = field_type(needed.ref["kind"], needed.field,
                         ("ref", needed.qualifier["kind"]) if needed.qualifier else None, needed.link)
-                    _, captured = read_author_inherited_temporal_slot(world_id, account_id, needed.ref["id"], needed.field,
-                        source_edit=frame["source_edit"], qualifier_id=needed.qualifier["id"] if needed.qualifier else None,
-                        tick=needed.query.get("tick"), occurrence_id=needed.query.get("id"), member_value=needed.member_value)
-                    snapshot["reads"].append({"key": needed.key, "type": list(kind), "snapshot": captured})
+                    entry = entry_for(wiki, needed.ref["id"])
+                    if fixed_registry and not slot_has_history(wiki, entry, needed.field, needed.qualifier["id"] if needed.qualifier else None, tick=needed.query.get("tick")):
+                        values, evidence, dependency = capture_numeric_read(entry, needed.ref, needed.field, needed.qualifier, needed.query["tick"])
+                        snapshot["fixed_reads"].append({"key": needed.key, "values": values, "evidence": evidence, "dependency": dependency,
+                            "search_disposition": "uncertain" if any(value["kind"] == "unknown" for value in values) else "searched"})
+                    else:
+                        _, captured = read_author_inherited_temporal_slot(world_id, account_id, needed.ref["id"], needed.field,
+                            source_edit=frame["source_edit"], qualifier_id=needed.qualifier["id"] if needed.qualifier else None,
+                            tick=needed.query.get("tick"), occurrence_id=needed.query.get("id"), member_value=needed.member_value)
+                        snapshot["reads"].append({"key": needed.key, "type": list(kind), "snapshot": captured,
+                            **({"lookup_search": True} if fixed_registry and needed.link else {})})
                     if cache is not None:
                         cache.capture_inventory(snapshot)
             requirements = {(row["code"], row["event_id"]) for position in snapshot["positions"]
