@@ -190,6 +190,8 @@ class TemporalAuthoringTests(TransactionTestCase):
             self.assertEqual(set(finding.record_ids), {closed, opened, locked})
 
     def test_unknown_future_producer_caps_the_applied_value_and_old_capture_reopens_after_correction(self):
+        schema_settings = dict(connection.settings_dict)
+        self.assertTrue(schema_settings["NAME"].startswith("test"))
         command = self.corpus()
         with self.runtime() as (admin, previous, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
@@ -227,9 +229,22 @@ class TemporalAuthoringTests(TransactionTestCase):
                 self.assertEqual(self.article(self.door, 7)["assertions"], article["assertions"])
                 blocked = self.post(command)
                 self.assertEqual((blocked.status_code, blocked.json()["code"]), (503, "HISTORY_AUTHORING_UNAVAILABLE"))
-                with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
-                    MigrationExecutor(connection).migrate([("worlds", "0063_temporal_assessment_knowledge")])
-                self.assertTrue(MigrationRecorder(connection).migration_qs.filter(app="worlds", name="0064_applied_transition_ends").exists())
+                runtime_settings = dict(connection.settings_dict)
+                connection.close()
+                connection.settings_dict.update(schema_settings)
+                latest = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
+                        MigrationExecutor(connection).migrate([("worlds", "0063_temporal_assessment_knowledge")])
+                    self.assertTrue(MigrationRecorder(connection).migration_qs.filter(app="worlds", name="0064_applied_transition_ends").exists())
+                finally:
+                    try:
+                        MigrationExecutor(connection).migrate(latest)
+                    finally:
+                        connection.close()
+                        connection.settings_dict.update(runtime_settings)
+                admin.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(sql.Identifier(runtime_settings["USER"])))
+                admin.execute(sql.SQL("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}").format(sql.Identifier(runtime_settings["USER"])))
             self.assertEqual(at(7)[0], before)
             actor = self.entry("Observer", "person")
             self.apply({"op": "set_discovery", "observer_id": actor, "entry_id": self.door, "learned_at": 0, "source": ""})

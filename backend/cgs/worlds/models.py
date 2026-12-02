@@ -569,6 +569,21 @@ class WikiAbilityAssignment(CreatedRecord):
     cancelled = models.BooleanField(default=False)
 
 
+class WikiGrantTemporalProof(PublishedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="temporal_proofs")
+    phase = models.CharField(max_length=16)
+    source_edit = models.PositiveBigIntegerField()
+    profile = models.CharField(max_length=64)
+    snapshot = models.JSONField()
+
+    class Meta:
+        base_manager_name = "all_objects"
+        default_manager_name = "objects"
+        indexes = [models.Index(fields=["grant", "-source_edit"], name="wiki_grant_temporal_history")]
+        constraints = generation_constraints(["grant", "phase", "source_edit"], "wiki_unique_grant_phase_proof")
+
+
 class WikiGrantEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="evaluations")
@@ -577,6 +592,7 @@ class WikiGrantEvaluation(PublishedRecord):
     source = models.CharField(max_length=500, blank=True)
     status = models.CharField(max_length=16)
     rules = models.JSONField()
+    temporal_proof = models.ForeignKey(WikiGrantTemporalProof, null=True, on_delete=models.RESTRICT, related_name="acquisition_evaluations")
 
     class Meta:
         indexes = [models.Index(fields=["grant", "-source_edit", "id"], name="wiki_grant_history")]
@@ -829,6 +845,7 @@ class WikiRetentionEvaluation(PublishedRecord):
     until_tick = models.PositiveBigIntegerField(null=True)
     status = models.CharField(max_length=16)
     rules = models.JSONField()
+    temporal_proof = models.ForeignKey(WikiGrantTemporalProof, null=True, on_delete=models.RESTRICT, related_name="retention_evaluations")
 
     class Meta:
         indexes = [models.Index(fields=["grant", "-source_edit", "id"], name="wiki_retention_history")]

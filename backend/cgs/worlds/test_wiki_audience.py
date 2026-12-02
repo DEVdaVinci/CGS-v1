@@ -2,9 +2,10 @@
 from uuid import uuid4
 
 from django.test import TransactionTestCase, override_settings
+from django.db.models import Prefetch
 
 from . import test_wiki as fixtures
-from .models import MutationReceipt, WikiRuleWork, WikiWorld
+from .models import MutationReceipt, WikiEntry, WikiEventReport, WikiRuleWork, WikiWorld
 from .test_wiki_expressions import call, literal
 from .test_wiki_rule_eligibility import ward_step_expression
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
@@ -89,6 +90,20 @@ class AudienceDisclosureTests(TransactionTestCase):
         self.assertNotEqual(after, before[self.holder, 5])
         self.assertIn(self.notice.encode(), after[""])
         self.assertNotIn(self.private.encode(), after[""])
+
+    def test_report_identity_disclosure_is_stable_across_database_row_orders(self):
+        from .wiki_reads import _serialize_event_report
+
+        self.setup_audience()
+        reports = WikiEventReport.objects.filter(observer_id=self.holder)
+        ascending = reports.prefetch_related(Prefetch("known_entries", queryset=WikiEntry.objects.order_by("id"))).get()
+        descending = reports.prefetch_related(Prefetch("known_entries", queryset=WikiEntry.objects.order_by("-id"))).get()
+        for author in (False, True):
+            with self.subTest(author=author):
+                first = _serialize_event_report(ascending, author=author)
+                second = _serialize_event_report(descending, author=author)
+                self.assertEqual(first, second)
+                self.assertEqual(set(first["known_entry_ids"]), {self.holder, self.ability})
 
     def test_author_only_reads_reject_narrower_or_unknown_query_fields_before_lookup(self):
         self.setup_audience()

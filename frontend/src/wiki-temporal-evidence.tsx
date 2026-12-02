@@ -20,7 +20,7 @@ export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: 
   const source = (id: string) => <a href={entryHref(id, null)}>Source · {name(id)}</a>
   function valueText(value: WikiRuleValue | null): string {
     if (!value) return '—'
-    if (value.kind === 'quantity') return `${value.decimal} ${entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
+    if (value.kind === 'quantity') return `${value.decimal} ${value.unit === 'rating_level' ? 'rating levels' : entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
     if (value.kind === 'ref') return name(value.ref?.id ?? '')
     if (value.kind === 'unknown') return value.reason ?? 'Unresolved'
     if (value.kind === 'collection') return '[' + (value.members ?? []).map(valueText).join(', ') + ']'
@@ -52,6 +52,7 @@ export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: 
       return <li key={row.id}>
         <a href={entryHref(row.entry_id, null) + '#wiki-record-' + row.id}>Captured fact · {name(row.entry_id)}</a>
         {' · '}{row.field.replaceAll('_', ' ')} · {typeof row.value === 'string' ? entries.find(entry => entry.id === row.value)?.name ?? row.value : String(row.value)}
+        {row.qualifier_id && <> · {name(row.qualifier_id)}</>}
         {' · '}{start ? effectiveIntervalText({ start, end, start_inclusive: true, end_inclusive: false }) : 'Captured start unavailable'}
         {boundary && <> · {source(boundary.source_id)}</>}
       </li>

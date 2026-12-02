@@ -203,10 +203,12 @@ def compile_temporal_assertions(facts, anchors, boundaries, point):
 
 def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, source_edit,
                                     qualifier_id=None, member_value=None, tick=None, occurrence_id=None,
-                                    _collection_inventory=False):
+                                    _collection_inventory=False, _unbound_query=False):
     if type(source_edit) is not int or source_edit < 0:
         raise CgsError(422, "INVALID_TEMPORAL_SOURCE", "Choose an explicit source revision.")
-    if (tick is None) == (occurrence_id is None) or (tick is not None and (type(tick) is not int or not 0 <= tick <= MAX_CLOCK)):
+    if ((_unbound_query and (tick is not None or occurrence_id is not None)) or
+            (not _unbound_query and ((tick is None) == (occurrence_id is None))) or
+            (tick is not None and (type(tick) is not int or not 0 <= tick <= MAX_CLOCK))):
         raise CgsError(422, "INVALID_TEMPORAL_POSITION", "Choose one exact tick or occurrence position.")
     nested = connection.in_atomic_block
     with transaction.atomic():
@@ -265,7 +267,8 @@ def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, s
             seeds.add(str(occurrence_id))
         from .wiki_applied_ends import compile_temporal_source
         records, raw, graph, events, orders, point, applied = compile_temporal_source(
-            wiki, visible_edit, facts, anchors, boundaries, seeds, tick=tick, occurrence_id=occurrence_id)
+            wiki, visible_edit, facts, anchors, boundaries, seeds, tick=tick, occurrence_id=occurrence_id,
+            unbound_query=_unbound_query)
         # First classify the supplied inventory hypothetically. This does not
         # certify fictional closure; the separate coverage proof below must pass.
         resolution, closure_refs, closed = None, set(), False
@@ -298,12 +301,12 @@ def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, s
                 closed = closed and bool(proof)
                 closure_refs.update(proof)
             resolution = resolve_standing(graph, records, coverage_evidence=tuple(sorted(closure_refs)) if closed else ())
-        snapshot = {"kind": "canonical_temporal_collection_inventory" if _collection_inventory else "canonical_temporal_slot_snapshot", "version": 1,
+        snapshot = {"kind": "canonical_temporal_collection_inventory" if _collection_inventory else "canonical_temporal_slot_snapshot", "version": 2 if _unbound_query else 1,
             "world": str(world_id), "branch": str(world_id), "source_edit": visible_edit,
             "source_mode": "candidate" if visible_edit != source_edit else "canon",
             "slot": {"entry_id": str(entry.pk), "field": field, "qualifier_id": str(qualifier_id) if qualifier_id else None,
                      "member_value": member_value},
-            "query": {"kind": "occurrence", "id": str(occurrence_id)} if occurrence_id is not None else {"kind": "tick", "tick": tick},
+            "query": {"kind": "range"} if _unbound_query else {"kind": "occurrence", "id": str(occurrence_id)} if occurrence_id is not None else {"kind": "tick", "tick": tick},
             "graph": graph.snapshot(), "records": [{"id": row.identity, "value_json": row.value_json,
                 "validity": [_term(term) for term in row.validity], "evidence": list(row.evidence)} for row in records],
             "coverage_evidence": sorted(closure_refs) if closed else [], "declarations": raw,

@@ -59,7 +59,7 @@ class WorkProcessTests(TransactionTestCase):
     def child_dead(self, pid):
         try:
             return Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z"
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return True
 
     def test_http_continuations_use_real_children_and_keep_one_receipt_and_profile(self):

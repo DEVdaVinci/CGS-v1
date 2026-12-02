@@ -452,11 +452,11 @@ def evaluate_action(world_id, account_id, definition, bindings, tick, expected_e
         elif check and check.status == "unresolved":
             code, allowed = "GRANT_UNRESOLVED", None
         if code is None:
-            from .wiki_retention import retention_at
-            retention = retention_at(grant, tick)
-            if retention and retention.status in ("failed", "unresolved"):
-                code = "RETENTION_REQUIREMENT_FAILED" if retention.status == "failed" else "RETENTION_UNRESOLVED"
-                allowed = False if retention.status == "failed" else None
+            from .wiki_retention import retention_assessment
+            _, retention_status = retention_assessment(grant, tick)
+            if retention_status in ("failed", "unresolved"):
+                code = "RETENTION_REQUIREMENT_FAILED" if retention_status == "failed" else "RETENTION_UNRESOLVED"
+                allowed = False if retention_status == "failed" else None
         frame = WorkingFrame(wiki, bindings, tick)
         clause = stage
         if code is None:

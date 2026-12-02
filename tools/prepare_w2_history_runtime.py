@@ -153,13 +153,23 @@ print('STATE='+json.dumps({'assertion_digest':digest.hexdigest(),'assertions':Wi
     if actual != expected:
         raise RuntimeError("The normal disposable entry is not serving the expected compatible asset.")
     after = state()
+    schema_output = run(["docker", "exec", "-i", args.api, "python", "manage.py", "shell"], input="""
+import json
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
+loader=MigrationLoader(connection)
+leaves=loader.graph.leaf_nodes('worlds')
+assert leaves and all(leaf in loader.applied_migrations for leaf in leaves)
+print('W2_SCHEMA='+json.dumps([name for app,name in leaves]))
+""")
+    schema = json.loads(next(line[len("W2_SCHEMA="):] for line in schema_output.splitlines() if line.startswith("W2_SCHEMA=")))
     current_meta = inspect(args.api)
     mounts = [(row["Type"], row.get("Name"), row["Destination"]) for row in current_meta["Mounts"]]
     assert before == after, "The cutover changed existing canonical data."
     assert original_mounts == mounts, "The API media volume changed."
     assert run([*compose, "ps", "-q", "db"]).strip() == db_id, "The database container changed."
     assert inspect("cgs-v1-api-1")["Image"] == installed, "The installed image changed."
-    result = {"project": project, "image": current_meta["Image"], "asset": actual, "schema": "0064_applied_transition_ends",
+    result = {"project": project, "image": current_meta["Image"], "asset": actual, "schema": schema[0] if len(schema) == 1 else schema,
               "retirement": retirement, "proof": proof, "canonical_data_unchanged": True,
               "assertions": after["assertions"], "definitions": after["definitions"], "receipts": after["receipts"],
               "worlds": len(after["heads"]), "assertion_digest": after["assertion_digest"],

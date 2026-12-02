@@ -141,6 +141,10 @@ class Dependencies:
 
 def _grant_dependencies(deps, grant, phase):
     from .wiki_rule_eligibility import compile_rating_requirements
+    from .wiki_temporal_grants import grant_needs_history
+    if grant_needs_history(grant, phase, grant.learned_at if phase == "acquisition" else None):
+        deps.fallback("Temporal grant phases retain conservative invalidation until their selective shared-inventory index is verified.")
+        return
     deps.add(f"definition-entry:{grant.ability_id}:{phase}")
     deps.add("grant:" + str(grant.pk))
     start, end = grant.learned_at, grant.learned_at + 1 if phase == "acquisition" else grant.ended_at

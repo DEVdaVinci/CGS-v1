@@ -1,7 +1,7 @@
 from collections import Counter, defaultdict, deque
 
 from django.db import transaction
-from django.db.models import Exists, Func, OuterRef, Prefetch, Q, TextField
+from django.db.models import Exists, Func, OuterRef, Prefetch, Q, Subquery, TextField
 
 from cgs.api import CgsError, resource_unavailable
 
@@ -215,8 +215,8 @@ def _serialize_event_report(report, *, author):
         "id": str(report.pk), "observer_id": str(report.observer_id), "title": report.title,
         "account": report.account, "source": report.source, "learned_at": report.learned_at,
         "reported_tick": report.reported_tick, "earliest_tick": report.earliest_tick, "latest_tick": report.latest_tick,
-        "known_entry_ids": [str(entry.pk) for entry in report.known_entries.all()
-                            if entry.wiki_id == report.observer.wiki_id and (author or not entry.author_only)],
+        "known_entry_ids": sorted(str(entry.pk) for entry in report.known_entries.all()
+                                  if entry.wiki_id == report.observer.wiki_id and (author or not entry.author_only)),
     }
     if author:
         data.update(event_id=str(report.event_id), author_only=report.author_only)
@@ -392,7 +392,11 @@ def _place_context(place, at):
 def _learned_abilities(character, at):
     from .wiki_rule_history import HISTORY_PAGE_SIZE
     base = WikiWorld.objects.get(pk=character.wiki_id).edit_counter
-    abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).prefetch_related(
+    latest_retention = WikiRetentionEvaluation.objects.filter(grant_id=OuterRef("pk"), source_edit__lte=base).order_by("-source_edit").values("source_edit")[:1]
+    abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).annotate(
+        current_retention_source=Subquery(latest_retention),
+        retention_required=Exists(WikiRuleRevision.objects.filter(family__entry_id=OuterRef("ability_id"), definition__purpose="retention")),
+    ).prefetch_related(
         Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.filter(source_edit__lte=base).order_by("-source_edit", "id")[:HISTORY_PAGE_SIZE + 1], to_attr="history_acquisition"),
         Prefetch("assignments", queryset=WikiAbilityAssignment.objects.order_by("tick", "pk")),
         Prefetch("retention_evaluations", queryset=WikiRetentionEvaluation.objects.filter(source_edit__lte=base,
@@ -402,6 +406,12 @@ def _learned_abilities(character, at):
         {
             "id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source,
             "ended_at": item.ended_at,
+            "current_retention": {
+                "source_edit": item.current_retention_source,
+                "evaluation_id": next((str(row.pk) for row in item.history_retention if row.source_edit == item.current_retention_source), None),
+                "status": next((row.status for row in item.history_retention if row.source_edit == item.current_retention_source),
+                    "unresolved" if item.current_retention_source is not None or item.retention_required else "outside"),
+            },
             "repairs": [{"id": str(repair.pk), "source_edit": repair.source_edit, "receipt_id": str(repair.receipt_id),
                          "base_evaluation_id": str(repair.base_evaluation_id),
                          "successor_evaluation_id": str(repair.successor_evaluation_id),
@@ -418,6 +428,7 @@ def _learned_abilities(character, at):
                     "id": str(evaluation.pk), "source_edit": evaluation.source_edit,
                     "learned_at": evaluation.learned_at, "source": evaluation.source,
                     "status": evaluation.status, "rules": evaluation.rules,
+                    "temporal_proof_id": str(evaluation.temporal_proof_id) if evaluation.temporal_proof_id else None,
                 }
                 for evaluation in item.history_acquisition[:HISTORY_PAGE_SIZE]
             ],

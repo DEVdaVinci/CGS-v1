@@ -27,15 +27,22 @@ def record_quest_award(wiki, command):
 
 
 @candidate_check
-def evaluate_grant_rules(grant, purpose, at):
+def evaluate_grant_rules(grant, purpose, at, *, account_id=None, include_proof=False):
     """Share typed evaluation between acquisition and continuing eligibility."""
     if purpose == "retention" and grant.ended_at is not None and at >= grant.ended_at:
-        return "outside", []
+        return ("outside", [], None) if include_proof else ("outside", [])
+    from .wiki_temporal_grants import compute_grant_question, grant_needs_history, summarize_grant_interval
+    if grant_needs_history(grant, purpose, at):
+        if account_id is None:
+            raise ValueError("An author grant history read requires its authenticated principal.")
+        intervals, proof = compute_grant_question(grant, purpose, account_id, grant.character.wiki.edit_counter, tick=at)
+        status, rules = summarize_grant_interval(proof, intervals[0])
+        return (status, rules, proof) if include_proof else (status, rules)
     candidates = list(WikiRuleRevision.objects.filter(
         family__entry=grant.ability, definition__purpose=purpose,
     ).order_by("family_id", "-revision"))
     if not candidates:
-        return "outside", []
+        return ("outside", [], None) if include_proof else ("outside", [])
     applicable = {}
     for revision in candidates:
         if revision.family_id not in applicable and matches_rule_time(
@@ -72,18 +79,18 @@ def evaluate_grant_rules(grant, purpose, at):
 
     statuses = {rule["status"] for rule in rules}
     status = next((status for status in ("failed", "unresolved", "passed") if status in statuses), "outside")
-    return status, rules
+    return (status, rules, None) if include_proof else (status, rules)
 
 
-def record_grant_evaluation(wiki, grant, policy, *, recheck=False):
-    _record_grant_evaluation(wiki, grant, policy, recheck=recheck)
+def record_grant_evaluation(wiki, grant, policy, *, recheck=False, account_id=None):
+    _record_grant_evaluation(wiki, grant, policy, recheck=recheck, account_id=account_id)
     from .wiki_analysis_indexes import publish_context
     publish_context(wiki, "acquisition", grant)
 
 
-def _record_grant_evaluation(wiki, grant, policy, *, recheck=False):
-    status, rules = evaluate_grant_rules(grant, "acquisition", grant.learned_at)
-    previous = grant.evaluations.order_by("-source_edit").first()
+def _record_grant_evaluation(wiki, grant, policy, *, recheck=False, account_id=None):
+    status, rules, proof = evaluate_grant_rules(grant, "acquisition", grant.learned_at, account_id=account_id, include_proof=True)
+    previous = grant.evaluations.select_related("temporal_proof").order_by("-source_edit").first()
     if not rules and previous is None and not WikiRuleRevision.objects.filter(
         family__entry=grant.ability, definition__purpose="acquisition",
     ).exists():
@@ -91,6 +98,9 @@ def _record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     unchanged = previous and (previous.learned_at, previous.source, previous.status, previous.rules) == (
         grant.learned_at, grant.source, status, rules,
     )
+    from .wiki_temporal_grants import persist_grant_proof, same_grant_proof
+    unchanged = unchanged and ((proof is None and previous.temporal_proof_id is None) or
+        (proof is not None and previous.temporal_proof_id is not None and same_grant_proof(previous.temporal_proof.snapshot, proof)))
     if unchanged and recheck:
         return
     if policy == "strict" and status in ("failed", "unresolved"):
@@ -103,6 +113,7 @@ def _record_grant_evaluation(wiki, grant, policy, *, recheck=False):
     WikiGrantEvaluation.objects.create(
         grant=grant, source_edit=wiki.edit_counter + 1, learned_at=grant.learned_at,
         source=grant.source, status=status, rules=rules,
+        temporal_proof=persist_grant_proof(wiki, grant, "acquisition", proof) if proof is not None else None,
     )
 
 
@@ -135,15 +146,15 @@ def grant_recheck_scope(wiki, command, affected, impact=None):
     return grants, policy
 
 
-def refresh_grant_evaluations(wiki, command, affected, impact=None):
+def refresh_grant_evaluations(wiki, command, affected, impact=None, *, account_id=None):
     """Publish selected checks and their reverse indexes under the world lock."""
     grants, policy = grant_recheck_scope(wiki, command, affected, impact)
     for grant in grants.order_by("pk"):
         from .wiki_retention_work import grant_continuation
         continuation = grant_continuation(grant)
         if continuation is not None:
-            continuation.run(wiki, grant, policy)
+            continuation.run(wiki, grant, policy, account_id=account_id)
             continue
-        record_grant_evaluation(wiki, grant, policy, recheck=True)
+        record_grant_evaluation(wiki, grant, policy, recheck=True, account_id=account_id)
         from .wiki_retention import record_retention_evaluations
-        record_retention_evaluations(wiki, grant, policy)
+        record_retention_evaluations(wiki, grant, policy, account_id=account_id)

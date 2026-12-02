@@ -21,6 +21,7 @@ import { WikiCheckingIndex } from './wiki-checking-index'
 import { ActorKnowledge } from './wiki-actor-knowledge'
 import { CanonicalHistoryPanel } from './wiki-history-authoring'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
+import { GrantTemporalProof } from './wiki-grant-proof'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -527,7 +528,7 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
           <li key={check.clause}>
             <strong>{entryName(view, check.trait_id)}</strong>{' · '}
             {{ passed: 'Passed', failed: 'Failed', unresolved: 'Unresolved' }[check.status]}{' · '}
-            {check.actual === null ? 'Actual rating unavailable' : `Actual ${check.actual}`} · Required ≥ {check.minimum}
+            {check.actual === null ? rule.temporal?.varying_actuals.includes(check.clause) ? 'Actual varies across captured histories' : 'Actual rating unavailable' : `Actual ${check.actual}`} · Required ≥ {check.minimum}
             {check.evidence === undefined ? <p className="muted">Rating evidence was not captured in this evaluation.</p>
               : check.evidence.length === 0 ? <p className="muted">No recorded rating evidence at this time.</p>
               : <ul aria-label="Rating evidence">
@@ -545,6 +546,8 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
         </ul>
       </div>
     ))}
+    {evaluation.temporal_proof_id && <GrantTemporalProof worldId={display.worldId} proofId={evaluation.temporal_proof_id}
+      at={evaluation.learned_at} entries={view.entries} entryHref={display.entryHref} />}
   </details>
 }
 
@@ -558,9 +561,12 @@ function GrantHistory({ learned, display, holder, at }: { learned: WikiLearnedAb
   return <>
     {acquisition.rows.map((evaluation, index) => <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} holder={holder} archived={index > 0 || evaluation.id !== learned.evaluations?.[0]?.id} />)}
     <OlderChecks label="Load older acquisition checks" history={acquisition} />
+    {learned.current_retention?.status === 'unresolved' && !learned.current_retention.evaluation_id &&
+      <p role="status">Continuing eligibility is unresolved: the selected assessment generation does not cover this time. Earlier checks remain historical evidence.</p>}
     {retention.rows.map((evaluation, index) => <div key={evaluation.id}>
       <p className="muted">Retention interval · {times(evaluation.from_tick, evaluation.until_tick)}</p>
-      <GrantEvaluation evaluation={{ ...evaluation, learned_at: evaluation.from_tick, source: '' }} purpose="retention" display={display} holder={holder} archived={index > 0 || evaluation.id !== learned.retention_evaluations?.[0]?.id} />
+      <GrantEvaluation evaluation={{ ...evaluation, learned_at: evaluation.from_tick, source: '' }} purpose="retention" display={display} holder={holder}
+        archived={index > 0 || evaluation.id !== (learned.current_retention ? learned.current_retention.evaluation_id : learned.retention_evaluations?.[0]?.id)} />
     </div>)}
     <OlderChecks label="Load older retention checks" history={retention} />
   </>
@@ -858,7 +864,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
               {article.learned_abilities.length ? (
                 <ul className="wiki-records">
                   {article.learned_abilities.map((learned) => (
-                    <li key={learned.id} className="wiki-record" id={'wiki-grant-' + learned.id}>
+                    <li key={learned.id} className={'wiki-record' + (learned.evaluations?.some(row => row.temporal_proof_id) || learned.retention_evaluations?.some(row => row.temporal_proof_id) ? ' wiki-grant-history-record' : '')} id={'wiki-grant-' + learned.id}>
                       <div>
                         <button type="button" className="wiki-reference" disabled={display.navigationLocked}
                           onClick={() => display.openEntry(learned.ability_id)}>{entryName(view, learned.ability_id)}</button>

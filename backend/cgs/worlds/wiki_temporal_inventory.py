@@ -49,6 +49,8 @@ def _reconstruct(snapshot):
         if capture["kind"] not in ("canonical_temporal_slot_snapshot", "canonical_temporal_collection_inventory",
                                     "canonical_temporal_schema_empty_inventory"):
             raise ValueError("Use compatible pinned temporal inventory captures.")
+        if capture.get("version") != (2 if snapshot["query"]["kind"] == "range" else 1):
+            raise ValueError("Retain the compatible exact-position or free-query inventory reader.")
         if capture["world"] != snapshot["world"] or capture["source_edit"] != snapshot["source_edit"] or capture["query"] != snapshot["query"]:
             raise ValueError("Do not mix temporal sources or query positions.")
         captures[_key(slot["entry_id"], slot["field"], slot["qualifier_id"], slot["member_value"], collection)] = capture
@@ -175,7 +177,8 @@ class _Coverage:
 
 
 def prepare_captured_temporal_slot(snapshot, *, lookup_search=False):
-    if (snapshot.get("kind") != KIND or snapshot.get("version") != 2 or snapshot.get("perspective") != "canon"
+    ranged = snapshot.get("query", {}).get("kind") == "range"
+    if (snapshot.get("kind") != KIND or snapshot.get("version") != (3 if ranged else 2) or snapshot.get("perspective") != "canon"
             or snapshot.get("region_profile") != REGION_PROFILE or snapshot.get("precedence_profile") != PRECEDENCE_PROFILE):
         raise ValueError("This inventory requires its compatible pinned region and precedence readers.")
     graph, kinds, catalog, captures, declarations, anchors, boundaries, facts = _reconstruct(snapshot)
@@ -193,7 +196,7 @@ def replay_inherited_temporal_slot(snapshot):
 
 
 def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *, source_edit,
-                                      qualifier_id=None, member_value=None, tick=None, occurrence_id=None):
+                                      qualifier_id=None, member_value=None, tick=None, occurrence_id=None, _unbound_query=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -203,7 +206,7 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
             root = WikiEntry.objects.filter(pk=entry_id, wiki_id=world_id).first()
             if root is None or field not in FIELDS or root.kind not in FIELDS[field].kinds:
                 raise resource_unavailable()
-            context = {"source_edit": source_edit, "tick": tick, "occurrence_id": occurrence_id}
+            context = {"source_edit": source_edit, "tick": tick, "occurrence_id": occurrence_id, "_unbound_query": _unbound_query}
             captures, kinds, results = {}, {str(root.pk): root.kind}, {}
 
             def capture(identity, key, qualifier=None, member=None, collection=False):
@@ -211,9 +214,9 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
                 if cache_key in captures:
                     return captures[cache_key]
                 if kinds[identity] not in FIELDS[key].kinds:
-                    query = {"kind": "occurrence", "id": str(occurrence_id)} if occurrence_id is not None else {"kind": "tick", "tick": tick}
+                    query = {"kind": "range"} if _unbound_query else {"kind": "occurrence", "id": str(occurrence_id)} if occurrence_id is not None else {"kind": "tick", "tick": tick}
                     root_capture = next(iter(captures.values()))
-                    data = {"kind": "canonical_temporal_schema_empty_inventory", "version": 1,
+                    data = {"kind": "canonical_temporal_schema_empty_inventory", "version": 2 if _unbound_query else 1,
                         "world": str(world_id), "source_edit": root_capture["source_edit"], "query": query,
                         "slot": {"entry_id": identity, "field": key, "qualifier_id": str(qualifier) if qualifier else None,
                                  "member_value": member}}
@@ -262,7 +265,7 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
                 "qualifier_kind": FIELDS[key].qualifier_kind} for key in sorted(keys)}
             requirements = {(row["code"], row["event_id"]) for data in captures.values()
                             for row in data.get("outstanding_requirements", [])}
-            snapshot = {"kind": KIND, "version": 2, "perspective": "canon", "world": str(world_id), "branch": str(world_id),
+            snapshot = {"kind": KIND, "version": 3 if _unbound_query else 2, "perspective": "canon", "world": str(world_id), "branch": str(world_id),
                 "source_edit": first["source_edit"], "query": first["query"], "slot": first["slot"],
                 "region_profile": REGION_PROFILE, "precedence_profile": PRECEDENCE_PROFILE,
                 "actor_kinds": list(ACTORS), "definition_kinds": list(DEFINITIONS), "field_catalog": catalog,

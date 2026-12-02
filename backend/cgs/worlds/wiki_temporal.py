@@ -43,6 +43,14 @@ class TemporalDecision:
     evidence: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class IntegerProjection:
+    state: str  # feasible or conflict
+    minimum: int | None = None
+    maximum: int | None = None
+    evidence: tuple[str, ...] = ()
+
+
 @dataclass
 class _Ledger:
     remaining: int = MAX_STEPS
@@ -189,6 +197,22 @@ class SharedPlacement:
         if not candidate._check_feasible():
             return TemporalDecision("refuted", candidate._conflict)
         return TemporalDecision("undetermined")
+
+    def project_integer(self, point):
+        """Exact existential projection of this conjunctive graph onto a point.
+
+        Difference constraints with integer bounds are integral. Every integer
+        between these tight bounds extends to a feasible placement; the bounds
+        describe query possibilities and never assign dates to other points.
+        """
+        if point not in self.points:
+            raise ValueError("Project a declared non-origin point.")
+        if not self._check_feasible():
+            return IntegerProjection("conflict", evidence=self._conflict)
+        upper, upper_paths = self._shortest(ZERO)
+        lower, lower_paths = self._shortest(point)
+        return IntegerProjection("feasible", -lower[ZERO], upper[point],
+            tuple(sorted(upper_paths[point] | lower_paths[ZERO])))
 
     def snapshot(self):
         """Immutable input representation for a later source-authorized capture."""

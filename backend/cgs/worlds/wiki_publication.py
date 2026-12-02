@@ -22,7 +22,7 @@ from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, work_budget
 
 
 RESULT_MODELS = {"worlds.wikigrantevaluation", "worlds.wikiretentionevaluation", "worlds.wikiruleevaluation",
-    "worlds.wikiresponseevaluation", "worlds.wikidiscoveryrun", "worlds.wikirulecandidate"}
+    "worlds.wikiresponseevaluation", "worlds.wikidiscoveryrun", "worlds.wikirulecandidate", "worlds.wikigranttemporalproof"}
 SECTIONS = ("parents", "records", "updates", "contexts")
 
 

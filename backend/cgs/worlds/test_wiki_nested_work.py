@@ -79,8 +79,8 @@ class NestedWorkTests(TransactionTestCase):
             key, before, work = self.queue(command)
         self.assertEqual(initial.call_count, 0)
         calls = []
-        def evaluate(grant, phase, tick):
-            result = evaluate_grant_rules(grant, phase, tick)
+        def evaluate(grant, phase, tick, **kwargs):
+            result = evaluate_grant_rules(grant, phase, tick, **kwargs)
             if phase == "retention":
                 calls.append(tick)
             return result

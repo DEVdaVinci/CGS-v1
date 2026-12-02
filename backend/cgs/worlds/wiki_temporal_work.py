@@ -90,7 +90,7 @@ class TemporalContinuation:
     def capture_inventory(self, snapshot):
         # Added reads may constrain a formerly feasible region. Discard the
         # region prefix whenever the captured input graph grows.
-        proposed = {key: value for key, value in self.state.items() if key not in ("inventory", "regions", "capture")}
+        proposed = {key: value for key, value in self.state.items() if key not in ("inventory", "regions", "capture", "grant_inputs", "projection")}
         self._commit({**proposed, "inventory": snapshot}, snapshot)
 
     def progress(self):

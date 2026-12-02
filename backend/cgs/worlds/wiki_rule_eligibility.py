@@ -27,7 +27,7 @@ class RatingEvidence:
     id: str
     entry_id: str
     value: str
-    from_tick: int
+    from_tick: int | None
     until_tick: int | None
     source: str
     citation_id: str | None

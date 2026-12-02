@@ -666,7 +666,7 @@ def _set_calendar(wiki, command):
     return wiki.pk, set()
 
 
-def _record_learned_ability(wiki, command):
+def _record_learned_ability(wiki, command, account_id=None):
     character = _actor_for(wiki, command["character_id"])
     ability = entry_for(wiki, command["ability_id"], WikiEntry.Kind.ABILITY)
     learned, created = WikiLearnedAbility.objects.get_or_create(
@@ -676,12 +676,13 @@ def _record_learned_ability(wiki, command):
     if not created:
         reject("ABILITY_ALREADY_LEARNED", "This ability already has a learning record for the character.")
     from .wiki_publication_scope import active_generation
-    if active_generation() is None:
-        record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
+    from .wiki_temporal_work import preparing_temporal
+    if active_generation() is None and preparing_temporal() != "candidate":
+        record_grant_evaluation(wiki, learned, command.get("policy", "strict"), account_id=account_id)
     return learned.pk, set()
 
 
-def _correct_learned_ability(wiki, command):
+def _correct_learned_ability(wiki, command, account_id=None):
     learned = _in_world(
         WikiLearnedAbility.objects.filter(character__wiki=wiki), command["learned_ability_id"],
     )
@@ -693,8 +694,9 @@ def _correct_learned_ability(wiki, command):
     learned.source = command.get("source", learned.source)
     learned.save(update_fields=["learned_at", "source"])
     from .wiki_publication_scope import active_generation
-    if active_generation() is None:
-        record_grant_evaluation(wiki, learned, command.get("policy", "strict"))
+    from .wiki_temporal_work import preparing_temporal
+    if active_generation() is None and preparing_temporal() != "candidate":
+        record_grant_evaluation(wiki, learned, command.get("policy", "strict"), account_id=account_id)
     return learned.pk, set()
 
 
@@ -910,6 +912,11 @@ def apply_candidate(wiki, command, account_id):
         if command["expected_edit"] != wiki.edit_counter:
             raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
         record_id, affected = save_response_evidence(wiki, command, account_id)
+    elif command["op"] in ("record_learned_ability", "correct_learned_ability"):
+        handler = _record_learned_ability if command["op"] == "record_learned_ability" else _correct_learned_ability
+        record_id, affected = handler(wiki, command, account_id)
+    elif command["op"] == "apply_repair":
+        record_id, affected = apply_reviewed_repair(wiki, command, account_id)
     elif command["op"] == "set_rule_policy":
         wiki.rule_policy = command["policy"]
         wiki.save(update_fields=["rule_policy"])
@@ -994,13 +1001,14 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 impact = Impact(wiki, command, affected, record_id, before)
                 from .wiki_pending_saves import require_interactive_scope
                 require_interactive_scope(wiki, command, affected, record_id, impact)
-                refresh_grant_evaluations(wiki, command, affected, impact)
+                refresh_grant_evaluations(wiki, command, affected, impact, account_id=account_id)
                 refresh_operational_checks(wiki, command, account_id, impact)
                 refresh_response_evidence(wiki, command, account_id, impact)
                 refresh_event_discovery(wiki, command, record_id, account_id, impact)
                 from .wiki_pending_saves import capture_outputs
                 from .wiki_work_budget import retain_output
-                retain_output(capture_outputs(wiki, [set()] * 6))
+                from .wiki_pending_saves import output_queries
+                retain_output(capture_outputs(wiki, [set()] * len(output_queries(wiki))))
                 finish_candidate(wiki, command, record_id, affected, prior_findings)
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,

@@ -72,7 +72,8 @@ def grant_history_page(grant, phase, at, base_edit, after=None, focus=None):
     if phase == "acquisition":
         query = WikiGrantEvaluation.objects.filter(grant=grant, source_edit__lte=base_edit)
         describe = lambda row: {"id": str(row.pk), "source_edit": row.source_edit,
-            "learned_at": row.learned_at, "source": row.source, "status": row.status, "rules": row.rules}
+            "learned_at": row.learned_at, "source": row.source, "status": row.status, "rules": row.rules,
+            "temporal_proof_id": str(row.temporal_proof_id) if row.temporal_proof_id else None}
     else:
         query = WikiRetentionEvaluation.objects.filter(grant=grant, source_edit__lte=base_edit)
         if not focus:

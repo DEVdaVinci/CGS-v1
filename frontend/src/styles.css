@@ -546,6 +546,8 @@ a { color: var(--accent); }
 .wiki-record:target { background: #edf2ff; }
 .wiki-record .button { min-height: 36px; padding: 0.42rem 0.6rem; font-size: 0.83rem; }
 .wiki-record > div:first-child { flex: 1 1 11rem; }
+.wiki-grant-history-record { display: block; }
+.wiki-grant-history-record > .wiki-repair-actions { margin-top: 0.7rem; }
 .wiki-findings li {
   margin-bottom: 0.38rem;
   padding: 0.65rem;

@@ -73,7 +73,7 @@ def _point_rating(wiki, edit, source, before):
     return character.pk, "actual_rating"
 
 
-def apply_reviewed_repair(wiki, command):
+def apply_reviewed_repair(wiki, command, account_id=None):
     if command.get("branch", str(wiki.pk)) != str(wiki.pk):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     evaluation = WikiGrantEvaluation.objects.select_related("grant__character", "grant__ability").filter(
@@ -131,8 +131,8 @@ def apply_reviewed_repair(wiki, command):
                     Q(ended_at__isnull=True) | Q(ended_at__gt=assignment.tick)).first()
                 from .wiki_grant_evaluations import evaluate_grant_rules
                 if (replacement is None or replacement.pk == grant.pk
-                    or evaluate_grant_rules(replacement, "acquisition", replacement.learned_at)[0] != "passed"
-                    or evaluate_grant_rules(replacement, "retention", assignment.tick)[0] not in ("passed", "outside")):
+                    or evaluate_grant_rules(replacement, "acquisition", replacement.learned_at, account_id=account_id)[0] != "passed"
+                    or evaluate_grant_rules(replacement, "retention", assignment.tick, account_id=account_id)[0] not in ("passed", "outside")):
                     reject("REPLACEMENT_INELIGIBLE", "Choose a replacement with passing acquisition and continuing eligibility.")
                 assignment.grant = replacement
                 assignment.cancelled = False

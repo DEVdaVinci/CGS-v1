@@ -8,31 +8,41 @@ from .wiki_schema import MAX_CLOCK
 from heapq import merge
 from itertools import groupby
 from .wiki_work_budget import charge_nodes
+from django.db.models import Q
+
+
+def retention_assessment(grant, tick):
+    newest = grant.retention_evaluations.only("source_edit").order_by("-source_edit").first()
+    if newest is None:
+        required = WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id, definition__purpose="retention").exists()
+        return None, "unresolved" if required else "outside"
+    selected = grant.retention_evaluations.filter(
+        Q(until_tick__isnull=True) | Q(until_tick__gt=tick), source_edit=newest.source_edit, from_tick__lte=tick,
+    ).only("id", "status", "source_edit", "from_tick", "until_tick", "temporal_proof_id").order_by("-from_tick").first()
+    return selected, selected.status if selected is not None else "unresolved"
 
 
 def retention_at(grant, tick):
-    newest = grant.retention_evaluations.order_by("-source_edit").first()
-    if newest is None:
-        return None
-    return grant.retention_evaluations.filter(
-        source_edit=newest.source_edit, from_tick__lte=tick,
-    ).order_by("-from_tick").first()
+    return retention_assessment(grant, tick)[0]
 
 
-def record_retention_evaluations(wiki, grant, policy):
-    _record_retention_evaluations(wiki, grant, policy)
+def record_retention_evaluations(wiki, grant, policy, *, account_id=None):
+    _record_retention_evaluations(wiki, grant, policy, account_id=account_id)
     from .wiki_analysis_indexes import publish_context
     publish_context(wiki, "retention", grant)
 
 
-def _record_retention_evaluations(wiki, grant, policy):
+def _record_retention_evaluations(wiki, grant, policy, *, account_id=None):
     revisions = WikiRuleRevision.objects.filter(family__entry=grant.ability, definition__purpose="retention")
     if not revisions.exists():
         return
+    from .wiki_temporal_grants import grant_needs_history
+    if grant_needs_history(grant, "retention"):
+        return record_temporal_retention(wiki, grant, policy, account_id)
     ticks = list(retention_ticks(wiki, grant))
     intervals = []
     for index, tick in enumerate(ticks):
-        status, rules = evaluate_grant_rules(grant, "retention", tick)
+        status, rules = evaluate_grant_rules(grant, "retention", tick, account_id=account_id)
         end = ticks[index + 1] if index + 1 < len(ticks) else None
         if intervals and (intervals[-1]["status"], intervals[-1]["rules"]) == (status, rules):
             intervals[-1]["until_tick"] = end
@@ -50,6 +60,23 @@ def _record_retention_evaluations(wiki, grant, policy):
         WikiRetentionEvaluation(grant=grant, source_edit=wiki.edit_counter + 1, **item)
         for item in intervals
     ])
+
+
+def record_temporal_retention(wiki, grant, policy, account_id):
+    from .wiki_temporal_grants import persist_grant_proof, same_grant_proof, temporal_retention_intervals
+    if account_id is None:
+        raise ValueError("A retention history proof requires its authenticated author.")
+    intervals, proof = temporal_retention_intervals(wiki, grant, account_id)
+    newest = grant.retention_evaluations.select_related("temporal_proof").order_by("-source_edit").first()
+    previous = list(grant.retention_evaluations.filter(source_edit=newest.source_edit).order_by("from_tick").values(
+        "from_tick", "until_tick", "status", "rules")) if newest else []
+    if (previous == intervals and newest.temporal_proof_id is not None and same_grant_proof(newest.temporal_proof.snapshot, proof)):
+        return
+    if policy == "strict" and any(row["status"] in ("failed", "unresolved") for row in intervals):
+        reject("RETENTION_REQUIREMENT_FAILED", "Resolve continuing eligibility or save with a flag to preserve its findings.")
+    captured = persist_grant_proof(wiki, grant, "retention", proof)
+    WikiRetentionEvaluation.objects.bulk_create([WikiRetentionEvaluation(grant=grant, source_edit=wiki.edit_counter + 1,
+        temporal_proof=captured, **row) for row in intervals])
 
 
 def retention_ticks(wiki, grant, after=None):
@@ -90,4 +117,5 @@ def describe_retention(item):
     return {
         "id": str(item.pk), "source_edit": item.source_edit, "from_tick": item.from_tick,
         "until_tick": item.until_tick, "status": item.status, "rules": item.rules,
+        "temporal_proof_id": str(item.temporal_proof_id) if item.temporal_proof_id else None,
     }

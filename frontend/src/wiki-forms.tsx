@@ -655,7 +655,7 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
   const [ability, setAbility] = useState(event?.ability_use?.ability_id ?? '')
   const [precision, setPrecision] = useState<EventDatePrecision>(event?.date_precision ?? 'exact')
   const [manualRules, setManualRules] = useState(() => event?.rule_discovery?.associations.map(row => ({ family_id: row.family_id, subject_id: row.bindings.subject?.id ?? '' })) ?? [])
-  const canChangePrecision = !entry && !event?.changes.length
+  const canChangePrecision = !entry && !event?.changes.some(change => change.intent !== 'canonical_history')
   const title = event ? 'Edit event details' : entry ? 'Record dated change' : action ? 'Record action' : 'New event'
   function submit(submission: FormEvent<HTMLFormElement>) {
     submission.preventDefault()
@@ -721,7 +721,7 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
         <TimeInput name="start_tick" label="Earliest possible time" day={event?.date_precision === 'bounded' ? event.start_tick : null} />
         <TimeInput name="end_tick" label="Latest possible time" day={event?.date_precision === 'bounded' ? event.end_tick : null} />
       </div>}
-      {precision !== 'exact' && <p className="muted">State changes require an exact effective time.</p>}
+      {precision !== 'exact' && <p className="muted">Applying a dated state change requires an exact effective time.</p>}
       <label className="field">What happened<textarea name="description" rows={3} maxLength={1500} defaultValue={event?.description} /></label>
       <EventContextFields worldId={worldId} entries={entries} fields={fields} at={at} event={event} events={events} />
       <details className="wiki-event-options" open={!entry || Boolean(event)}>

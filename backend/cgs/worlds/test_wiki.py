@@ -48,7 +48,7 @@ class WikiTests(TransactionTestCase):
         self.edit = 0
 
     def sign_in(self, account):
-        browser = Client(enforce_csrf_checks=True, headers={"X-CGS-Wiki-Read-Version": "6"})
+        browser = Client(enforce_csrf_checks=True, headers={"X-CGS-Wiki-Read-Version": "7"})
         browser.force_login(account)
         return browser, browser.get(SESSION).json()["csrf_token"]
 

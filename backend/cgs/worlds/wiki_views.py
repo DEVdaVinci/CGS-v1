@@ -72,6 +72,16 @@ class WikiStateAssessmentView(CgsView):
             "preview_rule", data, data["source_edit"], _preview_key(request)))
 
 
+class WikiGrantTemporalProofView(CgsView):
+    def get(self, request, world_id, proof_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        _author_query(request)
+        from .wiki_temporal_grants import read_grant_proof
+        return Response(read_grant_proof(world_id, request.user.pk, parse_id(proof_id, "proof_id")))
+
+
 class WikiSearchView(CgsView):
     def get(self, request, world_id):
         query = WikiSearchQuery(data=request.query_params.dict())
@@ -239,21 +249,27 @@ class WikiResponseHistoryView(CgsView):
 
 class WikiGrantHistoryView(CgsView):
     def get(self, request, world_id, grant_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
         from .wiki_schema import WikiGrantHistoryQuery
         from .wiki_rule_history import read_grant_history
         query = WikiGrantHistoryQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
-        return Response(read_grant_history(parse_id(world_id, "world_id"), request.user.pk,
+        return Response(read_grant_history(world_id, request.user.pk,
             parse_id(grant_id, "grant_id"), **query.validated_data))
 
 
 class WikiOperationalHistoryView(CgsView):
     def get(self, request, world_id, entry_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
         from .wiki_schema import WikiHistoryPageQuery
         from .wiki_rule_history import read_operational_history
         query = WikiHistoryPageQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
-        return Response(read_operational_history(parse_id(world_id, "world_id"), request.user.pk,
+        return Response(read_operational_history(world_id, request.user.pk,
             parse_id(entry_id, "entry_id"), **query.validated_data))
 
 

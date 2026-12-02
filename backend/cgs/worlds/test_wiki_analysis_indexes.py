@@ -168,6 +168,7 @@ class AnalysisIndexTests(TransactionTestCase):
             source_edit=self.edit, result=result, dependencies=[], snapshots=[]) for _ in range(count)])
         WikiWorld.objects.filter(pk=self.world).update(analysis_index_version=0)
 
+    @override_settings(WIKI_WORK_CHECKS=64)
     def test_legacy_rebuild_resumes_and_replays_without_changing_canon(self):
         self.legacy_checks(257)
         before = self.edit
@@ -175,13 +176,23 @@ class AnalysisIndexTests(TransactionTestCase):
         first = self.post(command, key=key)
         self.assertEqual(first.status_code, 200, first.json())
         work = WikiRuleWork.objects.get(pk=first.json()["record_id"])
-        self.assertEqual((work.state, work.processed), ("pending", 256))
+        self.assertEqual(work.state, "pending")
+        self.assertGreater(work.processed, 0)
+        self.assertLessEqual(work.processed, 64)
+        first_processed = work.processed
         self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 0)
         replay = self.post(command, expected=before, key=key)
         self.assertEqual(replay.json(), first.json())
-        work.refresh_from_db(); self.assertEqual(work.processed, 256)
-        self.apply({"op": "rebuild_analysis_indexes", "work_id": str(work.pk), "lease_generation": work.lease_generation})
-        work.refresh_from_db()
+        work.refresh_from_db(); self.assertEqual(work.processed, first_processed)
+        for _ in range(32):
+            previous = work.processed
+            self.apply({"op": "rebuild_analysis_indexes", "work_id": str(work.pk), "lease_generation": work.lease_generation})
+            work.refresh_from_db()
+            self.assertGreater(work.processed, previous)
+            if work.state == "complete":
+                break
+        else:
+            self.fail("The bounded rebuild did not complete its 257 captured contexts.")
         self.assertEqual((work.state, work.processed), ("complete", 257))
         self.assertEqual(WikiWorld.objects.get(pk=self.world).analysis_index_version, 2)
         self.assertEqual(self.edit, before)

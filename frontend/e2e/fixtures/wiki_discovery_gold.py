@@ -20,7 +20,7 @@ if mode == "seed":
     fixture = LifecycleDiscoveryTests()
     fixture.owner, fixture.world = owner, created["world"]["id"]
     fixture.path, fixture.edit = f"/api/v1/worlds/{fixture.world}/wiki", 0
-    fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "6"})
+    fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "7"})
     fixture.browser.force_login(owner)
     fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
     fixture.audit_unlinked = False

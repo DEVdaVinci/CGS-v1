@@ -6,6 +6,26 @@ from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, current_budget, wo
 
 
 class SharedPlacementTests(TestCase):
+    def test_integer_projection_matches_every_feasible_query_and_preserves_correlation(self):
+        points = ("opening", "other", "query")
+        choices = [UpperBound("opening", "other", -1), UpperBound("query", "opening", -1),
+            UpperBound("other", "query", 0), UpperBound("query", ZERO, 0)]
+        for size in range(len(choices) + 1):
+            for selected in combinations(choices, size):
+                bounds = [UpperBound(point, ZERO, 3, ("finite-clock",)) for point in points]
+                graph = SharedPlacement(points, [*bounds, *selected])
+                histories = [{ZERO: 0, **dict(zip(points, values))} for values in product(range(4), repeat=3)]
+                queries = {row["query"] for row in histories if all(
+                    row[edge.left] - row[edge.right] <= edge.upper for edge in [*bounds, *selected])}
+                projection = graph.project_integer("query")
+                if queries:
+                    self.assertEqual(projection.state, "feasible")
+                    self.assertEqual(set(range(projection.minimum, projection.maximum + 1)), queries)
+                else:
+                    self.assertEqual((projection.state, projection.minimum, projection.maximum), ("conflict", None, None))
+        with self.assertRaises(ValueError):
+            SharedPlacement(points).project_integer(ZERO)
+
     def test_early_departure_and_potential_closing_use_one_placement(self):
         before = UpperBound("opening", "departure", -1, ("order-opening-departure",))
         graph = SharedPlacement(["opening", "departure"], [before])

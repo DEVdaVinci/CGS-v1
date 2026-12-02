@@ -6,7 +6,7 @@ from cgs.web import world_library
 from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
-    WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView,
+    WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView, WikiGrantTemporalProofView,
     WikiEventDiscoveryView, WikiResponsePreviewView, WikiResponseHistoryView, WikiGrantHistoryView, WikiOperationalHistoryView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
 
@@ -33,6 +33,7 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/changes", WikiChangeView.as_view(), name="wiki-change"),
     path("api/v1/worlds/<str:world_id>/wiki/state-assessments", WikiStateAssessmentView.as_view(), name="wiki-state-assessment"),
     path("api/v1/worlds/<str:world_id>/wiki/history-evidence", WikiHistoryEvidenceView.as_view(), name="wiki-history-evidence"),
+    path("api/v1/worlds/<str:world_id>/wiki/grant-temporal-proofs/<str:proof_id>", WikiGrantTemporalProofView.as_view(), name="wiki-grant-temporal-proof"),
     path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>", WikiRuleWorkView.as_view(), name="wiki-rule-work"),
     path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>/preview", WikiPreviewResultView.as_view(), name="wiki-preview-result"),
     path("api/v1/worlds/<str:world_id>/wiki/evaluations/preview", WikiRulePreviewView.as_view(), name="wiki-rule-preview"),

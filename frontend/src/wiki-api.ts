@@ -133,6 +133,7 @@ export type WikiEvent = {
 
 export type WikiGrantEvaluation = {
   id: string
+  temporal_proof_id?: string | null
   source_edit: number
   learned_at: number
   source: string
@@ -143,6 +144,7 @@ export type WikiGrantEvaluation = {
     status: 'passed' | 'failed' | 'unresolved'
     rating_status?: 'passed' | 'failed' | 'unresolved'
     quest_award?: { award_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null } | null
+    temporal?: { cases: number[]; varying_actuals: string[]; applicability_varies: boolean; quest_varies: boolean }
     checks: {
       clause: string
       trait_id: string
@@ -150,13 +152,14 @@ export type WikiGrantEvaluation = {
       actual: string | null
       minimum: string
       evidence?: {
-        id: string; entry_id: string; value: string; from_tick: number; until_tick: number | null
+        id: string; entry_id: string; value: string; from_tick: number | null; until_tick: number | null
         source: string; citation_id: string | null
       }[]
     }[]
   }[]
 }
 export type WikiLearnedAbility = {
+  current_retention?: { source_edit: number | null; evaluation_id: string | null; status: 'passed' | 'failed' | 'unresolved' | 'outside' }
   evaluation_history_pages?: { acquisition: WikiHistoryPageInfo; retention: WikiHistoryPageInfo }
   ended_at?: number | null
   repairs?: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;
@@ -284,7 +287,7 @@ export type WikiTemporalEvidence = {
       coverage: { value: WikiRuleValue } | null }[] }[]
   positions: { events: { id: string; name: string; date_precision: string }[] }[]
   reads: { snapshot: { captures: {
-    declarations?: { id: string; entry_id: string; field: string; value: WikiValue; from_tick: number | null; until_tick: number | null; opened_by_id: string | null }[]
+    declarations?: { id: string; entry_id: string; field: string; qualifier_id?: string | null; value: WikiValue; from_tick: number | null; until_tick: number | null; opened_by_id: string | null }[]
     events?: { id: string; name: string; date_precision: string }[]
     boundaries?: { id: string; assertion_id: string; event_id: string; source_id: string; active: boolean }[]
     applied_ends?: { assertion_id: string; state: 'selected' | 'unbounded' | 'undetermined';
@@ -292,6 +295,16 @@ export type WikiTemporalEvidence = {
     orders?: { id: string; before_id: string; after_id: string; source_id: string; active: boolean }[]
     coverages?: { id: string; source_id: string; entry_id: string; field: string; selection: string; initial_state_complete: boolean; active: boolean }[]
   }[] } }[]
+}
+export type WikiGrantProof = { kind: 'grant_temporal_proof'; version: 1; id: string; source_edit: number; snapshot: {
+  kind: 'canonical_grant_phase_proof'; version: 1; profile: string; purpose: 'acquisition' | 'retention';
+  query: { kind: 'tick'; tick: number } | { kind: 'range' }; reads: WikiTemporalEvidence['reads'];
+  regions: { state: string; value_json: string | null; details: { conflicting_traits?: string[] } | null }[];
+  intervals: { from_tick: number; until_tick: number | null; conclusions: string[]; cases: number[]; conflict: boolean }[]
+} }
+export function getWikiGrantProof(worldId: string, proofId: string, signal: AbortSignal) {
+  return request<WikiGrantProof>(wikiPath(worldId) + '/grant-temporal-proofs/' + proofId,
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': '7' } })
 }
 export type WikiOperationalCheck = {
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
@@ -367,7 +380,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
-  read_version: 6
+  read_version: 7
   history_authoring?: boolean
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
@@ -590,7 +603,7 @@ export function getHistoryEvidence<T = WikiHistoryRecord>(worldId: string, kind:
   const params = new URLSearchParams({ kind })
   for (const [key, value] of Object.entries(scope)) if (value !== undefined) params.set(key, String(value))
   return request<WikiHistoryEvidence<T>>(wikiPath(worldId) + '/history-evidence?' + params,
-    { signal, headers: { 'X-CGS-Wiki-Read-Version': '6' } })
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': '7' } })
 }
 export type WikiStateQuestion = { entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null; query: WikiHistoryPosition }
 export type WikiStateResult = { kind: 'canonical_slot_states'; version: 1; source_edit: number; computation: 'complete';
@@ -679,9 +692,9 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': '6' },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': '7' },
   }).then(view => {
-    if (view.read_version !== 6) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    if (view.read_version !== 7) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
 }
@@ -807,11 +820,11 @@ export type WikiHistoryPage<T> = WikiHistoryPageInfo & { history: T[] }
 export function getWikiGrantHistory<T>(worldId: string, grantId: string, phase: 'acquisition' | 'retention', at: number,
   baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiHistoryPage<T>>(wikiPath(worldId) + '/grants/' + grantId + '/history?'
-    + new URLSearchParams({ phase, at: String(at), base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal })
+    + new URLSearchParams({ phase, at: String(at), base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '7' } })
 }
 export function getWikiOperationalHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiHistoryPage<WikiOperationalCheck>>(wikiPath(worldId) + '/entries/' + entryId + '/operational-history?'
-    + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal })
+    + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '7' } })
 }
 export function getWikiResponseHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiResponseHistoryPage>(wikiPath(worldId) + '/entries/' + entryId + '/response-history?'

@@ -58,16 +58,16 @@ class GrantContinuation:
         self.budget.retain(piece)
         merge_outputs(self.outputs, piece)
 
-    def run(self, wiki, grant, policy):
+    def run(self, wiki, grant, policy, *, account_id=None):
         from .wiki_grant_evaluations import record_grant_evaluation
         try:
             if not self.state.get("acquisition_done"):
                 with transaction.atomic():
-                    record_grant_evaluation(wiki, grant, policy, recheck=True)
+                    record_grant_evaluation(wiki, grant, policy, recheck=True, account_id=account_id)
                     self.capture(wiki)
                 self.state["acquisition_done"] = True
                 self.completed += 1
-            self.retention(wiki, grant, policy)
+            self.retention(wiki, grant, policy, account_id=account_id)
         except WorkBudgetExceeded as error:
             raise NestedWorkPending(str(error)) from error
 
@@ -95,10 +95,21 @@ class GrantContinuation:
         state["first_id"] = state["first_id"] or identity
         state["tail"] = None
 
-    def retention(self, wiki, grant, policy):
+    def retention(self, wiki, grant, policy, *, account_id=None):
         from .wiki_grant_evaluations import evaluate_grant_rules
         from .wiki_retention import retention_ticks
         from .wiki_analysis_indexes import context_snapshot, publish_snapshot
+        from .wiki_temporal_grants import grant_needs_history
+        if grant_needs_history(grant, "retention"):
+            from .wiki_retention import record_temporal_retention
+            with transaction.atomic():
+                record_temporal_retention(wiki, grant, policy, account_id)
+                publish_snapshot(wiki, context_snapshot(wiki, "retention", grant), wiki.edit_counter + 1)
+                self.capture(wiki)
+                self.outputs["retention_decisions"][str(grant.pk)] = {
+                    "changed": grant.retention_evaluations.filter(source_edit=wiki.edit_counter + 1).exists(), "complete": True}
+            self.state["temporal_retention_done"] = True
+            return
         if "retention" not in self.state:
             self.state["retention"] = self.initialize_retention(grant)
         state = self.state["retention"]
@@ -110,7 +121,7 @@ class GrantContinuation:
                     # A timed-out SQL read aborts only this leaf savepoint. Earlier
                     # pure intervals and their cursor remain available to checkpoint.
                     with transaction.atomic():
-                        status, rules = evaluate_grant_rules(grant, "retention", tick)
+                        status, rules = evaluate_grant_rules(grant, "retention", tick, account_id=account_id)
                         interval = {"from_tick": tick, "until_tick": end, "status": status, "rules": rules}
                         self.budget.retain(interval)
                         tail = state["tail"]

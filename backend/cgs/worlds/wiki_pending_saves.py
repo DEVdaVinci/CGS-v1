@@ -11,7 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 from cgs.api import CgsError
 from .models import (MutationReceipt, WikiAnalysisContext, WikiAnalysisDependency,
-    WikiDiscoveryRun, WikiGrantEvaluation, WikiRetentionEvaluation,
+    WikiDiscoveryRun, WikiGrantEvaluation, WikiGrantTemporalProof, WikiRetentionEvaluation,
     WikiResponseEvaluation, WikiRuleCandidate, WikiRuleEvaluation, WikiRuleWork,
     WikiRuleWorkChunk, WikiFinding, WikiWorld, World)
 from .services import digest_json
@@ -101,7 +101,8 @@ class BatchImpact:
 
 def output_queries(wiki):
     source = wiki.edit_counter + 1
-    return (WikiGrantEvaluation.objects.filter(grant__character__wiki=wiki, source_edit=source),
+    return (WikiGrantTemporalProof.objects.filter(grant__character__wiki=wiki, source_edit=source),
+        WikiGrantEvaluation.objects.filter(grant__character__wiki=wiki, source_edit=source),
         WikiRetentionEvaluation.objects.filter(grant__character__wiki=wiki, source_edit=source),
         WikiRuleEvaluation.objects.filter(subject__wiki=wiki, source_edit=source),
         WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki, source_edit=source),
@@ -175,7 +176,7 @@ def collect_validation_batch(work_id, generation):
                         try:
                             with transaction.atomic(), continuing_grant(continuation if PHASES[phase] == "grant" else None), continuing_discovery(continuation if PHASES[phase] == "event" else None), continuing_response(continuation if PHASES[phase] == "response" else None), continuing_temporal(continuation if PHASES[phase] == "operational" else None):
                                 if PHASES[phase] == "grant":
-                                    refresh_grant_evaluations(wiki, command, affected, batch)
+                                    refresh_grant_evaluations(wiki, command, affected, batch, account_id=work.principal_id)
                                 elif PHASES[phase] == "operational":
                                     refresh_operational_checks(wiki, command, work.principal_id, batch)
                                     continuation.capture(wiki)

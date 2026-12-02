@@ -34,12 +34,10 @@ def capture_grant_assessment(wiki, grant_id, tick):
         "id", "character_id", "ability_id", "learned_at", "ended_at").first()
     if grant is None:
         raise resource_unavailable()
-    acquisition = grant.evaluations.order_by("-source_edit").values("id", "status").first()
-    retention_source = grant.retention_evaluations.order_by("-source_edit").values_list("source_edit", flat=True).first()
-    retention = grant.retention_evaluations.filter(source_edit=retention_source, from_tick__lte=tick).order_by(
-        "-from_tick").values("id", "status").first() if retention_source is not None else None
+    acquisition = grant.evaluations.order_by("-source_edit").values("id", "status", "temporal_proof_id").first()
+    from .wiki_retention import retention_assessment
+    retention, retention_status = retention_assessment(grant, tick)
     acquisition_status = acquisition["status"] if acquisition else "outside"
-    retention_status = retention["status"] if retention else "outside"
     statuses = {acquisition_status, retention_status}
     status = "failed" if "failed" in statuses else "unresolved" if statuses - {"passed", "outside"} else "passed"
     reason = "GRANT_ASSESSMENT_" + status.upper()
@@ -52,7 +50,9 @@ def capture_grant_assessment(wiki, grant_id, tick):
         "assessment_tick": tick, "acquisition": acquisition_status, "retention": retention_status,
         "status": status, "reason": reason, "_audit": {
             "acquisition_evaluation": str(acquisition["id"]) if acquisition else None,
-            "retention_evaluation": str(retention["id"]) if retention else None}}
+            "retention_evaluation": str(retention.pk) if retention else None,
+            "acquisition_proof": str(acquisition["temporal_proof_id"]) if acquisition and acquisition["temporal_proof_id"] else None,
+            "retention_proof": str(retention.temporal_proof_id) if retention and retention.temporal_proof_id else None}}
     return grant, snapshot
 
 
