@@ -1107,6 +1107,22 @@ class WikiAssertionEventBoundary(CreatedRecord):
         ]
 
 
+class WikiAppliedTransitionEnd(CreatedRecord):
+    """A W1 next-producer expiry, distinct from a declared actual end.
+
+    The capture pins the original selection. Compatible readers revalidate the
+    derived boundary against the current source without changing that capture.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    assertion = models.OneToOneField(WikiAssertion, on_delete=models.RESTRICT, related_name="applied_end")
+    applied_event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="derived_effect_ends")
+    next_producer = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, related_name="preceding_applied_effects")
+    boundary_event = models.ForeignKey(WikiEvent, null=True, on_delete=models.RESTRICT, related_name="derived_predecessor_ends")
+    source_edit = models.PositiveBigIntegerField()
+    profile = models.CharField(max_length=64)
+    capture = models.JSONField()
+
+
 class WikiEventOrderEvidence(CreatedRecord):
     """An independently sourced strict order, separate from outline and cause."""
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)

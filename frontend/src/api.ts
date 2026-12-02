@@ -27,7 +27,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    readonly fieldErrors: { code: string; message: string; pointer?: string }[] = [],
+    readonly fieldErrors: { code: string; message: string; pointer?: string;
+      related_record?: { kind: 'history_boundary'; id: string; entry_id: string } }[] = [],
     readonly conflictRevision?: number,
   ) {
     super(code)

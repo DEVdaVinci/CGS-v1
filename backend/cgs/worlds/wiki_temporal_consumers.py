@@ -2,7 +2,7 @@
 
 from django.db.models import Exists, OuterRef, Q
 
-from .models import WikiAssertion, WikiAssertionEventBoundary
+from .models import WikiAppliedTransitionEnd, WikiAssertion, WikiAssertionEventBoundary
 from .wiki_records import PLAN_ORDERS
 from .wiki_schema import ACTORS, FIELDS
 from .wiki_temporal import TemporalProfileExceeded
@@ -17,7 +17,8 @@ def _symbolic(rows):
     # Retired metadata may take the compatible path too. The actual provider
     # selects its current source; this conservative dispatch changes no fact.
     ends = WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))
-    return rows.annotate(_symbolic_end=Exists(ends)).filter(Q(from_tick__isnull=True) | Q(_symbolic_end=True)).exists()
+    derived = WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))
+    return rows.annotate(_symbolic_end=(Exists(ends) | Exists(derived))).filter(Q(from_tick__isnull=True) | Q(_symbolic_end=True)).exists()
 
 
 def _incoming_affected(entry):

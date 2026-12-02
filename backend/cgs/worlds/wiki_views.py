@@ -47,6 +47,31 @@ class WikiView(CgsView):
         )))
 
 
+class WikiHistoryEvidenceView(CgsView):
+    def get(self, request, world_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        from .wiki_schema import HistoryEvidenceQuery
+        from .wiki_history_authoring import read_history_evidence
+        form = HistoryEvidenceQuery(data=request.query_params.dict())
+        form.is_valid(raise_exception=True)
+        return Response(read_history_evidence(world_id, request.user.pk, **form.validated_data))
+
+
+class WikiStateAssessmentView(CgsView):
+    def post(self, request, world_id):
+        _author_query(request)
+        if len(request._request.body) > 4096:
+            raise CgsError(413, "ASSESSMENT_TOO_LARGE", "Choose at most eight explicit state questions.")
+        from .wiki_schema import StateAssessmentInput
+        form = StateAssessmentInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk,
+            "preview_rule", data, data["source_edit"], _preview_key(request)))
+
+
 class WikiSearchView(CgsView):
     def get(self, request, world_id):
         query = WikiSearchQuery(data=request.query_params.dict())

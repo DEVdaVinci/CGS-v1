@@ -210,8 +210,9 @@ def check_hierarchies(wiki, affected):
         rows = WikiAssertion.objects.filter(entry__wiki=wiki, field__in=fields)
         if field == "located_in":
             rows = rows.filter(entry__kind=WikiEntry.Kind.PLACE)
-        from .models import WikiAssertionEventBoundary
-        rows = rows.annotate(_temporal_end=Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))))
+        from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
+        rows = rows.annotate(_temporal_end=(Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk")))))
         declarations = list(rows.values_list("entry_id", "value", "from_tick", "until_tick", "_temporal_end"))
         if any(start is None or boundary for _, _, start, _, boundary in declarations):
             from .wiki_temporal_hierarchy import capture_hierarchy

@@ -609,6 +609,108 @@ class RecordFact(StateValue):
     citation_id = WikiRef(allow_null=True, required=False)
 
 
+class TemporalPosition(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("tick", "event"))
+    tick = ExactClock(required=False)
+    event_id = WikiRef(required=False)
+
+    def validate(self, attrs):
+        expected = {"kind", "tick" if attrs["kind"] == "tick" else "event_id"}
+        if set(attrs) != expected:
+            raise serializers.ValidationError("Choose one exact tick or one occurrence, without substituting a date.")
+        return attrs
+
+
+class CanonicalHistoryBasis(StrictSerializer):
+    basis = serializers.ChoiceField(choices=("world_authored_canon",))
+    source_id = WikiRef()
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
+
+
+class RecordCanonicalHistory(StateValue, CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_canonical_history",))
+    intent = serializers.ChoiceField(choices=("canonical_history",))
+    event_id = WikiRef()
+    declaration = serializers.ChoiceField(choices=("value", "member", "end"))
+    persistence = serializers.ChoiceField(choices=("standing",))
+    end_assertion_id = WikiRef(allow_null=True, default=None)
+    end_relation = serializers.ChoiceField(choices=("same_boundary",), required=False)
+    source_note = TextField(max_length=500, allow_blank=True, default="")
+
+
+class RecordEventOrder(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_event_order",))
+    before_id = WikiRef()
+    after_id = WikiRef()
+    revision_id = WikiRef(required=False)
+    active = serializers.BooleanField(default=True)
+
+
+class RecordHistoryCoverage(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_history_coverage",))
+    entry_id = WikiRef()
+    field = serializers.ChoiceField(choices=tuple(FIELDS))
+    qualifier_id = WikiRef(allow_null=True, default=None)
+    member_value = serializers.JSONField(allow_null=True, default=None)
+    selection = serializers.ChoiceField(choices=("slot", "collection"))
+    scope = serializers.ChoiceField(choices=("all_producers",))
+    initial_state_complete = serializers.BooleanField()
+    through = TemporalPosition()
+    revision_id = WikiRef(required=False)
+    active = serializers.BooleanField(default=True)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["from"] = TemporalPosition()
+        return fields
+
+
+class CorrectEventBoundary(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("correct_event_boundary",))
+    intent = serializers.ChoiceField(choices=("canonical_history",))
+    revision_id = WikiRef()
+    event_id = WikiRef()
+    active = serializers.BooleanField()
+    end_relation = serializers.ChoiceField(choices=("same_boundary",), required=False)
+
+
+class StateAssessmentQuestion(StrictSerializer):
+    entry_id = WikiRef()
+    field = serializers.ChoiceField(choices=tuple(FIELDS))
+    qualifier_id = WikiRef(allow_null=True, default=None)
+    member_value = serializers.JSONField(allow_null=True, default=None)
+    query = TemporalPosition()
+
+
+class StateAssessmentInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("state_assessment",))
+    version = serializers.IntegerField(min_value=1, max_value=1)
+    source_edit = ExactClock()
+    questions = StateAssessmentQuestion(many=True, min_length=1, max_length=8)
+
+
+class HistoryEvidenceQuery(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("assertions", "boundaries", "orders", "coverages", "occurrences"))
+    subject = WikiRef(required=False)
+    event = WikiRef(required=False)
+    boundary = WikiRef(required=False)
+    field = serializers.ChoiceField(choices=tuple(FIELDS), required=False)
+    qualifier = WikiRef(required=False)
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+    q = TextField(max_length=100, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if attrs["kind"] != "occurrences" and not any(attrs.get(key) for key in ("subject", "event", "boundary")):
+            raise serializers.ValidationError("Choose the subject or occurrence whose history is being reviewed.")
+        if attrs.get("boundary") and attrs["kind"] != "boundaries":
+            raise serializers.ValidationError("A boundary identity belongs to the ending catalog.")
+        if attrs["q"] and attrs["kind"] != "occurrences":
+            raise serializers.ValidationError("Name search belongs to the occurrence picker.")
+        if (attrs.get("field") and attrs["kind"] not in ("assertions", "boundaries", "coverages")) or (attrs.get("qualifier") and not attrs.get("field")):
+            raise serializers.ValidationError("Slot filters belong to a declaration, ending or coverage catalog.")
+        return attrs
+
+
 class CorrectFact(StrictSerializer):
     op = serializers.ChoiceField(choices=("correct_fact",))
     assertion_id = WikiRef()
@@ -1100,6 +1202,10 @@ class RemoveMapPin(StrictSerializer):
 
 
 COMMANDS = {
+    "record_canonical_history": RecordCanonicalHistory,
+    "record_event_order": RecordEventOrder,
+    "record_history_coverage": RecordHistoryCoverage,
+    "correct_event_boundary": CorrectEventBoundary,
     "rebuild_analysis_indexes": RebuildAnalysisIndexes,
     "restart_rule_discovery": RestartRuleDiscovery,
     "review_rule_candidate": ReviewRuleCandidate,

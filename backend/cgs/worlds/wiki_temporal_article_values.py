@@ -9,7 +9,7 @@ from django.db.models import Exists, OuterRef, Q
 
 from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
-from .models import WikiAssertion, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiEntry, WikiWorld
+from .models import WikiAppliedTransitionEnd, WikiAssertion, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiEntry, WikiWorld
 from .wiki import wiki_access
 from .wiki_records import _describe_values, _direct_values, effective_values
 from .wiki_schema import ACTORS, DEFINITIONS, FIELDS
@@ -35,7 +35,8 @@ def _inventory(entry, visible, *, fields=None):
         selected = WikiAssertion.objects.filter(entry__wiki_id=entry.wiki_id, entry_id__in=pending)
         if fields is not None:
             selected = selected.filter(field__in=fields)
-        rows = _rows(selected.annotate(_temporal_end=Exists(ends.filter(assertion_id=OuterRef("pk"))))
+        rows = _rows(selected.annotate(_temporal_end=(Exists(ends.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk")))))
                      .order_by("id"), MAX_INVENTORY_FACTS - len(facts), "article default inventory")
         facts.extend(rows)
         visited.update(pending)
@@ -99,7 +100,8 @@ def read_author_article_values(world_id, account_id, entry_id, *, source_edit, q
             validate_query_position(wiki, query)
             own = list(WikiAssertion.objects.filter(entry=entry).order_by("field", "from_tick", "id"))
             symbolic_world = (WikiAssertionAnchor.objects.filter(assertion__entry__wiki=wiki).exists()
-                or WikiAssertionEventBoundary.objects.filter(assertion__entry__wiki=wiki).exists())
+                or WikiAssertionEventBoundary.objects.filter(assertion__entry__wiki=wiki).exists()
+                or WikiAppliedTransitionEnd.objects.filter(assertion__entry__wiki=wiki).exists())
             if query["kind"] == "tick" and not symbolic_world:
                 return effective_values(entry, own, query["tick"]), None
             visible = temporal_visible_source(world_id, source_edit, nested=nested)
@@ -111,7 +113,8 @@ def read_author_article_values(world_id, account_id, entry_id, *, source_edit, q
             ends = _current(WikiAssertionEventBoundary, "assertion_id", visible, assertion__entry__wiki=wiki).filter(active=True)
             relevant = WikiAssertion.objects.filter(entry_id__in=kinds, entry__wiki=wiki).filter(
                 Q(entry=entry) | Q(field__in=inherited | set(PARENT_FIELDS))).annotate(
-                _temporal_end=Exists(ends.filter(assertion_id=OuterRef("pk")))).filter(
+                _temporal_end=(Exists(ends.filter(assertion_id=OuterRef("pk"))) |
+                    Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))).filter(
                 Q(from_tick__isnull=True) | Q(_temporal_end=True))
             changed_fields = set(_rows(relevant.values_list("field", flat=True).distinct(), len(FIELDS), "article temporal fields"))
             if query["kind"] == "tick" and not changed_fields:

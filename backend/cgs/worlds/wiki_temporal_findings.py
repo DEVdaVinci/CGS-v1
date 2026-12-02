@@ -1,11 +1,12 @@
 """Canonical overlap findings with symbolic scopes, without invented dates."""
 
-from .models import WikiAssertionAnchor, WikiAssertionEventBoundary, WikiWorld
+from .models import WikiAppliedTransitionEnd, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiWorld
 from .wiki_temporal import TemporalProfileExceeded, SharedPlacement
 from .wiki_temporal_reads import (MAX_RECORDS, _bad_source, _current, _rows, _source, _term,
     capture_temporal_position_graph, compile_temporal_assertions)
 from .wiki_temporal_source import temporal_visible_source
 from .wiki_work_budget import charge_nodes
+from .services import digest_json
 
 
 def symbolic_overlap_findings(assertions):
@@ -19,9 +20,9 @@ def symbolic_overlap_findings(assertions):
     identities = [row.pk for row in assertions]
     annotated = [getattr(row, "_wiki_temporal_boundary_present", None) for row in assertions]
     has_boundary = (any(annotated) if all(value is not None for value in annotated) else
-                    WikiAssertionEventBoundary.objects.filter(assertion_id__in=identities).exists())
-    if not (any(row.from_tick is None for row in assertions) or
-            has_boundary):
+                    WikiAssertionEventBoundary.objects.filter(assertion_id__in=identities).exists() or
+                    WikiAppliedTransitionEnd.objects.filter(assertion_id__in=identities).exists())
+    if not (any(row.from_tick is None for row in assertions) or has_boundary):
         return None
     if len(assertions) > MAX_RECORDS:
         raise TemporalProfileExceeded("symbolic conflict records")
@@ -37,9 +38,9 @@ def symbolic_overlap_findings(assertions):
         _bad_source()
     seeds = {str(row.opened_by_id) for row in assertions if row.opened_by_id}
     seeds.update(str(row.event_id) for row in boundaries.values() if row.active)
-    points, constraints, events, orders, point = capture_temporal_position_graph(wiki, visible, seeds, unbound_query=True)
-    records, declarations, intrinsic = compile_temporal_assertions(assertions, anchors, boundaries, point)
-    graph = SharedPlacement(points, [*constraints, *intrinsic])
+    from .wiki_applied_ends import compile_temporal_source
+    records, declarations, graph, events, orders, point, applied = compile_temporal_source(
+        wiki, visible, assertions, anchors, boundaries, seeds, unbound_query=True)
     findings = []
     base = graph.conjunction(())
     if base.state == "conflict":
@@ -47,7 +48,10 @@ def symbolic_overlap_findings(assertions):
         details = {"kind": "temporal_finding_scope", "version": 1, "source_edit": visible,
             "graph": graph.snapshot(), "conditions": [], "state": "conflicting_temporal_evidence",
             "evidence": list(base.evidence), "declarations": declarations}
-        return [("temporal:" + ":".join(ids), "CANON_CONFLICT", ids, None, None, details)]
+        key = "temporal:" + ":".join(ids)
+        if len(key) > 100:
+            key = "temporal:sha256:" + digest_json(ids)
+        return [(key, "CANON_CONFLICT", ids, None, None, details)]
     for index, first in enumerate(records):
         for second in records[index + 1:]:
             charge_nodes()

@@ -18,6 +18,19 @@ from .wiki_work_budget import WorkBudget, charge_nodes, profile, retain_output, 
 STATE_PROFILE = "cgs.canonical-requested-slot-states.v1"
 
 
+def preview_requested_states(world_id, account_id, request):
+    """Read-only Wiki adapter run through the existing isolated preview worker."""
+    keys = []
+    for row in request["questions"]:
+        query = row["query"]
+        position = ({"kind": "tick", "tick": query["tick"]} if query["kind"] == "tick" else
+                    {"kind": "occurrence", "id": query["event_id"]})
+        keys.append(TemporalReadKey.capture(row["entry_id"], row["field"], position,
+            qualifier_id=row["qualifier_id"], member_value=row["member_value"]))
+    report, capture = read_author_slot_states(world_id, account_id, source_edit=request["source_edit"], keys=keys)
+    return {**report, "source_edit": capture["source_edit"], "capture": capture}
+
+
 def _descriptor(key):
     return {"entry_id": key.entry_id, "field": key.field, "qualifier_id": key.qualifier_id,
             "member_value": json.loads(key.member_json), "query": json.loads(key.query_json)}

@@ -131,15 +131,16 @@ def capture_hierarchy(wiki, field, sources, *, assertions=None):
         _bad_source()
     seeds = {str(row.opened_by_id) for row in facts if row.opened_by_id}
     seeds.update(str(row.event_id) for row in boundaries.values() if row.active)
-    points, constraints, events, orders, point = capture_temporal_position_graph(wiki, visible, seeds, unbound_query=True)
-    records, declarations, intrinsic = compile_temporal_assertions(facts, anchors, boundaries, point)
+    from .wiki_applied_ends import compile_temporal_source
+    records, declarations, graph, events, orders, point, applied = compile_temporal_source(
+        wiki, visible, facts, anchors, boundaries, seeds, unbound_query=True)
     by_id = {str(row.pk): row for row in facts}
     edges = [TemporalEdge(record.identity, str(by_id[record.identity].entry_id), by_id[record.identity].value,
                           record.validity, record.evidence) for record in records]
-    graph = SharedPlacement(points, [*constraints, *intrinsic])
     snapshot = {"kind": "canonical_hierarchy_capture", "version": 1, "profile": HIERARCHY_PROFILE,
         "projection_profile": PROJECTION_PROFILE, "world": str(wiki.pk), "source_edit": visible,
         "field": field, "sources": sorted(map(str, sources)), "question": point, "graph": graph.snapshot(),
+        **({"applied_ends": applied} if applied else {}),
         "anchors": [{"declaration_kind": "canonical_history", **_row_data(row,
             ("assertion_id", "source_id", "basis", "persistence", "source_edit"))} for row in anchors.values()],
         "boundaries": [{"id": str(row.pk), "declaration_kind": "canonical_history", **_row_data(row,

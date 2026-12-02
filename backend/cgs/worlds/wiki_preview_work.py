@@ -228,7 +228,11 @@ def run_claimed_preview(claim):
                         from .wiki_actor_preview import evaluate_actor
                         result = evaluate_actor(work.wiki_id, work.principal_id, request)
                     else:
-                        result = preview_rating_candidate(work.wiki_id, work.principal_id, request)
+                        if request.get("kind") == "state_assessment":
+                            from .wiki_temporal_state import preview_requested_states
+                            result = preview_requested_states(work.wiki_id, work.principal_id, request)
+                        else:
+                            result = preview_rating_candidate(work.wiki_id, work.principal_id, request)
                 elif work.kind in ("preview_repairs", "preview_repair_ranges"):
                     result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
                 else:

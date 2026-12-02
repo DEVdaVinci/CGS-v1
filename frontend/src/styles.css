@@ -575,7 +575,7 @@ a { color: var(--accent); }
 .wiki-repair-option > p { margin-block: 0.5rem; }
 .wiki-repair-follow-ups { border-inline-start: 2px solid var(--line); margin-block-start: 0.5rem; padding-inline-start: 1rem; }
 .wiki-form-row { display: grid; gap: 0.8rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.wiki-form select, .wiki-history-controls select, .wiki-timeline-filters select {
+.wiki-form select, .wiki-history-controls select, .wiki-timeline-filters select, .wiki-history-evidence select {
   min-height: 45px;
   width: 100%;
   min-width: 0;

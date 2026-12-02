@@ -342,7 +342,7 @@ function DateWindowInput({ name, label, initial, required }: {
   </fieldset>
 }
 
-function readValue(value: FormDataEntryValue | null, field: WikiField): WikiValue {
+export function readValue(value: FormDataEntryValue | null, field: WikiField): WikiValue {
   const text = String(value ?? '')
   return field.value_kind === 'integer' ? Number(text) : text
 }

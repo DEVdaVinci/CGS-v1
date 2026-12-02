@@ -19,6 +19,7 @@ import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedRes
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
 import { WikiCheckingIndex } from './wiki-checking-index'
 import { ActorKnowledge } from './wiki-actor-knowledge'
+import { CanonicalHistoryPanel } from './wiki-history-authoring'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
@@ -565,7 +566,7 @@ function GrantHistory({ learned, display, holder, at }: { learned: WikiLearnedAb
   </>
 }
 
-function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel, knowledgePanel }: {
+function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel, knowledgePanel, canonicalPanel }: {
   article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit | RuleEdit) => void
   onPreview?: (preview: RulePreview) => void
   breadcrumbs: ReactNode
@@ -576,6 +577,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
   onLayoutEdit?: (edit: LayoutEdit) => void
   mapPanel?: ReactNode
   knowledgePanel?: ReactNode
+  canonicalPanel?: ReactNode
 }) {
   const { view } = display
   const isPlace = article.entry.kind === 'place'
@@ -988,7 +990,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                       {fact.effective_interval.end.kind === 'occurrence' && <button type="button" className="wiki-reference"
                         disabled={display.navigationLocked} onClick={() => {
                           if (fact.effective_interval.end.kind === 'occurrence') onTimeline(fact.effective_interval.end.id)
-                        }}>View ending occurrence · {fact.effective_interval.end.name}</button>}
+                        }}>View ending occurrence · {fact.effective_interval.end.name}</button>}{' '}
                       {fact.citation_id && <p>Source article <EntryReference {...display} id={fact.citation_id} at={null} /></p>}
                       {fact.source && <p className="muted">Source: {fact.source}</p>}
                       {fact.event_id && <button type="button" className="wiki-reference" disabled={display.navigationLocked}
@@ -1059,6 +1061,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         <LastSightings article={article} display={display} />
         <Observations article={article} display={display} />
         {knowledgePanel}
+        {canonicalPanel}
       </>}
       {!view.viewpoint && history && Boolean(article.discoveries?.length) && (
         <section className="wiki-block" aria-label="Recorded discoveries">
@@ -1112,6 +1115,8 @@ export function Wiki({ account, worldId, onAuthError }: {
   const [editing, setEditing] = useState<WikiEdit | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [endingReview, setEndingReview] = useState<{ id: string; entry_id: string }>()
+  useEffect(() => { if (!saveError) setEndingReview(undefined) }, [saveError])
   const [validationProgress, setValidationProgress] = useState<number | null>(() => attempt?.validation?.processed ?? null)
   const [stale, setStale] = useState(false)
   const [notice, setNotice] = useState('')
@@ -1406,6 +1411,8 @@ export function Wiki({ account, worldId, onAuthError }: {
           setSaveError('The validation source changed. Reload the current Wiki and review the proposed edit before submitting it again.')
         } else {
           setSaveError(error.fieldErrors.map((item) => item.message).join(' ') || 'CGS couldn’t save this change.')
+          const related = error.fieldErrors.find(item => item.related_record?.kind === 'history_boundary')?.related_record
+          setEndingReview(related)
         }
       } else {
         setSaveError('CGS couldn’t confirm the save. Retry to recover the same request.')
@@ -1510,6 +1517,9 @@ export function Wiki({ account, worldId, onAuthError }: {
           {pinEditing && <p className="notice wiki-message" role="status">Save or cancel the pin to leave this map.</p>}
           {notice && <p className={'notice wiki-message' + (validationProgress === null ? ' success' : '')} role="status">{notice}</p>}
           {saveError && <p className="error-message wiki-message" role="alert">{saveError}</p>}
+          {saveError && endingReview && <p className="wiki-message"><a className="wiki-reference" target="_blank" rel="noreferrer"
+            href={wikiHref(worldId, { at: null, viewAs: '', entryId: endingReview.entry_id, history: true }) + '#wiki-boundary-' + endingReview.id}>
+            Review the exact ending in subject History (opens in a new tab)</a></p>}
           {attempt && !saving && (
             <div className="wiki-message form-actions">
               {!saveError && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
@@ -1594,6 +1604,11 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {!editing && (view.viewpoint ? <CharacterEventReports reports={view.event_reports ?? []}
                     entries={view.entries} at={view.at} entryHref={entryHref} onOpen={navigationLocked ? undefined : openEntry} /> : (
                     <WikiTimeline worldId={worldId} events={view.timeline ?? []} entries={view.entries} fields={view.fields} reports={view.event_reports}
+                      historyPanel={!view.viewpoint && view.edit_counter !== undefined && view.history_authoring ? event =>
+                        <CanonicalHistoryPanel key={event.id + ':' + view.edit_counter} worldId={worldId} accountId={account.account_id}
+                          token={account.csrf_token} sourceEdit={view.edit_counter!} entries={view.entries} fields={view.fields}
+                          event={event} events={view.timeline} policy={view.rule_policy ?? 'flag'} busy={navigationLocked}
+                          onSave={canBuild ? save : undefined} /> : undefined}
                       entryHref={entryHref}
                       eventTime={eventTime} onEventTimeChange={setEventTime}
                       currentEvent={location.eventId} onEdit={canBuild && !navigationLocked ? beginEdit : undefined}
@@ -1657,6 +1672,12 @@ export function Wiki({ account, worldId, onAuthError }: {
                       )}
                       {!editing && activeArticle && (
                         <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined} onPreview={canAnalyze ? beginEdit : undefined}
+                          canonicalPanel={!view.viewpoint && showingHistory && view.edit_counter !== undefined &&
+                            (view.history_authoring || activeArticle.assertions?.some(row => row.history_declaration || row.applied_transition_end)) &&
+                            <CanonicalHistoryPanel key={activeArticle.entry.id + ':' + view.edit_counter} worldId={worldId} accountId={account.account_id}
+                              token={account.csrf_token} sourceEdit={view.edit_counter} entries={view.entries} fields={view.fields}
+                              subject={activeArticle.entry} events={activeArticle.events} policy={view.rule_policy ?? 'flag'} busy={navigationLocked}
+                              onSave={canBuild && view.history_authoring ? save : undefined} />}
                           knowledgePanel={isWikiActor(activeArticle.entry) && (!view.viewpoint || view.viewpoint.id === activeArticle.entry.id) &&
                             <ActorKnowledge key={activeArticle.entry.id + ':' + (view.viewpoint?.id ?? 'author') + ':' + view.at + ':' + JSON.stringify(activeArticle.artifact_knowledge)} worldId={worldId} accountId={account.account_id} token={account.csrf_token}
                               article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} viewpoint={view.viewpoint?.id} onSave={canBuild ? save : undefined} busy={navigationLocked} />}

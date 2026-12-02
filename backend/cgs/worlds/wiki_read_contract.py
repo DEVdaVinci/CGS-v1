@@ -4,7 +4,7 @@ from cgs.api import CgsError
 
 
 WIKI_READ_VERSION_HEADER = "X-CGS-Wiki-Read-Version"
-WIKI_READ_VERSION = "4"
+WIKI_READ_VERSION = "5"
 
 
 def require_compatible_reader(request):
@@ -12,7 +12,7 @@ def require_compatible_reader(request):
     # cutover, never a signal that a particular world has symbolic data.
     if request.headers.get(WIKI_READ_VERSION_HEADER) != WIKI_READ_VERSION:
         raise CgsError(426, "WIKI_READER_UPDATE_REQUIRED",
-                       "Update the Wiki reader to version 4 and reopen this page.")
+                       "Update the Wiki reader to version 5 and reopen this page.")
 
 
 def _assertion(record, intervals):
@@ -21,6 +21,9 @@ def _assertion(record, intervals):
     effective_end = overlay.get("end", {"kind": "tick", "tick": end} if end is not None else {"kind": "unbounded"})
     if effective_end["kind"] == "occurrence" and end is not None:
         effective_end = {**effective_end, "same_declared_tick": end}
+    derived = overlay.get("derived_end")
+    if derived and "boundary" not in overlay:
+        effective_end = derived if end is None else {"kind": "earlier_of", "bounds": [{"kind": "tick", "tick": end}, derived]}
     return {
         **{key: value for key, value in record.items() if key not in ("from_tick", "until_tick")},
         "declared_interval": {"from_tick": start, "until_tick": end},
@@ -30,7 +33,8 @@ def _assertion(record, intervals):
             "start_inclusive": True, "end_inclusive": False,
         },
         **({"history_declaration": {"intent": "canonical_history", **{key: overlay[key]
-            for key in ("anchor", "boundary") if key in overlay}}} if overlay else {}),
+            for key in ("anchor", "boundary") if key in overlay}}} if "anchor" in overlay or "boundary" in overlay else {}),
+        **({"applied_transition_end": overlay["applied_end"]} if "applied_end" in overlay else {}),
     }
 
 
@@ -46,7 +50,7 @@ def project_wiki_read(response):
     selection. It is not an assertion about a fabricated present-day tick.
     """
     intervals = response.get("_temporal_intervals", {})
-    result = {**{key: value for key, value in response.items() if key != "_temporal_intervals"}, "read_version": 4}
+    result = {**{key: value for key, value in response.items() if key != "_temporal_intervals"}, "read_version": 5}
     article = response.get("article")
     if article is not None:
         article = dict(article)

@@ -218,9 +218,12 @@ def _correct_fact(wiki, command):
     return fact.pk, {_field_of(fact)}
 
 
-def _apply_transition(fact, event, mode):
+def _apply_transition(fact, event, mode, wiki=None, account_id=None):
     tick = event.tick
     timeline = _slot_query(fact)
+    if timeline.filter(Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False) | Q(applied_end__isnull=False)).exists():
+        from .wiki_temporal_transitions import apply_temporal_transition
+        return apply_temporal_transition(wiki, account_id, fact, event, mode)
     current = list(at_tick(timeline, tick).order_by("from_tick", "id")[:2])
     if len(current) > 1 or (current and current[0].from_tick == tick):
         reject("AMBIGUOUS_TRANSITION", f"Resolve the existing {FIELDS[fact.field].label.lower()} records at this time.")
@@ -293,7 +296,7 @@ def _save_event_details(wiki, event, command):
         WikiEventLink.objects.bulk_create(entries)
 
 
-def _record_event(wiki, command):
+def _record_event(wiki, command, account_id=None):
     precision = command.get("date_precision", WikiEvent.Precision.EXACT)
     if precision != WikiEvent.Precision.EXACT and command.get("changes"):
         reject("EFFECT_TIME_REQUIRED", "Give this event an exact effective time before adding state changes.")
@@ -315,7 +318,7 @@ def _record_event(wiki, command):
             reject("DUPLICATE_CHANGE", "An event can change each effective value once.")
         slots.add(slot)
         mode = change.get("mode", "add" if FIELDS[fact.field].many else "set")
-        _apply_transition(fact, event, mode)
+        _apply_transition(fact, event, mode, wiki, account_id)
         affected.add(_field_of(fact))
     return event.pk, affected
 
@@ -474,14 +477,15 @@ def _actor_for(wiki, entry_id):
 
 def _record_observation(wiki, command):
     from django.db.models import Exists, OuterRef
-    from .models import WikiAssertionEventBoundary
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
     observer = _actor_for(wiki, command["observer_id"])
     is_assertion = command["source_kind"] == "assertion"
     model = WikiAssertion if is_assertion else WikiClaim
     query = model.objects.filter(entry__wiki=wiki).select_related("entry")
     if is_assertion:
-        query = query.annotate(_wiki_temporal_boundary_present=Exists(
-            WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))))
+        query = query.annotate(_wiki_temporal_boundary_present=(Exists(
+            WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk")))))
     source = _in_world(query, command["source_id"])
     definition = FIELDS[source.field]
     author_only = command.get("author_only", False)
@@ -839,7 +843,7 @@ def _probability_range_findings(entry_id, ranges):
 
 def _refresh_findings(affected, edit_counter):
     from django.db.models import Exists, OuterRef
-    from .models import WikiAssertionEventBoundary
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
     related_lifespan_ends = {
         (entry_id, end)
         for entry_id, field in affected
@@ -852,7 +856,8 @@ def _refresh_findings(affected, edit_counter):
                           if field == "context_probability"}
     for entry_id, field in sorted(affected | related_lifespan_ends | date_windows | probability_ranges):
         assertions = list(WikiAssertion.objects.filter(entry_id=entry_id, field=field).annotate(
-            _wiki_temporal_boundary_present=Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk")))
+            _wiki_temporal_boundary_present=(Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+                Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))
         ).order_by("from_tick", "id"))
         open_keys = []
         slots = defaultdict(list)
@@ -882,7 +887,16 @@ def _refresh_findings(affected, edit_counter):
 
 def apply_candidate(wiki, command, account_id):
     """Apply one command inside the caller's transaction, without refresh/publication."""
-    if command["op"] in ("create_image_map", "attach_map_image"):
+    from .wiki_temporal_runtime import HISTORY_OPERATIONS, require_history_runtime
+    require_history_runtime(command)
+    if command["op"] in HISTORY_OPERATIONS:
+        from .wiki_temporal_writes import record_canonical_history, write_event_order, write_history_coverage, correct_event_boundary
+        handler = {"record_canonical_history": record_canonical_history, "record_event_order": write_event_order,
+                   "record_history_coverage": write_history_coverage, "correct_event_boundary": correct_event_boundary}[command["op"]]
+        record_id, affected = handler(wiki, command)
+    elif command["op"] == "record_event":
+        record_id, affected = _record_event(wiki, command, account_id)
+    elif command["op"] in ("create_image_map", "attach_map_image"):
         record_id, affected = _save_map_image(wiki, command, account_id)
     elif command["op"] == "record_rule_evaluation":
         record_id, affected = record_operational_check(wiki, command, account_id)
@@ -916,6 +930,8 @@ def apply_candidate(wiki, command, account_id):
 
 
 def finish_candidate(wiki, command, record_id, affected, prior_findings):
+    from .wiki_temporal_runtime import require_history_runtime
+    require_history_runtime(command)
     if command["op"] == "apply_repair":
         finalize_repair(wiki, record_id)
     wiki.edit_counter += 1

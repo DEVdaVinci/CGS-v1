@@ -142,7 +142,7 @@ class _Coverage:
         # configuration, not an unrecorded physical-world membership. Actor
         # inventories cannot acquire it by omitting inaccessible canon rows.
         if (purpose in ("own_absence", "parent_collection") and self.kinds[identity] in self.snapshot["definition_kinds"]
-                and not capture.get("anchors") and not capture.get("boundaries")):
+                and not capture.get("anchors") and not capture.get("boundaries") and not capture.get("applied_ends")):
             return (identity,)
         scopes = self._scopes(identity, field, qualifier, member, collection)
         if purpose == "standing_value":
@@ -167,6 +167,10 @@ class _Coverage:
                 boundary = self.boundaries.get(row["id"])
                 if boundary and boundary["active"]:
                     bases.append(((None, boundary["event_id"]), (boundary["id"], boundary["source_id"])))
+                for end in capture.get("applied_ends", []):
+                    if end["assertion_id"] == row["id"] and end["state"] == "selected":
+                        cap = end["boundary"]
+                        bases.append(((cap.get("tick"), cap.get("event_id")), (end["id"], end["current_producer_id"])))
         return self._walk(frame, scopes, bases, need_initial=collection)
 
 

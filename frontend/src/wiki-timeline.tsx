@@ -26,6 +26,7 @@ type TimelineProps = {
   onEdit?: (edit: ArticleEdit | TimelineEdit) => void
   onCorrectDate?: (event: WikiEvent) => void
   onRuleReview?: (event: WikiEvent, candidate?: WikiRuleCandidate) => void
+  historyPanel?: (event: WikiEvent) => ReactNode
 }
 
 const linkLabels = {
@@ -107,7 +108,7 @@ export function CharacterEventReports({ reports, entries, at, entryHref, onOpen 
 }
 
 export function WikiTimeline({
-  worldId, events, enclosing, entries, fields, currentEvent, eventTime = '', reports = [], onEventTimeChange, onOpen, entryHref, onFocus, onEdit, onCorrectDate, onRuleReview,
+  worldId, events, enclosing, entries, fields, currentEvent, eventTime = '', reports = [], onEventTimeChange, onOpen, entryHref, onFocus, onEdit, onCorrectDate, onRuleReview, historyPanel,
 }: TimelineProps) {
   const title = enclosing ? 'Dated events' : 'World timeline'
   const allEvents = enclosing ? [...events, ...enclosing] : events
@@ -314,6 +315,7 @@ export function WikiTimeline({
           onReview={onRuleReview && (candidate => onRuleReview(event, candidate))} />
         {event.citation_id && <p className="wiki-event-source">Source article {linked(event.citation_id, null)}</p>}
         {event.source && <p className="muted wiki-event-source">Source: {event.source}</p>}
+        {!group && event.id === currentEvent && historyPanel?.(event)}
         {eventReports && <section className="wiki-event-effects" aria-label="Character reports">
           <h5>Character reports</h5>
           <EventReportList reports={eventReports} linked={(id) => linked(id, null)}

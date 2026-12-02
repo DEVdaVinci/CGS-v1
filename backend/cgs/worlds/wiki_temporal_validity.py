@@ -1,6 +1,6 @@
 """Internal canonical-writer checks of a selected assertion at an exact time."""
 
-from .models import WikiAssertionAnchor, WikiAssertionEventBoundary, WikiSlotHistoryCoverage
+from .models import WikiAppliedTransitionEnd, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiSlotHistoryCoverage
 from .wiki_schema import FIELDS
 from .wiki_temporal import SharedPlacement
 from .wiki_temporal_reads import (_bad_source, _coverage_proof, _current, _rows, _source,
@@ -27,7 +27,7 @@ def assertion_validity_at(wiki, fact, tick):
     for row in (anchor, boundary):
         if row:
             _source(row, wiki.pk)
-    if anchor is None and boundary is None:
+    if anchor is None and boundary is None and not WikiAppliedTransitionEnd.objects.filter(assertion=fact).exists():
         return "proven" if fact.from_tick <= tick and (fact.until_tick is None or tick < fact.until_tick) else "refuted"
     coverages = []
     if anchor:
@@ -41,10 +41,9 @@ def assertion_validity_at(wiki, fact, tick):
     if boundary and boundary.active:
         seeds.add(str(boundary.event_id))
     seeds.update(str(identity) for row in coverages for identity in (row.from_event_id, row.through_event_id) if identity)
-    points, constraints, _, _, point = capture_temporal_position_graph(wiki, visible, seeds, tick=tick)
-    records, _, intrinsic = compile_temporal_assertions([fact], {fact.pk: anchor} if anchor else {},
-                                                      {fact.pk: boundary} if boundary else {}, point)
-    graph = SharedPlacement(points, [*constraints, *intrinsic])
+    from .wiki_applied_ends import compile_temporal_source
+    records, _, graph, _, _, point, _ = compile_temporal_source(wiki, visible, [fact],
+        {fact.pk: anchor} if anchor else {}, {fact.pk: boundary} if boundary else {}, seeds, tick=tick)
     decision = graph.conjunction(records[0].validity)
     if decision.state == "proven" and anchor and not _coverage_proof(graph, coverages, None, fact.opened_by_id, point):
         return "undetermined"
@@ -58,7 +57,7 @@ def temporal_affected_slots(wiki):
     from .wiki_work_budget import charge_nodes
     result = set()
     queries = (WikiAssertion.objects.filter(entry__wiki=wiki).filter(
-        Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False)).values_list("entry_id", "field").distinct(),
+        Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False) | Q(applied_end__isnull=False)).values_list("entry_id", "field").distinct(),
         WikiSlotHistoryCoverage.objects.filter(entry__wiki=wiki).values_list("entry_id", "field").distinct())
     for query in queries:
         for slot in query.iterator(chunk_size=64):

@@ -376,7 +376,11 @@ class Impact:
             changes.append((key, str(subject) if subject else None, start, end))
         interval = (command["from_tick"], command.get("until_tick")) if op == "record_fact" else (0, None)
         if op == "correct_fact" and before["fact"]:
-            interval = min(before["fact"][0], command.get("from_tick", before["fact"][0])), before["fact"][1]
+            # An occurrence-backed start has no numeric lower bound to compare.
+            # Keep conservative invalidation until its shared temporal index
+            # can express that scope; never use zero as the assertion's date.
+            if before["fact"][0] is not None:
+                interval = min(before["fact"][0], command.get("from_tick", before["fact"][0])), before["fact"][1]
         for subject, field in affected:
             add("slot:" + field, subject, *interval)
         if any(field == "located_in" for _, field in affected):

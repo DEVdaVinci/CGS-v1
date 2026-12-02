@@ -79,7 +79,7 @@ class TemporalStorageTests(TransactionTestCase):
         door, _, closed, _, _ = self.corpus()
         before = WikiAssertion.objects.filter(pk=closed).values().get()
         old = [("worlds", "0058_repair_range_queue")]
-        latest = [("worlds", "0062_symbolic_finding_scope")]
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
         try:
             executor = MigrationExecutor(connection)
             executor.migrate(old)
@@ -97,8 +97,12 @@ class TemporalStorageTests(TransactionTestCase):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 WikiFinding.objects.create(**values, details=details)
         finding = WikiFinding.objects.create(**values, details={"kind": "temporal_finding_scope", "version": 1})
-        with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
-            MigrationExecutor(connection).migrate([("worlds", "0061_temporal_initial_inventory")])
+        try:
+            with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
+                MigrationExecutor(connection).migrate([("worlds", "0061_temporal_initial_inventory")])
+        finally:
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes("worlds"))
         self.assertTrue(WikiFinding.objects.filter(pk=finding.pk, from_tick__isnull=True).exists())
 
     def test_populated_destructive_reverse_is_blocked_before_schema_changes(self):
@@ -108,8 +112,12 @@ class TemporalStorageTests(TransactionTestCase):
         guard = import_module("cgs.worlds.migrations.0059_symbolic_history_storage").prevent_populated_downgrade
         with self.assertRaisesRegex(RuntimeError, "retain the compatible reader"):
             guard(apps, SimpleNamespace(connection=connection))
-        with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
-            MigrationExecutor(connection).migrate([("worlds", "0058_repair_range_queue")])
+        try:
+            with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
+                MigrationExecutor(connection).migrate([("worlds", "0058_repair_range_queue")])
+        finally:
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes("worlds"))
         self.assertTrue(MigrationRecorder(connection).migration_qs.filter(app="worlds", name="0059_symbolic_history_storage").exists())
         self.assertEqual(str(WikiEventOrderEvidence.objects.get(pk=row.pk).after_id), str(row.after_id))
         self.assertTrue(WikiRuleEvaluation._meta.get_field("occurrence").null)
@@ -118,7 +126,11 @@ class TemporalStorageTests(TransactionTestCase):
         event = self.apply({"op": "record_event", "name": "Unplaced occurrence", "date_precision": "unknown", "tick": None})
         self.assertFalse(WikiEvent.objects.get(pk=event).requires_exact_date)
         WikiEvent.objects.filter(pk=event).update(requires_exact_date=True)
-        with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
-            MigrationExecutor(connection).migrate([("worlds", "0059_symbolic_history_storage")])
-        self.assertTrue(WikiEvent.objects.get(pk=event).requires_exact_date)
-        self.assertTrue(MigrationRecorder(connection).migration_qs.filter(app="worlds", name="0060_temporal_scope_requirements").exists())
+        try:
+            with self.assertRaisesRegex(RuntimeError, "destructive downgrade is blocked"):
+                MigrationExecutor(connection).migrate([("worlds", "0059_symbolic_history_storage")])
+            self.assertTrue(WikiEvent.objects.get(pk=event).requires_exact_date)
+            self.assertTrue(MigrationRecorder(connection).migration_qs.filter(app="worlds", name="0060_temporal_scope_requirements").exists())
+        finally:
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes("worlds"))

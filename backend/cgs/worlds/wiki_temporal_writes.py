@@ -1,7 +1,7 @@
 """Typed temporal evidence operations for the canonical writer.
 
-Not registered on the public command surface until compatible readers,
-validation, publication and deployment fencing are connected.
+Public registration is gated by the compatible runtime and retired-login
+proof; all operations use the shared candidate/publication transaction.
 """
 
 from .models import (WikiAssertion, WikiAssertionAnchor, WikiAssertionEventBoundary,
@@ -48,8 +48,11 @@ def write_event_order(wiki, data):
     args = {"order_id": previous.order_id, "supersedes": previous} if previous else {}
     row = WikiEventOrderEvidence.objects.create(wiki=wiki, before=before, after=after, source=source,
         basis=data["basis"], active=data.get("active", True), source_edit=wiki.edit_counter + 1, **args)
-    # This asserts only order. It creates no canonical field effect or coverage.
-    return row.pk, set()
+    # Ordering changes validity and hierarchy findings without creating a
+    # field effect or completeness certificate. Match date corrections' safe
+    # affected-slot inventory until selective temporal dependencies replace it.
+    from .wiki_temporal_validity import temporal_affected_slots
+    return row.pk, temporal_affected_slots(wiki)
 
 
 def write_history_coverage(wiki, data):

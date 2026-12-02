@@ -56,8 +56,11 @@ export type WikiLocation = {
   historyPanel?: WikiHistoryPanel
 }
 export type WikiTemporalPoint = { kind: 'tick'; tick: number } | { kind: 'occurrence'; id: string; name: string; same_declared_tick?: number }
+type WikiUnresolvedEnd = { kind: 'unresolved'; message: string }
+export type WikiTemporalEnd = WikiTemporalPoint | { kind: 'unbounded' } | WikiUnresolvedEnd
+  | { kind: 'earlier_of'; bounds: (WikiTemporalPoint | WikiUnresolvedEnd)[] }
 export type WikiEffectiveInterval = {
-  start: WikiTemporalPoint; end: WikiTemporalPoint | { kind: 'unbounded' }
+  start: WikiTemporalPoint; end: WikiTemporalEnd
   start_inclusive: true; end_inclusive: false
 }
 export type WikiAssertion = {
@@ -65,15 +68,19 @@ export type WikiAssertion = {
   declared_interval: { from_tick: number | null; until_tick: number | null }
   effective_interval: WikiEffectiveInterval
   history_declaration?: { intent: 'canonical_history'; anchor?: { source_id: string }; boundary?: { id: string; source_id: string } }
+  applied_transition_end?: { id: string; profile: string; source_edit: number; state: 'selected' | 'unbounded' | 'undetermined';
+    applied_event_id: string; next_producer_id: string; current_producer_id: string | null; boundary_event_id: string | null }
   author_only: boolean; source: string; event_id: string | null
   citation_id: string | null
   qualifier_id?: string | null
   unit?: string | null
 }
 export function effectiveIntervalText(interval: WikiEffectiveInterval) {
-  const point = (value: WikiTemporalPoint) => value.kind === 'tick' ? 'time ' + value.tick
+  const point = (value: WikiTemporalPoint | WikiUnresolvedEnd) => value.kind === 'unresolved' ? 'an unresolved next change' : value.kind === 'tick' ? 'time ' + value.tick
     : value.name + (value.same_declared_tick !== undefined ? ' (same boundary as time ' + value.same_declared_tick + ')' : '')
-  return 'From ' + point(interval.start) + (interval.end.kind === 'unbounded' ? '' : ' until ' + point(interval.end))
+  const end = interval.end
+  return 'From ' + point(interval.start) + (end.kind === 'unbounded' ? '' : end.kind === 'earlier_of'
+    ? ' until the earlier of ' + end.bounds.map(point).join(' and ') : ' until ' + point(end))
 }
 export function assertionIntervalText(fact: Pick<WikiAssertion, 'effective_interval'>) {
   return effectiveIntervalText(fact.effective_interval)
@@ -273,6 +280,8 @@ export type WikiTemporalEvidence = {
     declarations?: { id: string; entry_id: string; field: string; value: WikiValue; from_tick: number | null; until_tick: number | null; opened_by_id: string | null }[]
     events?: { id: string; name: string; date_precision: string }[]
     boundaries?: { id: string; assertion_id: string; event_id: string; source_id: string; active: boolean }[]
+    applied_ends?: { assertion_id: string; state: 'selected' | 'unbounded' | 'undetermined';
+      boundary: { kind: 'tick'; tick: number } | { kind: 'event'; event_id: string } | { kind: 'unresolved'; point: string } | null }[]
     orders?: { id: string; before_id: string; after_id: string; source_id: string; active: boolean }[]
     coverages?: { id: string; source_id: string; entry_id: string; field: string; selection: string; initial_state_complete: boolean; active: boolean }[]
   }[] } }[]
@@ -351,7 +360,8 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
-  read_version: 4
+  read_version: 5
+  history_authoring?: boolean
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
@@ -394,7 +404,20 @@ type EventDetails = {
   cross_reference_ids?: string[]
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
+export type WikiHistoryPosition = { kind: 'tick'; tick: number } | { kind: 'event'; event_id: string }
+type WikiCanonicalBasis = { basis: 'world_authored_canon'; source_id: string; policy?: 'strict' | 'flag' }
+export type WikiCanonicalCommand = WikiCanonicalBasis & (
+  | { op: 'record_canonical_history'; intent: 'canonical_history'; event_id: string; entry_id: string; field: string;
+      qualifier_id?: string | null; value: WikiValue; declaration: 'value' | 'member' | 'end'; persistence: 'standing';
+      end_assertion_id: string | null; end_relation?: 'same_boundary'; source_note?: string; author_only?: boolean }
+  | { op: 'record_event_order'; before_id: string; after_id: string; revision_id?: string; active?: boolean }
+  | { op: 'record_history_coverage'; entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null;
+      selection: 'slot' | 'collection'; scope: 'all_producers'; initial_state_complete: boolean;
+      from: WikiHistoryPosition; through: WikiHistoryPosition; revision_id?: string; active?: boolean }
+  | { op: 'correct_event_boundary'; intent: 'canonical_history'; revision_id: string; event_id: string;
+      active: boolean; end_relation?: 'same_boundary' })
 export type WikiCommand =
+  | WikiCanonicalCommand
   | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
@@ -540,6 +563,36 @@ export type WikiTemporalDisclosure = { kind: 'temporal_assessment_disclosure'; v
   disclosure: { kind: 'temporal_assessment'; profile: string; assessment: WikiTemporalAssessment; orders: WikiDisclosedOrder[];
     coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] };
   support_options: { orders: WikiDisclosedOrder[]; coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] } }
+
+export type WikiHistoryKind = 'assertions' | 'boundaries' | 'orders' | 'coverages' | 'occurrences'
+export type WikiOccurrenceOption = { id: string; name: string; date_precision: EventDatePrecision; tick: number | null; start_tick: number | null; end_tick: number | null }
+export type WikiHistoryRecord = {
+  kind: 'assertion' | 'boundary' | 'order' | 'coverage'; id: string; current?: boolean; active?: boolean; source_edit?: number;
+  entry_id?: string; field?: string; qualifier_id?: string | null; value?: WikiValue;
+  from_tick?: number | null; until_tick?: number | null; opened_by_id?: string | null; citation_id?: string | null;
+  canonical_source_id?: string | null; persistence?: string | null; source_id?: string; source?: string; author_only?: boolean;
+  assertion_id?: string; assertion__entry_id?: string; assertion__field?: string; assertion__value?: WikiValue;
+  event_id?: string; before_id?: string; after_id?: string; from_event_id?: string | null; through_event_id?: string | null;
+  through_tick?: number | null; initial_state_complete?: boolean; selection?: 'slot' | 'collection'; member_value?: WikiValue | null;
+  supersedes_id?: string | null;
+}
+export type WikiHistoryEvidence<T = WikiHistoryRecord> = { kind: WikiHistoryKind; version: 1; source_edit: number; items: T[];
+  more: boolean; next_offset: number; occurrences: WikiOccurrenceOption[]; references: WikiEntry[] }
+export function getHistoryEvidence<T = WikiHistoryRecord>(worldId: string, kind: WikiHistoryKind,
+  scope: { subject?: string; event?: string; boundary?: string; field?: string; qualifier?: string; offset?: number; q?: string } = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams({ kind })
+  for (const [key, value] of Object.entries(scope)) if (value !== undefined) params.set(key, String(value))
+  return request<WikiHistoryEvidence<T>>(wikiPath(worldId) + '/history-evidence?' + params,
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': '5' } })
+}
+export type WikiStateQuestion = { entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null; query: WikiHistoryPosition }
+export type WikiStateResult = { kind: 'canonical_slot_states'; version: 1; source_edit: number; computation: 'complete';
+  slots: { state: string; value: { value: WikiValue; unit: string | null } | null; evidence: string[] }[]; capture: unknown }
+export function previewWikiState(worldId: string, token: string, sourceEdit: number, questions: WikiStateQuestion[], key: string, signal?: AbortSignal) {
+  return request<PreviewReply<WikiStateResult>>(wikiPath(worldId) + '/state-assessments', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'Idempotency-Key': key },
+    body: JSON.stringify({ kind: 'state_assessment', version: 1, source_edit: sourceEdit, questions }) })
+}
 export type WikiDisclosureAssessment = { id: string; source_edit: number; status: string; snapshots: { id: string; questions: WikiTemporalQuestion[] }[] }
 export function getTemporalDisclosures(worldId: string, subject: string, offset: number, signal: AbortSignal) {
   return request<{ assessments: WikiDisclosureAssessment[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/artifact-disclosures?'
@@ -619,9 +672,9 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': '4' },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': '5' },
   }).then(view => {
-    if (view.read_version !== 4) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    if (view.read_version !== 5) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
 }

@@ -87,3 +87,9 @@ WIKI_RULE_WORK_MEMORY_BYTES = int(os.environ.get("CGS_RULE_WORK_MEMORY_BYTES", s
 WIKI_RULE_WORK_PROCESS_SECONDS = float(os.environ.get("CGS_RULE_WORK_PROCESS_SECONDS", "45"))
 WIKI_RULE_WORK_LEASE_SECONDS = float(os.environ.get("CGS_RULE_WORK_LEASE_SECONDS", "60"))
 WIKI_RULE_WORK_CONCURRENCY = int(os.environ.get("CGS_RULE_WORK_CONCURRENCY", "2"))
+
+# Enabling authoring also requires live database-role exclusion; a flag alone
+# cannot fence a server running an older image.
+WIKI_SYMBOLIC_HISTORY_WRITES = os.environ.get("CGS_SYMBOLIC_HISTORY_WRITES", "0") == "1"
+WIKI_COMPATIBLE_RUNTIME_ROLE = os.environ.get("CGS_COMPATIBLE_RUNTIME_ROLE", "")
+WIKI_RETIRED_RUNTIME_ROLES = tuple(filter(None, os.environ.get("CGS_RETIRED_RUNTIME_ROLES", "").split(",")))

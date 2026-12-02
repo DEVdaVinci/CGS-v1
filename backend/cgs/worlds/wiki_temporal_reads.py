@@ -263,11 +263,9 @@ def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, s
         seeds.update(str(event_id) for row in coverages for event_id in (row.from_event_id, row.through_event_id) if event_id)
         if occurrence_id is not None:
             seeds.add(str(occurrence_id))
-        visited, constraints, events, orders, point = capture_temporal_position_graph(
-            wiki, visible_edit, seeds, tick=tick, occurrence_id=occurrence_id)
-        records, raw, intrinsic = compile_temporal_assertions(facts, anchors, boundaries, point)
-        constraints.extend(intrinsic)
-        graph = SharedPlacement(visited, constraints)
+        from .wiki_applied_ends import compile_temporal_source
+        records, raw, graph, events, orders, point, applied = compile_temporal_source(
+            wiki, visible_edit, facts, anchors, boundaries, seeds, tick=tick, occurrence_id=occurrence_id)
         # First classify the supplied inventory hypothetically. This does not
         # certify fictional closure; the separate coverage proof below must pass.
         resolution, closure_refs, closed = None, set(), False
@@ -292,6 +290,11 @@ def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, s
                     boundary = boundaries.get(fact.pk)
                     if boundary and boundary.active:
                         proof.update(_coverage_proof(graph, coverages, None, boundary.event_id, point, not_after_query=True))
+                    for end in applied:
+                        if end["assertion_id"] != str(fact.pk) or end["state"] != "selected":
+                            continue
+                        cap = end["boundary"]
+                        proof.update(_coverage_proof(graph, coverages, cap.get("tick"), cap.get("event_id"), point, not_after_query=True))
                 closed = closed and bool(proof)
                 closure_refs.update(proof)
             resolution = resolve_standing(graph, records, coverage_evidence=tuple(sorted(closure_refs)) if closed else ())
@@ -304,6 +307,7 @@ def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, s
             "graph": graph.snapshot(), "records": [{"id": row.identity, "value_json": row.value_json,
                 "validity": [_term(term) for term in row.validity], "evidence": list(row.evidence)} for row in records],
             "coverage_evidence": sorted(closure_refs) if closed else [], "declarations": raw,
+            **({"applied_ends": applied} if applied else {}),
             "anchors": [{"declaration_kind": "canonical_history", **_row_data(row, ("assertion_id", "source_id", "basis", "persistence", "source_edit"))} for row in anchors.values()],
             "events": [{"id": str(row.pk), **_row_data(row, ("name", "date_precision", "tick", "start_tick", "end_tick", "requires_exact_date", "source", "citation_id"))} for row in events],
             "orders": [{"id": str(row.pk), **_row_data(row, ("order_id", "before_id", "after_id", "source_id", "basis", "source_edit", "active", "supersedes_id"))} for row in orders.values()],
