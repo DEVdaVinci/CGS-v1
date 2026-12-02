@@ -3,7 +3,7 @@ from collections import Counter, defaultdict, deque
 from django.db import transaction
 from django.db.models import Exists, Func, OuterRef, Prefetch, Q, TextField
 
-from cgs.api import resource_unavailable
+from cgs.api import CgsError, resource_unavailable
 
 from .drafts import _scoped_read
 from .models import (
@@ -485,7 +485,21 @@ def _relationship_history(entry):
     return history
 
 
-def _author_article(entry, at, identity):
+def _author_article(entry, at, identity, account_id):
+    from .wiki_temporal_work import profile_error
+    from .wiki_temporal import TemporalProfileExceeded
+    from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
+    try:
+        with work_budget(WorkBudget(profile())):
+            return _author_article_body(entry, at, identity, account_id)
+    except TemporalProfileExceeded as error:
+        raise profile_error(error) from error
+    except WorkBudgetExceeded as error:
+        raise CgsError(503, "WIKI_READ_UNFINISHED",
+                       f"The article exceeded its shared {error.boundary} budget. Narrow the question and retry; no conclusion was returned.") from error
+
+
+def _author_article_body(entry, at, identity, account_id):
     from .models import WikiArtifactObservation
     from .wiki_artifact_knowledge import artifact_metadata
     facts = list(WikiAssertion.objects.filter(entry=entry).order_by("field", "from_tick", "id"))
@@ -582,8 +596,11 @@ def _author_article(entry, at, identity):
     if at is None:
         article["relationship_history"] = _relationship_history(entry)
         return article
-    values = effective_values(entry, facts, at)
-    article.update(values=values, propositions=propositions_for(entry, at), incoming_links=incoming_links(entry, at))
+    from .wiki_temporal_consumers import dated_author_state
+    state = dated_author_state(entry, account_id, history["base_edit"], at)
+    values = state["values"]
+    article.update(values=values, propositions=propositions_for(entry, at),
+                   incoming_links=state.get("incoming_links") if "incoming_links" in state else incoming_links(entry, at))
     if entry.kind in ACTORS:
         article["learned_abilities"] = _learned_abilities(entry, at)
         article["quest_awards"] = [
@@ -591,17 +608,21 @@ def _author_article(entry, at, identity):
              "source_id": str(award.source_id), "from_tick": award.from_tick, "until_tick": award.until_tick}
             for award in at_tick(entry.received_quest_awards.all(), at).order_by("from_tick", "id")
         ]
-        article["family"] = family_links(entry, facts, at)
+        article["family"] = state["family"] if "family" in state else family_links(entry, facts, at)
         article["causal_accounts"] = causal_accounts_for(entry, at)
     if entry.kind in (*ACTORS, *NONLIVING, "species"):
         article["age_years"] = derived_age(entry, values, at)
     if entry.kind == WikiEntry.Kind.PLACE:
-        contents = _place_contents(entry, at)
+        contents = ([_describe_entry(item, author=True) for item in WikiEntry.objects.filter(
+            wiki_id=entry.wiki_id, pk__in=state["_content_ids"]).exclude(kind="group").order_by("name", "id")]
+            if "_content_ids" in state else _place_contents(entry, at))
         article["contents"] = contents
         article["parts"] = [item for item in contents if item["kind"] == "place"]
         article["occupants"] = [item for item in contents if item["kind"] != "place"]
         article["layout"] = place_layout(entry, at)
-        article.update(_place_context(entry, at))
+        if "place_assessment" not in state:
+            article.update(_place_context(entry, at))
+    article.update({key: value for key, value in state.items() if key != "_content_ids"})
     return article
 
 
@@ -707,7 +728,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
         if selected is not None:
             response["article"] = (
                 _character_article(selected, observer, at, indexed)
-                if observer else _author_article(selected, at, descriptions[str(selected.pk)])
+                if observer else _author_article(selected, at, descriptions[str(selected.pk)], account_id)
             )
         if timeline:
             response["timeline"] = _serialize_events(WikiEvent.objects.filter(wiki_id=world_id)) if observer is None else []

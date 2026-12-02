@@ -139,7 +139,8 @@ def derived_age(entry, values, at):
     )
     start_window, end_window = DATE_WINDOW_FIELDS[start_key], DATE_WINDOW_FIELDS[end_key]
     dates = {item["field"]: item for item in values if item["field"] in (start_key, end_key, start_window, end_window)}
-    if any(item["state"] == "conflict" for item in dates.values()):
+    if any(item["state"] in ("conflict", "conditional_conflict") or
+           (item.get("temporal") and item["state"] != "value") for item in dates.values()):
         return None
     start = dates[start_key].get("value")
     end = dates[end_key].get("value")

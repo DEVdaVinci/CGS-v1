@@ -4,7 +4,7 @@ export default defineConfig({
   testDir: './e2e',
   workers: 1,
   use: {
-    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '3' },
+    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '4' },
     baseURL: process.env.CGS_E2E_URL ?? 'http://127.0.0.1:8000',
     channel: 'chrome',
     viewport: { width: 1240, height: 840 },

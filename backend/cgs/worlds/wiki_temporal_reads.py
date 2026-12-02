@@ -251,8 +251,8 @@ def read_author_direct_temporal_slot(world_id, account_id, entry_id, field, *, s
         coverage_query = _current(WikiSlotHistoryCoverage, "coverage_id", visible_edit, entry__wiki=wiki).filter(
             entry=entry, field=field, qualifier_id=qualifier_id)
         if not _collection_inventory:
-            coverage_query = coverage_query.filter(selection="slot")
-            coverage_query = coverage_query.filter(member_value=member_value) if definition.many else coverage_query.filter(member_value__isnull=True)
+            coverage_query = (coverage_query.filter(Q(selection="collection") | Q(selection="slot", member_value=member_value))
+                if definition.many else coverage_query.filter(selection="slot", member_value__isnull=True))
         coverages = _rows(coverage_query.select_related("source").order_by("id"), MAX_RECORDS, "temporal coverage")
         for row in [*anchors.values(), *boundaries.values(), *coverages]:
             _source(row, world_id)

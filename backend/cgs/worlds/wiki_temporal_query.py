@@ -18,6 +18,7 @@ from .wiki_work_budget import charge_nodes
 
 
 READ_PLAN_PROFILE = "cgs.canonical-shared-read-plan.v1"
+COLLECTION_READ_PLAN_PROFILE = "cgs.canonical-shared-read-plan.v2"
 MAX_PLAN_READS = 64
 
 
@@ -27,21 +28,27 @@ def _json(value):
 
 @dataclass(frozen=True)
 class TemporalReadKey:
+    # Whole collections here are explicitly asserted inventories. Effective
+    # inherited collections require their own precedence-aware provider.
     entry_id: str
     field: str
     qualifier_id: str | None
     member_json: str
     query_json: str
+    collection: bool = False
 
     @classmethod
-    def capture(cls, entry_id, field, query, *, qualifier_id=None, member_value=None):
-        return cls(str(entry_id), field, str(qualifier_id) if qualifier_id else None, _json(member_value), _json(query))
+    def capture(cls, entry_id, field, query, *, qualifier_id=None, member_value=None, collection=False):
+        if type(collection) is not bool or (collection and member_value is not None):
+            raise ValueError("Select one member or an explicit whole collection.")
+        return cls(str(entry_id), field, str(qualifier_id) if qualifier_id else None, _json(member_value), _json(query), collection)
 
     @classmethod
     def from_snapshot(cls, snapshot):
         slot = snapshot["slot"]
         return cls.capture(slot["entry_id"], slot["field"], snapshot["query"],
-            qualifier_id=slot["qualifier_id"], member_value=slot["member_value"])
+            qualifier_id=slot["qualifier_id"], member_value=slot["member_value"],
+            collection=snapshot["kind"] == "canonical_temporal_collection_plan_input")
 
 
 class MissingTemporalRead(Exception):
@@ -109,7 +116,9 @@ class CanonicalReadPlan:
             charge_nodes()
             if capture["world"] != self.world or capture["source_edit"] != self.source_edit or capture["branch"] != self.world:
                 raise ValueError("A joint operation cannot combine canonical worlds, branches or source revisions.")
-            graph, reader = prepare_captured_temporal_slot(capture)
+            from .wiki_temporal_collections import COLLECTION_KIND, prepare_collection_plan_input
+            graph, reader = (prepare_collection_plan_input(capture) if capture["kind"] == COLLECTION_KIND
+                             else prepare_captured_temporal_slot(capture))
             key, point = TemporalReadKey.from_snapshot(capture), _point(capture["query"])
             if key in self._readers:
                 raise ValueError("Capture each exact slot and query once.")
@@ -149,15 +158,20 @@ class CanonicalReadPlan:
         return evaluate_regions(self.graph, evaluate, progress=progress)
 
     def snapshot(self):
-        return {"kind": "canonical_temporal_read_plan", "version": 1, "profile": READ_PLAN_PROFILE,
+        collection = any(key.collection for key in self._readers)
+        return {"kind": "canonical_temporal_read_plan", "version": 2 if collection else 1,
+            "profile": COLLECTION_READ_PLAN_PROFILE if collection else READ_PLAN_PROFILE,
             "world": self.world, "source_edit": self.source_edit, "captures": deepcopy(list(self._snapshots))}
 
     @classmethod
     def reopen(cls, snapshot):
-        if (snapshot.get("kind") != "canonical_temporal_read_plan" or snapshot.get("version") != 1
-                or snapshot.get("profile") != READ_PLAN_PROFILE):
+        if (snapshot.get("kind") != "canonical_temporal_read_plan" or
+                (snapshot.get("version"), snapshot.get("profile")) not in (
+                    (1, READ_PLAN_PROFILE), (2, COLLECTION_READ_PLAN_PROFILE))):
             raise ValueError("Retain the compatible shared read-plan provider.")
         plan = cls(snapshot["captures"])
+        if plan.snapshot()["version"] != snapshot["version"]:
+            raise ValueError("Do not disguise a collection-capable input as an earlier plan.")
         if (plan.world, plan.source_edit) != (snapshot["world"], snapshot["source_edit"]):
             raise ValueError("Retain the captured plan's canonical source identity.")
         return plan
@@ -165,6 +179,8 @@ class CanonicalReadPlan:
 
 def reference_membership(view, key, target_id):
     """Resolve the complete forward slot before projecting one inverse member."""
+    if key.collection:
+        raise ValueError("Select an exact member or consume the explicit asserted-collection packet.")
     view.require_reference(key)
     value = view.read(key)
     if value.state == "value":
@@ -184,7 +200,7 @@ def evaluate_author_read_plan(world_id, account_id, *, source_edit, initial_keys
     from django.db import connection, transaction
     from cgs.api import CgsError, resource_unavailable
     from .drafts import _scoped_read
-    from .models import WikiWorld
+    from .models import WikiEntry, WikiWorld
     from .wiki import wiki_access
     from .wiki_temporal_inventory import read_author_inherited_temporal_slot
     from .wiki_work_budget import WorkBudget, profile, retain_output, work_budget
@@ -215,9 +231,17 @@ def evaluate_author_read_plan(world_id, account_id, *, source_edit, initial_keys
                 query = json.loads(key.query_json)
                 if query["kind"] not in ("tick", "occurrence"):
                     raise CgsError(422, "INVALID_TEMPORAL_POSITION", "Choose a supported exact tick or occurrence position.")
-                _, capture = read_author_inherited_temporal_slot(world_id, account_id, key.entry_id, key.field,
-                    source_edit=source_edit, qualifier_id=key.qualifier_id, member_value=json.loads(key.member_json),
-                    tick=query.get("tick"), occurrence_id=query.get("id"))
+                if key.collection:
+                    from .wiki_temporal_collections import collection_plan_input
+                    from .wiki_temporal_reads import capture_author_temporal_collection
+                    capture = capture_author_temporal_collection(world_id, account_id, key.entry_id, key.field,
+                        source_edit=source_edit, qualifier_id=key.qualifier_id, tick=query.get("tick"), occurrence_id=query.get("id"))
+                    kind = WikiEntry.objects.get(wiki_id=world_id, pk=key.entry_id).kind
+                    capture = collection_plan_input(capture, kind)
+                else:
+                    _, capture = read_author_inherited_temporal_slot(world_id, account_id, key.entry_id, key.field,
+                        source_edit=source_edit, qualifier_id=key.qualifier_id, member_value=json.loads(key.member_json),
+                        tick=query.get("tick"), occurrence_id=query.get("id"))
                 if TemporalReadKey.from_snapshot(capture) != key:
                     raise ValueError("Retain the exact normalized read identity.")
                 captures[key] = capture

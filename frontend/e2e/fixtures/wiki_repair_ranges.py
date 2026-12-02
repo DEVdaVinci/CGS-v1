@@ -27,7 +27,7 @@ if not world.title.startswith("Repair ranges "):
     raise RuntimeError("Expected a disposable repair-ranges world.")
 fixture.world, fixture.path = str(world.pk), f"/api/v1/worlds/{world.pk}/wiki"
 fixture.edit = 0 if mode in ("seed", "seed_builder", "seed_joint") else WikiWorld.objects.get(pk=world.pk).edit_counter
-fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "3"})
+fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "4"})
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 

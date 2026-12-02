@@ -25,7 +25,7 @@ if not world.title.startswith("Actor response "):
     raise RuntimeError("Expected the disposable actor response world.")
 fixture.world, fixture.path = str(world.pk), f"/api/v1/worlds/{world.pk}/wiki"
 fixture.edit = 0 if mode == "seed" else WikiWorld.objects.get(pk=world.pk).edit_counter
-fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "3"})
+fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "4"})
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 def native_apply(self, command):

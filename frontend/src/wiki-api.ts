@@ -174,15 +174,18 @@ export type WikiFinding = {
   record_fields?: Record<string, string>
 }
 export type WikiEffectiveValue = {
+  temporal?: boolean; member_value?: WikiValue
   field: string; qualifier_id?: string; default_sources?: string[]; unit?: string
   default_candidates?: { value: WikiValue; unit: string | null; source_ids: string[] }[]
-} & ({ state: 'value'; value: WikiValue } | { state: 'unknown' | 'conflict' })
+} & ({ state: 'value'; value: WikiValue } | { state: 'unknown' | 'conflict' | 'conditional_conflict' })
+export type WikiTemporalState = 'present' | 'absent' | 'undetermined' | 'conflict' | 'conditional_conflict'
 export type WikiLinkedFact = {
+  order_state?: string; scope_state?: string; history_record_ids?: string[]
   id: string; entry_id: string; field: string; label: string; qualifier_id: string | null
-  from_tick: number; until_tick: number | null; source: string
   order?: number | null; order_conflict?: boolean; order_shared?: boolean
   party_scope?: string | null; scope_conflict?: boolean
-}
+} & ({ assessment: true; state: WikiTemporalState; query: { kind: 'tick'; tick: number } }
+  | { assessment?: false; from_tick: number; until_tick: number | null; source: string })
 export type WikiProposition = {
   id: string; holder_id: string; subject_id: string; kind: 'belief' | 'desired_state'
   field: string; value: WikiValue; qualifier_id: string | null; from_tick: number; until_tick: number | null
@@ -320,6 +323,17 @@ export type WikiArticle = {
     parents: string[]; children: string[]
     siblings: { entry_id: string; declared: boolean; shared_parent_ids: string[] }[]
   }
+  family_assessment?: {
+    population_coverage: 'partial'; parent_coverage: 'complete' | 'partial'
+    parents: { entry_id: string; state: WikiTemporalState }[]
+    children: { entry_id: string; state: WikiTemporalState }[]
+    siblings: { entry_id: string; state: WikiTemporalState; declared_state: WikiTemporalState; shared_parent_ids: string[] }[]
+  }
+  incoming_assessment?: { population_coverage: 'partial'; links: WikiLinkedFact[] }
+  place_assessment?: {
+    state: 'value' | 'undetermined' | 'conflict' | 'conditional_conflict'; territory_coverage: 'partial'
+    territories: { place_id: string; territory_id: string; state: WikiTemporalState | 'not_on_path' }[]
+  }
   learned_abilities?: WikiLearnedAbility[]
   contents?: WikiEntry[]
   parts?: WikiEntry[]
@@ -337,7 +351,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
-  read_version: 3
+  read_version: 4
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
@@ -573,9 +587,9 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': '3' },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': '4' },
   }).then(view => {
-    if (view.read_version !== 3) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    if (view.read_version !== 4) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
 }

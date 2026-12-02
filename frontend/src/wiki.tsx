@@ -30,6 +30,27 @@ const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const panelKeys = Object.keys(wikiHistoryPanels) as WikiHistoryPanel[]
 const panelId = (panel: WikiHistoryPanel) => 'wiki-history-' + panel
 const mechanismChoices = (view: WikiView) => [...new Map([...(view.mechanisms ?? []), ...(view.article?.mechanism_dependencies ?? [])].map(row => [row.id, row])).values()]
+const temporalStateText = (state: string) => ({
+  present: 'Established at this time', absent: 'Established absent at this time',
+  undetermined: 'Not determined at this time', conflict: 'Conflicting evidence',
+  conditional_conflict: 'Conflicting in some possible histories',
+}[state] ?? 'Not determined at this time')
+
+function TemporalFamilyEvidence({ article, display }: { article: WikiArticle; display: Display }) {
+  const evidence = article.family_assessment
+  if (!evidence) return null
+  return <section className="wiki-block" aria-label="Family evidence scope">
+    <h3>Family evidence scope</h3>
+    <p className="muted">{evidence.parent_coverage === 'complete' ? 'The parent collection is accounted for at this time.'
+      : 'The recorded parent collection may be incomplete.'} Other relatives may be unrecorded.</p>
+    {(['parents', 'children', 'siblings'] as const).map(kind => {
+      const unresolved = evidence[kind].filter(row => !['present', 'absent'].includes(row.state))
+      return unresolved.length > 0 && <div key={kind}><h4>{kind[0].toUpperCase() + kind.slice(1)} needing evidence</h4>
+        <ul>{unresolved.map(row => <li key={row.entry_id}><EntryReference {...display} id={row.entry_id} />
+          {' · '}{temporalStateText(row.state)}</li>)}</ul></div>
+    })}
+  </section>
+}
 
 function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
   if (panel === 'health') return isWikiActor(entry)
@@ -439,13 +460,23 @@ function PlaceHierarchy({ article, display }: { article: WikiArticle; display: D
       <li><span aria-hidden="true">›</span>{article.entry.name}</li>
     </ol>}
     {!path.length && !article.place_path_needs_review && <p className="muted">No enclosing places recorded at this time.</p>}
-    {article.place_path_needs_review && <p className="muted">Review the recorded parent links to complete this path.</p>}
+    {article.place_path_needs_review && <p className="muted">{article.place_assessment
+      ? article.place_assessment.state === 'conflict' ? 'Conflicting containment evidence.'
+        : article.place_assessment.state === 'conditional_conflict' ? 'Containment conflicts in some possible histories.'
+          : 'The full enclosing path is not determined at this time.'
+      : 'Review the recorded parent links to complete this path.'}</p>}
     {territories.length > 0 && <section className="wiki-fact-section" aria-label="Enclosing territories">
       <h3>Enclosing territories</h3>
       <ul className="wiki-records">{territories.map(({ place_id, territory_id }) => <li key={place_id + territory_id}>
         <EntryReference {...display} id={territory_id} at={display.view.at} /> · Recorded on{' '}
         <EntryReference {...display} id={place_id} at={display.view.at} />
       </li>)}</ul>
+    </section>}
+    {article.place_assessment && <section aria-label="Territory evidence scope">
+      <p className="muted">Other enclosing territories may be unrecorded.</p>
+      {article.place_assessment.territories.filter(row => !['present', 'absent', 'not_on_path'].includes(row.state)).map(row =>
+        <p key={row.place_id + row.territory_id}><EntryReference {...display} id={row.territory_id} />
+          {' · Via '}<EntryReference {...display} id={row.place_id} />{' · '}{temporalStateText(row.state)}</p>)}
     </section>}
   </section>
 }
@@ -551,7 +582,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
   const isActor = isWikiActor(article.entry)
   const edit = display.navigationLocked ? undefined : onEdit
   const preview = display.navigationLocked ? undefined : onPreview
-  const values = (article.values ?? []).filter((item) => item.state !== 'unknown' || item.field === 'death_tick')
+  const values = (article.values ?? []).filter((item) => item.state !== 'unknown' || item.temporal || item.field === 'death_tick')
   const summary = values.find((item) => item.field === 'description')
   const specificType = values.find((item) => ['place_type', 'group_type', 'item_type', 'ability_type', 'role_category'].includes(item.field))
   const articleKind = !article.entry.catalog_type && specificType?.state === 'value'
@@ -683,7 +714,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
               : healthRecords.length ? <ul className="wiki-records">{healthRecords.map((link) => (
                 <li key={link.id} className="wiki-record">
                   <div><EntryReference {...display} id={link.entry_id} />
-                    <p className="muted">Started at time {link.from_tick}</p>
+                    <p className="muted">{link.assessment ? temporalStateText(link.state) : 'Started at time ' + link.from_tick}</p>
                   </div>
                 </li>
               ))}</ul> : <p className="muted">No health records at this time.</p>}
@@ -712,15 +743,17 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                 <dl className="wiki-facts">
                   {identity && <div><dt>Age</dt><dd>{article.age_years === null ? 'Unknown at this time' : article.age_years + ' years'}</dd></div>}
                   {group.map((item) => (
-                    <div key={[item.field, item.qualifier_id, item.state === 'value' ? item.value : item.state].join(':')}>
+                    <div key={[item.field, item.qualifier_id, item.member_value, item.state === 'value' ? item.value : item.state].join(':')}>
                       <dt>{item.field === 'actual_rating' && item.default_sources?.length
                         ? 'Power rating default' : fieldLabel(view, item.field, article.entry.kind)}
                         {item.qualifier_id && <> · <EntryReference {...display} id={item.qualifier_id} /></>}
+                        {item.state !== 'value' && item.member_value !== undefined && <> · <ValueText {...display} field={item.field} value={item.member_value} /></>}
                       </dt>
                       <dd>{item.state === 'value' ? <ValueText {...display} field={item.field} value={item.value} unit={item.unit} />
                         : item.state === 'conflict' ? <span className="wiki-conflict">
                           {item.default_candidates ? 'Conflicting inherited values' : 'Conflicting values'}
                         </span>
+                        : item.state === 'conditional_conflict' ? <span className="wiki-conflict">Conflicting in some possible histories</span>
                         : <span className="muted">Unknown at this time</span>}
                         {item.default_candidates ? <>
                           <ul className="wiki-default-candidates" aria-label="Contributing defaults">
@@ -770,6 +803,8 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
             </ul> : historyPanel === 'relationships' && <p className="muted">No relationships recorded.</p>
           )}
           {article.family && <Family family={article.family} display={display} onEdit={edit} />}
+          <TemporalFamilyEvidence article={article} display={display} />
+          {article.incoming_assessment && <p className="muted">Incoming relationships were checked against their full recorded forward state. Other links may be unrecorded.</p>}
           {historyPanel === 'relationships' && view.at !== null && !article.family && !related.size && <p className="muted">
             No incoming links recorded at this time. Outgoing links appear under Facts and state.
           </p>}
@@ -781,11 +816,16 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                   <div><EntryReference {...display} id={link.entry_id} />
                     {link.qualifier_id && <> · <EntryReference {...display} id={link.qualifier_id} /></>}
                     <p className="muted">
-                      {link.field === 'term_for' && (link.scope_conflict ? 'Conflicting party scopes' : link.party_scope ?? 'Party scope unspecified') + ' · '}
-                      {link.order_conflict ? 'Conflicting order · ' : link.order === null ? 'Order unspecified · '
+                      {link.field === 'term_for' && (link.assessment && link.scope_state && link.scope_state !== 'value'
+                        ? link.scope_state === 'conflict' ? 'Conflicting party scopes' : 'Party scope not determined'
+                        : link.scope_conflict ? 'Conflicting party scopes' : link.party_scope ?? 'Party scope unspecified') + ' · '}
+                      {link.assessment && link.order_state && link.order_state !== 'value'
+                        ? link.order_state === 'conflict' ? 'Conflicting order · ' : 'Order not determined · '
+                        : link.order_conflict ? 'Conflicting order · ' : link.order === null ? 'Order unspecified · '
                         : link.order !== undefined ? 'Position ' + link.order + ' · ' : ''}
                       {link.order_shared && 'Shared with another entry · '}
-                      {'Linked ' + times(link.from_tick, link.until_tick).toLowerCase()}{link.source ? ' · ' + link.source : ''}
+                      {link.assessment ? temporalStateText(link.state)
+                        : 'Linked ' + times(link.from_tick, link.until_tick).toLowerCase() + (link.source ? ' · ' + link.source : '')}
                     </p>
                   </div>
                 </li>
@@ -851,6 +891,12 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           {article.contents && (
             <section className="wiki-block" aria-label="Here at the selected time">
               <h2>Here at time {view.at}</h2>
+              {article.incoming_assessment && <>
+                <p className="muted">Only established locations appear below. Other occupants or parts may be unrecorded.</p>
+                {article.incoming_assessment.links.filter(row => row.field === 'located_in' && row.assessment &&
+                  !['present', 'absent'].includes(row.state)).map(row => <p key={row.id}>
+                    <EntryReference {...display} id={row.entry_id} />{' · '}{row.assessment && temporalStateText(row.state)}</p>)}
+              </>}
               <div className="wiki-place-contents">
                 {[{ title: 'Parts', items: article.parts ?? [] }, { title: 'Occupants', items: article.occupants ?? [] }].map(({ title, items }) => (
                   <section key={title} aria-label={title}>
