@@ -196,7 +196,7 @@ def replay_inherited_temporal_slot(snapshot):
 
 
 def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *, source_edit,
-                                      qualifier_id=None, member_value=None, tick=None, occurrence_id=None, _unbound_query=False):
+                                      qualifier_id=None, member_value=None, tick=None, occurrence_id=None, _unbound_query=False, _whole_collection=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -232,15 +232,15 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
                 return data
 
             root_id = str(root.pk)
-            first = capture(root_id, field, qualifier_id, member_value)
+            first = capture(root_id, field, qualifier_id, member_value, collection=_whole_collection)
             pending, visited = [root_id], set()
             while pending:
                 identity = pending.pop()
                 if identity in visited:
                     continue
                 visited.add(identity)
-                own = capture(identity, field, qualifier_id, member_value)
-                selected = results[_key(identity, field, qualifier_id, member_value)]
+                own = capture(identity, field, qualifier_id, member_value, collection=_whole_collection)
+                selected = results[_key(identity, field, qualifier_id, member_value, _whole_collection)]
                 # A proven always-present own slot masks every parent region.
                 if selected is not None and (selected.state == "conflict"
                         or (selected.possible_states and "absent" not in selected.possible_states)):
@@ -272,7 +272,11 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
                 "entries": [{"id": key, "kind": value} for key, value in sorted(kinds.items())],
                 "captures": list(captures.values()), "outstanding_requirements": [
                     {"code": code, "event_id": identity} for code, identity in sorted(requirements)]}
-            result = replay_inherited_temporal_slot(snapshot)
+            if _whole_collection:
+                snapshot["collection_inventory"] = True
+                result = None
+            else:
+                result = replay_inherited_temporal_slot(snapshot)
             retain_output(snapshot)
             if WikiWorld.objects.get(pk=world_id).edit_counter != source_edit:
                 raise CgsError(409, "STALE_WIKI", "The inherited source changed while it was read.")

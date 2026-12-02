@@ -681,6 +681,23 @@ function previewHeaders(token: string, options: PreviewOptions) {
 export function getWikiPreview<T>(worldId: string, workId: string, signal: AbortSignal) {
   return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', { signal })
 }
+export type WikiWorkingHistory = {
+  kind: 'canonical_working_history_evidence'; version: 1; id: string; source_edit: number; tick: number
+  total_cases: number; next_offset: number | null
+  events: { id: string; name: string }[]
+  cases: { conditions: { left: string; right: string; upper: number }[]; state: string; result: {
+    allowed?: boolean | null; code: string; effects: WikiActivationPreview['effects']; provisional: WikiActivationPreview['effects']
+    outputs?: Record<string, WikiRuleValue>
+    gates?: { purpose: string; tick: number; assessment: { status: string; rules: {
+      status: string; checks: { trait_id: string; actual: string | null; minimum: string; status: string }[]
+    }[] } }[]
+  } | null }[]
+}
+export function getWikiWorkingHistory(worldId: string, captureId: string, historical = false, offset = 0, signal?: AbortSignal) {
+  const params = new URLSearchParams({ historical: String(historical), offset: String(offset) })
+  return request<WikiWorkingHistory>(wikiPath(worldId) + '/preview-histories/' + encodeURIComponent(captureId)
+    + '?' + params.toString(), { signal })
+}
 export function continueWikiPreview<T>(worldId: string, workId: string, token: string, signal: AbortSignal) {
   return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', {
     method: 'POST', headers: previewHeaders(token, {}), body: '{}', signal,
@@ -731,7 +748,8 @@ export function saveWikiChange(worldId: string, attempt: WikiAttempt, token: str
   })
 }
 
-type PreviewArgument = { kind: 'quantity'; decimal: string } | { kind: 'ref'; ref: { id: string; kind: string } } | { kind: 'text'; value: string }
+type PreviewArgument = { kind: 'quantity'; decimal: string; unit: string } | { kind: 'ref'; ref: { id: string; kind: string } }
+  | { kind: 'text'; value: string } | { kind: 'unknown'; reason: string } | { kind: 'boolean'; value: boolean }
 export type WikiActivationPreview = {
   applicability: string
   computation?: string; coverage?: string; outstanding?: string[]

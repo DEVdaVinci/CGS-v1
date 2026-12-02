@@ -9,6 +9,10 @@ class InvalidExpression(ValueError):
     pass
 
 
+class UnsupportedCalculation(InvalidExpression):
+    """A valid runtime question exceeds supported exact arithmetic."""
+
+
 UNITS = {"g": ("mass", Decimal("0.001")), "kg": ("mass", Decimal(1)),
          "tonne": ("mass", Decimal(1000)), "cm": ("length", Decimal("0.01")),
          "m": ("length", Decimal(1))}
@@ -246,4 +250,4 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
             result, _ = visit(root)
         return result, reasons, dependencies
     except (DecimalException, InvalidExpression) as error:
-        raise InvalidExpression("Arithmetic needs exact supported precision and a nonzero divisor.") from error
+        raise UnsupportedCalculation("Arithmetic needs exact supported precision and a nonzero divisor.") from error

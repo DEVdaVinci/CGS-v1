@@ -9,7 +9,7 @@ from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
 from .models import WikiAssertion, WikiEntry, WikiLearnedAbility, WikiWorld
 from .wiki import at_tick, entry_for, typed_assertion, wiki_access
-from .wiki_expressions import UNITS, InvalidExpression, compatible, evaluate_expression, signature, validate_expression
+from .wiki_expressions import UNITS, InvalidExpression, UnsupportedCalculation, compatible, evaluate_expression, signature, validate_expression
 from .wiki_operational_rules import entry_kinds, field_type
 from .wiki_records import effective_values
 from .wiki_schema import ENTITY_KINDS, FIELDS, MAX_CLOCK, PHYSICAL
@@ -205,6 +205,10 @@ class WorkingFrame:
         self.authorized_payer_id = bindings.get("holder", {}).get("id")
         self.write_log = []
         self.read_hook = None
+        self.temporal_guard = False
+
+    def entry_for(self, identity, kind=None):
+        return entry_for(self.wiki, identity, kind)
 
     @staticmethod
     def key(subject, field, qualifier):
@@ -213,7 +217,11 @@ class WorkingFrame:
     def read(self, subject, field, qualifier):
         key = self.key(subject, field, qualifier)
         if key not in self.cache:
-            entry = entry_for(self.wiki, subject["id"])
+            entry = self.entry_for(subject["id"])
+            if self.temporal_guard:
+                from .wiki_fixed_temporal import NeedsJointFrameRead, slot_has_history
+                if slot_has_history(self.wiki, entry, field, qualifier["id"] if qualifier else None, tick=self.tick):
+                    raise NeedsJointFrameRead()
             facts = at_tick(WikiAssertion.objects.filter(entry=entry), self.tick)
             rows = [row for row in effective_values(entry, facts, self.tick, evidence_field=field)
                     if row["field"] == field and row.get("qualifier_id") == key[2]]
@@ -225,7 +233,7 @@ class WorkingFrame:
                 if row["state"] != "value":
                     continue
                 if descriptor.value_kind == "reference":
-                    target = entry_for(self.wiki, row["value"])
+                    target = self.entry_for(row["value"])
                     atom = ref_value({"id": str(target.pk), "kind": descriptor.target_kind or target.kind})
                 elif descriptor.value_kind in ("integer", "decimal"):
                     unit = qualifier["id"] if field in ("resource_amount", "movement_amount") else field_type(subject["kind"], field,
@@ -270,7 +278,7 @@ class WorkingFrame:
         self.cache[key] = atoms, evidence
 
     def validate_value(self, subject, field, qualifier, value):
-        entry = entry_for(self.wiki, subject["id"])
+        entry = self.entry_for(subject["id"])
         descriptor = FIELDS[field]
         if value["kind"] == "quantity":
             amount = Decimal(value["decimal"])
@@ -289,8 +297,11 @@ class WorkingFrame:
             raw, atom = value["ref"]["id"], value
         else:
             raw, atom = value["value"], value
-        typed_assertion(entry, field, raw, qualifier["id"] if qualifier else None, tick=self.tick)
+        self.validate_raw(entry, field, raw, qualifier)
         return atom
+
+    def validate_raw(self, entry, field, raw, qualifier):
+        typed_assertion(entry, field, raw, qualifier["id"] if qualifier else None, tick=self.tick)
 
     def cycle(self, subject, field, qualifier, target):
         if not (FIELDS[field].acyclic or field == "located_in"):
@@ -420,7 +431,7 @@ class WorkingFrame:
             "clause": clause, "actual": self.actual, "expected": self.expected, "evidence": self.evidence, "parents": []})
 
 
-def evaluate_action(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None):
+def evaluate_action_numeric(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None, *, temporal_guard=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -430,7 +441,6 @@ def evaluate_action(world_id, account_id, definition, bindings, tick, expected_e
         if wiki.edit_counter != expected_edit:
             raise CgsError(409, "STALE_WIKI", "This Wiki changed before you previewed.", conflict_revision=wiki.edit_counter)
         compiled = validate_action(wiki, definition)
-        stage = definition["expression"].get("clause", definition.get("family"))
         typed_bindings = None
         if definition.get("format_version") == 2:
             from .wiki_mechanisms import bind_inputs
@@ -457,43 +467,71 @@ def evaluate_action(world_id, account_id, definition, bindings, tick, expected_e
             if retention_status in ("failed", "unresolved"):
                 code = "RETENTION_REQUIREMENT_FAILED" if retention_status == "failed" else "RETENTION_UNRESOLVED"
                 allowed = False if retention_status == "failed" else None
+        from .wiki_fixed_temporal import world_has_history
+        history_guard = temporal_guard and world_has_history(wiki)
+        if history_guard and grant:
+            from .wiki_temporal_grants import grant_needs_history
+            from .wiki_fixed_temporal import NeedsJointFrameRead
+            if grant_needs_history(grant, "acquisition", grant.learned_at) or grant_needs_history(grant, "retention", tick):
+                raise NeedsJointFrameRead()
         frame = WorkingFrame(wiki, bindings, tick)
-        clause = stage
-        if code is None:
-            try:
-                with localcontext() as context:
-                    context.prec = 50
-                    context.traps[Inexact] = True
-                    if typed_bindings is not None:
-                        from .wiki_mechanisms import MechanismRuntime
-                        compiler, plan = compiled
-                        try:
-                            outputs = MechanismRuntime(frame, compiler).execute(plan, typed_bindings, stage)
-                            if outputs:
-                                from .wiki_mechanisms import collection
-                                frame.reasons.append({"id": str(uuid5(NAMESPACE_URL, stage + "outputs")), "code": "NAMED_OUTPUTS",
-                                    "clause": stage, "actual": collection(outputs), "expected": None, "evidence": [], "parents": []})
-                        finally:
-                            frame.dependencies.extend({"definition_revision": identity} for identity in sorted(compiler.pins))
-                    else:
-                        frame.run(definition["expression"], stage)
-                allowed, code = True, "ACTIVATION_READY"
-            except IncompleteProposal as error:
-                allowed, code, clause = None if error.unresolved else False, error.code, error.clause or stage
-            except (CgsError, InvalidExpression, DecimalException) as error:
-                if isinstance(error, CgsError) and error.status_code != 422:
-                    raise
-                allowed, code, clause = False, "INVALID_OPERATION_VALUE", frame.current_clause or stage
-        reason = {"id": str(uuid5(NAMESPACE_URL, clause + code)), "code": code, "clause": clause,
-                  "actual": frame.actual if allowed is not True else None,
-                  "expected": frame.expected if allowed is not True else None,
-                  "evidence": frame.evidence if allowed is not True else [], "parents": []}
-        reasons = [reason, *frame.reasons]
-        if allowed is not True:
-            # Provisional trace is evidence, never an executable effects bundle.
-            reasons.extend({"id": str(uuid5(NAMESPACE_URL, effect["source_clause"] + "provisional")),
-                "code": "PROVISIONAL_STEP", "clause": effect["source_clause"],
-                "actual": {"kind": "collection", "members": [atom for key, value in effect["arguments"].items()
-                    for atom in ({"kind": "text", "value": key}, value)]},
-                "expected": None, "evidence": [], "parents": [reason["id"]]} for effect in frame.effects)
-        return allowed, code, clause, frame.effects if allowed is True else [], reasons, frame.dependencies
+        frame.temporal_guard = history_guard
+        return run_action_frame(frame, definition, compiled, typed_bindings, code=code, allowed=allowed,
+            classify_calculation=temporal_guard)
+
+
+def run_action_frame(frame, definition, compiled=None, typed_bindings=None, *, code=None, allowed=False, classify_calculation=False):
+    """Run one complete ordered proposal against one supplied state provider."""
+    stage = definition["expression"].get("clause", definition.get("family"))
+    clause = stage
+    if code is None:
+        try:
+            with localcontext() as context:
+                context.prec = 50
+                context.traps[Inexact] = True
+                if typed_bindings is not None:
+                    from .wiki_mechanisms import MechanismRuntime
+                    compiler, plan = compiled
+                    try:
+                        outputs = MechanismRuntime(frame, compiler).execute(plan, typed_bindings, stage)
+                        if outputs:
+                            from .wiki_mechanisms import collection
+                            frame.reasons.append({"id": str(uuid5(NAMESPACE_URL, stage + "outputs")), "code": "NAMED_OUTPUTS",
+                                "clause": stage, "actual": collection(outputs), "expected": None, "evidence": [], "parents": []})
+                    finally:
+                        frame.dependencies.extend({"definition_revision": identity} for identity in sorted(compiler.pins))
+                else:
+                    frame.run(definition["expression"], stage)
+            allowed, code = True, "ACTIVATION_READY"
+        except IncompleteProposal as error:
+            allowed, code, clause = None if error.unresolved else False, error.code, error.clause or stage
+        except (CgsError, InvalidExpression, DecimalException) as error:
+            if isinstance(error, CgsError) and error.status_code != 422:
+                raise
+            unsupported = classify_calculation and isinstance(error, (DecimalException, UnsupportedCalculation))
+            allowed, code, clause = (None if unsupported else False), (
+                "OPERATION_CALCULATION_UNSUPPORTED" if unsupported else "INVALID_OPERATION_VALUE"), frame.current_clause or stage
+    reason = {"id": str(uuid5(NAMESPACE_URL, clause + code)), "code": code, "clause": clause,
+              "actual": frame.actual if allowed is not True else None,
+              "expected": frame.expected if allowed is not True else None,
+              "evidence": frame.evidence if allowed is not True else [], "parents": []}
+    reasons = [reason, *frame.reasons]
+    if allowed is not True:
+        # Provisional trace is evidence, never an executable effects bundle.
+        reasons.extend({"id": str(uuid5(NAMESPACE_URL, effect["source_clause"] + "provisional")),
+            "code": "PROVISIONAL_STEP", "clause": effect["source_clause"],
+            "actual": {"kind": "collection", "members": [atom for key, value in effect["arguments"].items()
+                for atom in ({"kind": "text", "value": key}, value)]},
+            "expected": None, "evidence": [], "parents": [reason["id"]]} for effect in frame.effects)
+    return allowed, code, clause, frame.effects if allowed is True else [], reasons, frame.dependencies
+
+
+def evaluate_action(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None, *, provider_profile=None):
+    from .wiki_preview_profiles import LEGACY_AUTHOR_FRAME_PROFILE
+    from .wiki_fixed_temporal import NeedsJointFrameRead
+    try:
+        return evaluate_action_numeric(world_id, account_id, definition, bindings, tick, expected_edit, inputs,
+            temporal_guard=provider_profile != LEGACY_AUTHOR_FRAME_PROFILE)
+    except NeedsJointFrameRead:
+        from .wiki_temporal_frames import evaluate_joint_action
+        return evaluate_joint_action(world_id, account_id, definition, bindings, tick, expected_edit, inputs or {})

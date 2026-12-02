@@ -6,6 +6,8 @@ function isWork<T>(value: PreviewReply<T>): value is WikiPreviewWork {
   return typeof value === 'object' && value !== null && 'kind' in value && (value.kind === 'work_status' || value.kind === 'actor_work')
 }
 function message(error: unknown) {
+  if (error instanceof ApiError && error.code === 'PREVIEW_PROVIDER_CHANGED') return 'The preview checker changed. Your earlier result is preserved; start a new preview for the current checker.'
+  if (error instanceof ApiError && error.code === 'PREVIEW_PROVIDER_UNAVAILABLE') return 'This unfinished preview needs its earlier checker. Its progress is preserved; start a new preview to use the current checker.'
   return error instanceof ApiError && error.code === 'STALE_WIKI'
     ? 'The Wiki changed. Reopen the article before previewing again.'
     : error instanceof Error ? error.message : 'The preview could not be completed.'

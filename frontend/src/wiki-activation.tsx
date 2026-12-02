@@ -4,6 +4,7 @@ import { Actions, EntryPicker, TimeInput, type FormActions } from './wiki-forms'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ComposedActivationForm } from './wiki-action-composition'
 import { ExpressionEditor } from './wiki-operational-rules'
+import { WorkingHistory } from './wiki-working-history'
 
 export function ActivationRuleForm({ ability, entries, fields, at, revision, mechanisms = [], ...actions }: FormActions & {
   ability: WikiEntry
@@ -88,6 +89,9 @@ const previewStatus: Record<string, string> = {
   MECHANISM_READY: 'The named mechanism outputs are ready.',
   MECHANISM_OUTPUT_UNRESOLVED: 'A named mechanism output needs evidence.',
   MECHANISM_CONDITION_UNRESOLVED: 'The mechanism readiness predicate needs evidence.',
+  ACTIVATION_NOT_READY: 'The activation is ineligible in every captured history.',
+  SHARED_HISTORY_PROPOSAL_UNRESOLVED: 'The complete proposal is unresolved across the captured histories.',
+  CANONICAL_HISTORY_CONFLICT: 'The captured history constraints conflict. Resolve the evidence before proposing effects.',
   MECHANISM_CONDITION_FAILED: 'The mechanism readiness predicate is not met.',
   AMBIGUOUS_PARALLEL_WRITE: 'Concurrent stages write the same slot. Declare their order or combination.',
 }
@@ -155,6 +159,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     {result && <section aria-label="Proposed activation effects">
       <h3>Preview result</h3>
       {result.coverage === 'partial' && <p role="status">Preview incomplete. {(result.outstanding ?? []).join(' ')}</p>}
+      {result.computation === 'unsupported' && <p role="status">A required calculation cannot be completed. No complete effects bundle is available.</p>}
       <p>{result.applicability === 'outside' ? 'This activation rule is outside its effective time.'
         : previewStatus[result.reasons[0]?.code] ?? 'CGS cannot evaluate this activation.'}</p>
       {result.effects.length > 0 && <ol>
@@ -162,13 +167,18 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
           const refName = (key: string) => args[key]?.kind === 'ref' ? name(args[key].ref.id) : ''
           const amount = (key: string) => args[key]?.kind === 'quantity' ? args[key].decimal : ''
           const key = source_clause ?? index
-          const display = (key: string) => args[key]?.kind === 'ref' ? refName(key) : args[key]?.kind === 'quantity' ? amount(key) : String(args[key]?.value ?? '')
+          const display = (key: string) => args[key]?.kind === 'unknown' ? 'Unresolved' : args[key]?.kind === 'ref' ? refName(key) : args[key]?.kind === 'quantity' ? amount(key) : String(args[key]?.value ?? '')
           if (operator === 'O17' || operator === 'O18') return <li key={key}>{refName('resource') || fields.find(field => field.key === display('field'))?.label || display('field')}: {display('before')} → {display('after')}</li>
           if (operator === 'O19' || operator === 'O20') return <li key={key}>{operator === 'O19' ? 'Add' : 'End'} {display('relation')}: {refName('source')} → {refName('target')}</li>
-          if (operator === 'O21') return <li key={key}>Move from {refName('origin')} to {refName('destination')}</li>
+          if (operator === 'O21') return <li key={key}>Move from {display('origin')} to {refName('destination')}</li>
           return <li key={key}>Apply {refName('status')} from time {amount('start')} until time {amount('end')} (exclusive)</li>
         })}
       </ol>}
+      {result.reasons.some(reason => reason.code === 'CONDITIONAL_PROPOSAL_BUNDLES') && <p>Eligibility is known, but the complete proposed operations depend on the history. No unconditional effects bundle is available.</p>}
+      {result.reasons.filter(reason => reason.code === 'CAPTURED_WORKING_HISTORIES').map(reason => {
+        const value = reason.actual as WikiRuleValue | null
+        return value?.kind === 'text' ? <WorkingHistory key={String(value.value)} worldId={worldId} captureId={String(value.value)} display={displayValue} /> : null
+      })}
       {result.reasons.some(reason => reason.code.startsWith('STAGE_')) && <section aria-label="Stage results"><h4>Stage results</h4>
         <ul>{result.reasons.filter(reason => reason.code.startsWith('STAGE_')).map((reason, index) => {
           const data = pairs(reason.actual as WikiRuleValue | undefined)

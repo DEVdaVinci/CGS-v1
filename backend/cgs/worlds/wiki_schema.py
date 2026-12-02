@@ -10,6 +10,14 @@ from .models import WikiCausalTerm, WikiEntry, WikiEvent, WikiEventLink
 
 
 MAX_CLOCK = 9_007_199_254_740_991
+
+
+class WorkingHistoryQuery(StrictSerializer):
+    historical = serializers.BooleanField(default=False)
+    offset = serializers.IntegerField(default=0, min_value=0, max_value=256)
+    limit = serializers.IntegerField(default=5, min_value=1, max_value=10)
+
+
 ACTORS = ("person", "organism")
 EVENT_PERFORMERS = (*ACTORS, "group", "item")
 DEFINITIONS = ("class", "species")

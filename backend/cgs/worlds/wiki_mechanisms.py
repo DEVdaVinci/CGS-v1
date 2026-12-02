@@ -85,7 +85,7 @@ def collection_bounds(node):
     return 0, 512
 
 
-def bind_inputs(wiki, definition, bindings, inputs):
+def bind_inputs(wiki, definition, bindings, inputs, *, entry_resolver=None):
     if bindings.keys() & inputs.keys():
         raise InvalidExpression("Bind each input once, as a reference or a typed value.")
     values = {name: {"kind": "ref", "ref": ref} for name, ref in bindings.items()} | inputs
@@ -102,7 +102,8 @@ def bind_inputs(wiki, definition, bindings, inputs):
             current = pending.pop()
             if current["kind"] == "ref":
                 ref = current["ref"]
-                if entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
+                entry = entry_resolver(ref["id"]) if entry_resolver is not None else entry_for(wiki, ref["id"])
+                if entry.kind not in entry_kinds(ref["kind"]):
                     raise InvalidExpression("A bound reference has the wrong type or world.")
             elif current["kind"] == "collection":
                 pending.extend(current["members"])
@@ -110,10 +111,14 @@ def bind_inputs(wiki, definition, bindings, inputs):
 
 
 class MechanismCompiler:
-    def __init__(self, wiki, source_edit=None):
+    def __init__(self, wiki, source_edit=None, *, entry_resolver=None):
         self.wiki = wiki
+        self.entry_resolver = entry_resolver
         self.source_edit = wiki.edit_counter if source_edit is None else source_edit
         self.cache, self.active, self.pins = {}, set(), set()
+
+    def entry_for(self, identity, kind=None):
+        return self.entry_resolver(identity, kind) if self.entry_resolver is not None else entry_for(self.wiki, identity, kind)
 
     def load(self, identity):
         if identity in self.active:
@@ -165,11 +170,11 @@ class MechanismCompiler:
         roles = {name: domain_type(domain) for name, domain in definition["roles"].items()}
         if definition["purpose"] == "mechanism" and roles.keys() & {"definition", "output"}:
             raise InvalidExpression("Mechanism inputs reserve the names definition and output for invocation addressing.")
-        entry_for(self.wiki, definition["entry"], "ability" if definition["purpose"] == "use" else None)
+        self.entry_for(definition["entry"], "ability" if definition["purpose"] == "use" else None)
         for source in definition["source"]:
             if source["kind"] != "source":
                 raise InvalidExpression("Choose Source records for provenance.")
-            entry_for(self.wiki, source["id"], "source")
+            self.entry_for(source["id"], "source")
         effective = definition["effective"]
         from .wiki_rule_revisions import _rule_bounds
         if (effective["kind"] != "constraints" or any(term["kind"] not in ("exact", "lower", "upper")
@@ -191,7 +196,7 @@ class MechanismCompiler:
                     ref = value["ref"]
                     if ref["kind"] == "definition_revision":
                         self.load(ref["id"])
-                    elif entry_for(self.wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
+                    elif self.entry_for(ref["id"]).kind not in entry_kinds(ref["kind"]):
                         raise InvalidExpression("A reference has the wrong type or world.")
         stages = {}
         for stage in definition.get("stages", []):
@@ -577,8 +582,8 @@ class MechanismRuntime:
                 if owner is not None and owner not in ancestors[current] and owner[0] != current[0]:
                     raise IncompleteProposal("AMBIGUOUS_PARALLEL_WRITE", current[0], True)
             for key, expected in source["reads"].items():
-                ref = {"id": key[0], "kind": entry_for(frame.wiki, key[0]).kind}
-                qualifier = None if key[2] is None else {"id": key[2], "kind": entry_for(frame.wiki, key[2]).kind}
+                ref = {"id": key[0], "kind": frame.entry_for(key[0]).kind}
+                qualifier = None if key[2] is None else {"id": key[2], "kind": frame.entry_for(key[2]).kind}
                 if digest_json(frame.read(ref, key[1], qualifier)[0]) != expected:
                     raise IncompleteProposal("STALE_WORKING_PROPOSAL", current[0], True)
             for key, intervals in proposal["statuses"].items():
@@ -731,7 +736,7 @@ class MechanismRuntime:
             frame.bindings, frame.special_value, frame.invoke, frame.read_hook = previous
 
 
-def mechanism_preview(world_id, account_id, definition, request, revisions):
+def mechanism_preview_numeric(world_id, account_id, definition, request, revisions, *, temporal_guard=False):
     from django.db import connection, transaction
     from .drafts import _scoped_read
     from .models import WikiWorld
@@ -759,6 +764,8 @@ def mechanism_preview(world_id, account_id, definition, request, revisions):
             if not matches_rule_time(definition["effective"]["terms"], tick):
                 return _result(frame, applicability="outside", revisions=revisions)
             working = WorkingFrame(wiki, request["bindings"], tick)
+            from .wiki_fixed_temporal import world_has_history
+            working.temporal_guard = temporal_guard and world_has_history(wiki)
             code = "MECHANISM_READY"
             try:
                 with localcontext() as context:
@@ -779,3 +786,22 @@ def mechanism_preview(world_id, account_id, definition, request, revisions):
                 dependencies=working.dependencies, limit_code="MECHANISM_PROJECTION_LIMIT")
         except (InvalidExpression, DecimalException):
             return _result(frame, applicability="undetermined", computation="unsupported", reasons=[_reason("INVALID_MECHANISM")])
+
+
+def mechanism_preview(world_id, account_id, definition, request, revisions, *, provider_profile=None):
+    from .wiki_preview_profiles import LEGACY_AUTHOR_FRAME_PROFILE
+    from .wiki_fixed_temporal import NeedsJointFrameRead
+    try:
+        return mechanism_preview_numeric(world_id, account_id, definition, request, revisions,
+            temporal_guard=provider_profile != LEGACY_AUTHOR_FRAME_PROFILE)
+    except NeedsJointFrameRead:
+        from .wiki_temporal_frames import compute_working_frame
+        from .wiki_rule_preview import project_author_result
+        frame = request["frame"]
+        result, capture = compute_working_frame(world_id, account_id, definition, request["bindings"],
+            frame["time"]["terms"][0]["tick"], frame["source_edit"], request.get("inputs", {}))
+        unsupported = any(reason["code"] in ("INVALID_MECHANISM", "UNSUPPORTED_WORKING_HISTORY", "STAGE_PREDICATE_UNSUPPORTED", "STAGE_CALCULATION_UNSUPPORTED") for reason in result["reasons"])
+        return project_author_result(frame, revisions=[*revisions, *(row["definition_revision"] for row in result["dependencies"] if "definition_revision" in row)],
+            reasons=result["reasons"], effects=[] if unsupported else result["effects"], dependencies=result["dependencies"],
+            outcome=None if unsupported else {"type": "mechanism_outputs", "value": collection(result["outputs"])},
+            computation="unsupported" if unsupported else "complete", limit_code="MECHANISM_PROJECTION_LIMIT")

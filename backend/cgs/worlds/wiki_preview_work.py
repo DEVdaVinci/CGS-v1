@@ -14,21 +14,25 @@ from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budg
 from .wiki_work_control import PREVIEW_KINDS, work_summaries
 from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
-from .wiki_preview_profiles import (AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE,
-    author_rating_request, legacy_rating_cursor_supported)
+from .wiki_preview_profiles import (legacy_rating_cursor_supported, preview_providers, author_preview_provider)
 
 
-def _rating_work(work):
+def _versioned_work(work):
     purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
-    return work.kind == "preview_rule" and purpose in ("acquisition", "retention")
+    return work.kind == "preview_rule" and purpose in ("acquisition", "retention", "use", "mechanism")
 
 
 def _provider(work):
     return work.control_provider_profile if hasattr(work, "control_provider_profile") else work.payload.get("provider_profile")
 
 
+def _work_providers(work):
+    purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
+    return preview_providers(purpose) if _versioned_work(work) else (None, None)
+
+
 def _current_provider(work):
-    return not _rating_work(work) or _provider(work) == AUTHOR_RATING_PROFILE
+    return not _versioned_work(work) or _provider(work) == _work_providers(work)[0]
 
 
 def _provider_unavailable():
@@ -37,23 +41,23 @@ def _provider_unavailable():
 
 
 def _execution_provider(work, *, adopt=False):
-    if not _rating_work(work):
+    if not _versioned_work(work):
         return None
     provider = _provider(work)
     if provider is None and adopt:
-        # Older rating previews had no captured temporal inventory or regional
+        # Older author previews had no captured temporal inventory or regional
         # cursor. Keep their exact numeric executor, ID and request identity.
         if not legacy_rating_cursor_supported(work.cursor):
             raise _provider_unavailable()
-        provider = LEGACY_AUTHOR_RATING_PROFILE
+        provider = _work_providers(work)[1]
         payload = {**work.payload, "provider_profile": provider, "legacy_provider_adoption": 1}
         changed = WikiRuleWork.objects.filter(pk=work.pk, state="running", lease_generation=work.lease_generation).update(payload=payload)
         if changed != 1:
             raise CgsError(409, "STALE_ANALYSIS_WORK", "The preview lease changed before its compatible executor was selected.")
         work.payload = payload
-    if provider not in (AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE):
+    if provider not in _work_providers(work):
         raise _provider_unavailable()
-    if provider == LEGACY_AUTHOR_RATING_PROFILE and not legacy_rating_cursor_supported(work.cursor):
+    if provider == _work_providers(work)[1] and not legacy_rating_cursor_supported(work.cursor):
         raise _provider_unavailable()
     return provider
 
@@ -113,8 +117,8 @@ def describe_preview(work):
         outstanding.append(work.control_outstanding)
     if not _current_provider(work) and state in ("queued", "leased", "expired"):
         outstanding.append("This task retains its earlier provider; fresh previews use the current provider.")
-    unavailable = _rating_work(work) and (_provider(work) not in (None, AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE)
-        or (_provider(work) in (None, LEGACY_AUTHOR_RATING_PROFILE) and not work.control_legacy_rating_cursor))
+    unavailable = _versioned_work(work) and (_provider(work) not in (None, *_work_providers(work))
+        or (_provider(work) in (None, _work_providers(work)[1]) and not work.control_legacy_rating_cursor))
     if unavailable:
         outstanding.append("The unfinished provider cannot be established for this retained cursor; a compatible reader is required.")
     return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state,
@@ -156,7 +160,7 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
             raise resource_unavailable()
         wiki_access(world_id, account_id)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
-        provider = AUTHOR_RATING_PROFILE if author_rating_request(kind, request) else None
+        provider = author_preview_provider(kind, request)
         generated = f"{account_id}:{kind}:{digest}" + (":" + provider if provider is not None else "")
         key = str(request_key or uuid5(UUID(str(world_id)), generated))
         work = work_summaries(claim=True).select_for_update(of=("self",)).filter(
@@ -237,10 +241,10 @@ def resume_preview(world_id, account_id, work_id):
             actor_scope(world_id, account_id, work.control_actor_scope)
         elif work.source_edit != work.control_source_edit:
             raise _stale()
-        if _rating_work(work) and work.state != "complete":
-            if _provider(work) not in (None, AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE):
+        if _versioned_work(work) and work.state != "complete":
+            if _provider(work) not in (None, *_work_providers(work)):
                 raise _provider_unavailable()
-            if _provider(work) in (None, LEGACY_AUTHOR_RATING_PROFILE) and not work.control_legacy_rating_cursor:
+            if _provider(work) in (None, _work_providers(work)[1]) and not work.control_legacy_rating_cursor:
                 raise _provider_unavailable()
         live = work.state == "running" and work.lease_until and work.lease_until > timezone.now()
         if work.state in ("complete", "rejected", "stale") or live:

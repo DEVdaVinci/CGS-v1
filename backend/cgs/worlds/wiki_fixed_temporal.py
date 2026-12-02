@@ -16,6 +16,10 @@ class NeedsJointFixedRead(Exception):
     """Discard the numeric evaluation prefix and capture the complete expression."""
 
 
+class NeedsJointFrameRead(Exception):
+    """Discard the numeric proposal prefix and evaluate its complete frame."""
+
+
 def world_has_history(wiki):
     return WikiAssertion.objects.filter(entry__wiki=wiki).filter(
         Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False) | Q(applied_end__isnull=False)).exists()
@@ -59,7 +63,8 @@ def capture_numeric_read(entry, ref, field, qualifier, tick):
         "from_tick": fact.from_tick, "until_tick": fact.until_tick, "source": fact.source,
         "citation_id": str(fact.citation_id) if fact.citation_id else None}
         for fact in WikiAssertion.objects.filter(pk__in=ids).order_by("pk")]
-    kind, unit = field_type(ref["kind"], field, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[field].many)
+    kind, unit = (("quantity", qualifier["id"]) if field in ("resource_amount", "movement_amount") else
+        field_type(ref["kind"], field, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[field].many))
     atoms = []
     for value in values:
         # W1 emits a scalar "unknown" placeholder when the scoped search

@@ -4,7 +4,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.db.models import BooleanField, Case, CharField, F, Func, JSONField, Q, TextField, Value, When
 from .models import WikiRuleWork
 from .services import digest_json
-from .wiki_preview_profiles import LEGACY_AUTHOR_RATING_PROFILE
+from .wiki_preview_profiles import LEGACY_AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_FRAME_PROFILE
 
 PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response", "preview_repair_ranges")
 
@@ -34,8 +34,8 @@ def work_summaries(query=None, *, claim=False):
         "control_provider_profile": F("payload__provider_profile"),
         "control_preview_purpose": F("payload__request__purpose"),
         "control_legacy_rating_cursor": Case(When(
-            Q(kind="preview_rule", payload__request__purpose__in=("acquisition", "retention")) &
-            (Q(payload__provider_profile__isnull=True) | Q(payload__provider_profile=LEGACY_AUTHOR_RATING_PROFILE)),
+            Q(kind="preview_rule", payload__request__purpose__in=("acquisition", "retention", "use", "mechanism")) &
+            (Q(payload__provider_profile__isnull=True) | Q(payload__provider_profile__in=(LEGACY_AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_FRAME_PROFILE))),
             then=LegacyRatingCursorSupported("cursor")), default=Value(True), output_field=BooleanField()),
     }
     if claim:
