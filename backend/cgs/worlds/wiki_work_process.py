@@ -121,4 +121,4 @@ def resume_isolated_preview(claim):
     from .wiki_preview_work import preview_result
     execute_claim(claim)
     work = WikiRuleWork.objects.only("wiki_id", "principal_id").get(pk=claim.work_id)
-    return preview_result(work.wiki_id, work.principal_id, work.pk)
+    return preview_result(work.wiki_id, work.principal_id, work.pk, replay_provider=True)

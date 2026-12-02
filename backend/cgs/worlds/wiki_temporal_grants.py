@@ -1,7 +1,5 @@
 """Author-only, source-pinned eligibility over shared canonical histories."""
-from dataclasses import asdict
 from copy import deepcopy
-from decimal import Decimal
 import json
 
 from django.db import connection, transaction
@@ -9,14 +7,13 @@ from django.db import connection, transaction
 from cgs.api import CgsError
 from .models import WikiQuestAward, WikiRuleRevision, WikiWorld
 from .wiki import wiki_access
-from .wiki_rule_eligibility import QuestEvidence, RatingEvidence, check_ratings, compile_rating_requirements
-from .wiki_rule_revisions import _rule_bounds
+from .wiki_rule_eligibility import compile_rating_requirements
 from .wiki_schema import MAX_CLOCK
-from .wiki_temporal import ZERO, SharedPlacement, TemporalProfileExceeded, UpperBound
+from .wiki_temporal import TemporalProfileExceeded
 from .wiki_temporal_intervals import ProjectionProgress, project_region_intervals
-from .wiki_temporal_inventory import prepare_captured_temporal_slot, read_author_inherited_temporal_slot
+from .wiki_temporal_inventory import read_author_inherited_temporal_slot
 from .wiki_temporal_reads import QUERY, _term
-from .wiki_temporal_regions import RegionalValue, evaluate_regions
+from .wiki_temporal_regions import evaluate_regions
 from .wiki_temporal_source import temporal_visible_source
 from .wiki_work_budget import candidate_check, retain_output
 
@@ -37,10 +34,6 @@ def grant_needs_history(grant, purpose, tick=None):
         raise TemporalProfileExceeded("grant rule revisions")
     traits = {item.trait_id for row in revisions for item in compile_rating_requirements(row.definition["expression"]).conditions}
     return any(slot_has_history(wiki, grant.character, "actual_rating", trait, tick=tick) for trait in sorted(traits))
-
-
-def _status(values):
-    return next((state for state in ("failed", "unresolved", "passed") if state in values), "outside")
 
 
 @candidate_check
@@ -106,75 +99,12 @@ def prepare_grant_question(snapshot):
     if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) != (
             "canonical_grant_phase_proof", 1, GRANT_PROOF_PROFILE):
         raise ValueError("Retain the compatible grant history proof reader.")
-    query = snapshot["query"]
-    if query["kind"] not in ("tick", "range"):
-        raise ValueError("Choose the captured exact or complete free-query scope.")
-    plans = [(row, compile_rating_requirements(row["definition"]["expression"])) for row in snapshot["revisions"]]
-    expected = {item.trait_id for _, plan in plans for item in plan.conditions}
-    if len(snapshot["reads"]) != len(expected) or {row["trait"] for row in snapshot["reads"]} != expected:
-        raise ValueError("A captured grant input prefix is not a complete eligibility proof.")
-    points, constraints, readers, evidence = {QUERY}, {}, {}, {}
-    for read in snapshot["reads"]:
-        captured = read["snapshot"]
-        if (captured["world"], captured["source_edit"], captured["query"]) != (
-                snapshot["world"], snapshot["source_edit"], query):
-            raise ValueError("A grant proof must retain one source and query across all fields.")
-        graph, reader = prepare_captured_temporal_slot(captured)
-        points.update(graph.points)
-        for term in graph.constraints:
-            constraints.setdefault((term.left, term.right, term.upper), set()).update(term.evidence)
-        readers[read["trait"]] = reader
-        for inventory in captured["captures"]:
-            evidence.update((row["id"], row) for row in inventory.get("declarations", []))
-    if query["kind"] == "tick":
-        constraints.setdefault((QUERY, ZERO, query["tick"]), set())
-        constraints.setdefault((ZERO, QUERY, -query["tick"]), set())
-    graph = SharedPlacement(points, [UpperBound(*key, tuple(sorted(refs))) for key, refs in sorted(constraints.items())])
-
-    def within(frame, start, end):
-        return frame.test(UpperBound(ZERO, QUERY, -start)) and (end is None or frame.test(UpperBound(QUERY, ZERO, end - 1)))
-
-    def evaluate(frame):
-        grant = snapshot["grant"]
-        if snapshot["purpose"] == "retention" and not within(frame, grant["learned_at"], grant["ended_at"]):
-            return RegionalValue.known({"status": "outside", "rules": []})
-        rules, chosen, values, captured_evidence, conflicts = [], set(), {}, {}, []
-        for revision, requirements in plans:
-            if revision["family"] in chosen:
-                continue
-            lower, upper = _rule_bounds(revision["definition"]["effective"]["terms"])
-            if not within(frame, lower, None if upper == MAX_CLOCK else upper + 1):
-                continue
-            chosen.add(revision["family"])
-            for condition in requirements.conditions:
-                trait = condition.trait_id
-                if trait in values:
-                    continue
-                result = readers[trait](frame)
-                values[trait] = Decimal(json.loads(result.value_json)["value"]) if result.state == "value" else None
-                if result.state == "conflict":
-                    conflicts.append(trait)
-                captured_evidence[trait] = tuple(RatingEvidence(row["id"], row["entry_id"], row["value"],
-                    row["from_tick"], row["until_tick"], row["source"], row["citation_id"])
-                    for identity in result.evidence if (row := evidence.get(identity)) is not None)
-            award = None
-            for row in snapshot["awards"]:
-                if requirements.quest_issuer != (row["issuer_id"], row["issuer__kind"]) or not within(frame, row["from_tick"], row["until_tick"]):
-                    continue
-                award = QuestEvidence(row["id"], row["issuer_id"], row["source_id"], row["from_tick"], row["until_tick"])
-                break
-            checked = check_ratings(requirements, values.get, award, evidence=captured_evidence)
-            rules.append({"revision_id": revision["id"], "status": checked.status, "rating_status": checked.rating_status,
-                "quest_award": asdict(award) if award else None, "mode": requirements.mode, "clause": requirements.clause,
-                "checks": [{"clause": check.requirement.clause, "trait_id": check.requirement.trait_id,
-                    "minimum": format(check.requirement.minimum, "f"), "actual": format(check.actual, "f") if check.actual is not None else None,
-                    "status": check.status, "evidence": [asdict(item) for item in check.evidence]} for check in checked.checks]})
-        refs = {item["id"] for rule in rules for check in rule["checks"] for item in check["evidence"]}
-        refs.update(rule["quest_award"]["award_id"] for rule in rules if rule["quest_award"])
-        return RegionalValue("value", json.dumps({"status": _status({rule["status"] for rule in rules}), "rules": rules},
-            sort_keys=True, separators=(",", ":")), tuple(sorted(refs)), {"conflicting_traits": sorted(conflicts)})
-
-    return graph, evaluate
+    from .wiki_temporal_rating_questions import prepare_rating_question
+    questions = [{"id": row["id"], "family": row["family"], "expression": row["definition"]["expression"],
+        "effective": row["definition"]["effective"]} for row in snapshot["revisions"]]
+    grant = snapshot["grant"]
+    return prepare_rating_question(snapshot["world"], snapshot["source_edit"], snapshot["query"], snapshot["reads"],
+        questions, snapshot["awards"], lifetime=(grant["learned_at"], grant["ended_at"]) if snapshot["purpose"] == "retention" else None)
 
 
 def replay_grant_question(snapshot, *, progress=None):

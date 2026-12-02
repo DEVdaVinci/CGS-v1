@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--api", default="cgs-w2-grant-ui-api-1")
     parser.add_argument("--image", required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1"))
     args = parser.parse_args()
     if not args.apply or not args.api.startswith("cgs-w2-"):
         raise SystemExit("Use --apply only for the disposable W2 API.")
@@ -52,23 +53,45 @@ def main():
     if not all(Path(name).is_file() for name in files):
         raise SystemExit("Preserve and resolve the current deployment's Compose files first.")
     base = dict(item.split("=", 1) for item in meta["Config"]["Env"] if item.startswith("CGS_"))
-    if private_file.exists():
+    required_epoch = run(["docker", "run", "--rm", args.image, "python", "-c",
+        "import importlib,importlib.util;name='cgs.worlds.wiki_preview_profiles';print(importlib.import_module(name).PREVIEW_RUNTIME_EPOCH if importlib.util.find_spec(name) else 'history-v5')"]).strip()
+    if required_epoch not in ("history-v5", "author-rating-v1"):
+        raise SystemExit("Use a compatible helper for this image's runtime epoch.")
+    existing_layer = private_file.exists()
+    prefix = project.replace("-", "_")
+    if existing_layer:
         config = json.loads(private_file.read_text(encoding="utf-8"))
         if config["x-w2-history"]["project"] != project:
             raise SystemExit("The credential layer belongs to another deployment.")
+        prior_epoch = config["x-w2-history"].get("epoch", "history-v5")
+        epoch = args.runtime_epoch or prior_epoch
+        if epoch != required_epoch:
+            raise SystemExit("Select the image's explicit --runtime-epoch before changing its credentials or deployment.")
         retired = config["x-w2-history"]["retired"]
+        retired = [retired] if isinstance(retired, str) else list(retired)
         operator = {key: str(value).replace("$$", "$") for key, value in config["services"]["migrate"]["environment"].items()}
         runtime = {key: str(value).replace("$$", "$") for key, value in config["services"]["api"]["environment"].items()}
+        if epoch != prior_epoch:
+            if (prior_epoch, epoch) != ("history-v5", "author-rating-v1"):
+                raise SystemExit("Retain the compatible runtime; this helper has no transition for these epochs.")
+            retired = list(dict.fromkeys([*retired, runtime["CGS_DB_USER"]]))
+            runtime = {**runtime, "CGS_DB_USER": prefix + "_runtime_rating_v1", "CGS_DB_PASSWORD": secrets.token_hex(32)}
     else:
-        retired = base["CGS_DB_USER"]
-        prefix = project.replace("-", "_")
-        runtime_role, operator_role = prefix + "_runtime_v5", prefix + "_migrator_v5"
-        if any(len(name.encode()) > 63 for name in (runtime_role, operator_role)):
-            raise SystemExit("Choose bounded database role names.")
-        shared = {**base, "CGS_COMPATIBLE_RUNTIME_ROLE": runtime_role, "CGS_RETIRED_RUNTIME_ROLES": retired}
-        operator = {**shared, "CGS_DB_USER": operator_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "0"}
-        runtime = {**shared, "CGS_DB_USER": runtime_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "1"}
-        config = {"x-w2-history": {"project": project, "retired": retired}, "services": {}}
+        epoch = args.runtime_epoch or "history-v5"
+        if epoch != required_epoch:
+            raise SystemExit("Select the image's explicit --runtime-epoch before preparing the deployment.")
+        retired = [base["CGS_DB_USER"]]
+        runtime_role = prefix + ("_runtime_rating_v1" if epoch == "author-rating-v1" else "_runtime_v5")
+        operator_role = prefix + "_migrator_v5"
+        operator = {**base, "CGS_DB_USER": operator_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "0"}
+        runtime = {**base, "CGS_DB_USER": runtime_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "1"}
+        config = {"x-w2-history": {"project": project}, "services": {}}
+    if (not retired or len(retired) > 8 or any(not isinstance(role, str) or not role for role in retired)
+            or any(len(name.encode()) > 63 for name in (*retired, runtime["CGS_DB_USER"], operator["CGS_DB_USER"]))):
+        raise SystemExit("Retain bounded, explicitly named runtime roles.")
+    shared = {"CGS_COMPATIBLE_RUNTIME_ROLE": runtime["CGS_DB_USER"], "CGS_RETIRED_RUNTIME_ROLES": ",".join(retired)}
+    operator, runtime = {**operator, **shared}, {**runtime, **shared}
+    config["x-w2-history"].update(retired=retired, epoch=epoch)
     for values in (base, operator, runtime):
         secret_values.update(value for key, value in values.items() if "PASSWORD" in key or "SECRET" in key)
     for service, values in (("api", runtime), ("migrate", operator), ("rule-worker", runtime)):
@@ -83,11 +106,12 @@ def main():
                    *[part for key in values for part in ("--env", key)], args.image, "python", "manage.py", "shell"]
         return run(command, input=program, env={**os.environ, **values})
 
-    provisioning = """import os
+    provisioning = """import os,json
 from django.db import connection
 from psycopg import sql
-runtime,operator,retired=[os.environ[key] for key in ('W2_RUNTIME','W2_OPERATOR','W2_RETIRED')]
-assert runtime!=operator and retired not in (runtime,operator)
+runtime,operator=[os.environ[key] for key in ('W2_RUNTIME','W2_OPERATOR')]
+retired=json.loads(os.environ['W2_RETIRED'])
+assert runtime!=operator and all(role not in (runtime,operator) for role in retired)
 with connection.cursor() as c:
  for role,key,privileged in ((operator,'W2_OPERATOR_PASSWORD',True),(runtime,'W2_RUNTIME_PASSWORD',False)):
   c.execute('SELECT rolcanlogin,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=%s',[role])
@@ -100,14 +124,14 @@ with connection.cursor() as c:
  c.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(sql.Identifier(runtime)))
  c.execute(sql.SQL('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {}').format(sql.Identifier(runtime)))
  c.execute(sql.SQL('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(runtime)))
- for owner in (retired,operator):
+ for owner in (*retired,operator):
   c.execute(sql.SQL('ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {}').format(sql.Identifier(owner),sql.Identifier(runtime)))
   c.execute(sql.SQL('ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO {}').format(sql.Identifier(owner),sql.Identifier(runtime)))
 print('ROLES_READY')
 """
-    admin = base if base["CGS_DB_USER"] == retired else operator
+    admin = operator if existing_layer else base
     image_shell(provisioning, {**admin, "CGS_SYMBOLIC_HISTORY_WRITES": "0", "W2_RUNTIME": runtime["CGS_DB_USER"],
-        "W2_OPERATOR": operator["CGS_DB_USER"], "W2_RETIRED": retired,
+        "W2_OPERATOR": operator["CGS_DB_USER"], "W2_RETIRED": json.dumps(retired),
         "W2_RUNTIME_PASSWORD": runtime["CGS_DB_PASSWORD"], "W2_OPERATOR_PASSWORD": operator["CGS_DB_PASSWORD"]})
     print("CUTOVER_STEP separate runtime and administrator ready", flush=True)
     fingerprint = """import hashlib,json
@@ -129,7 +153,8 @@ print('STATE='+json.dumps({'assertion_digest':digest.hexdigest(),'assertions':Wi
     run([*compose, "up", "--no-deps", "--abort-on-container-exit", "--exit-code-from", "migrate", "migrate"])
     print("CUTOVER_STEP compatible schema migrated with runtime stopped", flush=True)
     retired_output = run([*compose, "run", "--rm", "--no-deps", "migrate", "python", "manage.py",
-                          "retire_history_runtime", "--database", operator["CGS_DB_NAME"], "--retired", retired])
+                          "retire_history_runtime", "--database", operator["CGS_DB_NAME"],
+                          *[part for role in retired for part in ("--retired", role)]])
     retirement = json.loads(next(line for line in retired_output.splitlines() if line.startswith("{")))
     print("CUTOVER_STEP old login retired and sessions drained", flush=True)
     run([*compose, "up", "--no-deps", "--detach", "api"])

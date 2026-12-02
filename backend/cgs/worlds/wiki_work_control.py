@@ -1,9 +1,10 @@
 """Small work projections for callers outside the bounded analysis child."""
 
 from django.contrib.postgres.fields import ArrayField
-from django.db.models import CharField, F, Func, JSONField, TextField, Value
+from django.db.models import BooleanField, Case, CharField, F, Func, JSONField, Q, TextField, Value, When
 from .models import WikiRuleWork
 from .services import digest_json
+from .wiki_preview_profiles import LEGACY_AUTHOR_RATING_PROFILE
 
 PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response", "preview_repair_ranges")
 
@@ -15,6 +16,12 @@ class JsonbFingerprint(Func):
     output_field = CharField(max_length=64)
 
 
+class LegacyRatingCursorSupported(Func):
+    template = "((%(expressions)s - 'checks' - 'temporal') = '{}'::jsonb AND (NOT (%(expressions)s ? 'temporal') OR (%(expressions)s->'temporal') IN ('{}'::jsonb,'{\"version\":1}'::jsonb)))"
+    arity = 1
+    output_field = BooleanField()
+
+
 def work_summaries(query=None, *, claim=False):
     query = WikiRuleWork.objects.all() if query is None else query
     fields = {
@@ -24,6 +31,12 @@ def work_summaries(query=None, *, claim=False):
         "control_outstanding": F("result__outstanding"), "control_source_edit": F("wiki__edit_counter"),
         "control_actor_scope": F("payload__actor_scope"), "control_actor_digest": F("payload__actor_digest"),
         "control_actor_authorization": F("result__actor_authorization"),
+        "control_provider_profile": F("payload__provider_profile"),
+        "control_preview_purpose": F("payload__request__purpose"),
+        "control_legacy_rating_cursor": Case(When(
+            Q(kind="preview_rule", payload__request__purpose__in=("acquisition", "retention")) &
+            (Q(payload__provider_profile__isnull=True) | Q(payload__provider_profile=LEGACY_AUTHOR_RATING_PROFILE)),
+            then=LegacyRatingCursorSupported("cursor")), default=Value(True), output_field=BooleanField()),
     }
     if claim:
         fields.update(control_profile=F("payload__process_profile"), control_request=F("payload__request"),

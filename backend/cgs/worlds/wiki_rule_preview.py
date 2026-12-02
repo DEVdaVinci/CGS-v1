@@ -45,7 +45,7 @@ def project_author_result(frame, *, revisions, reasons, effects, outcome, depend
     return result
 
 
-def preview_rating_candidate(world_id, account_id, request):
+def preview_rating_candidate(world_id, account_id, request, *, author_rating_profile=None):
     wiki_access(world_id, account_id)
     if not within_rule_shape_limits(request) or not rule_validator("Preview").is_valid(request):
         raise CgsError(422, "VALIDATION_FAILED", "Provide a valid version 1 rule preview.")
@@ -135,6 +135,7 @@ def preview_rating_candidate(world_id, account_id, request):
         eligibility = evaluate_author_rating_requirements(
             world_id, account_id, holder["id"], tick, definition["expression"],
             expected_edit=frame["source_edit"], ability_id=definition["entry"],
+            definition=definition, revision_id=revisions[0] if revisions else None, provider_profile=author_rating_profile,
         )
     except UnsupportedEligibilityExpression:
         return unsupported("UNSUPPORTED_RATING_EXPRESSION")
@@ -169,4 +170,13 @@ def preview_rating_candidate(world_id, account_id, request):
         if award:
             quest["evidence"] = [{"id": award.award_id, "kind": "quest_award"}, {"id": award.source_id, "kind": "source"}]
         reasons.append(quest)
-    return _result(frame, revisions=revisions, outcome={"type": "eligibility", "value": value}, reasons=reasons)
+    capture_id = getattr(eligibility, "capture_id", None)
+    if capture_id is not None:
+        code = ("TEMPORAL_INPUT_CONFLICT" if eligibility.temporal_state == "conflict" else
+            "TEMPORAL_VALUE_UNDETERMINED" if eligibility.status == "unresolved" else "TEMPORAL_VALUE_PROVEN")
+        reasons.insert(0, _reason(code, definition["expression"].get("clause"), actual=value,
+            evidence=[{"id": capture_id, "kind": "temporal_snapshot"}]))
+    result = _result(frame, revisions=revisions, outcome={"type": "eligibility", "value": value}, reasons=reasons)
+    if capture_id is not None:
+        result["visible_dependencies"] = [{"id": capture_id, "kind": "temporal_snapshot"}]
+    return result

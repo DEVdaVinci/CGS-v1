@@ -61,6 +61,7 @@ def read_quest_evidence(requirements, ability_id, holder, at):
 
 def evaluate_author_rating_requirements(
     world_id, account_id, holder_id, at, expression, *, expected_edit=None, ability_id=None,
+    definition=None, revision_id=None, provider_profile=None,
 ):
     """Resolve rating clauses against the same dated values shown in the author Wiki."""
     nested = connection.in_atomic_block
@@ -90,5 +91,15 @@ def evaluate_author_rating_requirements(
             if not entries.filter(pk=issuer_id, kind=issuer_kind).exists():
                 raise resource_unavailable()
         award = read_quest_evidence(requirements, ability_id, holder, at)
+        from .wiki_temporal_eligibility import AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE
+        if provider_profile not in (None, AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE):
+            raise ValueError("Retain the pinned author-rating provider.")
+        if provider_profile != LEGACY_AUTHOR_RATING_PROFILE:
+            from .wiki_fixed_temporal import slot_has_history, world_has_history
+            wiki = holder.wiki
+            if world_has_history(wiki) and any(slot_has_history(wiki, holder, "actual_rating", trait, tick=at) for trait in sorted(trait_ids)):
+                from .wiki_temporal_eligibility import evaluate_temporal_rating_requirements
+                return evaluate_temporal_rating_requirements(holder, account_id, wiki.edit_counter, at, expression, award,
+                    definition=definition, revision_id=revision_id)
         ratings, evidence = read_effective_ratings(holder, at, trait_ids)
         return check_ratings(requirements, ratings.get, award, evidence=evidence)

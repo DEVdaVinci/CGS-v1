@@ -14,13 +14,55 @@ from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budg
 from .wiki_work_control import PREVIEW_KINDS, work_summaries
 from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
+from .wiki_preview_profiles import (AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE,
+    author_rating_request, legacy_rating_cursor_supported)
+
+
+def _rating_work(work):
+    purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
+    return work.kind == "preview_rule" and purpose in ("acquisition", "retention")
+
+
+def _provider(work):
+    return work.control_provider_profile if hasattr(work, "control_provider_profile") else work.payload.get("provider_profile")
+
+
+def _current_provider(work):
+    return not _rating_work(work) or _provider(work) == AUTHOR_RATING_PROFILE
+
+
+def _provider_unavailable():
+    return CgsError(409, "PREVIEW_PROVIDER_UNAVAILABLE",
+        "This unfinished preview needs its compatible provider. Its progress is preserved; start a fresh preview for the current provider.")
+
+
+def _execution_provider(work, *, adopt=False):
+    if not _rating_work(work):
+        return None
+    provider = _provider(work)
+    if provider is None and adopt:
+        # Older rating previews had no captured temporal inventory or regional
+        # cursor. Keep their exact numeric executor, ID and request identity.
+        if not legacy_rating_cursor_supported(work.cursor):
+            raise _provider_unavailable()
+        provider = LEGACY_AUTHOR_RATING_PROFILE
+        payload = {**work.payload, "provider_profile": provider, "legacy_provider_adoption": 1}
+        changed = WikiRuleWork.objects.filter(pk=work.pk, state="running", lease_generation=work.lease_generation).update(payload=payload)
+        if changed != 1:
+            raise CgsError(409, "STALE_ANALYSIS_WORK", "The preview lease changed before its compatible executor was selected.")
+        work.payload = payload
+    if provider not in (AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE):
+        raise _provider_unavailable()
+    if provider == LEGACY_AUTHOR_RATING_PROFILE and not legacy_rating_cursor_supported(work.cursor):
+        raise _provider_unavailable()
+    return provider
 
 
 def _stale():
     return CgsError(409, "STALE_WIKI", "This Wiki changed. Reopen the preview with current inputs.")
 
 
-def _guard(work, wiki, generation):
+def _guard(work, wiki, generation, *, adopt_provider=False):
     wiki_access(work.wiki_id, work.principal_id)
     if (work.state != "running" or work.lease_generation != generation or not work.lease_until
             or work.lease_until <= timezone.now()):
@@ -32,6 +74,7 @@ def _guard(work, wiki, generation):
         raise _stale()
     if digest_json(work.payload["request"]) != work.payload["preview_digest"]:
         raise CgsError(409, "PREVIEW_INPUT_CHANGED", "The captured preview input changed.")
+    _execution_provider(work, adopt=adopt_provider)
 
 
 def _owned(world_id, account_id, work_id):
@@ -56,9 +99,10 @@ def describe_preview(work):
         return {"kind": "actor_work", "version": 2, "id": str(work.pk), "state": state,
             "continuation_available": state in ("queued", "expired") and work.available_at <= timezone.now(),
             "outstanding": ["The captured knowledge preview is unfinished. No authored state has changed."] if state in ("queued", "leased", "expired") else []}
-    current = work.source_edit == work.control_source_edit
+    current_source = work.source_edit == work.control_source_edit
+    current = current_source and _current_provider(work)
     state = {"pending": "queued", "running": "leased", "complete": "computed", "rejected": "failed", "stale": "stale"}.get(work.state, "failed")
-    if not current:
+    if not current and (work.state == "complete" or not current_source):
         state = "historical" if work.state == "complete" else "stale"
     elif state == "leased" and (not work.lease_until or work.lease_until <= timezone.now()):
         state = "expired"
@@ -67,8 +111,14 @@ def describe_preview(work):
         outstanding.append(f"Preview pending after {work.processed} completed checking steps. No authored state has changed.")
     if work.control_outstanding:
         outstanding.append(work.control_outstanding)
+    if not _current_provider(work) and state in ("queued", "leased", "expired"):
+        outstanding.append("This task retains its earlier provider; fresh previews use the current provider.")
+    unavailable = _rating_work(work) and (_provider(work) not in (None, AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE)
+        or (_provider(work) in (None, LEGACY_AUTHOR_RATING_PROFILE) and not work.control_legacy_rating_cursor))
+    if unavailable:
+        outstanding.append("The unfinished provider cannot be established for this retained cursor; a compatible reader is required.")
     return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state,
-        "source_edit": work.source_edit, "continuation_available": state in ("queued", "expired") and work.available_at <= timezone.now(),
+        "source_edit": work.source_edit, "continuation_available": not unavailable and state in ("queued", "expired") and work.available_at <= timezone.now(),
         "outstanding": outstanding, "receipt": None}
 
 
@@ -76,12 +126,14 @@ def preview_status(world_id, account_id, work_id):
     return describe_preview(_owned(world_id, account_id, work_id))
 
 
-def preview_result(world_id, account_id, work_id, *, historical=False):
+def preview_result(world_id, account_id, work_id, *, historical=False, replay_provider=False):
     with transaction.atomic():
         _scoped_read()
         work = _owned(world_id, account_id, work_id)
         if not work.control_actor_scope and work.source_edit != work.control_source_edit and not (historical and work.state == "complete"):
             raise _stale()
+        if not work.control_actor_scope and work.state == "complete" and not _current_provider(work) and not (historical or replay_provider):
+            raise CgsError(409, "PREVIEW_PROVIDER_CHANGED", "This captured preview uses an earlier provider. Reopen it explicitly as historical or start a fresh preview.")
         if work.state == "rejected":
             data = WikiRuleWork.objects.values_list("result", flat=True).get(pk=work.pk)
             error = data["error"]
@@ -98,13 +150,15 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
         raise ValueError("Unknown preview kind.")
     request = json.loads(json.dumps(request, cls=DjangoJSONEncoder))
     digest = digest_json(request)
-    key = str(request_key or uuid5(UUID(str(world_id)), f"{account_id}:{kind}:{digest}"))
     with transaction.atomic():
         world = World.objects.select_for_update().filter(pk=world_id).first()
         if world is None:
             raise resource_unavailable()
         wiki_access(world_id, account_id)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
+        provider = AUTHOR_RATING_PROFILE if author_rating_request(kind, request) else None
+        generated = f"{account_id}:{kind}:{digest}" + (":" + provider if provider is not None else "")
+        key = str(request_key or uuid5(UUID(str(world_id)), generated))
         work = work_summaries(claim=True).select_for_update(of=("self",)).filter(
             wiki=wiki, principal_id=account_id, kind=kind, payload__preview_key=key).first()
         if work and work.control_preview_digest != digest:
@@ -112,9 +166,12 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
         if wiki.edit_counter != source_edit:
             raise _stale()
         if work is None:
+            payload = {"request": request, "preview_key": key, "preview_digest": digest,
+                "profile": profile(worker=True), "process_profile": process_profile()}
+            if provider is not None:
+                payload["provider_profile"] = provider
             work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind=kind,
-                source_edit=source_edit, expected_edit=source_edit, payload={"request": request, "preview_key": key,
-                    "preview_digest": digest, "profile": profile(worker=True), "process_profile": process_profile()})
+                source_edit=source_edit, expected_edit=source_edit, payload=payload)
     return resume_preview(world_id, account_id, work.pk)
 
 
@@ -180,12 +237,17 @@ def resume_preview(world_id, account_id, work_id):
             actor_scope(world_id, account_id, work.control_actor_scope)
         elif work.source_edit != work.control_source_edit:
             raise _stale()
+        if _rating_work(work) and work.state != "complete":
+            if _provider(work) not in (None, AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_RATING_PROFILE):
+                raise _provider_unavailable()
+            if _provider(work) in (None, LEGACY_AUTHOR_RATING_PROFILE) and not work.control_legacy_rating_cursor:
+                raise _provider_unavailable()
         live = work.state == "running" and work.lease_until and work.lease_until > timezone.now()
         if work.state in ("complete", "rejected", "stale") or live:
             claim = None
         else:
             claim = _claim(work, None, True)
-    return preview_result(world_id, account_id, work_id) if claim is None else resume_isolated_preview(claim)
+    return preview_result(world_id, account_id, work_id, replay_provider=True) if claim is None else resume_isolated_preview(claim)
 
 
 def _failed(claim, error):
@@ -217,7 +279,8 @@ def run_claimed_preview(claim):
     try:
         try:
             with work_budget(budget), continuing_temporal(temporal):
-                _guard(work, work.wiki, claim.generation)
+                _guard(work, work.wiki, claim.generation, adopt_provider=True)
+                pinned_provider = _execution_provider(work)
                 request = work.payload["request"]
                 if cache is not None:
                     with continuing_response(cache):
@@ -232,7 +295,7 @@ def run_claimed_preview(claim):
                             from .wiki_temporal_state import preview_requested_states
                             result = preview_requested_states(work.wiki_id, work.principal_id, request)
                         else:
-                            result = preview_rating_candidate(work.wiki_id, work.principal_id, request)
+                            result = preview_rating_candidate(work.wiki_id, work.principal_id, request, author_rating_profile=pinned_provider)
                 elif work.kind in ("preview_repairs", "preview_repair_ranges"):
                     result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
                 else:
@@ -247,6 +310,8 @@ def run_claimed_preview(claim):
             wiki = WikiWorld.objects.get(pk=work.wiki_id)
             current = WikiRuleWork.objects.select_for_update().get(pk=work.pk)
             _guard(current, wiki, claim.generation)
+            if _execution_provider(current) != pinned_provider:
+                raise CgsError(409, "PREVIEW_PROVIDER_CHANGED", "The preview provider changed before finalization.")
             if result is not None and work.payload.get("actor_scope"):
                 from .wiki_actor_preview import authorize_result
                 authorize_result(work.wiki_id, work.principal_id, work.payload["actor_scope"], result["authorization"])
@@ -273,4 +338,4 @@ def run_claimed_preview(claim):
     finally:
         WikiRuleWork.objects.filter(pk=work.pk, lease_generation=claim.generation, state="running").update(
             state="pending", lease_until=None, available_at=timezone.now() + timedelta(seconds=30))
-    return preview_result(work.wiki_id, work.principal_id, work.pk)
+    return preview_result(work.wiki_id, work.principal_id, work.pk, replay_provider=True)
