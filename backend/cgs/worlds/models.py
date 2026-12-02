@@ -818,6 +818,20 @@ class WikiResponseEvaluation(PublishedRecord):
         constraints = generation_constraints(["check_id", "source_edit"], "wiki_unique_response_evaluation")
 
 
+class WikiResponseTemporalProof(PublishedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    evaluation = models.ForeignKey(WikiResponseEvaluation, on_delete=models.RESTRICT, related_name="temporal_proofs")
+    source_edit = models.PositiveBigIntegerField()
+    profile = models.CharField(max_length=64)
+    snapshot = models.JSONField()
+
+    class Meta:
+        base_manager_name = "all_objects"
+        default_manager_name = "objects"
+        indexes = [models.Index(fields=["evaluation", "-source_edit"], name="wiki_response_temporal_hist")]
+        constraints = generation_constraints(["evaluation"], "wiki_unique_response_temporal_proof")
+
+
 class WikiRuleEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     check_id = models.UUIDField(default=uuid4)

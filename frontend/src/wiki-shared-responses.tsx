@@ -4,7 +4,8 @@ import { Actions, kindLabel, type FormActions } from './wiki-forms'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { getWikiResponseHistory, previewWikiResponse, type WikiEntry, type WikiLibraryPurpose, type WikiPropertyRecord, type WikiResponseHistory, type WikiResponseHistoryPage,
-  type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork } from './wiki-api'
+  type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork, getWikiResponseTemporalHistory, type WikiResponseTemporalHistory, getWikiResponsePreviewByKey } from './wiki-api'
+import { ApiError } from './api'
 
 type Atom = { kind?: string; value?: string | boolean; decimal?: string; unit?: string; ref?: { id: string; kind: string }; members?: Atom[] }
 type Node = { kind: string; operator?: string; clause?: string; args?: Node[]; bindings?: Record<string, Node>; value?: Atom; name?: string }
@@ -188,15 +189,24 @@ export function ResponseTrace({ resource, entries, href }: { resource: WikiRespo
     <p>Coverage: {resource.result.coverage} · Computation: {resource.result.computation} · {resource.contact_basis}</p>
     {resource.result.outstanding?.map(text => <p key={text} role="status">{text}</p>)}
     {resource.emitted_known && <p>Known emitted: {resource.emitted_known.decimal} · Known delivered: {resource.delivered_known?.decimal} {resource.unit_label}</p>}
+    {resource.temporal_history?.conditional && <p role="status">The captured histories give different exposure or response bundles. No unconditional effects bundle is available.</p>}
     <h4>Exposure ledger</h4><ul>{resource.contacts.map(contact => <li key={contact.id}>
       <strong>{name(contact.receiver.id)}</strong> · {contact.intended ? 'Intended' : contact.kind === 'redirected' ? 'Interceptor' : 'Exposed bystander'}
       {' · '}{contact.kind === 'redirected' ? `Redirected from ${name(resource.contacts.find(item => item.id === contact.parent)?.receiver.id ?? '')}` : 'Direct contact'}
       {' · Incoming '}{contact.incoming.decimal}{' · Delivered '}{contact.delivered?.decimal ?? 'Unresolved'} {resource.unit_label}
       {contact.routes.map((route, index) => <p key={index}>Redirect {route.amount.decimal} to {name(route.interceptor.id)}</p>)}
     </li>)}</ul>
+    {(resource.possible_contacts?.length ?? 0) > 0 && <section aria-label="Possible exposure"><h4>Possible exposure</h4><ul>
+      {resource.possible_contacts!.map(row => <li key={row.contact.id}><strong>{name(row.contact.receiver.id)}</strong> · {row.contact.intended ? 'Intended target' : 'Possible bystander'}
+        {' · '}{row.contact.kind === 'redirected' ? 'Possible redirected contribution' : 'Possible direct contact'} · Compare captured histories.</li>)}
+    </ul></section>}
+    {resource.position_assessments?.some(row => row.state === 'absent') && <section aria-label="Excluded direct zone contacts"><h4>Excluded direct zone contacts</h4><ul>
+      {resource.position_assessments.filter(row => row.state === 'absent').map(row => <li key={row.subject.id}>{name(row.subject.id)} · Direct zone membership is proven absent.
+        {resource.contacts.some(contact => contact.receiver.id === row.subject.id && contact.kind === 'redirected') && ' A separate redirected contribution still reaches this subject.'}</li>)}
+    </ul></section>}
     <h4>Response proposals</h4>{resource.receivers.map((row, index) => <div key={index} role="region" aria-label={'Response for ' + name(row.subject.id)}>
       <p><strong>{name(row.subject.id)}</strong>{row.response_id && <> · <a href={href(row.response_id, null)}>{row.response_name ?? name(row.response_id)}</a> · Response revision {row.response_version}</>}
-        {' · '}{row.state === 'ready' ? 'Ready' : row.state === 'conflict' ? 'Conflicting evidence or responses' : row.state === 'unresolved' ? 'Needs evidence' : 'Unsupported response'}</p>
+        {' · '}{row.state === 'ready' ? 'Ready' : row.state === 'conditional' ? 'Conditional response' : row.state === 'conflict' ? 'Conflicting evidence or responses' : row.state === 'unresolved' ? 'Needs evidence' : 'Unsupported response'}</p>
       {row.state === 'ready' ? <p>Proposed increment +{row.delta?.decimal} {row.output_label} · {row.before?.decimal} → {row.after?.decimal}</p> : <p>{row.reason}</p>}
       <ul>{row.properties?.map(read => <li key={read.property_id}>
         {read.property_name ?? name(read.property_id)} · {read.state === 'value' ? `${read.value?.decimal} ${read.unit_label}` : read.state}
@@ -204,19 +214,52 @@ export function ResponseTrace({ resource, entries, href }: { resource: WikiRespo
           <a href={href(evidence.source_id, null)}>{evidence.source_name ?? name(evidence.source_id)}</a></li>)}</ul>
       </li>)}</ul>
     </div>)}
+    {resource.temporal_history && <ResponseHistoryCases history={resource.temporal_history} entries={entries} href={href} />}
     <p className="muted">These are proposed changes. Warmth, resources and actual events are unchanged.</p>
   </section>
 }
 
-type ResponseDraft = { edit: number; targets: string[]; tick: string; invocation: string; key: string; work?: WikiPreviewWork }
-function responseDraft(storageKey: string, edit: number): ResponseDraft | undefined {
+function ResponseHistoryCases({ history, entries, href }: { history: NonNullable<WikiResponseResource['temporal_history']>; entries: WikiEntry[]; href: (id: string, at: number | null) => string }) {
+  const [data, setData] = useState<WikiResponseTemporalHistory>(), [busy, setBusy] = useState(false), [error, setError] = useState(''), [past, setPast] = useState(false)
+  useEffect(() => { setData(undefined); setError(''); setPast(false) }, [history.id, history.world])
+  async function load(offset = 0, historical = past) {
+    setBusy(true); setError('')
+    try {
+      const page = await getWikiResponseTemporalHistory(history, historical, offset)
+      setData(previous => offset && previous ? { ...page, cases: [...previous.cases, ...page.cases] } : page)
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'STALE_WIKI') { setPast(true); setError('The Wiki changed. These cases retain their earlier captured source.') }
+      else setError('The captured response histories could not be read.')
+    } finally { setBusy(false) }
+  }
+  const position = (point: string) => point === '@clock-origin' ? 'time 0' : point === '@query-position' ? `query time ${data?.tick}`
+    : data?.events.find(row => row.id === point)?.name ?? 'captured occurrence'
+  return <section aria-label="Captured response histories"><h4>Captured response histories</h4>
+    <p>Each case keeps exposure, redirection and the complete response together. No case assigns an unknown occurrence a date.</p>
+    {!data && <button type="button" className="button secondary" disabled={busy} onClick={() => void load()}>
+      {busy ? 'Reading captured histories…' : past ? 'Read earlier response histories' : 'Show captured response histories'}</button>}
+    {error && <p role="status">{error}</p>}
+    {data && <>
+      <p>Captured source {data.source_edit} · query time {data.tick} · {data.cases.length} of {data.total_cases} cases{data.historical ? ' · historical' : ''}</p>
+      <ol>{data.cases.map((row, index) => <li key={index}><strong>Case {index + 1}</strong>
+        <ul>{row.conditions.map((term, termIndex) => <li key={termIndex}>{position(term.left)} {term.upper === 0 ? 'is at or before' : term.upper === -1 ? 'is before' : `is no later than ${term.upper} ticks after`} {position(term.right)}</li>)}</ul>
+        {row.resource ? <ResponseTrace resource={row.resource} entries={entries} href={href} /> : <p>{row.state}</p>}
+      </li>)}</ol>
+      {data.next_offset !== null && <button type="button" className="button secondary" disabled={busy} onClick={() => void load(data.next_offset!)}>{busy ? 'Reading more cases…' : 'Show more response cases'}</button>}
+    </>}
+  </section>
+}
+
+const responseProvider = 'cgs.author-response-shared-history.v1'
+type ResponseDraft = { edit: number; targets: string[]; tick: string; invocation: string; key: string; work?: WikiPreviewWork; provider?: string }
+function responseDraft(storageKey: string): ResponseDraft | undefined {
   try {
     const draft = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as ResponseDraft | null
-    if (!draft || draft.edit !== edit || !Array.isArray(draft.targets) || draft.targets.length > 128
+    if (!draft || !Number.isSafeInteger(draft.edit) || draft.edit < 0 || !Array.isArray(draft.targets) || draft.targets.length > 128
       || !draft.targets.every(id => typeof id === 'string' && id.length === 36)
       || typeof draft.tick !== 'string' || !Number.isSafeInteger(Number(draft.tick))
       || typeof draft.invocation !== 'string' || draft.invocation.length !== 36 || typeof draft.key !== 'string' || draft.key.length !== 36) return
-    if (draft.work && (draft.work.kind !== 'work_status' || draft.work.source_edit !== edit
+    if (draft.work && (draft.work.kind !== 'work_status' || draft.work.source_edit !== draft.edit
       || typeof draft.work.id !== 'string' || !Array.isArray(draft.work.outstanding))) draft.work = undefined
     return draft
   } catch { return }
@@ -227,15 +270,24 @@ export function SharedResponsePreview({ emission, worldId, accountId, token, edi
   canSave?: boolean
 }) {
   const storageKey = `cgs.wiki-preview.${accountId}.${worldId}.${emission.id}`
-  const [draft] = useState(() => responseDraft(storageKey, edit))
-  const [targets, setTargets] = useState<string[]>(draft?.targets ?? []), [tick, setTick] = useState(draft?.tick ?? String(at ?? 0))
+  const [savedDraft] = useState(() => responseDraft(storageKey))
+  const draft = savedDraft?.provider === responseProvider && savedDraft.edit === edit ? savedDraft : undefined
+  const [earlier] = useState(() => savedDraft && !draft ? savedDraft : responseDraft(storageKey + '.earlier'))
+  const [targets, setTargets] = useState<string[]>(savedDraft?.targets ?? []), [tick, setTick] = useState(savedDraft?.tick ?? String(at ?? 0))
   const [invocation, setInvocation] = useState(draft?.invocation ?? crypto.randomUUID())
   const [key, setKey] = useState(draft?.key ?? crypto.randomUUID())
   const preview = usePreviewWork<WikiResponseResource>(worldId, draft?.work)
+  const older = usePreviewWork<WikiResponseResource>(worldId, undefined, true)
   const { result: resource, error, busy: pending } = preview
   const clear = () => { preview.reset(); setInvocation(crypto.randomUUID()); setKey(crypto.randomUUID()) }
   useEffect(() => {
-    try { sessionStorage.setItem(storageKey, JSON.stringify({ edit, targets, tick, invocation, key, work: preview.work })) } catch { /* Inputs remain in this form. */ }
+    try {
+      if (savedDraft && !draft) {
+        sessionStorage.setItem(storageKey + '.earlier.' + savedDraft.key, JSON.stringify(savedDraft))
+        sessionStorage.setItem(storageKey + '.earlier', JSON.stringify(savedDraft))
+      }
+      sessionStorage.setItem(storageKey, JSON.stringify({ edit, targets, tick, invocation, key, work: preview.work, provider: responseProvider }))
+    } catch { /* Inputs remain in this form. */ }
   }, [storageKey, edit, targets, tick, invocation, key, preview.work])
   const input = { emission_revision: emission.id, targets, tick: Number(tick), expected_edit: edit, invocation_id: invocation }
   return <form className="wiki-form" aria-label="Preview shared response" onSubmit={async event => {
@@ -256,6 +308,13 @@ export function SharedResponsePreview({ emission, worldId, accountId, token, edi
     <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={clear} />
     {error && <p role="alert">{error}</p>}
     {resource && <ResponseTrace resource={resource} entries={entries} href={href} />}
+    {earlier && <section aria-label="Earlier response preview"><h3>Earlier response preview</h3>
+      <p>The earlier source or checker is preserved. New previews use the current context; this earlier result is historical.</p>
+      <button type="button" className="button secondary" disabled={older.busy} onClick={() => void older.run((_key, signal) => getWikiResponsePreviewByKey(worldId, earlier.key, signal), earlier.key)}>Open earlier response preview</button>
+      {older.work && <><p role="status">{older.work.outstanding.join(' ')}</p><button type="button" className="button secondary" disabled={older.busy || !older.work.continuation_available} onClick={() => older.resume(token)}>Continue earlier response preview</button></>}
+      {older.error && <p role="alert">{older.error}</p>}
+      {older.result && <ResponseTrace resource={older.result} entries={entries} href={href} />}
+    </section>}
   </form>
 }
 

@@ -678,8 +678,8 @@ type PreviewOptions = { key?: string; signal?: AbortSignal }
 function previewHeaders(token: string, options: PreviewOptions) {
   return { 'Content-Type': 'application/json', 'X-CSRFToken': token, ...(options.key ? { 'Idempotency-Key': options.key } : {}) }
 }
-export function getWikiPreview<T>(worldId: string, workId: string, signal: AbortSignal) {
-  return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', { signal })
+export function getWikiPreview<T>(worldId: string, workId: string, signal: AbortSignal, historical = false) {
+  return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview' + (historical ? '?historical=true' : ''), { signal })
 }
 export type WikiWorkingHistory = {
   kind: 'canonical_working_history_evidence'; version: 1; id: string; source_edit: number; tick: number
@@ -824,11 +824,25 @@ export type WikiPropertyRead = { property_id: string; property_name: string; uni
 export type WikiResponseResource = {
   invocation_id: string; emission_revision: string; ability_id: string; ability_name?: string; stimulus_id?: string; unit_label?: string
   contact_basis?: string; result: WikiRuleResult; emitted_known?: WikiRuleValue; delivered_known?: WikiRuleValue
+  temporal_history?: { kind: 'preview_temporal_capture' | 'response_temporal_proof'; id: string; world: string; profile: string; cases: number; conditional: boolean; state: string }
+  possible_contacts?: { contact: WikiResponseResource['contacts'][number]; cases: number[] }[]
+  position_assessments?: { subject: { id: string; kind: string }; state: string; position: { value: string } | null; evidence: string[] }[]
   contacts: { id: string; receiver: { id: string; kind: string }; incoming: WikiRuleValue; delivered: WikiRuleValue | null;
     kind: string; parent: string | null; intended: boolean; routes: { interceptor: { id: string }; amount: WikiRuleValue }[] }[]
   receivers: { subject: { id: string }; response_id?: string; response_name?: string; response_revision?: string; response_version?: number;
     output_label?: string; state: string; reason?: string; intended?: boolean; delivered: WikiRuleValue;
     before?: WikiRuleValue; delta?: WikiRuleValue; after?: WikiRuleValue; properties?: WikiPropertyRead[] }[]
+}
+export type WikiResponseTemporalHistory = { kind: 'canonical_response_history_evidence'; version: 1; id: string; source_edit: number; tick: number; historical: boolean;
+  events: { id: string; name: string }[]; total_cases: number; next_offset: number | null;
+  cases: { conditions: { left: string; right: string; upper: number }[]; state: string; resource: WikiResponseResource | null }[] }
+export function getWikiResponsePreviewByKey(worldId: string, key: string, signal: AbortSignal) {
+  return request<PreviewReply<WikiResponseResource>>(wikiPath(worldId) + '/response-preview-keys/' + encodeURIComponent(key), { signal })
+}
+export function getWikiResponseTemporalHistory(history: NonNullable<WikiResponseResource['temporal_history']>, historical = false, offset = 0) {
+  const path = history.kind === 'response_temporal_proof' ? '/response-temporal-proofs/' : '/response-preview-histories/'
+  return request<WikiResponseTemporalHistory>(wikiPath(history.world) + path + encodeURIComponent(history.id)
+    + '?' + new URLSearchParams({ historical: String(historical), offset: String(offset) }).toString())
 }
 export type WikiResponseHistory = { id: string; check_id: string; source_edit: number; tick: number; resource: WikiResponseResource; archived?: boolean }
 export type WikiResponseHistoryPage = { kind: 'response_history_page'; version: 1; base_edit: number;

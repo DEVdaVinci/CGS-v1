@@ -124,10 +124,14 @@ class ResponseContinuation:
                     check.result = resource
                     check.save(update_fields=["result"])
                     saved = check
+                    from .wiki_temporal_responses import attach_response_proof
+                    attach_response_proof(wiki, saved, resource)
                     publish_context(wiki, "response", saved)
                 else:
                     saved = store_response_recheck(wiki, command, check, emission, resource)
                 records = [] if saved.source_edit != wiki.edit_counter + 1 else serializers.serialize("python", [saved])
+                if records:
+                    records.extend(serializers.serialize("python", saved.temporal_proofs.order_by("pk")))
                 context = WikiAnalysisContext.objects.get(wiki=wiki, consumer="response", identity=check.check_id)
                 piece = json.loads(json.dumps({"records": records, "contexts": [{"consumer": "response", "identity": self.identity,
                     "evaluation_id": str(context.evaluation_id), "fallback_reason": context.fallback_reason,

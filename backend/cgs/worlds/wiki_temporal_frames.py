@@ -417,18 +417,11 @@ def evaluate_joint_action(world_id, account_id, definition, bindings, tick, sour
 def read_working_frame_evidence(world_id, account_id, identity, *, historical=False, offset=0, limit=5):
     """Author-only lazy read of an owned completed artifact; never execute work."""
     from cgs.api import resource_unavailable
-    from django.db.models import F, Func, IntegerField, JSONField
+    from django.db.models import F, Func, IntegerField
+    from .wiki_temporal_evidence import RegionPage, CapturedEvents
     from .models import WikiRuleWork
     if type(offset) is not int or type(limit) is not int or not 0 <= offset <= 256 or not 1 <= limit <= 10:
         raise ValueError("Read a bounded page of captured proposal cases.")
-
-    class RegionPage(Func):
-        template = "(SELECT COALESCE(jsonb_agg(item ORDER BY ord),'[]'::jsonb) FROM jsonb_array_elements(%(expressions)s) WITH ORDINALITY AS page(item,ord) WHERE ord > %(offset)d AND ord <= %(end)d)"
-        output_field = JSONField()
-
-    class CapturedEvents(Func):
-        template = "(SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb) FROM jsonb_path_query(%(expressions)s,'$.**.captures[*].events[*]') AS found(item))"
-        output_field = JSONField()
 
     with transaction.atomic():
         _scoped_read()

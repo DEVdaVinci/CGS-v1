@@ -7,9 +7,9 @@ from .wiki_expressions import InvalidExpression, evaluate_expression
 from .wiki_work_budget import candidate_check, candidate_scope
 
 
-def contact_piece(wiki, identity, amount, stimulus, invocation, targets, evidence, routes, contact_count):
+def contact_piece(wiki, identity, amount, stimulus, invocation, targets, evidence, routes, contact_count, *, entry_resolver=None):
     from .wiki_responses import metadata, reference, _quantity
-    receiver = entry_for(wiki, identity)
+    receiver = entry_resolver(identity) if entry_resolver is not None else entry_for(wiki, identity)
     contact_id = str(uuid5(UUID(str(invocation)), "direct:" + identity))
     contact = {"id": contact_id, "receiver": {"id": identity, "kind": receiver.kind},
         "incoming": _quantity(amount, stimulus), "delivered": _quantity(amount, stimulus), "kind": "direct", "parent": None,
@@ -67,9 +67,9 @@ def unsupported_receiver(identity, kind, delivered):
 
 @candidate_check
 def response_piece(wiki, candidate, profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus, stage_id, invocation, tick,
-                   *, property_reader=None, evidence_kind="property_value"):
+                   *, property_reader=None, evidence_kind="property_value", entry_resolver=None):
     from .wiki_responses import property_read, _quantity
-    receiver = entry_for(wiki, identity)
+    receiver = entry_resolver(identity) if entry_resolver is not None else entry_for(wiki, identity)
     output = profile["output"]
     units = {key: (dimension, Decimal(factor)) for key, (dimension, factor) in profile["units"].items()}
     resolved_stage = str(uuid5(UUID(str(invocation)), stage_id + identity + str(candidate.family.entry_id)))

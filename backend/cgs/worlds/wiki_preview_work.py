@@ -14,10 +14,13 @@ from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budg
 from .wiki_work_control import PREVIEW_KINDS, work_summaries
 from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
-from .wiki_preview_profiles import (legacy_rating_cursor_supported, preview_providers, author_preview_provider)
+from .wiki_preview_profiles import (legacy_rating_cursor_supported, legacy_response_cursor_supported,
+    preview_providers, author_preview_provider, AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE)
 
 
 def _versioned_work(work):
+    if work.kind == "preview_response":
+        return True
     purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
     return work.kind == "preview_rule" and purpose in ("acquisition", "retention", "use", "mechanism")
 
@@ -27,6 +30,8 @@ def _provider(work):
 
 
 def _work_providers(work):
+    if work.kind == "preview_response":
+        return AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
     purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
     return preview_providers(purpose) if _versioned_work(work) else (None, None)
 
@@ -40,6 +45,12 @@ def _provider_unavailable():
         "This unfinished preview needs its compatible provider. Its progress is preserved; start a fresh preview for the current provider.")
 
 
+def _legacy_cursor(work):
+    if work.kind == "preview_response":
+        return work.control_legacy_response_cursor if hasattr(work, "control_legacy_response_cursor") else legacy_response_cursor_supported(work.cursor)
+    return work.control_legacy_rating_cursor if hasattr(work, "control_legacy_rating_cursor") else legacy_rating_cursor_supported(work.cursor)
+
+
 def _execution_provider(work, *, adopt=False):
     if not _versioned_work(work):
         return None
@@ -47,7 +58,7 @@ def _execution_provider(work, *, adopt=False):
     if provider is None and adopt:
         # Older author previews had no captured temporal inventory or regional
         # cursor. Keep their exact numeric executor, ID and request identity.
-        if not legacy_rating_cursor_supported(work.cursor):
+        if not _legacy_cursor(work):
             raise _provider_unavailable()
         provider = _work_providers(work)[1]
         payload = {**work.payload, "provider_profile": provider, "legacy_provider_adoption": 1}
@@ -57,7 +68,7 @@ def _execution_provider(work, *, adopt=False):
         work.payload = payload
     if provider not in _work_providers(work):
         raise _provider_unavailable()
-    if provider == _work_providers(work)[1] and not legacy_rating_cursor_supported(work.cursor):
+    if provider == _work_providers(work)[1] and not _legacy_cursor(work):
         raise _provider_unavailable()
     return provider
 
@@ -118,7 +129,7 @@ def describe_preview(work):
     if not _current_provider(work) and state in ("queued", "leased", "expired"):
         outstanding.append("This task retains its earlier provider; fresh previews use the current provider.")
     unavailable = _versioned_work(work) and (_provider(work) not in (None, *_work_providers(work))
-        or (_provider(work) in (None, _work_providers(work)[1]) and not work.control_legacy_rating_cursor))
+        or (_provider(work) in (None, _work_providers(work)[1]) and not _legacy_cursor(work)))
     if unavailable:
         outstanding.append("The unfinished provider cannot be established for this retained cursor; a compatible reader is required.")
     return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state,
@@ -128,6 +139,16 @@ def describe_preview(work):
 
 def preview_status(world_id, account_id, work_id):
     return describe_preview(_owned(world_id, account_id, work_id))
+
+
+def response_preview_by_key(world_id, account_id, request_key):
+    """Recover an owned saved browser draft without computing or replay POST."""
+    wiki_access(world_id, account_id)
+    identity = WikiRuleWork.objects.filter(wiki_id=world_id, principal_id=account_id, kind="preview_response",
+        payload__preview_key=str(request_key)).values_list("pk", flat=True).first()
+    if identity is None:
+        raise resource_unavailable()
+    return preview_result(world_id, account_id, identity, historical=True)
 
 
 def preview_result(world_id, account_id, work_id, *, historical=False, replay_provider=False):
@@ -244,7 +265,7 @@ def resume_preview(world_id, account_id, work_id):
         if _versioned_work(work) and work.state != "complete":
             if _provider(work) not in (None, *_work_providers(work)):
                 raise _provider_unavailable()
-            if _provider(work) in (None, _work_providers(work)[1]) and not work.control_legacy_rating_cursor:
+            if _provider(work) in (None, _work_providers(work)[1]) and not _legacy_cursor(work):
                 raise _provider_unavailable()
         live = work.state == "running" and work.lease_until and work.lease_until > timezone.now()
         if work.state in ("complete", "rejected", "stale") or live:
@@ -277,7 +298,7 @@ def run_claimed_preview(claim):
     work = WikiRuleWork.objects.select_related("wiki").get(pk=claim.work_id)
     budget = WorkBudget(work.payload["profile"])
     cache = ResponseContinuation(work.pk, work.pk, work.cursor.get("cache"), budget) if work.kind == "preview_response" else None
-    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if work.kind == "preview_rule" and not work.payload.get("actor_scope") else None
+    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if work.kind in ("preview_rule", "preview_response") and not work.payload.get("actor_scope") else None
     result, outstanding = None, None
     before = digest_json(work.cursor)
     try:
@@ -289,7 +310,7 @@ def run_claimed_preview(claim):
                 if cache is not None:
                     with continuing_response(cache):
                         result = preview_shared_response(work.wiki_id, work.principal_id,
-                            **{"emission_id" if key == "emission_revision" else key: value for key, value in request.items()})
+                            **{"emission_id" if key == "emission_revision" else key: value for key, value in request.items()}, provider_profile=pinned_provider)
                 elif work.kind in ("preview_rule", "preview_actor", "preview_actor_use", "preview_actor_response"):
                     if work.payload.get("actor_scope"):
                         from .wiki_actor_preview import evaluate_actor

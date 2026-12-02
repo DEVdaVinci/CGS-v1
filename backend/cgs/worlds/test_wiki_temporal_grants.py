@@ -317,6 +317,7 @@ class TemporalGrantTests(TransactionTestCase):
             self.assertEqual((current["status"], current["evaluation_id"]), ("unresolved", None))
 
     def test_populated_proof_downgrade_is_blocked_before_losing_any_foreign_key_or_capture(self):
+        schema_settings = dict(connection.settings_dict)
         with self.runtime() as (admin, previous, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
             self.corpus()
@@ -324,8 +325,24 @@ class TemporalGrantTests(TransactionTestCase):
             from django.db.migrations.executor import MigrationExecutor
             proof = grant.temporal_proofs.get(phase="retention")
             snapshot = deepcopy(proof.snapshot)
-            with self.assertRaisesRegex(RuntimeError, "Grant temporal proofs are populated"):
-                MigrationExecutor(connection).migrate([("worlds", "0064_applied_transition_ends")])
+            runtime_settings = dict(connection.settings_dict)
+            connection.close()
+            connection.settings_dict.update(schema_settings)
+            latest = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Grant temporal proofs are populated"):
+                    MigrationExecutor(connection).migrate([("worlds", "0064_applied_transition_ends")])
+            finally:
+                try:
+                    MigrationExecutor(connection).migrate(latest)
+                finally:
+                    connection.close()
+                    connection.settings_dict.update(runtime_settings)
+            # Empty newer migrations may be reversed before the populated
+            # guard. Restore their schema and the compatible reader's grants.
+            from psycopg import sql
+            admin.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(
+                sql.Identifier(runtime_settings["USER"])))
             proof.refresh_from_db()
             self.assertEqual(proof.snapshot, snapshot)
             self.assertTrue(grant.retention_evaluations.filter(temporal_proof=proof).exists())

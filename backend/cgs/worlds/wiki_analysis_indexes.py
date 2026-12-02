@@ -194,6 +194,10 @@ def _response_dependencies(deps, check):
     tick = check.tick
     emission = selected(deps.wiki.pk, check.emission.family.entry_id, "emission", tick)
     definition = emission.definition
+    if check.result.get("temporal_history"):
+        # Unknown historical overlap remains conservatively subscribed until
+        # the selective temporal dependency profile is implemented and proved.
+        deps.add("*")
     stimulus = reference(definition, "stimulus", "stimulus")
     deps.add(f"definition-entry:{emission.family.entry_id}:emission")
     deps.add(f"definition-entry:{stimulus}:stimulus")
@@ -203,6 +207,9 @@ def _response_dependencies(deps, check):
     if metadata(definition, "distribution", "text")["value"] == "zone":
         deps.add("zone:" + reference(definition, "zone", "place"), None, tick, tick + 1)
     subjects = {contact["receiver"]["id"] for contact in check.result.get("contacts", [])}
+    subjects.update(row["contact"]["receiver"]["id"] for row in check.result.get("possible_contacts", []))
+    for row in check.result.get("position_assessments", []):
+        deps.field(row["subject"]["id"], "located_in", tick, tick + 1)
     for row in heads(deps.wiki.pk, "response", tick):
         if reference(row.definition, "stimulus", "stimulus") != stimulus:
             continue

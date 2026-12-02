@@ -1,5 +1,6 @@
 """Authored properties, emissions and shared responses over declared contacts."""
 
+from contextlib import nullcontext
 from decimal import Decimal, Inexact, localcontext
 from uuid import UUID, uuid5
 from django.db import connection, transaction
@@ -240,30 +241,35 @@ def _quantity(amount, unit_id):
     return {"kind": "quantity", "decimal": format(amount, "f"), "unit": unit_id}
 
 
-def preview_shared_response(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id):
+def preview_shared_response_numeric(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id, *, _captured=None):
     nested = connection.in_atomic_block
-    with transaction.atomic(), localcontext() as numeric:
+    with (nullcontext() if _captured is not None else transaction.atomic()), localcontext() as numeric:
         # Counter inputs allow 50 significant digits and exponents through 100.
         # Aggregating this bounded contact set must not use Decimal's default
         # 28-digit rounding before the typed expression validates its result.
         numeric.prec = 256
         numeric.traps[Inexact] = True
-        if not nested:
-            _scoped_read()
-        wiki_access(world_id, account_id)
-        wiki = WikiWorld.objects.get(pk=world_id)
-        if wiki.edit_counter != expected_edit:
-            raise CgsError(409, "STALE_WIKI", "Reopen the current emission before previewing.", conflict_revision=wiki.edit_counter)
-        emission = WikiRuleRevision.objects.select_related("family__entry").filter(pk=emission_id, family__entry__wiki=wiki,
-            definition__purpose="emission", source_edit__lte=expected_edit + int(nested)).first()
-        if emission is None:
-            raise resource_unavailable()
-        for target in targets:
-            entry_for(wiki, target)
-        definition = emission.definition
-        validate_library_definition(wiki, definition)
-        stimulus_id = reference(definition, "stimulus", "stimulus")
-        stimulus = selected(wiki.pk, stimulus_id, "stimulus", tick)
+        if _captured is not None:
+            wiki, emission, stimulus = _captured.wiki, _captured.emission, _captured.stimulus
+            definition = emission.definition
+            stimulus_id = reference(definition, "stimulus", "stimulus")
+        else:
+            if not nested:
+                _scoped_read()
+            wiki_access(world_id, account_id)
+            wiki = WikiWorld.objects.get(pk=world_id)
+            if wiki.edit_counter != expected_edit:
+                raise CgsError(409, "STALE_WIKI", "Reopen the current emission before previewing.", conflict_revision=wiki.edit_counter)
+            emission = WikiRuleRevision.objects.select_related("family__entry").filter(pk=emission_id, family__entry__wiki=wiki,
+                definition__purpose="emission", source_edit__lte=expected_edit + int(nested)).first()
+            if emission is None:
+                raise resource_unavailable()
+            for target in targets:
+                entry_for(wiki, target)
+            definition = emission.definition
+            validate_library_definition(wiki, definition)
+            stimulus_id = reference(definition, "stimulus", "stimulus")
+            stimulus = selected(wiki.pk, stimulus_id, "stimulus", tick)
         amount = Decimal(metadata(definition, "amount", "quantity")["decimal"])
         stage_id = reference(definition, "stage", "stage")
         frame = {"world": str(wiki.pk), "branch": str(wiki.pk), "source_edit": expected_edit,
@@ -288,37 +294,42 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
         distribution = metadata(definition, "distribution", "text")["value"]
         resource["contact_basis"] = "dated zone membership" if distribution == "zone" else "explicit authored contact set"
         direct, location_evidence = [], {}
-        if distribution == "zone":
-            zone = reference(definition, "zone", "place")
-            positions = {}
-            for fact in at_tick(WikiAssertion.objects.filter(entry__wiki=wiki, field="located_in"), tick).order_by("pk"):
-                positions.setdefault(str(fact.entry_id), []).append(fact)
-            for identity, facts in positions.items():
-                places = {fact.value for fact in facts}
-                if zone not in places:
-                    continue
-                if len(places) != 1:
-                    outstanding(f"Conflicting zone membership for {identity}.")
-                    continue
-                direct.append(identity)
-                location_evidence[identity] = [str(fact.pk) for fact in facts]
+        if _captured is not None:
+            direct, location_evidence = _captured.direct, _captured.location_evidence
         else:
-            direct = [member["ref"]["id"] for member in metadata(definition, "contacts", "collection")["members"]]
+            if distribution == "zone":
+                zone = reference(definition, "zone", "place")
+                positions = {}
+                for fact in at_tick(WikiAssertion.objects.filter(entry__wiki=wiki, field="located_in"), tick).order_by("pk"):
+                    positions.setdefault(str(fact.entry_id), []).append(fact)
+                for identity, facts in positions.items():
+                    places = {fact.value for fact in facts}
+                    if zone not in places:
+                        continue
+                    if len(places) != 1:
+                        outstanding(f"Conflicting zone membership for {identity}.")
+                        continue
+                    direct.append(identity)
+                    location_evidence[identity] = [str(fact.pk) for fact in facts]
+            else:
+                direct = [member["ref"]["id"] for member in metadata(definition, "contacts", "collection")["members"]]
         direct = sorted(set(direct))
         if len(direct) > 128:
             outstanding("More direct contacts remain after the first 128.")
         direct = direct[:128]
-        interceptions = [row for row in heads(wiki.pk, "interception", tick)
+        interceptions = _captured.interceptions if _captured is not None else [row for row in heads(wiki.pk, "interception", tick)
                          if reference(row.definition, "emitter", "ability") == str(emission.family.entry_id)
                          and reference(row.definition, "stimulus", "stimulus") == stimulus_id]
         from .wiki_response_steps import contact_piece, compiled_profile, response_piece, unsupported_receiver
         from .wiki_response_work import response_cache
         cache = response_cache()
-        capture = cache.cached if cache else lambda kind, key, producer: producer()
+        capture = (getattr(_captured, "cached", lambda kind, key, producer: producer()) if _captured is not None
+            else cache.cached if cache else lambda kind, key, producer: producer())
+        resolver = _captured.entry_for if _captured is not None else None
         grouped, emitted = {}, Decimal(0)
         for identity in direct:
             piece = capture("contacts", identity, lambda: contact_piece(wiki, identity, amount, stimulus_id, invocation_id,
-                targets, location_evidence.get(identity, []), interceptions, len(resource["contacts"])))
+                targets, location_evidence.get(identity, []), interceptions, len(resource["contacts"]), entry_resolver=resolver))
             emitted += amount
             pins.update(piece["pins"])
             for message in piece["outstanding"]:
@@ -327,7 +338,7 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
         for contact in resource["contacts"]:
             if contact["delivered"] is not None:
                 grouped.setdefault(contact["receiver"]["id"], []).append(contact)
-        candidates = [row for row in heads(wiki.pk, "response", tick)
+        candidates = _captured.responses if _captured is not None else [row for row in heads(wiki.pk, "response", tick)
                       if reference(row.definition, "stimulus", "stimulus") == stimulus_id]
         if len(candidates) > 256:
             candidates = candidates[:256]
@@ -336,7 +347,8 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
         # Compile once per revision in this invocation, including branches that
         # are not selected by the forward evaluation. Private work captures it.
         for candidate in candidates if grouped else []:
-            profiles[str(candidate.pk)] = capture("profiles", str(candidate.pk), lambda: compiled_profile(wiki, candidate, tick))
+            profiles[str(candidate.pk)] = (_captured.profiles[str(candidate.pk)] if _captured is not None else
+                capture("profiles", str(candidate.pk), lambda: compiled_profile(wiki, candidate, tick)))
         attempted, operations, evidence_refs = 0, [], {}
         failures = False
         for identity, contacts in sorted(grouped.items()):
@@ -356,7 +368,8 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
                 profile = profiles[str(candidate.pk)]
                 competing = any(other.pk != candidate.pk and profiles[str(other.pk)]["output"] == profile["output"] for other in applicable)
                 piece = capture("invocations", identity + ":" + str(candidate.pk), lambda: response_piece(wiki, candidate,
-                    profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus_id, stage_id, invocation_id, tick))
+                    profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus_id, stage_id, invocation_id, tick,
+                    property_reader=_captured.property_read if _captured is not None else None, entry_resolver=resolver))
                 row = piece["row"]
                 pins.add(str(candidate.pk))
                 failures |= row["state"] != "ready"
@@ -388,6 +401,24 @@ def preview_shared_response(world_id, account_id, emission_id, targets, tick, ex
         return resource
 
 
+def preview_shared_response(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id, *, provider_profile=None):
+    from .wiki_preview_profiles import AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
+    if provider_profile == LEGACY_AUTHOR_RESPONSE_PROFILE:
+        return preview_shared_response_numeric(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id)
+    wiki_access(world_id, account_id)
+    emission = WikiRuleRevision.objects.filter(pk=emission_id, family__entry__wiki_id=world_id, definition__purpose="emission").first()
+    if emission is None:
+        raise resource_unavailable()
+    from .wiki_temporal_responses import CapturedResponseResource, compute_response_question, zone_needs_shared_history
+    if metadata(emission.definition, "distribution", "text")["value"] != "zone" or not zone_needs_shared_history(world_id, emission, tick):
+        resource = preview_shared_response_numeric(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id)
+        resource["provider_profile"] = AUTHOR_RESPONSE_PROFILE
+        return resource
+    resource, capture = compute_response_question(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id)
+    resource["provider_profile"] = AUTHOR_RESPONSE_PROFILE
+    return CapturedResponseResource(resource, capture)
+
+
 def save_response_evidence(wiki, command, account_id):
     from .wiki_response_work import prepare_response_evidence
     prepared = prepare_response_evidence(wiki, command)
@@ -397,6 +428,8 @@ def save_response_evidence(wiki, command, account_id):
     resource["result"]["frame"]["source_edit"] = wiki.edit_counter + 1
     saved = WikiResponseEvaluation.objects.create(emission_id=command["emission_revision"], invocation_id=command["invocation_id"],
         source_edit=wiki.edit_counter + 1, tick=command["tick"], targets=command["targets"], result=resource)
+    from .wiki_temporal_responses import attach_response_proof
+    attach_response_proof(wiki, saved, resource)
     from .wiki_analysis_indexes import publish_context
     publish_context(wiki, "response", saved)
     return saved.pk, set()
@@ -408,7 +441,8 @@ def response_recheck_scope(wiki, command, impact=None):
         if preparing_responses():
             return WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki, source_edit=wiki.edit_counter + 1,
                 emission_id=command["emission_revision"], invocation_id=command["invocation_id"])
-    if command["op"] not in ("save_definition_revision", "record_property_value", "record_fact", "correct_fact", "record_event", "edit_event", "correct_event_date", "rename_entry"):
+    if command["op"] not in ("save_definition_revision", "record_property_value", "record_fact", "correct_fact", "record_event", "edit_event", "correct_event_date", "rename_entry",
+            "record_canonical_history", "record_event_order", "record_history_coverage", "correct_event_boundary", "record_change"):
         return WikiResponseEvaluation.objects.none()
     checks = WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
     identities = impact.identities("response") if impact is not None else None
@@ -444,10 +478,16 @@ def unsupported_response_resource(wiki, check, error):
 
 def store_response_recheck(wiki, command, check, emission, resource):
     from .wiki_analysis_indexes import publish_context
+    from .wiki_temporal_responses import attach_response_proof, same_response_question
     old, new = dict(check.result), dict(resource)
+    old.pop("temporal_history", None)
+    new.pop("temporal_history", None)
     old["result"] = {key: value for key, value in old["result"].items() if key != "frame"}
     new["result"] = {key: value for key, value in new["result"].items() if key != "frame"}
-    if old == new:
+    capture = getattr(resource, "temporal_capture", None)
+    previous = check.temporal_proofs.first() if capture is not None else None
+    same_history = (previous is not None and same_response_question(previous.snapshot, capture)) if capture is not None else not check.result.get("temporal_history")
+    if old == new and same_history:
         publish_context(wiki, "response", check)
         return check
     if command.get("policy", wiki.rule_policy) == "strict" and ((resource["result"].get("outcome") or {}).get("value", {}).get("kind") == "unknown" or resource["result"]["computation"] != "complete"):
@@ -455,6 +495,7 @@ def store_response_recheck(wiki, command, check, emission, resource):
     resource["result"]["frame"]["source_edit"] = wiki.edit_counter + 1
     saved = WikiResponseEvaluation.objects.create(check_id=check.check_id, emission=emission, invocation_id=check.invocation_id,
         source_edit=wiki.edit_counter + 1, tick=check.tick, targets=check.targets, result=resource)
+    attach_response_proof(wiki, saved, resource)
     publish_context(wiki, "response", saved)
     return saved
 

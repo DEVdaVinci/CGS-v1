@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--api", default="cgs-w2-grant-ui-api-1")
     parser.add_argument("--image", required=True)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1"))
+    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1"))
     args = parser.parse_args()
     if not args.apply or not args.api.startswith("cgs-w2-"):
         raise SystemExit("Use --apply only for the disposable W2 API.")
@@ -55,7 +55,7 @@ def main():
     base = dict(item.split("=", 1) for item in meta["Config"]["Env"] if item.startswith("CGS_"))
     required_epoch = run(["docker", "run", "--rm", args.image, "python", "-c",
         "import importlib,importlib.util;name='cgs.worlds.wiki_preview_profiles';print(importlib.import_module(name).PREVIEW_RUNTIME_EPOCH if importlib.util.find_spec(name) else 'history-v5')"]).strip()
-    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1"):
+    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1"):
         raise SystemExit("Use a compatible helper for this image's runtime epoch.")
     existing_layer = private_file.exists()
     prefix = project.replace("-", "_")
@@ -72,16 +72,16 @@ def main():
         operator = {key: str(value).replace("$$", "$") for key, value in config["services"]["migrate"]["environment"].items()}
         runtime = {key: str(value).replace("$$", "$") for key, value in config["services"]["api"]["environment"].items()}
         if epoch != prior_epoch:
-            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1")):
+            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1")):
                 raise SystemExit("Retain the compatible runtime; this helper has no transition for these epochs.")
             retired = list(dict.fromkeys([*retired, runtime["CGS_DB_USER"]]))
-            runtime = {**runtime, "CGS_DB_USER": prefix + ("_runtime_frame_v1" if epoch == "author-frame-v1" else "_runtime_rating_v1"), "CGS_DB_PASSWORD": secrets.token_hex(32)}
+            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
     else:
         epoch = args.runtime_epoch or "history-v5"
         if epoch != required_epoch:
             raise SystemExit("Select the image's explicit --runtime-epoch before preparing the deployment.")
         retired = [base["CGS_DB_USER"]]
-        runtime_role = prefix + {"author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
+        runtime_role = prefix + {"author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
         operator_role = prefix + "_migrator_v5"
         operator = {**base, "CGS_DB_USER": operator_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "0"}
         runtime = {**base, "CGS_DB_USER": runtime_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "1"}

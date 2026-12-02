@@ -4,7 +4,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.db.models import BooleanField, Case, CharField, F, Func, JSONField, Q, TextField, Value, When
 from .models import WikiRuleWork
 from .services import digest_json
-from .wiki_preview_profiles import LEGACY_AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_FRAME_PROFILE
+from .wiki_preview_profiles import LEGACY_AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_FRAME_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
 
 PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response", "preview_repair_ranges")
 
@@ -18,6 +18,12 @@ class JsonbFingerprint(Func):
 
 class LegacyRatingCursorSupported(Func):
     template = "((%(expressions)s - 'checks' - 'temporal') = '{}'::jsonb AND (NOT (%(expressions)s ? 'temporal') OR (%(expressions)s->'temporal') IN ('{}'::jsonb,'{\"version\":1}'::jsonb)))"
+    arity = 1
+    output_field = BooleanField()
+
+
+class LegacyResponseCursorSupported(Func):
+    template = "((%(expressions)s - 'checks' - 'cache') = '{}'::jsonb AND (NOT (%(expressions)s ? 'cache') OR (%(expressions)s->'cache') IN ('{}'::jsonb,'null'::jsonb) OR (jsonb_typeof(%(expressions)s->'cache')='object' AND ((%(expressions)s->'cache') - 'pieces' - 'retained_bytes')='{}'::jsonb AND jsonb_typeof(%(expressions)s->'cache'->'pieces')='object' AND ((%(expressions)s->'cache'->'pieces') - 'contacts' - 'profiles' - 'invocations' - 'unsupported')='{}'::jsonb AND jsonb_typeof(%(expressions)s->'cache'->'retained_bytes')='number' AND (%(expressions)s->'cache'->>'retained_bytes') ~ '^[0-9]+$')))"
     arity = 1
     output_field = BooleanField()
 
@@ -37,6 +43,9 @@ def work_summaries(query=None, *, claim=False):
             Q(kind="preview_rule", payload__request__purpose__in=("acquisition", "retention", "use", "mechanism")) &
             (Q(payload__provider_profile__isnull=True) | Q(payload__provider_profile__in=(LEGACY_AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_FRAME_PROFILE))),
             then=LegacyRatingCursorSupported("cursor")), default=Value(True), output_field=BooleanField()),
+        "control_legacy_response_cursor": Case(When(Q(kind="preview_response") &
+            (Q(payload__provider_profile__isnull=True) | Q(payload__provider_profile=LEGACY_AUTHOR_RESPONSE_PROFILE)),
+            then=LegacyResponseCursorSupported("cursor")), default=Value(True), output_field=BooleanField()),
     }
     if claim:
         fields.update(control_profile=F("payload__process_profile"), control_request=F("payload__request"),

@@ -12,7 +12,7 @@ from django.utils import timezone
 from cgs.api import CgsError
 from .models import (MutationReceipt, WikiAnalysisContext, WikiAnalysisDependency,
     WikiDiscoveryRun, WikiGrantEvaluation, WikiGrantTemporalProof, WikiRetentionEvaluation,
-    WikiResponseEvaluation, WikiRuleCandidate, WikiRuleEvaluation, WikiRuleWork,
+    WikiResponseEvaluation, WikiResponseTemporalProof, WikiRuleCandidate, WikiRuleEvaluation, WikiRuleWork,
     WikiRuleWorkChunk, WikiFinding, WikiWorld, World)
 from .services import digest_json
 from .drafts import _scoped_read
@@ -106,6 +106,7 @@ def output_queries(wiki):
         WikiRetentionEvaluation.objects.filter(grant__character__wiki=wiki, source_edit=source),
         WikiRuleEvaluation.objects.filter(subject__wiki=wiki, source_edit=source),
         WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki, source_edit=source),
+        WikiResponseTemporalProof.objects.filter(evaluation__emission__family__entry__wiki=wiki, source_edit=source),
         WikiDiscoveryRun.objects.filter(event__wiki=wiki, source_edit=source),
         WikiRuleCandidate.objects.filter(run__event__wiki=wiki, run__source_edit=source))
 
@@ -338,6 +339,8 @@ def publish_pending_save(work_id, generation, receipt_id):
         _guard(work, wiki, generation)
         if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner") or not work.cursor.get("publication", {}).get("complete"):
             raise ValueError("Candidate validation is unfinished.")
+        from .wiki_temporal_responses import require_current_response_generation
+        require_current_response_generation(work)
         command = work.payload["request"]["command"]
         prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
         from .wiki_temporal_source import proposed_temporal_source

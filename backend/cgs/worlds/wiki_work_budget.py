@@ -19,6 +19,10 @@ class WorkBudgetExceeded(Exception):
         super().__init__(f"The shared {boundary} budget was reached; this scope is unfinished.")
 
 
+class CandidateInputsPending(Exception):
+    """A pure candidate needs captured inputs before it can be attempted."""
+
+
 def profile(worker=False):
     prefix = "WIKI_WORK_" if worker else "WIKI_INTERACTIVE_"
     defaults = {"nodes": 131072, "queries": 32768, "bytes": 16 * 1024 * 1024, "seconds": 30} if worker else {
@@ -136,6 +140,12 @@ def candidate_scope():
         yield
         if budget is not None:
             budget.completed_checks += 1
+    except CandidateInputsPending:
+        if budget is not None:
+            # Keep all actual node, query, byte and elapsed costs. Only the
+            # unfinished candidate reservation is available for its retry.
+            budget.checks -= 1
+        raise
     finally:
         _checking.reset(token)
 

@@ -13,7 +13,7 @@ function message(error: unknown) {
     : error instanceof Error ? error.message : 'The preview could not be completed.'
 }
 
-export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork) {
+export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork, historical = false) {
   const [result, setResult] = useState<T>()
   const [work, setWork] = useState(initialWork)
   const [busy, setBusy] = useState(false)
@@ -53,7 +53,7 @@ export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork
     let timer: number | undefined
     async function poll() {
       try {
-        const reply = await getWikiPreview<T>(worldId, work!.id, controller.signal)
+        const reply = await getWikiPreview<T>(worldId, work!.id, controller.signal, historical)
         if (controller.signal.aborted || generation.current !== expected) return
         accept(reply, expected)
         if (!isWork(reply)) return
@@ -65,7 +65,7 @@ export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork
     }
     timer = window.setTimeout(() => void poll(), 2000)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [work?.id, worldId, accept])
+  }, [work?.id, worldId, accept, historical])
   useEffect(() => () => { generation.current++; active.current?.abort() }, [])
   return { result, work, busy, error, reset, run, resume }
 }

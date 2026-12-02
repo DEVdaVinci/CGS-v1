@@ -149,6 +149,24 @@ class WikiWorkingHistoryView(CgsView):
             parse_id(capture_id, "capture_id"), **query.validated_data))
 
 
+class WikiResponseTemporalHistoryView(CgsView):
+    def get(self, request, world_id, capture_id, published=False):
+        from .wiki_temporal_responses import read_response_history_evidence
+        from .wiki_schema import WorkingHistoryQuery
+        query = WorkingHistoryQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_response_history_evidence(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(capture_id, "capture_id"), published=published, **query.validated_data))
+
+
+class WikiResponsePreviewKeyView(CgsView):
+    def get(self, request, world_id, request_key):
+        _author_query(request)
+        from .wiki_preview_work import response_preview_by_key
+        return _preview_reply(response_preview_by_key(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(request_key, "request_key")))
+
+
 class WikiArtifactKnowledgeView(CgsView):
     def get(self, request, world_id, entry_id):
         from .wiki_schema import ArtifactKnowledgeQuery
