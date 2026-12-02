@@ -48,11 +48,13 @@ def write_event_order(wiki, data):
     args = {"order_id": previous.order_id, "supersedes": previous} if previous else {}
     row = WikiEventOrderEvidence.objects.create(wiki=wiki, before=before, after=after, source=source,
         basis=data["basis"], active=data.get("active", True), source_edit=wiki.edit_counter + 1, **args)
-    # Ordering changes validity and hierarchy findings without creating a
-    # field effect or completeness certificate. Match date corrections' safe
-    # affected-slot inventory until selective temporal dependencies replace it.
+    # Include both sides of a corrected edge, even when it splits the previous
+    # component. Ordering supplies neither a field effect nor producer closure.
     from .wiki_temporal_validity import temporal_affected_slots
-    return row.pk, temporal_affected_slots(wiki)
+    events = {before.pk, after.pk}
+    if previous is not None:
+        events.update((previous.before_id, previous.after_id))
+    return row.pk, temporal_affected_slots(wiki, event_ids=events)
 
 
 def write_history_coverage(wiki, data):

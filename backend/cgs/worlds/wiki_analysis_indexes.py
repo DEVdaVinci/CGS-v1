@@ -2,7 +2,7 @@
 
 from uuid import UUID, uuid5
 from django.core.exceptions import ValidationError
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from .models import (WikiAnalysisContext, WikiAnalysisDependency, WikiAssertion, WikiEntry,
     WikiEvent, WikiEventRulePlan, WikiGrantEvaluation, WikiLearnedAbility, WikiPropertyValue,
     WikiResponseEvaluation, WikiRuleEvaluation, WikiRuleRevision)
@@ -27,6 +27,8 @@ class Dependencies:
         self.rows = set()
         self.fallback_reason = ""
         self.ancestry = {}
+        self.temporal = False
+        self.temporal_events = set()
 
     def fallback(self, reason):
         self.rows = {("*", None, 0, None)}
@@ -42,7 +44,7 @@ class Dependencies:
             self.fallback("The potential read set exceeds the selective index profile; every canonical change rechecks this context.")
 
     def sources(self, entry, start=0, end=None):
-        cache_key = str(entry.pk), start, end
+        cache_key = str(entry.pk), start, end, self.temporal
         if cache_key in self.ancestry:
             return self.ancestry[cache_key]
         result = {str(entry.pk)}
@@ -52,7 +54,8 @@ class Dependencies:
         if entry.kind in ACTORS:
             for field in INHERITANCE[:3]:
                 self.add("slot:" + field, entry.pk, start, end)
-            pending = self.references(_overlap(WikiAssertion.objects.filter(entry=entry, field__in=INHERITANCE[:3]), start, end))
+            query = WikiAssertion.objects.filter(entry=entry, field__in=INHERITANCE[:3])
+            pending = self.references(query if self.temporal else _overlap(query, start, end))
         else:
             pending = {str(entry.pk)}
         visited = set()
@@ -64,7 +67,8 @@ class Dependencies:
             visited.update(current); result.update(current)
             for identity in current:
                 self.add("slot:inherits_from", identity, start, end)
-            pending = self.references(_overlap(WikiAssertion.objects.filter(entry_id__in=current, field="inherits_from"), start, end)) - visited
+            query = WikiAssertion.objects.filter(entry_id__in=current, field="inherits_from")
+            pending = self.references(query if self.temporal else _overlap(query, start, end)) - visited
         self.ancestry[cache_key] = result
         return result
 
@@ -78,6 +82,8 @@ class Dependencies:
     def field(self, subject, field, start, end):
         if self.fallback_reason:
             return
+        if self.temporal:
+            start, end = 0, None
         self.add("slot:" + field, subject, start, end)
         definition = FIELDS.get(field)
         if definition and definition.inherited:
@@ -124,6 +130,13 @@ class Dependencies:
             if current["kind"] != "call":
                 continue
             operator, values = current["operator"], current["bindings"]
+            if operator == "O13" and "occurrence" in values:
+                identities = self.addresses(values["occurrence"], bindings)
+                if None in identities:
+                    self.fallback("An occurrence selector requires its compatible bound address.")
+                    return
+                self.temporal = True
+                self.temporal_events.update(identities)
             if operator == "O24" and "definition" in values:
                 self.mechanism(values["definition"]["value"]["ref"]["id"],
                     {key: value for key, value in values.items() if key not in ("definition", "output")}, bindings, start, end, depth)
@@ -143,8 +156,7 @@ def _grant_dependencies(deps, grant, phase):
     from .wiki_rule_eligibility import compile_rating_requirements
     from .wiki_temporal_grants import grant_needs_history
     if grant_needs_history(grant, phase, grant.learned_at if phase == "acquisition" else None):
-        deps.fallback("Temporal grant phases retain conservative invalidation until their selective shared-inventory index is verified.")
-        return
+        deps.temporal = True
     deps.add(f"definition-entry:{grant.ability_id}:{phase}")
     deps.add("grant:" + str(grant.pk))
     start, end = grant.learned_at, grant.learned_at + 1 if phase == "acquisition" else grant.ended_at
@@ -171,22 +183,37 @@ def _operational_dependencies(deps, check):
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
     if (check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1 or
             any(row.get("kind") == "canonical_temporal_expression_snapshot" for row in check.snapshots)):
-        deps.fallback("Temporal canonical contexts retain conservative invalidation until their selective shared-inventory index is verified.")
-        return
+        deps.temporal = True
     deps.add("definition-family:" + str(check.revision.family_id))
     revisions = list(check.revision.family.revisions.order_by("-revision")[:513])
     if len(revisions) > 512:
         deps.fallback("More operational revisions remain than the selective index profile supports.")
         return
-    selected = next((row for row in revisions if matches_rule_time(row.definition["effective"]["terms"], check.tick)), revisions[0])
+    selected = revisions if deps.temporal else [next(
+        (row for row in revisions if matches_rule_time(row.definition["effective"]["terms"], check.tick)), revisions[0])]
+    start, end = (0, None) if deps.temporal else (check.tick, check.tick + 1)
+    if deps.temporal and check.occurrence_id:
+        deps.temporal_events.add(str(check.occurrence_id))
     # Rebuilding an older database must compile the governing plan as well as
     # retain its recorded reads, even when the cached evaluation pins an older law.
-    deps.tree(selected.definition["expression"], {"subject": [str(check.subject_id)]}, check.tick, check.tick + 1)
-    for read in check.dependencies:
-        deps.field(read["subject"]["id"], read["field"], check.tick, check.tick + 1)
+    bindings = {"subject": [str(check.subject_id)]}
+    from .wiki_temporal_dependencies import captured_addresses
     for snapshot in check.snapshots:
+        if snapshot.get("kind") == "canonical_temporal_expression_snapshot":
+            if snapshot.get("version") not in (1, 2):
+                raise ValueError("Retain the compatible temporal dependency reader.")
+            captured_addresses(deps, snapshot)
+            bindings.update({key: [value["id"]] for key, value in snapshot.get("bindings", {}).items()
+                             if isinstance(value, dict) and "id" in value})
+    for revision in selected:
+        deps.tree(revision.definition["expression"], bindings, start, end)
+    for read in check.dependencies:
+        deps.field(read["subject"]["id"], read["field"], start, end)
+    for snapshot in check.snapshots:
+        if "entry_id" not in snapshot:
+            continue
         for read in check.dependencies:
-            deps.field(snapshot["entry_id"], read["field"], check.tick, check.tick + 1)
+            deps.field(snapshot["entry_id"], read["field"], start, end)
 
 
 def _response_dependencies(deps, check):
@@ -195,9 +222,7 @@ def _response_dependencies(deps, check):
     emission = selected(deps.wiki.pk, check.emission.family.entry_id, "emission", tick)
     definition = emission.definition
     if check.result.get("temporal_history"):
-        # Unknown historical overlap remains conservatively subscribed until
-        # the selective temporal dependency profile is implemented and proved.
-        deps.add("*")
+        deps.temporal = True
     stimulus = reference(definition, "stimulus", "stimulus")
     deps.add(f"definition-entry:{emission.family.entry_id}:emission")
     deps.add(f"definition-entry:{stimulus}:stimulus")
@@ -294,6 +319,13 @@ def compute_dependencies(wiki, consumer, record):
             _event_dependencies(deps, record)
         else:
             raise ValueError("Unknown analysis consumer.")
+        if deps.temporal and not deps.fallback_reason:
+            from .wiki_temporal import TemporalProfileExceeded
+            from .wiki_temporal_dependencies import compile_temporal_dependencies
+            try:
+                compile_temporal_dependencies(deps)
+            except TemporalProfileExceeded as error:
+                deps.fallback("The potential temporal inventory exceeds its selective profile: " + str(error))
     except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as error:
         deps.fallback("The stored profile needs conservative invalidation: " + str(error))
     subjects = {subject for _, subject, _, _ in deps.rows if subject is not None}
@@ -356,9 +388,16 @@ def before_change(wiki, command):
             Q(closed_by_id=command["event_id"]), entry__wiki=wiki).values_list("entry_id", flat=True))
     previous = WikiRuleRevision.objects.filter(pk=command.get("supersedes"), family__entry__wiki=wiki).first() if command["op"] == "save_definition_revision" and command.get("supersedes") else None
     property_value = WikiPropertyValue.objects.filter(pk=command.get("supersedes"), subject__wiki=wiki).first() if command["op"] == "record_property_value" and command.get("supersedes") else None
+    temporal_events = set()
+    if command["op"] == "record_event_order" and command.get("revision_id"):
+        from .models import WikiEventOrderEvidence
+        previous_order = WikiEventOrderEvidence.objects.filter(wiki=wiki, pk=command["revision_id"]).first()
+        if previous_order is not None:
+            temporal_events.update((str(previous_order.before_id), str(previous_order.after_id)))
     locations = set(WikiAssertion.objects.filter(entry__wiki=wiki, entry_id__in=entries, field="located_in").values_list("value", flat=True))
     return {"fact": (fact.from_tick, fact.until_tick) if fact else None, "previous_definition": previous.definition if previous else None,
-        "property": (property_value.from_tick, property_value.until_tick) if property_value else None, "locations": locations}
+        "property": (property_value.from_tick, property_value.until_tick) if property_value else None, "locations": locations,
+        "temporal_events": temporal_events}
 
 
 def _scope_events(wiki, definition):
@@ -443,11 +482,27 @@ class Impact:
         if op == "review_rule_candidate":
             from .models import WikiRuleAssociationReview
             self.forced_events |= Q(rule_reviews__pk=record_id)
+        from .wiki_temporal_dependencies import EVENT_PREFIX, TEMPORAL_INDEX_MARKER
+        temporal_events = set(before.get("temporal_events", ()))
+        if op in ("record_event", "edit_event", "correct_event_date"):
+            identity = command.get("event_id", record_id)
+            if identity is not None:
+                temporal_events.add(str(identity))
+        if op == "record_event_order":
+            temporal_events.update((str(command["before_id"]), str(command["after_id"])))
+        for identity in temporal_events:
+            add(EVENT_PREFIX + identity)
         canonical = op not in ("record_rule_evaluation", "record_response_evidence", "continue_rule_discovery", "restart_rule_discovery", "rebuild_analysis_indexes", "review_rule_candidate")
         self.legacy = wiki.analysis_index_version != INDEX_VERSION and bool(changes or canonical)
         query = Q(key="*") if canonical else Q(pk__in=[])
+        precise = WikiAnalysisDependency.objects.filter(wiki=wiki, context_id=OuterRef("context_id"), key=TEMPORAL_INDEX_MARKER)
+        date_or_order = op in ("edit_event", "correct_event_date", "record_event_order")
         for key, subject, start, end in changes:
             match = Q(key=key, subject_id=subject) | Q(key=key, subject__isnull=True)
+            if date_or_order and key.startswith(("slot:", "zone:")):
+                # Older contexts retain their broad field fallback. Only a
+                # complete marked inventory may use occurrence selection.
+                match &= ~Exists(precise)
             match &= Q(until_tick__isnull=True) | Q(until_tick__gt=start)
             if end is not None:
                 match &= Q(from_tick__lt=end)

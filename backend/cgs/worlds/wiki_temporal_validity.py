@@ -50,15 +50,36 @@ def assertion_validity_at(wiki, fact, tick):
     return decision.state
 
 
-def temporal_affected_slots(wiki):
-    """Conservative date/order invalidation until the selective compiler lands."""
+def temporal_affected_slots(wiki, *, event_ids=None):
+    """Union the affected occurrence components; retain a safe bounded fallback."""
+    from django.db import connection
     from django.db.models import Q
     from .models import WikiAssertion
+    from .wiki_temporal import TemporalProfileExceeded
     from .wiki_work_budget import charge_nodes
     result = set()
-    queries = (WikiAssertion.objects.filter(entry__wiki=wiki).filter(
-        Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False) | Q(applied_end__isnull=False)).values_list("entry_id", "field").distinct(),
-        WikiSlotHistoryCoverage.objects.filter(entry__wiki=wiki).values_list("entry_id", "field").distinct())
+    if event_ids is not None:
+        visible = temporal_visible_source(wiki.pk, wiki.edit_counter, nested=connection.in_atomic_block)
+        try:
+            _, _, events, _, _ = capture_temporal_position_graph(wiki, visible,
+                {str(identity) for identity in event_ids}, tick=0)
+            connected = [row.pk for row in events]
+            facts = WikiAssertion.objects.filter(entry__wiki=wiki).filter(
+                Q(opened_by_id__in=connected) | Q(closed_by_id__in=connected) |
+                Q(event_boundaries__event_id__in=connected) |
+                Q(applied_end__applied_event_id__in=connected) | Q(applied_end__boundary_event_id__in=connected))
+            coverage = WikiSlotHistoryCoverage.objects.filter(entry__wiki=wiki).filter(
+                Q(from_event_id__in=connected) | Q(through_event_id__in=connected))
+            queries = (facts.values_list("entry_id", "field").distinct(), coverage.values_list("entry_id", "field").distinct())
+        except TemporalProfileExceeded:
+            # An incomplete connected component never narrows the old scope.
+            queries = None
+    else:
+        queries = None
+    if queries is None:
+        queries = (WikiAssertion.objects.filter(entry__wiki=wiki).filter(
+            Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False) | Q(applied_end__isnull=False)).values_list("entry_id", "field").distinct(),
+            WikiSlotHistoryCoverage.objects.filter(entry__wiki=wiki).values_list("entry_id", "field").distinct())
     for query in queries:
         for slot in query.iterator(chunk_size=64):
             charge_nodes()

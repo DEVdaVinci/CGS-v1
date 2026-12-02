@@ -344,7 +344,7 @@ def _edit_event(wiki, command):
         event.date_precision, event.tick = precision, tick
     _save_event_details(wiki, event, command)
     from .wiki_temporal_validity import temporal_affected_slots
-    return event.pk, temporal_affected_slots(wiki) if before_dates != (event.date_precision, event.tick, event.start_tick, event.end_tick) else set()
+    return event.pk, temporal_affected_slots(wiki, event_ids={event.pk}) if before_dates != (event.date_precision, event.tick, event.start_tick, event.end_tick) else set()
 
 
 def _correct_event_date(wiki, command):
@@ -361,7 +361,7 @@ def _correct_event_date(wiki, command):
         return event.pk, set()
     limits = sorted((tick, event.tick))
     from .wiki_temporal_validity import temporal_affected_slots
-    affected = {_field_of(record) for record in records} | temporal_affected_slots(wiki)
+    affected = {_field_of(record) for record in records} | temporal_affected_slots(wiki, event_ids={event.pk})
     ids = [record.pk for record in records]
     for record in records:
         unrelated = _slot_query(record).exclude(pk__in=ids)
