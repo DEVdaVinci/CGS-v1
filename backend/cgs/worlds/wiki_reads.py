@@ -262,6 +262,16 @@ def _serialize_events(query, outline=None):
         "cross_references", "cause_events",
         Prefetch("cause_assertions", queryset=WikiAssertion.objects.order_by("entry__name", "field", "from_tick", "id")),
     ).order_by("tick", "id")
+    events = list(events)
+    boundaries = defaultdict(list)
+    if events:
+        from .models import WikiAssertionEventBoundary
+        from .wiki_temporal_reads import _current
+        visible = WikiWorld.objects.get(pk=events[0].wiki_id).edit_counter
+        for row in _current(WikiAssertionEventBoundary, "assertion_id", visible,
+                assertion__entry__wiki_id=events[0].wiki_id).filter(active=True, event_id__in=[event.pk for event in events])\
+                .select_related("assertion"):
+            boundaries[row.event_id].append(row.assertion)
     records = []
     for event in events:
         records.append({
@@ -280,7 +290,7 @@ def _serialize_events(query, outline=None):
                 {"ability_id": str(event.ability_id), "actor_id": str(event.performed_by_id)}
                 if event.ability_id else None
             ),
-            "changes": _event_effects(event),
+            "changes": _event_effects(event, boundaries[event.pk]),
             "rule_discovery": describe_event_discovery(event),
         })
     if outline is None:
@@ -292,8 +302,10 @@ def _effect_slot(fact):
     return fact.entry_id, fact.field, *value_slot(fact.field, fact.qualifier_id, fact.value)
 
 
-def _event_effects(event):
+def _event_effects(event, boundary_assertions=()):
     closed = {_effect_slot(fact): fact for fact in event.closed_assertions.all()}
+    closed.update({_effect_slot(fact): fact for fact in boundary_assertions})
+    boundary_ids = {fact.pk for fact in boundary_assertions}
     result = []
     for fact in event.opened_assertions.all():
         previous = closed.pop(_effect_slot(fact), None)
@@ -302,12 +314,14 @@ def _event_effects(event):
             "qualifier_id": _id(fact.qualifier_id), "value": fact.value,
             "unit": fact.recorded_unit, "previous_unit": previous.recorded_unit if previous else None,
             "previous_value": previous.value if previous else None,
+            **({"intent": "canonical_history"} if fact.from_tick is None or (previous and previous.pk in boundary_ids) else {}),
         })
     for fact in closed.values():
         result.append({
             "id": str(fact.pk), "entry_id": str(fact.entry_id), "field": fact.field,
             "qualifier_id": _id(fact.qualifier_id), "value": None, "previous_value": fact.value,
             "unit": None, "previous_unit": fact.recorded_unit,
+            **({"intent": "canonical_history"} if fact.pk in boundary_ids else {}),
         })
     return result
 
@@ -424,6 +438,7 @@ def _article_events(entry):
     world_events = WikiEvent.objects.filter(wiki_id=entry.wiki_id)
     linked = world_events.filter(
         Q(opened_assertions__entry=entry) | Q(closed_assertions__entry=entry)
+        | Q(assertion_boundaries__assertion__entry=entry)
         | Q(links__entry=entry) | Q(ability=entry) | Q(performed_by=entry) | Q(cause_assertions__entry=entry)
         | Q(anchored_claims__entry=entry)
     ).distinct()
@@ -701,4 +716,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 _serialize_event_report(report, author=observer is None)
                 for report in reports.select_related("observer").prefetch_related("known_entries").order_by("learned_at", "id")
             ]
+        if observer is None:
+            from .wiki_temporal_read_contract import capture_read_intervals
+            response["_temporal_intervals"] = capture_read_intervals(wiki, response)
         return response

@@ -329,17 +329,19 @@ def _record_event_group(wiki, command):
 
 def _edit_event(wiki, command):
     event = _in_world(WikiEvent.objects.filter(wiki=wiki), command["event_id"])
+    before_dates = (event.date_precision, event.tick, event.start_tick, event.end_tick)
     if "date_precision" in command or "tick" in command:
         precision, tick = command.get("date_precision", event.date_precision), command.get("tick", event.tick)
         if event.node_kind == WikiEvent.Kind.GROUP:
             reject("GROUP_DATE", "Edit the group range in its start and end fields.")
         if (precision != event.date_precision or tick != event.tick) and (
-            event.opened_assertions.exists() or event.closed_assertions.exists()
+            event.opened_assertions.filter(from_tick__isnull=False).exists() or event.closed_assertions.exists()
         ):
             reject("EFFECT_TIME_REQUIRED", "This event has state changes. Use Correct event date to move their effective time.")
         event.date_precision, event.tick = precision, tick
     _save_event_details(wiki, event, command)
-    return event.pk, set()
+    from .wiki_temporal_validity import temporal_affected_slots
+    return event.pk, temporal_affected_slots(wiki) if before_dates != (event.date_precision, event.tick, event.start_tick, event.end_tick) else set()
 
 
 def _correct_event_date(wiki, command):
@@ -350,12 +352,13 @@ def _correct_event_date(wiki, command):
     if event.date_precision != WikiEvent.Precision.EXACT:
         reject("EVENT_DATE_NOT_EXACT", "Use Edit event details to change an approximate or unknown date.")
     records = list(
-        WikiAssertion.objects.filter(entry__wiki=wiki).filter(Q(opened_by=event) | Q(closed_by=event))
+        WikiAssertion.objects.filter(entry__wiki=wiki, from_tick__isnull=False).filter(Q(opened_by=event) | Q(closed_by=event))
     )
     if tick == event.tick:
         return event.pk, set()
     limits = sorted((tick, event.tick))
-    affected = {_field_of(record) for record in records}
+    from .wiki_temporal_validity import temporal_affected_slots
+    affected = {_field_of(record) for record in records} | temporal_affected_slots(wiki)
     ids = [record.pk for record in records]
     for record in records:
         unrelated = _slot_query(record).exclude(pk__in=ids)
@@ -470,10 +473,16 @@ def _actor_for(wiki, entry_id):
 
 
 def _record_observation(wiki, command):
+    from django.db.models import Exists, OuterRef
+    from .models import WikiAssertionEventBoundary
     observer = _actor_for(wiki, command["observer_id"])
     is_assertion = command["source_kind"] == "assertion"
     model = WikiAssertion if is_assertion else WikiClaim
-    source = _in_world(model.objects.filter(entry__wiki=wiki).select_related("entry"), command["source_id"])
+    query = model.objects.filter(entry__wiki=wiki).select_related("entry")
+    if is_assertion:
+        query = query.annotate(_wiki_temporal_boundary_present=Exists(
+            WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))))
+    source = _in_world(query, command["source_id"])
     definition = FIELDS[source.field]
     author_only = command.get("author_only", False)
     if not author_only:
@@ -488,7 +497,14 @@ def _record_observation(wiki, command):
             reject("PRIVATE_EVIDENCE", "Mark this observation author only to reference a protected entry.")
     about_tick = command.get("about_tick", source.from_tick if is_assertion else source.tick)
     learned = command["learned_at"]
-    compatible = contains_tick(source, about_tick) if is_assertion else _compatible_claim_time(source, about_tick, learned)
+    if is_assertion:
+        from .wiki_temporal_validity import assertion_validity_at
+        validity = assertion_validity_at(wiki, source, about_tick)
+        if validity in ("undetermined", "conflict"):
+            reject("OBSERVATION_TIME_UNRESOLVED", "Choose an exact time supported by the source's effective history, persistence and ordering evidence.")
+        compatible = validity == "proven"
+    else:
+        compatible = _compatible_claim_time(source, about_tick, learned)
     if not compatible or (about_tick is not None and learned < about_tick):
         reject("INVALID_LEARNING_TIME", "Choose an observation time consistent with the source and before learning.")
     learning_source = _citation(wiki, command.get("learning_source_id"))
@@ -748,11 +764,16 @@ def _active_findings(assertions):
                 end = min((t for t in (first.until_tick, second.until_tick) if t is not None), default=None)
                 yield "canon:" + ":".join(ids), "CANON_CONFLICT", ids, second.from_tick, end
     snapshots = WikiObservation.objects.filter(assertion_id__in=[a.pk for a in assertions]).select_related("assertion")
+    by_id = {fact.pk: fact for fact in assertions}
     for known in snapshots:
-        fact = known.assertion
-        if (known.value, known.recorded_unit) != (fact.value, fact.recorded_unit) or not contains_tick(fact, known.about_tick):
+        fact = by_id[known.assertion_id]
+        from .wiki_temporal_validity import assertion_validity_at
+        numeric = fact.from_tick is not None and getattr(fact, "_wiki_temporal_boundary_present", None) is False
+        validity = assertion_validity_at(None if numeric else fact.entry.wiki, fact, known.about_tick)
+        changed = (known.value, known.recorded_unit) != (fact.value, fact.recorded_unit)
+        if changed or validity != "proven":
             yield (
-                f"evidence:{known.pk}", "OBSERVATION_SOURCE_CHANGED",
+                f"evidence:{known.pk}", "OBSERVATION_SOURCE_CHANGED" if changed or validity == "refuted" else "OBSERVATION_SOURCE_UNRESOLVED",
                 [str(fact.pk), str(known.pk)], known.about_tick, None,
             )
 

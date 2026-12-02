@@ -7,6 +7,13 @@ from .wiki_temporal_inheritance import InheritedFact, evaluate_inherited_invento
 
 
 class TemporalInheritanceTests(TestCase):
+    def test_fixed_inventory_limit_is_named_instead_of_an_evaluator_error(self):
+        from .wiki_temporal import TemporalProfileExceeded
+        from .wiki_temporal_inheritance import prepare_inherited_inventory, MAX_INVENTORY_ENTRIES
+        with self.assertRaises(TemporalProfileExceeded):
+            prepare_inherited_inventory("actor", "actual_rating", [],
+                {"actor": "person", **{str(i): "class" for i in range(MAX_INVENTORY_ENTRIES)}}, lambda *args: None)
+
     def fact(self, identity, entry, field, value, validity=(), *, qualifier=None, standing=False):
         return InheritedFact(entry, field, qualifier, None, standing,
             StandingRecord.capture(identity, value, validity, (identity,)))

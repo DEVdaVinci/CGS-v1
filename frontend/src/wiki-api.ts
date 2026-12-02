@@ -55,22 +55,28 @@ export type WikiLocation = {
   at: number | null; viewAs: string; entryId: string; section?: WikiSection; eventId?: string; history?: boolean
   historyPanel?: WikiHistoryPanel
 }
+export type WikiTemporalPoint = { kind: 'tick'; tick: number } | { kind: 'occurrence'; id: string; name: string; same_declared_tick?: number }
+export type WikiEffectiveInterval = {
+  start: WikiTemporalPoint; end: WikiTemporalPoint | { kind: 'unbounded' }
+  start_inclusive: true; end_inclusive: false
+}
 export type WikiAssertion = {
   id: string; field: string; value: WikiValue
-  declared_interval: { from_tick: number; until_tick: number | null }
-  effective_interval: {
-    start: { kind: 'tick'; tick: number }
-    end: { kind: 'tick'; tick: number } | { kind: 'unbounded' }
-    start_inclusive: true; end_inclusive: false
-  }
+  declared_interval: { from_tick: number | null; until_tick: number | null }
+  effective_interval: WikiEffectiveInterval
+  history_declaration?: { intent: 'canonical_history'; anchor?: { source_id: string }; boundary?: { id: string; source_id: string } }
   author_only: boolean; source: string; event_id: string | null
   citation_id: string | null
   qualifier_id?: string | null
   unit?: string | null
 }
-export function assertionIntervalText(fact: WikiAssertion) {
-  const { start, end } = fact.effective_interval
-  return 'From time ' + start.tick + (end.kind === 'tick' ? ' until time ' + end.tick : '')
+export function effectiveIntervalText(interval: WikiEffectiveInterval) {
+  const point = (value: WikiTemporalPoint) => value.kind === 'tick' ? 'time ' + value.tick
+    : value.name + (value.same_declared_tick !== undefined ? ' (same boundary as time ' + value.same_declared_tick + ')' : '')
+  return 'From ' + point(interval.start) + (interval.end.kind === 'unbounded' ? '' : ' until ' + point(interval.end))
+}
+export function assertionIntervalText(fact: Pick<WikiAssertion, 'effective_interval'>) {
+  return effectiveIntervalText(fact.effective_interval)
 }
 export type WikiClaim = {
   id: string; field: string; value: WikiValue; tick: number | null; speaker_id: string | null
@@ -114,6 +120,7 @@ export type WikiEvent = {
     id: string; entry_id: string; field: string; value: WikiValue | null; previous_value: WikiValue | null
     qualifier_id: string | null
     unit?: string | null; previous_unit?: string | null
+    intent?: 'canonical_history'
   }[]
 }
 
@@ -157,12 +164,12 @@ export type WikiLearnedAbility = {
 }
 export type WikiFinding = {
   id: string; field: string
-  code: 'CANON_CONFLICT' | 'LIFESPAN_CONFLICT' | 'DATE_OUTSIDE_WINDOW' | 'OBSERVATION_SOURCE_CHANGED' | 'PROBABILITY_OUTSIDE_RANGE'
+  code: 'CANON_CONFLICT' | 'LIFESPAN_CONFLICT' | 'DATE_OUTSIDE_WINDOW' | 'OBSERVATION_SOURCE_CHANGED' | 'OBSERVATION_SOURCE_UNRESOLVED' | 'PROBABILITY_OUTSIDE_RANGE'
     | 'RELATIONSHIP_PARTY_KIND' | 'RELATIONSHIP_PARTY_LIMIT'
-  record_ids: string[]; from_tick: number; until_tick: number | null
-  details?: { relationship_type_id: string } & (
+  record_ids: string[]; from_tick: number | null; until_tick: number | null
+  details?: ({ relationship_type_id: string } & (
     { actual_kind: WikiKind; allowed_kinds: WikiKind[] } | { actual_count: number; maximum_count: number }
-  )
+  )) | { kind: 'temporal_finding_scope'; version: 1; state: string }
   record_entries?: Record<string, string>
   record_fields?: Record<string, string>
 }
@@ -255,10 +262,22 @@ export type WikiRuleResult = {
   applicability: string; computation: string; outcome: { type: string; value: WikiRuleValue } | null
   reasons: { id: string; code: string; clause: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null; evidence: { id: string; kind: string }[] }[]
 }
+export type WikiTemporalEvidence = {
+  kind: 'canonical_temporal_expression_snapshot'; version: 1; id: string
+  regions: { state: string }[]
+  positions: { events: { id: string; name: string; date_precision: string }[] }[]
+  reads: { snapshot: { captures: {
+    declarations?: { id: string; entry_id: string; field: string; value: WikiValue; from_tick: number | null; until_tick: number | null; opened_by_id: string | null }[]
+    events?: { id: string; name: string; date_precision: string }[]
+    boundaries?: { id: string; assertion_id: string; event_id: string; source_id: string; active: boolean }[]
+    orders?: { id: string; before_id: string; after_id: string; source_id: string; active: boolean }[]
+    coverages?: { id: string; source_id: string; entry_id: string; field: string; selection: string; initial_state_complete: boolean; active: boolean }[]
+  }[] } }[]
+}
 export type WikiOperationalCheck = {
-  id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number; source_edit: number
+  id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
   status: 'passed' | 'failed' | 'unresolved' | 'outside'; result: WikiRuleResult
-  snapshots: { id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }[]
+  snapshots: ({ kind?: 'assertion'; id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null } | WikiTemporalEvidence)[]
 }
 export type WikiArticle = {
   artifact_knowledge?: WikiArtifactKnowledge[]
@@ -292,6 +311,7 @@ export type WikiArticle = {
   relationship_history?: {
     id: string; field: string; other_id: string; outgoing: boolean; kind: 'fact' | 'claim'
     start: number | null; end: number | null; tick: number | null
+    effective_interval?: WikiEffectiveInterval
     citation_id: string | null; qualifier_id: string | null; anchor_event_id: string | null
   }[]
   events?: WikiEvent[]
@@ -317,7 +337,7 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
-  read_version: 2
+  read_version: 3
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
@@ -553,9 +573,9 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': '2' },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': '3' },
   }).then(view => {
-    if (view.read_version !== 2) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    if (view.read_version !== 3) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
 }

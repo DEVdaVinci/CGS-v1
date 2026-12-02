@@ -6,6 +6,7 @@ import json
 
 from .wiki_records import _direct_values, _inherit, definition_roots
 from .wiki_schema import ACTORS, DEFINITIONS, FIELDS
+from .wiki_temporal import TemporalProfileExceeded
 from .wiki_temporal_regions import RegionalValue, evaluate_regions
 from .wiki_temporal_slots import StandingRecord
 from .wiki_work_budget import charge_nodes

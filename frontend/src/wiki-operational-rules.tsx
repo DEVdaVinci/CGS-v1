@@ -5,6 +5,7 @@ import { getWikiOperationalHistory, previewWikiOperational, type WikiHistoryPage
   type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue, type WikiStage } from './wiki-api'
 import { invokeNode } from './wiki-mechanism-types'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
+import { TemporalEvidence } from './wiki-temporal-evidence'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
@@ -236,7 +237,13 @@ export function OperationalRules({ rules, entries, onEdit, onPreview }: { rules:
   </section>
 }
 
-const codes: Record<string, string> = { CONDITION_MET: 'Condition met', CONDITION_UNMET: 'Condition unmet', INPUT_UNRESOLVED: 'Needs evidence' }
+const codes: Record<string, string> = {
+  CONDITION_MET: 'Condition met', CONDITION_UNMET: 'Condition unmet', INPUT_UNRESOLVED: 'Needs evidence',
+  TEMPORAL_VALUE_PROVEN: 'Conclusion determined across captured histories',
+  TEMPORAL_VALUE_UNDETERMINED: 'Conclusion remains undetermined',
+  TEMPORAL_INPUT_CONFLICT: 'Inconsistent temporal evidence',
+  TEMPORAL_CONDITIONAL_CONFLICT: 'Conflicting evidence in a possible history',
+}
 function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
   if (!value) return '—'
   if (value.kind === 'quantity') return `${value.decimal} ${entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
@@ -290,9 +297,9 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
   </form>
 }
 
-export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref }: {
+export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref, onOccurrence }: {
   worldId: string; entryId: string; checks: WikiOperationalCheck[]; historyPage?: WikiHistoryPageInfo; entries: WikiEntry[];
-  entryHref: (id: string, at: number | null) => string }) {
+  entryHref: (id: string, at: number | null) => string; onOccurrence?: (id: string) => void }) {
   const history = useEvaluationHistory(worldId + '.' + entryId, checks, historyPage,
     (base, after, signal, focus) => getWikiOperationalHistory(worldId, entryId, base, after, signal, focus), 'wiki-rule-check-')
   const seen = new Set<string>()
@@ -301,11 +308,14 @@ export function OperationalChecks({ worldId, entryId, checks, historyPage, entri
     {history.rows.map(check => {
       const archived = seen.has(check.check_id); seen.add(check.check_id)
       return <details key={check.id} id={'wiki-rule-check-' + check.id} open={!archived}>
-        <summary>{archived ? 'Earlier check · ' : ''}{check.status} · time {check.tick} · review revision {check.source_edit}</summary>
+        <summary>{archived ? 'Earlier check · ' : ''}{check.status} · {check.occurrence_id ? 'Occurrence assessment' : 'time ' + check.tick} · review revision {check.source_edit}</summary>
+        {check.occurrence_id && onOccurrence && <button type="button" className="wiki-reference" onClick={() => onOccurrence(check.occurrence_id!)}>View assessment occurrence</button>}
         <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
           {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>
         <RuleResult result={check.result} entries={entries} />
-        <ul aria-label="Captured evidence">{check.snapshots.map(fact => <li key={fact.id}>
+        {check.snapshots.filter(fact => fact.kind === 'canonical_temporal_expression_snapshot').map(capture =>
+          <TemporalEvidence key={capture.id} capture={capture} entries={entries} entryHref={entryHref} onOccurrence={onOccurrence} />)}
+        <ul aria-label="Captured evidence">{check.snapshots.filter(fact => fact.kind !== 'canonical_temporal_expression_snapshot').map(fact => <li key={fact.id}>
           <a href={entryHref(fact.entry_id, check.tick) + '#wiki-record-' + fact.id}>Captured fact · {entries.find(item => item.id === fact.entry_id)?.name}</a>
           {' · '}{entries.find(entry => entry.id === fact.value)?.name ?? fact.value}{fact.source && ` · ${fact.source}`}
           {fact.citation_id && <> · <a href={entryHref(fact.citation_id, null)}>Source</a></>}

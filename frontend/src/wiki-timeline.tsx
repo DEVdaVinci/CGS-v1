@@ -306,6 +306,7 @@ export function WikiTimeline({
               {change.qualifier_id && <> · {linked(change.qualifier_id, time)}</>}
               {' · '}{displayValue(change.field, change.previous_value, time, change.previous_unit)}
               {' → '}{displayValue(change.field, change.value, time, change.unit)}
+              {change.intent === 'canonical_history' && <small> · Canonical history declaration</small>}
             </li>
           ))}</ul>
         </section>}

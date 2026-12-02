@@ -112,8 +112,12 @@ test('keeps a large strict edit outside canon through reload and receipt recover
   const saved = await article(owner)
   expect(saved.edit_counter).toBe(beforeEdit + 1)
   expect(saved.article!.rule_evaluations).toHaveLength(514)
-  expect(saved.article!.rule_evaluations!.filter(row => originals.includes(row.id)).every(row => row.snapshots[0].value === '10')).toBeTruthy()
-  expect(saved.article!.rule_evaluations!.filter(row => !originals.includes(row.id)).every(row => row.snapshots[0].value === '20')).toBeTruthy()
+  expect(saved.article!.rule_evaluations!.filter(row => originals.includes(row.id)).every(row => {
+    const snapshot = row.snapshots[0]; return snapshot.kind !== 'canonical_temporal_expression_snapshot' && snapshot.value === '10'
+  })).toBeTruthy()
+  expect(saved.article!.rule_evaluations!.filter(row => !originals.includes(row.id)).every(row => {
+    const snapshot = row.snapshots[0]; return snapshot.kind !== 'canonical_temporal_expression_snapshot' && snapshot.value === '20'
+  })).toBeTruthy()
   await page.locator('#wiki-record-' + fact).scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('reopened-strict-edit.png') })
 })

@@ -3,7 +3,7 @@ from decimal import Decimal
 import json
 import re
 
-from django.db.models import Count, Min, Q
+from django.db.models import Count, Exists, Min, OuterRef, Q
 
 from cgs.api import CgsError, parse_id, resource_unavailable
 
@@ -210,8 +210,21 @@ def check_hierarchies(wiki, affected):
         rows = WikiAssertion.objects.filter(entry__wiki=wiki, field__in=fields)
         if field == "located_in":
             rows = rows.filter(entry__kind=WikiEntry.Kind.PLACE)
+        from .models import WikiAssertionEventBoundary
+        rows = rows.annotate(_temporal_end=Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))))
+        declarations = list(rows.values_list("entry_id", "value", "from_tick", "until_tick", "_temporal_end"))
+        if any(start is None or boundary for _, _, start, _, boundary in declarations):
+            from .wiki_temporal_hierarchy import capture_hierarchy
+            report, _ = capture_hierarchy(wiki, field, sources)
+            label = "Place containment" if field == "located_in" else FIELDS[field].label
+            if report["state"] == "conflict":
+                reject("TEMPORAL_INPUT_CONFLICT", f"Review inconsistent temporal evidence for {label}.")
+            if report["state"] != "acyclic":
+                qualification = "would" if report["state"] == "certain_cycle" else "could"
+                reject("RELATIONSHIP_CYCLE", f"{label} {qualification} form a jointly active cycle. Review the linked declarations and ordering evidence.")
+            continue
         edges = defaultdict(list)
-        for entry_id, target, starts, ends in rows.values_list("entry_id", "value", "from_tick", "until_tick"):
+        for entry_id, target, starts, ends, _ in declarations:
             edges[str(entry_id)].append((target, starts, ends if ends is not None else MAX_CLOCK + 1))
         for source in sources:
             pending = list(edges[source])

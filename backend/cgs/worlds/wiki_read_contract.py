@@ -4,7 +4,7 @@ from cgs.api import CgsError
 
 
 WIKI_READ_VERSION_HEADER = "X-CGS-Wiki-Read-Version"
-WIKI_READ_VERSION = "2"
+WIKI_READ_VERSION = "3"
 
 
 def require_compatible_reader(request):
@@ -12,24 +12,30 @@ def require_compatible_reader(request):
     # cutover, never a signal that a particular world has symbolic data.
     if request.headers.get(WIKI_READ_VERSION_HEADER) != WIKI_READ_VERSION:
         raise CgsError(426, "WIKI_READER_UPDATE_REQUIRED",
-                       "Update the Wiki reader to version 2 and reopen this page.")
+                       "Update the Wiki reader to version 3 and reopen this page.")
 
 
-def _assertion(record):
+def _assertion(record, intervals):
     start, end = record["from_tick"], record["until_tick"]
+    overlay = intervals.get(record["id"], {})
+    effective_end = overlay.get("end", {"kind": "tick", "tick": end} if end is not None else {"kind": "unbounded"})
+    if effective_end["kind"] == "occurrence" and end is not None:
+        effective_end = {**effective_end, "same_declared_tick": end}
     return {
         **{key: value for key, value in record.items() if key not in ("from_tick", "until_tick")},
         "declared_interval": {"from_tick": start, "until_tick": end},
         "effective_interval": {
-            "start": {"kind": "tick", "tick": start},
-            "end": {"kind": "tick", "tick": end} if end is not None else {"kind": "unbounded"},
+            "start": overlay.get("start", {"kind": "tick", "tick": start}),
+            "end": effective_end,
             "start_inclusive": True, "end_inclusive": False,
         },
+        **({"history_declaration": {"intent": "canonical_history", **{key: overlay[key]
+            for key in ("anchor", "boundary") if key in overlay}}} if overlay else {}),
     }
 
 
-def _events(events):
-    return [{**event, "cause_state": [_assertion(row) for row in event["cause_state"]]}
+def _events(events, intervals):
+    return [{**event, "cause_state": [_assertion(row, intervals) for row in event["cause_state"]]}
             for event in events]
 
 
@@ -39,18 +45,23 @@ def project_wiki_read(response):
     Undated Overview deliberately retains its existing open-ended declaration
     selection. It is not an assertion about a fabricated present-day tick.
     """
-    result = {**response, "read_version": 2}
+    intervals = response.get("_temporal_intervals", {})
+    result = {**{key: value for key, value in response.items() if key != "_temporal_intervals"}, "read_version": 3}
     article = response.get("article")
     if article is not None:
         article = dict(article)
         if "assertions" in article:
+            article["assertions"] = [_assertion(row, intervals) for row in article["assertions"]]
             article["overview_assertion_ids"] = [row["id"] for row in article["assertions"]
-                                                 if row["until_tick"] is None]
-            article["assertions"] = [_assertion(row) for row in article["assertions"]]
+                                                 if row["effective_interval"]["end"]["kind"] == "unbounded"]
+        if "relationship_history" in article:
+            article["relationship_history"] = [{**row, **({"effective_interval": _assertion({**row,
+                "from_tick": row["start"], "until_tick": row["end"]}, intervals)["effective_interval"]}
+                if row["kind"] == "fact" else {})} for row in article["relationship_history"]]
         for key in ("events", "event_ancestors"):
             if key in article:
-                article[key] = _events(article[key])
+                article[key] = _events(article[key], intervals)
         result["article"] = article
     if "timeline" in response:
-        result["timeline"] = _events(response["timeline"])
+        result["timeline"] = _events(response["timeline"], intervals)
     return result

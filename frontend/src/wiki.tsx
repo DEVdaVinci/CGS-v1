@@ -133,11 +133,17 @@ function ValueText({ field, value, unit, ...display }: Display & { field: string
   </>
 }
 
-function times(from: number, until: number | null) {
+function times(from: number | null, until: number | null) {
+  if (from === null) return 'At the captured temporal scope'
   return until === null ? 'From time ' + from : 'From time ' + from + ' until time ' + until
 }
 
 function findingExplanation(finding: WikiFinding) {
+  if (finding.details && 'kind' in finding.details && finding.details.kind === 'temporal_finding_scope') {
+    return finding.details.state === 'conflicting_temporal_evidence'
+      ? 'The recorded temporal declarations cannot hold together. Review their dates, bounds and ordering evidence.'
+      : 'These values can overlap in an admissible history. Review their occurrence bounds and ordering evidence.'
+  }
   const interval = times(finding.from_tick, finding.until_tick)
   const details = finding.details
   if (details && 'actual_kind' in details) {
@@ -153,6 +159,7 @@ function findingExplanation(finding: WikiFinding) {
     case 'LIFESPAN_CONFLICT': return 'The recorded end precedes the start. Both dates apply ' + interval.toLowerCase() + '.'
     case 'DATE_OUTSIDE_WINDOW': return 'The exact date is outside the recorded date window. Both apply ' + interval.toLowerCase() + '.'
     case 'PROBABILITY_OUTSIDE_RANGE': return 'The success probability is outside the recorded range. Both apply ' + interval.toLowerCase() + '.'
+    case 'OBSERVATION_SOURCE_UNRESOLVED': return 'The source no longer proves this observation at its recorded time. The captured observation is preserved.'
     default: return 'The source of a recorded observation changed. Review the recorded evidence.'
   }
 }
@@ -621,7 +628,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         onEdit={edit && (revision => edit({ kind: 'operational-rule', revision }))}
         onPreview={preview && (revision => preview({ kind: 'operational-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
-        entries={view.entries} entryHref={display.entryHref} />}
+        entries={view.entries} entryHref={display.entryHref} onOccurrence={onTimeline} />}
       {!view.viewpoint && <DiscoveryScopes rules={[...(article.operational_rules ?? []), ...(article.acquisition_rules ?? []),
         ...(article.retention_rules ?? []), ...(article.activation_rules ?? [])]} scopes={article.discovery_scopes ?? []} entries={view.entries}
         onEdit={edit && ((rule, scope) => edit({ kind: 'discovery-scope', rule, scope }))} />}
@@ -748,7 +755,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                     {link.qualifier_id && <> · <EntryReference {...display} id={link.qualifier_id} /></>}
                     <p className="muted">
                       {link.outgoing ? 'From this article' : 'To this article'} · {link.kind === 'fact'
-                        ? times(link.start!, link.end)
+                        ? link.effective_interval ? assertionIntervalText({ effective_interval: link.effective_interval }) : times(link.start!, link.end)
                         : link.tick !== null ? 'Claim at time ' + link.tick : link.start !== null
                           ? 'Claim between time ' + link.start + ' and ' + link.end : 'Claim · date unknown'}
                     </p>
@@ -905,7 +912,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                   <li key={finding.id}>
                     <strong>{fieldLabel(view, finding.field)}. </strong>
                     {findingExplanation(finding)}
-                    {finding.details && <p>Relationship type <EntryReference {...display}
+                    {finding.details && 'relationship_type_id' in finding.details && <p>Relationship type <EntryReference {...display}
                       id={finding.details.relationship_type_id} at={finding.from_tick} /></p>}
                     <div className="wiki-finding-evidence">
                       {finding.record_ids.map((id, index) => {
@@ -931,6 +938,11 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                       <strong>{fieldLabel(view, fact.field)}</strong>
                       <div><ValueText {...display} field={fact.field} value={fact.value} unit={fact.unit} /></div>
                       <p className="muted">{assertionIntervalText(fact)}{fact.author_only ? ' · Author only' : ''}</p>
+                      {fact.history_declaration && <p>Canonical history declaration · standing evidence</p>}
+                      {fact.effective_interval.end.kind === 'occurrence' && <button type="button" className="wiki-reference"
+                        disabled={display.navigationLocked} onClick={() => {
+                          if (fact.effective_interval.end.kind === 'occurrence') onTimeline(fact.effective_interval.end.id)
+                        }}>View ending occurrence · {fact.effective_interval.end.name}</button>}
                       {fact.citation_id && <p>Source article <EntryReference {...display} id={fact.citation_id} at={null} /></p>}
                       {fact.source && <p className="muted">Source: {fact.source}</p>}
                       {fact.event_id && <button type="button" className="wiki-reference" disabled={display.navigationLocked}

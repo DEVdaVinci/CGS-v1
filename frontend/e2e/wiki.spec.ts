@@ -269,7 +269,9 @@ test('authors typed load and authority rules from Definitions and reopens findin
   await findings.screenshot({ path: info.outputPath('authority-findings.png') })
   const saved = (await readWiki(page, '/entries/' + agency, { overview: 1 })).article!
   expect(saved.rule_evaluations?.map(check => check.status).sort()).toEqual(['failed', 'passed', 'unresolved'])
-  expect(saved.rule_evaluations?.find(check => check.status === 'passed')?.snapshots[0].citation_id).toBe(register)
+  const authoritySnapshot = saved.rule_evaluations?.find(check => check.status === 'passed')?.snapshots[0]
+  expect(authoritySnapshot?.kind).toBe('assertion')
+  expect(authoritySnapshot && authoritySnapshot.kind !== 'canonical_temporal_expression_snapshot' ? authoritySnapshot.citation_id : undefined).toBe(register)
   const loads = (await readWiki(page, '/entries/' + bridge, { overview: 1 })).article!
   expect(loads.rule_evaluations?.map(check => check.status).sort()).toEqual(['failed', 'passed', 'unresolved'])
   expect(loads.rule_evaluations?.map(check => check.subject_id).sort()).toEqual(vehicles.sort())

@@ -41,6 +41,13 @@ def symbolic_overlap_findings(assertions):
     records, declarations, intrinsic = compile_temporal_assertions(assertions, anchors, boundaries, point)
     graph = SharedPlacement(points, [*constraints, *intrinsic])
     findings = []
+    base = graph.conjunction(())
+    if base.state == "conflict":
+        ids = sorted(record.identity for record in records)
+        details = {"kind": "temporal_finding_scope", "version": 1, "source_edit": visible,
+            "graph": graph.snapshot(), "conditions": [], "state": "conflicting_temporal_evidence",
+            "evidence": list(base.evidence), "declarations": declarations}
+        return [("temporal:" + ":".join(ids), "CANON_CONFLICT", ids, None, None, details)]
     for index, first in enumerate(records):
         for second in records[index + 1:]:
             charge_nodes()
