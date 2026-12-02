@@ -16,6 +16,7 @@ from .services import digest_json
 from .wiki_candidate_ids import candidate_ids
 from .wiki_discovery_work import prepared_discovery
 from .wiki_response_work import prepared_responses
+from .wiki_temporal_work import prepared_temporal
 from .wiki_publication_scope import PARENT_MODELS, active_generation
 from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, work_budget
 
@@ -39,6 +40,8 @@ def capture_publication_header(wiki, command, record_id):
     # This placeholder is private preparation, never validated evidence.
     if command["op"] == "record_response_evidence":
         header["records"] = [row for row in header["records"] if row["pk"] != str(record_id)]
+    if command["op"] == "record_rule_evaluation":
+        header["records"] = [row for row in header["records"] if row["pk"] != str(record_id) or row["fields"]["result"]]
     header.update(record_id=str(record_id), parents=serializers.serialize("python", parents))
     return json.loads(json.dumps(header, cls=DjangoJSONEncoder))
 
@@ -52,7 +55,8 @@ def ensure_publication_header(work_id, generation):
         _guard(work, work.wiki, generation)
         if "publication_header" in work.payload:
             return
-        with work_budget(WorkBudget(work.payload["profile"])), candidate_ids(work.payload["seed"]), prepared_discovery(), prepared_responses("candidate"):
+        from .wiki_temporal_source import proposed_temporal_source
+        with work_budget(WorkBudget(work.payload["profile"])), candidate_ids(work.payload["seed"]), prepared_discovery(), prepared_responses("candidate"), prepared_temporal("candidate"), proposed_temporal_source(work.wiki_id, work.source_edit):
             record_id, _ = apply_candidate(work.wiki, work.payload["request"]["command"], work.principal_id)
         header = capture_publication_header(work.wiki, work.payload["request"]["command"], record_id)
         transaction.set_rollback(True)

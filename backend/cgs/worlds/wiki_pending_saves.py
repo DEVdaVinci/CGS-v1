@@ -29,6 +29,9 @@ from .wiki_retention_work import GrantContinuation, NestedWorkPending, continuin
 from .wiki_work_budget import remaining_checks
 from .wiki_discovery_work import EventContinuation, continuing_discovery, prepared_discovery
 from .wiki_response_work import ResponseContinuation, continuing_response, prepared_responses
+from .wiki_temporal_work import TemporalValidationContinuation, continuing_temporal, prepared_temporal
+from .wiki_temporal import TemporalProfileExceeded
+from .wiki_temporal_work import profile_error
 from .wiki_publication import (capture_publication_header, ensure_publication_header,
     prepare_publication_batch, prepared_root_command, activate_generation_parents)
 from .wiki_publication_scope import activating_generation
@@ -120,6 +123,7 @@ def capture_outputs(wiki, baseline):
 
 
 def collect_validation_batch(work_id, generation):
+    from .wiki_temporal_source import proposed_temporal_source
     from .wiki_writes import apply_candidate
     # All candidate writes below are rolled back. Other transactions continue to
     # read canon; no candidate fact or provisional evaluation can escape.
@@ -137,7 +141,7 @@ def collect_validation_batch(work_id, generation):
         budget = WorkBudget(work.payload.get("profile", profile(worker=True)))
         outstanding = None
         try:
-            with work_budget(budget), prepared_discovery(), prepared_responses("candidate"):
+            with work_budget(budget), prepared_discovery(), prepared_responses("candidate"), prepared_temporal("candidate"), proposed_temporal_source(wiki.pk, wiki.edit_counter):
                 before = before_change(wiki, command)
                 with candidate_ids(work.payload["seed"]):
                     record_id, affected = apply_candidate(wiki, command, work.principal_id)
@@ -163,15 +167,18 @@ def collect_validation_batch(work_id, generation):
                             continuation = EventContinuation(identity, work.payload["seed"], inner["state"] if inner else None, budget)
                         elif PHASES[phase] == "response":
                             continuation = ResponseContinuation(identity, work.payload["seed"], inner["state"] if inner else None, budget)
+                        elif PHASES[phase] == "operational":
+                            continuation = TemporalValidationContinuation(identity, inner["state"] if inner else None, baseline, budget)
                         if inner and (str(identity) != inner["identity"] or continuation is None):
                             raise ValueError("The nested validation cursor does not match its source context.")
                         before_checks = budget.completed_checks
                         try:
-                            with transaction.atomic(), continuing_grant(continuation if PHASES[phase] == "grant" else None), continuing_discovery(continuation if PHASES[phase] == "event" else None), continuing_response(continuation if PHASES[phase] == "response" else None):
+                            with transaction.atomic(), continuing_grant(continuation if PHASES[phase] == "grant" else None), continuing_discovery(continuation if PHASES[phase] == "event" else None), continuing_response(continuation if PHASES[phase] == "response" else None), continuing_temporal(continuation if PHASES[phase] == "operational" else None):
                                 if PHASES[phase] == "grant":
                                     refresh_grant_evaluations(wiki, command, affected, batch)
                                 elif PHASES[phase] == "operational":
                                     refresh_operational_checks(wiki, command, work.principal_id, batch)
+                                    continuation.capture(wiki)
                                 elif PHASES[phase] == "response":
                                     refresh_response_evidence(wiki, command, work.principal_id, batch)
                                 else:
@@ -180,11 +187,15 @@ def collect_validation_batch(work_id, generation):
                                 if continuation is None:
                                     budget.retain(piece)
                                 transaction.set_rollback(True)
-                        except NestedWorkPending:
+                        except TemporalProfileExceeded as error:
+                            raise profile_error(error) from error
+                        except (NestedWorkPending, WorkBudgetExceeded) as error:
+                            if continuation is None:
+                                raise
                             merge_outputs(outputs, continuation.outputs)
                             checks += continuation.completed
                             inner = {"identity": str(identity), "state": continuation.state}
-                            raise
+                            raise NestedWorkPending(str(error)) from error
                         merge_outputs(outputs, piece)
                         checks += continuation.completed if continuation else budget.completed_checks - before_checks
                         inner = None
@@ -192,6 +203,8 @@ def collect_validation_batch(work_id, generation):
                     if len(identities) > remaining:
                         break
                     phase += 1; after = None
+        except TemporalProfileExceeded as error:
+            raise profile_error(error) from error
         except (WorkBudgetExceeded, NestedWorkPending) as error:
             outstanding = str(error)
         outputs.update(budget=budget.evidence(), outstanding=outstanding, checked=checks)
@@ -326,22 +339,24 @@ def publish_pending_save(work_id, generation, receipt_id):
             raise ValueError("Candidate validation is unfinished.")
         command = work.payload["request"]["command"]
         prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
-        with candidate_ids(work.payload["seed"]), prepared_discovery(), prepared_responses("publish"):
-            prepared = prepared_root_command(wiki, command, work)
-            record_id, affected = prepared if prepared is not None else apply_candidate(wiki, command, work.principal_id)
-        if str(record_id) != work.payload["publication_header"]["record_id"]:
-            raise ValueError("The validated command identity changed.")
-        update = work.payload.get("publication_run_update")
-        if update and WikiDiscoveryRun.objects.filter(pk=update["pk"], event__wiki=wiki).update(**update["fields"]) != 1:
-            raise ValueError("The continued discovery identity is unavailable.")
-        if command["op"] == "record_response_evidence":
-            saved = WikiResponseEvaluation.objects.filter(pk=record_id, emission_id=command["emission_revision"],
-                emission__family__entry__wiki=wiki, invocation_id=command["invocation_id"],
-                source_edit=wiki.edit_counter + 1, tick=command["tick"], targets=command["targets"]).first()
-            if saved is None or not saved.result:
-                raise ValueError("The validated response evidence is unavailable for publication.")
-        finish_candidate(wiki, command, record_id, affected, prior)
-        activate_generation_parents(work)
+        from .wiki_temporal_source import proposed_temporal_source
+        with proposed_temporal_source(wiki.pk, wiki.edit_counter):
+            with candidate_ids(work.payload["seed"]), prepared_discovery(), prepared_responses("publish"):
+                prepared = prepared_root_command(wiki, command, work)
+                record_id, affected = prepared if prepared is not None else apply_candidate(wiki, command, work.principal_id)
+            if str(record_id) != work.payload["publication_header"]["record_id"]:
+                raise ValueError("The validated command identity changed.")
+            update = work.payload.get("publication_run_update")
+            if update and WikiDiscoveryRun.objects.filter(pk=update["pk"], event__wiki=wiki).update(**update["fields"]) != 1:
+                raise ValueError("The continued discovery identity is unavailable.")
+            if command["op"] == "record_response_evidence":
+                saved = WikiResponseEvaluation.objects.filter(pk=record_id, emission_id=command["emission_revision"],
+                    emission__family__entry__wiki=wiki, invocation_id=command["invocation_id"],
+                    source_edit=wiki.edit_counter + 1, tick=command["tick"], targets=command["targets"]).first()
+                if saved is None or not saved.result:
+                    raise ValueError("The validated response evidence is unavailable for publication.")
+            finish_candidate(wiki, command, record_id, affected, prior)
+            activate_generation_parents(work)
         receipt = MutationReceipt.objects.select_for_update().get(pk=receipt_id, principal_id=work.principal_id, world=world)
         receipt.response_status = 200
         receipt.result = {"edit_counter": wiki.edit_counter, "record_id": str(record_id)}

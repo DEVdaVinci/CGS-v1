@@ -413,6 +413,7 @@ class WikiEvent(PublishedRecord):
     significance = models.CharField(max_length=5, choices=Significance, blank=True, default="")
     node_kind = models.CharField(max_length=12, choices=Kind, default=Kind.OCCURRENCE)
     date_precision = models.CharField(max_length=7, choices=Precision, default=Precision.EXACT, db_default="exact")
+    requires_exact_date = models.BooleanField(default=False, db_default=False)
     parent = models.ForeignKey("self", on_delete=models.RESTRICT, null=True, related_name="children")
     sort_order = models.PositiveBigIntegerField(default=0)
     start_tick = models.PositiveBigIntegerField(null=True)
@@ -806,7 +807,8 @@ class WikiRuleEvaluation(PublishedRecord):
     check_id = models.UUIDField(default=uuid4)
     revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT, related_name="evaluations")
     subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="rule_evaluations")
-    tick = models.PositiveBigIntegerField()
+    tick = models.PositiveBigIntegerField(null=True)
+    occurrence = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, null=True, related_name="occurrence_checks")
     source_edit = models.PositiveBigIntegerField()
     result = models.JSONField()
     snapshots = models.JSONField(default=list)
@@ -814,7 +816,9 @@ class WikiRuleEvaluation(PublishedRecord):
 
     class Meta:
         indexes = [models.Index(fields=["check_id", "-source_edit", "id"], name="wiki_check_history")]
-        constraints = generation_constraints(["check_id", "source_edit"], "wiki_unique_rule_evaluation")
+        constraints = [*generation_constraints(["check_id", "source_edit"], "wiki_unique_rule_evaluation"),
+            models.CheckConstraint(condition=(Q(tick__isnull=False, occurrence__isnull=True)
+                | Q(tick__isnull=True, occurrence__isnull=False)), name="wiki_check_one_position")]
 
 
 class WikiRetentionEvaluation(PublishedRecord):
@@ -843,7 +847,7 @@ class WikiAssertion(CreatedRecord):
     value = models.JSONField()
     recorded_unit = models.CharField(max_length=500, null=True, blank=True)
     unit_source = models.ForeignKey("self", on_delete=models.RESTRICT, null=True, related_name="+")
-    from_tick = models.PositiveBigIntegerField()
+    from_tick = models.PositiveBigIntegerField(null=True)
     until_tick = models.PositiveBigIntegerField(null=True)
     source = models.CharField(max_length=500, blank=True)
     citation = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, null=True, related_name="+")
@@ -861,6 +865,8 @@ class WikiAssertion(CreatedRecord):
             models.Index(fields=["field", "value", "from_tick"], name="wiki_reverse_reference"),
         ]
         constraints = [
+            models.CheckConstraint(condition=Q(from_tick__isnull=False) | Q(opened_by__isnull=False),
+                                   name="wiki_assertion_start_basis"),
             models.CheckConstraint(
                 condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
                 name="wiki_assertion_interval",
@@ -1044,14 +1050,118 @@ class WikiFinding(CreatedRecord):
     code = models.CharField(max_length=32)
     record_ids = models.JSONField()
     details = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()), blank=True)
-    from_tick = models.PositiveBigIntegerField()
+    from_tick = models.PositiveBigIntegerField(null=True)
     until_tick = models.PositiveBigIntegerField(null=True)
     resolved_at_edit = models.PositiveBigIntegerField(null=True)
 
     class Meta:
+        constraints = [models.CheckConstraint(condition=Q(from_tick__isnull=False) | (
+            Q(details__has_key="kind") & Q(details__kind="temporal_finding_scope") &
+            Q(details__has_key="version") & Q(details__version=1)), name="wiki_finding_position")]
         indexes = [
             models.Index(
                 fields=["entry", "field"], condition=Q(resolved_at_edit__isnull=True),
                 name="wiki_open_findings",
             ),
+        ]
+
+
+class CanonicalEvidenceBasis(models.TextChoices):
+    WORLD_AUTHORED = "world_authored_canon", "Explicit world-authored canonical account"
+
+
+class WikiAssertionAnchor(CreatedRecord):
+    """Canonical history declaration of event start and standing persistence."""
+    assertion = models.OneToOneField(WikiAssertion, primary_key=True, on_delete=models.RESTRICT, related_name="event_anchor")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_anchors")
+    basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
+    persistence = models.CharField(max_length=8, choices=(("standing", "Standing until an explicit end"),))
+    source_edit = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(basis="world_authored_canon"), name="wiki_anchor_canonical_basis"),
+            models.CheckConstraint(condition=Q(persistence="standing"), name="wiki_anchor_persistence"),
+        ]
+
+
+class WikiAssertionEventBoundary(CreatedRecord):
+    """Append a symbolic end without rewriting the declared numeric interval."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    assertion = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, related_name="event_boundaries")
+    event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="assertion_boundaries")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_boundaries")
+    basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
+    source_edit = models.PositiveBigIntegerField()
+    active = models.BooleanField(default=True)
+    supersedes = models.OneToOneField("self", null=True, on_delete=models.RESTRICT, related_name="successor")
+
+    class Meta:
+        indexes = [models.Index(fields=["assertion", "-source_edit", "id"], name="wiki_symbolic_end_history")]
+        constraints = [
+            models.CheckConstraint(condition=Q(basis="world_authored_canon"), name="wiki_boundary_canonical_basis"),
+            models.UniqueConstraint(fields=["assertion", "source_edit"], name="wiki_boundary_source"),
+            models.UniqueConstraint(fields=["assertion"], condition=Q(supersedes__isnull=True), name="wiki_boundary_root"),
+        ]
+
+
+class WikiEventOrderEvidence(CreatedRecord):
+    """An independently sourced strict order, separate from outline and cause."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    order_id = models.UUIDField(default=uuid4)
+    wiki = models.ForeignKey(WikiWorld, on_delete=models.RESTRICT)
+    before = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="evidenced_successors")
+    after = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="evidenced_predecessors")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_orders")
+    basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
+    source_edit = models.PositiveBigIntegerField()
+    active = models.BooleanField(default=True)
+    supersedes = models.OneToOneField("self", null=True, on_delete=models.RESTRICT, related_name="successor")
+
+    class Meta:
+        indexes = [models.Index(fields=["wiki", "order_id", "-source_edit"], name="wiki_event_order_versions")]
+        constraints = [
+            models.CheckConstraint(condition=Q(basis="world_authored_canon"), name="wiki_order_canonical_basis"),
+            models.UniqueConstraint(fields=["order_id", "source_edit"], name="wiki_order_source"),
+            models.UniqueConstraint(fields=["order_id"], condition=Q(supersedes__isnull=True), name="wiki_order_root"),
+        ]
+
+
+class WikiSlotHistoryCoverage(CreatedRecord):
+    """Authored completeness for all producers of one exact slot and scope."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    coverage_id = models.UUIDField(default=uuid4)
+    entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_history_coverage")
+    field = models.CharField(max_length=32)
+    qualifier = models.ForeignKey(WikiEntry, null=True, on_delete=models.RESTRICT, related_name="+")
+    member_value = models.JSONField(null=True)
+    selection = models.CharField(max_length=10, choices=(("slot", "One scalar slot or repeated member"),
+        ("collection", "The whole repeated collection")), default="slot", db_default="slot")
+    initial_state_complete = models.BooleanField(default=False, db_default=False)
+    from_tick = models.PositiveBigIntegerField(null=True)
+    from_event = models.ForeignKey(WikiEvent, null=True, on_delete=models.RESTRICT, related_name="coverage_started")
+    through_tick = models.PositiveBigIntegerField(null=True)
+    through_event = models.ForeignKey(WikiEvent, null=True, on_delete=models.RESTRICT, related_name="coverage_through")
+    scope = models.CharField(max_length=16, choices=(("all_producers", "All producers and changes for this slot"),))
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="complete_canonical_histories")
+    basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
+    source_edit = models.PositiveBigIntegerField()
+    active = models.BooleanField(default=True)
+    supersedes = models.OneToOneField("self", null=True, on_delete=models.RESTRICT, related_name="successor")
+
+    class Meta:
+        indexes = [models.Index(fields=["entry", "field", "qualifier"], name="wiki_slot_history_coverage")]
+        constraints = [
+            models.CheckConstraint(condition=Q(selection__in=("slot", "collection")), name="wiki_coverage_selection"),
+            models.CheckConstraint(condition=Q(selection="slot") | Q(member_value__isnull=True), name="wiki_collection_not_one_member"),
+            models.CheckConstraint(condition=Q(basis="world_authored_canon"), name="wiki_coverage_canonical_basis"),
+            models.CheckConstraint(condition=Q(scope="all_producers"), name="wiki_coverage_producer_scope"),
+            models.CheckConstraint(condition=(Q(from_tick__isnull=False, from_event__isnull=True)
+                | Q(from_tick__isnull=True, from_event__isnull=False)), name="wiki_coverage_start_position"),
+            models.CheckConstraint(condition=(Q(through_tick__isnull=False, through_event__isnull=True)
+                | Q(through_tick__isnull=True, through_event__isnull=False)), name="wiki_coverage_end_position"),
+            models.CheckConstraint(condition=Q(from_tick__isnull=True) | Q(through_tick__isnull=True)
+                | Q(through_tick__gte=F("from_tick")), name="wiki_coverage_numeric_interval"),
+            models.UniqueConstraint(fields=["coverage_id", "source_edit"], name="wiki_coverage_source"),
+            models.UniqueConstraint(fields=["coverage_id"], condition=Q(supersedes__isnull=True), name="wiki_coverage_root"),
         ]

@@ -48,6 +48,9 @@ def field_type(subject_kind, key, qualifier, link=False):
 
 
 def validate_operational_definition(wiki, definition):
+    from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, validate_temporal_definition
+    if definition["registry"] == TEMPORAL_REGISTRY_V1:
+        return validate_temporal_definition(wiki, definition)
     if (definition["registry"] != RATING_REGISTRY_V1 or definition.get("stages")
         or definition.get("result_domain") != definition["purpose"]
         or definition["purpose"] not in ("compliance", "feasibility")
@@ -147,6 +150,9 @@ from .wiki_work_budget import candidate_check
 
 @candidate_check
 def operational_result(world_id, account_id, definition, bindings, frame, revisions):
+    from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
+    if definition["registry"] == TEMPORAL_REGISTRY_V1:
+        return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions)
     value, reasons, dependencies, applicability = evaluate_operational(
         world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"],
     )
@@ -177,40 +183,85 @@ def record_operational_check(wiki, command, account_id):
     if revision is None or revision.definition["purpose"] not in ("compliance", "feasibility"):
         raise resource_unavailable()
     subject = entry_for(wiki, command["subject_id"])
-    evaluation = _save_check(wiki, revision, subject, command["tick"], command["policy"], account_id)
+    from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+    from .wiki_temporal_work import preparing_temporal
+    if revision.definition["registry"] == TEMPORAL_REGISTRY_V1 and preparing_temporal() == "candidate":
+        row = WikiRuleEvaluation.objects.create(revision=revision, subject=subject, tick=command.get("tick"),
+            occurrence_id=command.get("occurrence_id"), source_edit=wiki.edit_counter + 1, result={},
+            snapshots=[{"kind": "temporal_check_inputs", "version": 1, "bindings": command.get("bindings")}])
+        return row.pk, set()
+    evaluation = _save_check(wiki, revision, subject, command.get("tick"), command["policy"], account_id,
+        occurrence_id=command.get("occurrence_id"), bindings=command.get("bindings"))
     return evaluation.pk, set()
 
 
-def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None):
-    result = _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous)
+def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None, *, occurrence_id=None, bindings=None):
+    result = _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous,
+        occurrence_id=occurrence_id, bindings=bindings)
     from .wiki_analysis_indexes import publish_context
     publish_context(wiki, "operational", result)
     return result
 
 
-def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous=None):
+def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous=None, *, occurrence_id=None, bindings=None):
     definition = revision.definition
     binding = {"id": str(subject.pk), "kind": definition["roles"]["subject"]}
     frame = {"world": str(wiki.pk), "branch": str(wiki.pk), "source_edit": wiki.edit_counter,
-             "perspective": {"kind": "canon"}, "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": tick}]}}
-    result, snapshots, dependencies = operational_result(
-        wiki.pk, account_id, definition, {"subject": binding}, frame, [str(revision.pk)],
-    )
-    if previous and (previous.revision_id, previous.result["outcome"], previous.result["reasons"], previous.dependencies) == (
-        revision.pk, result["outcome"], result["reasons"], dependencies,
-    ):
+             "perspective": {"kind": "canon"}, "time": {"kind": "undefined"} if occurrence_id else
+             {"kind": "constraints", "terms": [{"kind": "exact", "tick": tick}]}}
+    from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
+    temporal = definition["registry"] == TEMPORAL_REGISTRY_V1
+    if temporal:
+        if bindings is None or bindings.get("subject") != binding:
+            reject("INVALID_RULE_BINDING", "Bind this check's subject and every declared temporal role.")
+        if occurrence_id is not None:
+            node = definition["expression"]
+            if node.get("operator") != "O13":
+                reject("INVALID_CHECK_OCCURRENCE", "Declare the saved check's governing occurrence in its root scope.")
+            operand = node["bindings"]["occurrence"]
+            ref = bindings.get(operand["name"]) if operand["kind"] == "role" else operand["value"]["ref"]
+            if ref != {"id": str(occurrence_id), "kind": "occurrence"}:
+                reject("INVALID_CHECK_OCCURRENCE", "The root scope must bind the saved check's occurrence.")
+        from .wiki_temporal_source import temporal_visible_source
+        visible = temporal_visible_source(wiki.pk, wiki.edit_counter, nested=connection.in_atomic_block)
+        candidates = list(revision.family.revisions.filter(source_edit__lte=visible).order_by("revision")[:513])
+        if len(candidates) > 512:
+            from .wiki_temporal import TemporalProfileExceeded
+            raise TemporalProfileExceeded("temporal revision lineage")
+        rows = [{"id": str(row.pk), "supersedes": str(row.supersedes_id) if row.supersedes_id else None,
+                 "definition": row.definition} for row in candidates]
+        result, snapshots, dependencies = temporal_operational_result(wiki.pk, account_id, definition, bindings,
+            frame, [row["id"] for row in rows], revision_candidates=rows)
+    else:
+        if occurrence_id is not None or bindings is not None:
+            reject("UNSUPPORTED_CHECK_CONTEXT", "This pinned registry requires its original exact-tick subject context.")
+        result, snapshots, dependencies = operational_result(wiki.pk, account_id, definition, {"subject": binding}, frame, [str(revision.pk)])
+    root_placeholder = previous is not None and not previous.result
+    unchanged = previous and not root_placeholder and (previous.revision_id, previous.result["outcome"], previous.result["reasons"], previous.dependencies) == (
+        revision.pk, result["outcome"], result["reasons"], dependencies)
+    if temporal and previous and not root_placeholder:
+        unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
+    if unchanged:
         return previous
     if policy == "strict" and check_status(result) in ("failed", "unresolved"):
         reject("RULE_REQUIREMENT_FAILED", "Resolve the rule finding or save with a flag.")
     result["frame"]["source_edit"] = wiki.edit_counter + 1
+    if root_placeholder:
+        previous.result, previous.snapshots, previous.dependencies = result, snapshots, dependencies
+        previous.save(update_fields=["result", "snapshots", "dependencies"])
+        return previous
     arguments = {"check_id": previous.check_id} if previous else {}
     return WikiRuleEvaluation.objects.create(
-        revision=revision, subject=subject, tick=tick, source_edit=wiki.edit_counter + 1,
+        revision=revision, subject=subject, tick=tick, occurrence_id=occurrence_id, source_edit=wiki.edit_counter + 1,
         result=result, snapshots=snapshots, dependencies=dependencies, **arguments,
     )
 
 
 def operational_recheck_scope(wiki, command, impact=None):
+    from .wiki_temporal_work import preparing_temporal
+    if command["op"] == "record_rule_evaluation" and preparing_temporal() == "candidate":
+        return WikiRuleEvaluation.objects.filter(revision_id=command["revision_id"], subject_id=command["subject_id"],
+            source_edit=wiki.edit_counter + 1, result={})
     if command["op"] in ("record_rule_evaluation", "record_learned_ability", "correct_learned_ability", "record_artifact_observation"):
         return WikiRuleEvaluation.objects.none()
     checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
@@ -223,6 +274,13 @@ def operational_recheck_scope(wiki, command, impact=None):
 def refresh_operational_checks(wiki, command, account_id, impact=None):
     checks = operational_recheck_scope(wiki, command, impact)
     for check in checks.select_related("revision__family", "subject"):
+        from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+        if check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1:
+            _save_check(wiki, check.revision, check.subject, check.tick,
+                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "record_rule_evaluation") else wiki.rule_policy,
+                account_id, previous=check, occurrence_id=check.occurrence_id,
+                bindings=check.snapshots[0]["bindings"])
+            continue
         candidates = check.revision.family.revisions.order_by("-revision")
         revision = next((row for row in candidates if matches_rule_time(row.definition["effective"]["terms"], check.tick)), None)
         # A revision outside the frame still records the outside result, retaining
@@ -237,4 +295,18 @@ def describe_check(check):
     return {"id": str(check.pk), "check_id": str(check.check_id), "revision_id": str(check.revision_id),
             "entry_id": str(check.revision.family.entry_id), "subject_id": str(check.subject_id), "tick": check.tick,
             "source_edit": check.source_edit, "status": check_status(check.result), "result": check.result,
-            "snapshots": check.snapshots}
+            "snapshots": check.snapshots,
+            **({"occurrence_id": str(check.occurrence_id)} if check.occurrence_id else {})}
+
+
+def _same_temporal_check(previous, result, snapshots, dependencies):
+    def semantic(value):
+        if isinstance(value, dict):
+            return {key: semantic(item) for key, item in value.items() if key not in ("source_edit", "source_mode")}
+        return [semantic(item) for item in value] if isinstance(value, list) else value
+    def captures(rows):
+        return [semantic({key: value for key, value in row.items() if key != "id"}) for row in rows]
+    return (previous.result["outcome"] == result["outcome"]
+        and previous.result["applicability"] == result["applicability"]
+        and previous.result["outstanding"] == result["outstanding"]
+        and previous.dependencies == dependencies and captures(previous.snapshots) == captures(snapshots))

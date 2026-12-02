@@ -17,30 +17,42 @@ PLAN_ORDERS = {
 }
 
 
-def _slot(record):
-    return record.field, *value_slot(record.field, record.qualifier_id, record.value)
+def _slot(record, field_catalog=FIELDS):
+    return record.field, record.qualifier_id, record.value if field_catalog[record.field].many else None
 
 
-def _direct_values(facts):
+def _direct_values(facts, field_catalog=FIELDS):
     values = defaultdict(set)
     for fact in facts:
-        values[_slot(fact)].add((fact.value, fact.recorded_unit, str(fact.entry_id), str(fact.pk)))
+        values[_slot(fact, field_catalog)].add((fact.value, fact.recorded_unit, str(fact.entry_id), str(fact.pk)))
     return values
 
 
-def _inherit(own, parents):
+def _inherit(own, parents, field_catalog=FIELDS):
     values = defaultdict(set)
     for parent in parents:
         for slot, candidates in parent.items():
-            if FIELDS[slot[0]].inherited and slot not in own:
+            if field_catalog[slot[0]].inherited and slot not in own:
                 values[slot].update(candidates)
     values.update(own)
     return values
 
 
-def _definition_values(entry, at, own_facts):
-    if entry.kind in DEFINITIONS:
-        start = {str(entry.id)}
+def resolve_definition_inventory(fact_sets, graph, field_catalog=FIELDS):
+    """Apply the existing precedence to an already selected in-memory graph.
+
+    Symbolic consumers select jointly active records first. They must not pass
+    a union of incompatible temporal alternatives to TopologicalSorter.
+    """
+    resolved = {}
+    for entry_id in TopologicalSorter(graph).static_order():
+        resolved[entry_id] = _inherit(fact_sets[entry_id], (resolved[parent] for parent in graph[entry_id]), field_catalog)
+    return resolved
+
+
+def definition_roots(kind, identity, own_facts, definition_kinds=DEFINITIONS):
+    if kind in definition_kinds:
+        return {str(identity)}
     else:
         definitions = defaultdict(set)
         for fact in own_facts:
@@ -50,6 +62,11 @@ def _definition_values(entry, at, own_facts):
         for key in ("character_class", "species"):
             if len(definitions[key]) == 1:
                 start.update(definitions[key])
+        return start
+
+
+def _definition_values(entry, at, own_facts):
+    start = definition_roots(entry.kind, entry.id, own_facts)
     if not start:
         return []
     # Read only the definitions reachable from this entry. Each level is a
@@ -68,9 +85,7 @@ def _definition_values(entry, at, own_facts):
             fact_sets[entry_id] = _direct_values(grouped[entry_id])
             graph[entry_id] = {a.value for a in grouped[entry_id] if a.field == "inherits_from"}
         pending = {parent for entry_id in pending for parent in graph[entry_id]} - graph.keys()
-    resolved = {}
-    for entry_id in TopologicalSorter(graph).static_order():
-        resolved[entry_id] = _inherit(fact_sets[entry_id], (resolved[parent] for parent in graph[entry_id]))
+    resolved = resolve_definition_inventory(fact_sets, graph)
     return [resolved[entry_id] for entry_id in start]
 
 

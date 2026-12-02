@@ -1,6 +1,6 @@
 """Save and reopen immutable W2 rule definitions."""
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 
 from cgs.api import CgsError, resource_unavailable
 
@@ -135,8 +135,10 @@ def save_rule_revision(wiki, command):
 
 
 def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None):
+    nested = connection.in_atomic_block
     with transaction.atomic():
-        _scoped_read()
+        if not nested:
+            _scoped_read()
         wiki_access(world_id, account_id)
         revisions = WikiRuleRevision.objects.filter(
             pk=revision_id, family__entry__wiki_id=world_id,

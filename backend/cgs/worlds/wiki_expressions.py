@@ -132,7 +132,7 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
-def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None):
+def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
@@ -149,6 +149,13 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None):
 
     def visit(node):
         charge_nodes()
+        if scoped_evaluation is not None:
+            scoped = scoped_evaluation(node)
+            if scoped is not None:
+                value, evidence, scoped_reasons, scoped_dependencies = scoped
+                reasons.extend(scoped_reasons)
+                dependencies.extend(scoped_dependencies)
+                return value, evidence
         if special_value is not None:
             result = special_value(node, lambda item: visit(item)[0])
             if result is not None:
@@ -165,12 +172,19 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None):
             if subject["kind"] == "unknown" or (qualifier and qualifier["kind"] == "unknown"):
                 reason(node, unknown)
                 return unknown, []
-            values, evidence, dependency = read(subject["ref"], bindings["field"]["value"]["value"],
-                                                qualifier["ref"] if qualifier else None)
+            target, target_evidence = (visit(bindings["target"]) if op == "O07" and lookup is not None else (None, []))
+            if target is not None:
+                values, evidence, dependency = lookup(subject["ref"], bindings["field"]["value"]["value"],
+                    qualifier["ref"] if qualifier else None, target)
+                evidence = evidence + target_evidence
+            else:
+                values, evidence, dependency = read(subject["ref"], bindings["field"]["value"]["value"],
+                                                    qualifier["ref"] if qualifier else None)
             dependencies.append(dependency)
             if op == "O02":
                 return (values[0] if len(values) == 1 else unknown), evidence
-            target, _ = visit(bindings["target"])
+            if target is None:
+                target, _ = visit(bindings["target"])
             if target["kind"] == "unknown":
                 value = unknown
             elif target in values:

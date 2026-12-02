@@ -705,8 +705,19 @@ class RecordRuleEvaluation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_rule_evaluation",))
     revision_id = WikiRef()
     subject_id = WikiRef()
-    tick = ExactClock()
+    tick = ExactClock(required=False, allow_null=True)
+    occurrence_id = WikiRef(required=False, allow_null=True)
+    bindings = serializers.DictField(child=serializers.JSONField(), required=False)
     policy = serializers.ChoiceField(choices=("strict", "flag"), default="strict")
+
+    def validate(self, attrs):
+        if (attrs.get("tick") is None) == (attrs.get("occurrence_id") is None):
+            raise serializers.ValidationError("Choose exactly one tick or occurrence context.")
+        if "bindings" in attrs:
+            from .wiki_rule_wire import rule_validator
+            if len(attrs["bindings"]) > 128 or any(not rule_validator("Ref").is_valid(ref) for ref in attrs["bindings"].values()):
+                raise serializers.ValidationError("Use explicitly typed reference bindings.")
+        return attrs
 
 
 class SetRulePolicy(StrictSerializer):

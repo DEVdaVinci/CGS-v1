@@ -200,6 +200,7 @@ def _failed(claim, error):
 
 
 def run_claimed_preview(claim):
+    from .wiki_temporal_work import TemporalContinuation, continuing_temporal
     from .wiki_response_work import ResponseContinuation, continuing_response
     from .wiki_responses import preview_shared_response
     from .wiki_rule_preview import preview_rating_candidate
@@ -207,11 +208,12 @@ def run_claimed_preview(claim):
     work = WikiRuleWork.objects.select_related("wiki").get(pk=claim.work_id)
     budget = WorkBudget(work.payload["profile"])
     cache = ResponseContinuation(work.pk, work.pk, work.cursor.get("cache"), budget) if work.kind == "preview_response" else None
+    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if work.kind == "preview_rule" and not work.payload.get("actor_scope") else None
     result, outstanding = None, None
     before = digest_json(work.cursor)
     try:
         try:
-            with work_budget(budget):
+            with work_budget(budget), continuing_temporal(temporal):
                 _guard(work, work.wiki, claim.generation)
                 request = work.payload["request"]
                 if cache is not None:
@@ -243,6 +245,8 @@ def run_claimed_preview(claim):
                 authorize_result(work.wiki_id, work.principal_id, work.payload["actor_scope"], result["authorization"])
             checks = current.processed + budget.completed_checks
             cursor = {"checks": checks}
+            if temporal is not None and temporal.state.get("input"):
+                cursor["temporal"] = temporal.state
             if result is None and cache is not None:
                 cursor["cache"] = cache.state
             if result is not None:

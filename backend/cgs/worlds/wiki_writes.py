@@ -733,7 +733,13 @@ OPERATIONS = {
 
 
 def _active_findings(assertions):
+    from .wiki_temporal_findings import symbolic_overlap_findings
+    symbolic = symbolic_overlap_findings(assertions)
+    if symbolic is not None:
+        yield from symbolic
     for index, first in enumerate(assertions):
+        if symbolic is not None:
+            break
         for second in assertions[index + 1:]:
             if first.until_tick is not None and second.from_tick >= first.until_tick:
                 break
@@ -811,6 +817,8 @@ def _probability_range_findings(entry_id, ranges):
 
 
 def _refresh_findings(affected, edit_counter):
+    from django.db.models import Exists, OuterRef
+    from .models import WikiAssertionEventBoundary
     related_lifespan_ends = {
         (entry_id, end)
         for entry_id, field in affected
@@ -822,7 +830,9 @@ def _refresh_findings(affected, edit_counter):
     probability_ranges = {(entry_id, "context_probability_range") for entry_id, field in affected
                           if field == "context_probability"}
     for entry_id, field in sorted(affected | related_lifespan_ends | date_windows | probability_ranges):
-        assertions = list(WikiAssertion.objects.filter(entry_id=entry_id, field=field).order_by("from_tick", "id"))
+        assertions = list(WikiAssertion.objects.filter(entry_id=entry_id, field=field).annotate(
+            _wiki_temporal_boundary_present=Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk")))
+        ).order_by("from_tick", "id"))
         open_keys = []
         slots = defaultdict(list)
         for assertion in assertions:
@@ -835,11 +845,12 @@ def _refresh_findings(affected, edit_counter):
             _date_window_findings(entry_id, field, assertions) if field in EXACT_DATE_FIELDS and assertions else (),
             _probability_range_findings(entry_id, assertions) if field == "context_probability_range" and assertions else (),
         )
-        for key, code, record_ids, start, end in findings:
+        for key, code, record_ids, start, end, *details in findings:
             WikiFinding.objects.update_or_create(
                 key=key, defaults={
                     "entry_id": entry_id, "field": field, "code": code, "record_ids": record_ids,
                     "from_tick": start, "until_tick": end, "resolved_at_edit": None,
+                    "details": details[0] if details else {},
                 },
             )
             open_keys.append(key)
@@ -904,6 +915,8 @@ def save_wiki_change(world_id, account_id, request_key, payload):
     from .wiki_candidate_ids import candidate_ids
     from .wiki_pending_saves import NeedsValidation, existing_pending_save, reserve_pending_save
     from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
+    from .wiki_temporal import TemporalProfileExceeded
+    from .wiki_temporal_work import profile_error
     pending = existing_pending_save(world_id, account_id, request_key, payload)
     if pending is not None:
         return pending
@@ -911,6 +924,8 @@ def save_wiki_change(world_id, account_id, request_key, payload):
     try:
         with candidate_ids(seed), work_budget(WorkBudget(profile())):
             return _save_immediate(world_id, account_id, request_key, payload)
+    except TemporalProfileExceeded as error:
+        raise profile_error(error) from error
     except (NeedsValidation, WorkBudgetExceeded):
         return reserve_pending_save(world_id, account_id, request_key, payload, seed)
 
@@ -932,22 +947,24 @@ def _save_immediate(world_id, account_id, request_key, payload):
             if wiki.edit_counter != payload["expected_edit"]:
                 raise CgsError(409, "STALE_WIKI", "This Wiki changed before you saved.", conflict_revision=wiki.edit_counter)
             command = payload["command"]
-            before = before_change(wiki, command)
-            selected_policy = command.get("policy", wiki.rule_policy)
-            prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
-                                 .values_list("pk", flat=True)) if selected_policy == "strict" else set()
-            record_id, affected = apply_candidate(wiki, command, account_id)
-            impact = Impact(wiki, command, affected, record_id, before)
-            from .wiki_pending_saves import require_interactive_scope
-            require_interactive_scope(wiki, command, affected, record_id, impact)
-            refresh_grant_evaluations(wiki, command, affected, impact)
-            refresh_operational_checks(wiki, command, account_id, impact)
-            refresh_response_evidence(wiki, command, account_id, impact)
-            refresh_event_discovery(wiki, command, record_id, account_id, impact)
-            from .wiki_pending_saves import capture_outputs
-            from .wiki_work_budget import retain_output
-            retain_output(capture_outputs(wiki, [set()] * 6))
-            finish_candidate(wiki, command, record_id, affected, prior_findings)
+            from .wiki_temporal_source import proposed_temporal_source
+            with proposed_temporal_source(wiki.pk, wiki.edit_counter):
+                before = before_change(wiki, command)
+                selected_policy = command.get("policy", wiki.rule_policy)
+                prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
+                                     .values_list("pk", flat=True)) if selected_policy == "strict" else set()
+                record_id, affected = apply_candidate(wiki, command, account_id)
+                impact = Impact(wiki, command, affected, record_id, before)
+                from .wiki_pending_saves import require_interactive_scope
+                require_interactive_scope(wiki, command, affected, record_id, impact)
+                refresh_grant_evaluations(wiki, command, affected, impact)
+                refresh_operational_checks(wiki, command, account_id, impact)
+                refresh_response_evidence(wiki, command, account_id, impact)
+                refresh_event_discovery(wiki, command, record_id, account_id, impact)
+                from .wiki_pending_saves import capture_outputs
+                from .wiki_work_budget import retain_output
+                retain_output(capture_outputs(wiki, [set()] * 6))
+                finish_candidate(wiki, command, record_id, affected, prior_findings)
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},

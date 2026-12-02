@@ -60,8 +60,7 @@ def preview_rating_candidate(world_id, account_id, request):
     terms = frame["time"].get("terms", [])
     if (
         frame["perspective"] != {"kind": "canon"}
-        or frame["branch"] != str(world_id) or frame["time"]["kind"] != "constraints"
-        or len(terms) != 1 or terms[0]["kind"] != "exact" or request["overlay"]
+        or frame["branch"] != str(world_id) or request["overlay"]
     ):
         return unsupported("UNSUPPORTED_PREVIEW_FRAME")
 
@@ -78,6 +77,17 @@ def preview_rating_candidate(world_id, account_id, request):
         return unsupported("UNSUPPORTED_TYPED_INPUT_FORMAT")
     if "outputs" in definition and definition.get("format_version") != 2:
         return unsupported("UNSUPPORTED_DEFINITION_FORMAT")
+    from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
+    if definition["registry"] == TEMPORAL_REGISTRY_V1:
+        if (frame["time"]["kind"] != "undefined" and
+                (len(terms) != 1 or terms[0]["kind"] != "exact")):
+            return unsupported("UNSUPPORTED_PREVIEW_FRAME")
+        if (request["purpose"] not in ("compliance", "feasibility") or definition["purpose"] != request["purpose"]
+                or request["bindings"].get("subject") != request["subject"] or request.get("inputs")):
+            return unsupported("UNSUPPORTED_PREVIEW_BINDING")
+        return temporal_operational_result(world_id, account_id, definition, request["bindings"], frame, revisions)[0]
+    if frame["time"]["kind"] != "constraints" or len(terms) != 1 or terms[0]["kind"] != "exact":
+        return unsupported("UNSUPPORTED_PREVIEW_FRAME")
     if definition["registry"] != RATING_REGISTRY_V1:
         return unsupported("UNSUPPORTED_OPERATOR_REGISTRY")
     if request["purpose"] == definition["purpose"] == "mechanism":
