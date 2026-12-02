@@ -1,8 +1,71 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CGS actor knowledge previews v2",
-  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }],
+  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }, { "$ref": "#/$defs/TemporalAssessmentDisclosure" }],
   "$defs": {
+    "DisclosedOccurrence": {
+      "type": "object", "properties": { "id": { "$ref": "integration-v1.schema.json#/$defs/Id" }, "name": { "type": "string", "maxLength": 500 } },
+      "required": ["id", "name"], "additionalProperties": false
+    },
+    "TemporalStateAssessment": {
+      "type": "object", "properties": {
+        "subject": { "$ref": "integration-v1.schema.json#/$defs/Ref" }, "field": { "type": "string", "maxLength": 32 },
+        "qualifier_id": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Id" }] },
+        "member_value": { "type": ["string", "number", "null"] },
+        "query": { "type": "object", "properties": {
+          "kind": { "const": "occurrence" }, "id": { "$ref": "integration-v1.schema.json#/$defs/Id" }, "name": { "type": "string", "maxLength": 500 }
+        }, "required": ["kind", "id", "name"], "additionalProperties": false },
+        "state": { "enum": ["value", "absent", "undetermined", "conflict", "conditional_conflict"] },
+        "value": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Value" }] }
+      }, "required": ["subject", "field", "qualifier_id", "member_value", "query", "state", "value"], "additionalProperties": false,
+      "allOf": [{ "if": { "properties": { "state": { "const": "value" } } },
+        "then": { "properties": { "value": { "allOf": [{ "$ref": "integration-v1.schema.json#/$defs/Value" },
+          { "properties": { "kind": { "enum": ["text", "boolean", "quantity", "ref"] } } }] } } },
+        "else": { "properties": { "value": { "type": "null" } } } }]
+    },
+    "DisclosedTemporalOrder": {
+      "type": "object", "properties": {
+        "id": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "before_id": { "$ref": "integration-v1.schema.json#/$defs/Id" }, "after_id": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "source_id": { "$ref": "integration-v1.schema.json#/$defs/Id" }, "basis": { "const": "world_authored_canon" }, "active": { "const": true }
+      }, "required": ["id", "before_id", "after_id", "source_id", "basis", "active"], "additionalProperties": false
+    },
+    "DisclosedTemporalCoverage": {
+      "type": "object", "properties": {
+        "id": { "$ref": "integration-v1.schema.json#/$defs/Id" }, "entry_id": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "field": { "type": "string", "maxLength": 32 }, "qualifier_id": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Id" }] },
+        "member_value": { "type": ["string", "number", "null"] }, "selection": { "enum": ["slot", "collection"] },
+        "initial_state_complete": { "type": "boolean" },
+        "from_tick": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Tick" }] },
+        "through_tick": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Tick" }] },
+        "from_event_id": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Id" }] },
+        "through_event_id": { "oneOf": [{ "type": "null" }, { "$ref": "integration-v1.schema.json#/$defs/Id" }] },
+        "scope": { "const": "all_producers" }, "source_id": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "basis": { "const": "world_authored_canon" }, "active": { "const": true }
+      }, "required": ["id", "entry_id", "field", "qualifier_id", "member_value", "selection", "initial_state_complete", "from_tick", "through_tick", "from_event_id", "through_event_id", "scope", "source_id", "basis", "active"], "additionalProperties": false
+    },
+    "TemporalLesson": {
+      "type": "object", "properties": {
+        "kind": { "const": "temporal_assessment" }, "profile": { "const": "cgs.captured-temporal-state-lesson.v1" },
+        "assessment": { "$ref": "#/$defs/TemporalStateAssessment" },
+        "orders": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/DisclosedTemporalOrder" } },
+        "coverages": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/DisclosedTemporalCoverage" } },
+        "occurrences": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/DisclosedOccurrence" } },
+        "supersedes": { "$ref": "integration-v1.schema.json#/$defs/Id" }
+      }, "required": ["kind", "profile", "assessment", "orders", "coverages", "occurrences"], "additionalProperties": false
+    },
+    "TemporalAssessmentDisclosure": {
+      "type": "object", "properties": {
+        "kind": { "const": "temporal_assessment_disclosure" }, "version": { "const": 1 },
+        "source_edit": { "$ref": "integration-v1.schema.json#/$defs/Tick" }, "disclosure": { "$ref": "#/$defs/TemporalLesson" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "requires_author_only": { "type": "boolean" },
+        "support_options": { "type": "object", "properties": {
+          "orders": { "type": "array", "maxItems": 65536, "items": { "$ref": "#/$defs/DisclosedTemporalOrder" } },
+          "coverages": { "type": "array", "maxItems": 65536, "items": { "$ref": "#/$defs/DisclosedTemporalCoverage" } },
+          "occurrences": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/DisclosedOccurrence" } }
+        }, "required": ["orders", "coverages", "occurrences"], "additionalProperties": false }
+      }, "required": ["kind", "version", "source_edit", "disclosure", "digest", "requires_author_only", "support_options"], "additionalProperties": false
+    },
     "ActorRequest": {
       "type": "object",
       "properties": {

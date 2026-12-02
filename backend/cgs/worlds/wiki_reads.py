@@ -626,7 +626,7 @@ def _author_article_body(entry, at, identity, account_id):
     return article
 
 
-def read_artifact_knowledge(world_id, account_id, entry_id, at=None, view_as=None, offset=0):
+def read_artifact_knowledge(world_id, account_id, entry_id, at=None, view_as=None, offset=0, occurrences=False):
     from .models import WikiArtifactObservation
     from .wiki_actor_evidence import known_entries_for
     from .wiki_artifact_knowledge import artifact_metadata, eligible_artifacts
@@ -634,6 +634,10 @@ def read_artifact_knowledge(world_id, account_id, entry_id, at=None, view_as=Non
         _scoped_read()
         wiki_access(world_id, account_id)
         entries = WikiEntry.objects.filter(wiki_id=world_id, pk=entry_id, kind__in=ACTORS)
+        if occurrences:
+            if at is None:
+                raise resource_unavailable()
+            entries = entries.filter(author_only=False)
         if view_as is not None:
             if str(view_as) != str(entry_id) or at is None:
                 raise resource_unavailable()
@@ -641,6 +645,9 @@ def read_artifact_knowledge(world_id, account_id, entry_id, at=None, view_as=Non
         entry = entries.first()
         if entry is None:
             raise resource_unavailable()
+        if occurrences:
+            from .wiki_actor_temporal import known_occurrences
+            return known_occurrences(entry, at, offset=offset)
         if view_as is not None:
             query = eligible_artifacts(entry, at)
             sources = list(query.values_list("learning_source_id", flat=True)[offset:offset + 101])

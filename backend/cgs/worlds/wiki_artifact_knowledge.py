@@ -56,8 +56,11 @@ def definition_references(wiki, definition, *, author_only=False):
             if row is None:
                 raise resource_unavailable()
             refs.update(map(str, (row.holder_id, row.ability_id, row.issuer_id)))
-        elif kind == "event":
-            if not WikiEvent.objects.filter(pk=identity, wiki=wiki).exists():
+        elif kind in ("event", "occurrence"):
+            events = WikiEvent.objects.filter(pk=identity, wiki=wiki)
+            if kind == "occurrence":
+                events = events.exclude(node_kind="group")
+            if not events.exists():
                 raise resource_unavailable()
         elif kind != "stage":
             reject("UNSUPPORTED_KNOWLEDGE_REFERENCE", "This reference needs a registered captured-knowledge profile.")
@@ -77,7 +80,7 @@ def record_artifact_observation(wiki, command):
     observer = entry_for(wiki, command["observer_id"])
     if observer.kind not in ACTORS:
         reject("INVALID_OBSERVER", "Choose a character or organism who learns this artifact.")
-    revision = award = grant = property_value = None
+    revision = award = grant = property_value = temporal_evaluation = None
     format_version = 1
     if command["source_kind"] == "definition_revision":
         revision = WikiRuleRevision.objects.filter(pk=command["source_id"], family__entry__wiki=wiki).first()
@@ -93,6 +96,10 @@ def record_artifact_observation(wiki, command):
         from .wiki_property_knowledge import prepare_property_lesson
         property_value, snapshot, refs = prepare_property_lesson(wiki, command)
         format_version = 3
+    elif command["source_kind"] == "temporal_assessment":
+        from .wiki_temporal_knowledge import prepare_temporal_lesson
+        temporal_evaluation, snapshot, refs = prepare_temporal_lesson(wiki, observer, command)
+        format_version = 4
     else:
         award = WikiQuestAward.objects.filter(pk=command["source_id"], holder__wiki=wiki, ability__wiki=wiki,
                                              issuer__wiki=wiki, source__wiki=wiki, source__kind="source").first()
@@ -105,7 +112,7 @@ def record_artifact_observation(wiki, command):
         reject("PRIVATE_KNOWLEDGE_REFERENCE", "Mark the lesson author only to include a protected identity.")
     learning_source = entry_for(wiki, command["learning_source_id"], "source") if command.get("learning_source_id") else None
     observation = WikiArtifactObservation.objects.create(observer=observer, definition_revision=revision, quest_award=award,
-        ability_grant=grant, property_value=property_value, format_version=format_version, snapshot=snapshot, public_refs=refs, source_edit=wiki.edit_counter + 1, learned_at=command["learned_at"],
+        ability_grant=grant, property_value=property_value, temporal_evaluation=temporal_evaluation, format_version=format_version, snapshot=snapshot, public_refs=refs, source_edit=wiki.edit_counter + 1, learned_at=command["learned_at"],
         learning_source=learning_source, learning_note=command["learning_note"], author_only=command["author_only"])
     return observation.pk, set()
 
@@ -154,8 +161,10 @@ def artifact_visible(row, available):
 
 
 def public_artifact(row, known_ids=()):
-    if (row.format_version not in (1, 2, 3) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
-            or row.format_version == 3 and (not row.property_value_id or row.snapshot.get("kind") != "property_reading")):
+    if (row.format_version not in (1, 2, 3, 4) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
+            or row.format_version == 3 and (not row.property_value_id or row.snapshot.get("kind") != "property_reading")
+            or row.format_version == 4 and (not row.temporal_evaluation_id or row.snapshot.get("kind") != "temporal_assessment"
+                or row.snapshot.get("profile") != "cgs.captured-temporal-state-lesson.v1")):
         return {"id": str(row.pk), "kind": "unsupported_artifact", "learned_at": row.learned_at}
     snapshot = deepcopy(row.snapshot)
     snapshot.pop("_audit", None)
@@ -175,7 +184,7 @@ def describe_artifact(row, *, author=False, known_ids=()):
         definition = data.pop("definition")
         data.update(entry=definition["entry"], purpose=definition["purpose"], roles=definition["roles"])
     if author:
-        data.update(source_id=str(row.definition_revision_id or row.quest_award_id or row.ability_grant_id or row.property_value_id), source_edit=row.source_edit,
+        data.update(source_id=str(row.definition_revision_id or row.quest_award_id or row.ability_grant_id or row.property_value_id or row.temporal_evaluation_id), source_edit=row.source_edit,
             learning_source_id=str(row.learning_source_id) if row.learning_source_id else None, author_only=row.author_only)
     return data
 
@@ -183,12 +192,13 @@ def describe_artifact(row, *, author=False, known_ids=()):
 def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100):
     """Project a bounded metadata page without transferring stored expression trees."""
     fields = ("id", "format_version", "learned_at", "learning_note", "learning_source_id", "author_only",
-        "source_edit", "definition_revision_id", "quest_award_id", "ability_grant_id", "property_value_id", "snapshot__kind", "snapshot__revision",
+        "source_edit", "definition_revision_id", "quest_award_id", "ability_grant_id", "property_value_id", "temporal_evaluation_id", "snapshot__kind", "snapshot__revision",
         "snapshot__definition__entry", "snapshot__definition__purpose", "snapshot__definition__roles",
         "snapshot__holder", "snapshot__ability", "snapshot__issuer", "snapshot__effective", "snapshot__grant",
         "snapshot__acquired_at", "snapshot__ended_at", "snapshot__assessment_tick", "snapshot__acquisition",
         "snapshot__retention", "snapshot__status", "snapshot__reason", "snapshot__supersedes",
         "snapshot__subject", "snapshot__property", "snapshot__value", "snapshot__about_tick",
+        "snapshot__profile", "snapshot__assessment", "snapshot__orders", "snapshot__coverages", "snapshot__occurrences",
         "snapshot__definition__expression__bindings__stimulus__value__ref__id")
     if not author:
         query = permitted_artifact_sources(query.filter(author_only=False)).alias(_visible_refs=VisibleArtifactReferences(F("public_refs"), F("observer__wiki_id"))).filter(_visible_refs=True)
@@ -199,7 +209,9 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
         data = {"id": str(row["id"]), "format_version": row["format_version"], "learned_at": row["learned_at"],
             "learning_note": row["learning_note"], "kind": row["snapshot__kind"] if row["format_version"] == 1 or (
                 row["format_version"] == 2 and row["snapshot__kind"] == "grant_assessment") or (
-                row["format_version"] == 3 and row["property_value_id"] and row["snapshot__kind"] == "property_reading") else "unsupported_artifact"}
+                row["format_version"] == 3 and row["property_value_id"] and row["snapshot__kind"] == "property_reading") or (
+                row["format_version"] == 4 and row["temporal_evaluation_id"] and row["snapshot__kind"] == "temporal_assessment"
+                and row["snapshot__profile"] == "cgs.captured-temporal-state-lesson.v1") else "unsupported_artifact"}
         if data["kind"] == "definition_revision":
             data.update(revision=row["snapshot__revision"], entry=row["snapshot__definition__entry"],
                 purpose=row["snapshot__definition__purpose"], roles=row["snapshot__definition__roles"])
@@ -212,9 +224,11 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
                 "assessment_tick", "acquisition", "retention", "status", "reason", "supersedes")})
         elif data["kind"] == "property_reading":
             data.update({key: row["snapshot__" + key] for key in ("subject", "property", "value", "about_tick")})
+        elif data["kind"] == "temporal_assessment":
+            data.update({key: row["snapshot__" + key] for key in ("profile", "assessment", "orders", "coverages", "occurrences", "supersedes")})
         source = str(row["learning_source_id"]) if row["learning_source_id"] else None
         if author:
-            data.update(source_id=str(row["definition_revision_id"] or row["quest_award_id"] or row["ability_grant_id"] or row["property_value_id"]), source_edit=row["source_edit"],
+            data.update(source_id=str(row["definition_revision_id"] or row["quest_award_id"] or row["ability_grant_id"] or row["property_value_id"] or row["temporal_evaluation_id"]), source_edit=row["source_edit"],
                 learning_source_id=source, author_only=row["author_only"])
         elif source in available:
             data["learning_source_id"] = source

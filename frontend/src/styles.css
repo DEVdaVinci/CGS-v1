@@ -522,6 +522,8 @@ a { color: var(--accent); }
 .wiki-lead { font-size: 1.1rem; }
 .wiki-toc { margin-top: 1.1rem; }
 .wiki-toc h3, .wiki-prose-section h3 { margin: 0; font-family: var(--wiki-serif); }
+.wiki-temporal-support > label { display: block; margin: .6rem 0; line-height: 1.5; }
+.wiki-temporal-support > label > input { margin-right: .4rem; }
 .wiki-toc ol { margin: 0.35rem 0 0; padding-left: 1.5rem; }
 .wiki-toc li { padding: 0.18rem 0; overflow-wrap: anywhere; }
 .wiki-prose-section { padding-top: 1.25rem; scroll-margin-top: 1rem; }

@@ -186,6 +186,10 @@ def belief_capture_signature(actor, request):
 
 
 def evaluate_actor(world_id, account_id, request):
+    from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
+    if request.get("_actor_profile") == ACTOR_TEMPORAL_PROFILE:
+        from .wiki_actor_temporal import evaluate_actor_temporal
+        return evaluate_actor_temporal(world_id, account_id, request)
     from .wiki_actor_responses import RESPONSE_PROFILE, evaluate_actor_response
     if request.get("_actor_profile") == RESPONSE_PROFILE:
         return evaluate_actor_response(world_id, account_id, request)

@@ -846,6 +846,7 @@ class ArtifactKnowledgeQuery(StrictSerializer):
     at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, allow_null=True, required=False, default=None)
     view_as = WikiRef(required=False)
     offset = serializers.IntegerField(min_value=0, max_value=9007199254740991, default=0)
+    occurrences = serializers.BooleanField(default=False)
 
 
 class GrantDisclosureQuery(StrictSerializer):
@@ -870,10 +871,24 @@ class PropertyDisclosureInput(StrictSerializer):
     tick = ExactClock()
 
 
+class TemporalDisclosureQuery(StrictSerializer):
+    temporal_subject = WikiRef()
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class TemporalDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("temporal_assessment",))
+    evaluation = WikiRef()
+    snapshot = WikiRef()
+    question = serializers.RegexField(r"^[0-9a-f]{64}$")
+    order_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+    coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+
+
 class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
-    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award", "grant_assessment", "property_value"))
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award", "grant_assessment", "property_value", "temporal_assessment"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -884,8 +899,23 @@ class RecordArtifactObservation(StrictSerializer):
     about_tick = ExactClock(required=False)
     disclosure_digest = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     supersedes = WikiRef(required=False, allow_null=True)
+    temporal_snapshot_id = WikiRef(required=False)
+    temporal_question_id = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+    disclosed_order_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
+    disclosed_coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
 
     def validate(self, attrs):
+        temporal_fields = ("temporal_snapshot_id", "temporal_question_id", "disclosed_order_ids", "disclosed_coverage_ids")
+        if attrs["source_kind"] == "temporal_assessment":
+            if any(key not in attrs for key in ("temporal_snapshot_id", "temporal_question_id", "disclosure_digest")):
+                raise serializers.ValidationError("Review the exact saved temporal question and disclosed support before teaching it.")
+            if "about_tick" in attrs or "assessment_tick" in attrs:
+                raise serializers.ValidationError("The saved occurrence question and learning time stay separate; do not invent an assessment tick.")
+            attrs.setdefault("disclosed_order_ids", [])
+            attrs.setdefault("disclosed_coverage_ids", [])
+            return attrs
+        if any(key in attrs for key in temporal_fields):
+            raise serializers.ValidationError("Temporal review fields apply only to temporal-assessment lessons.")
         if attrs["source_kind"] == "property_value":
             if "about_tick" not in attrs or "disclosure_digest" not in attrs:
                 raise serializers.ValidationError("Review the exact dated property reading before teaching it.")

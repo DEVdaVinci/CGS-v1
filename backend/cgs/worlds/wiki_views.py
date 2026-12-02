@@ -120,6 +120,13 @@ class WikiGrantDisclosureView(CgsView):
     def get(self, request, world_id):
         from .wiki_schema import GrantDisclosureQuery
         from .wiki_grant_knowledge import list_grants_for_disclosure
+        if "temporal_subject" in request.query_params:
+            from .wiki_schema import TemporalDisclosureQuery
+            from .wiki_temporal_knowledge import list_temporal_disclosures
+            form = TemporalDisclosureQuery(data=request.query_params.dict())
+            form.is_valid(raise_exception=True)
+            return Response(list_temporal_disclosures(parse_id(world_id, "world_id"), request.user.pk,
+                form.validated_data["temporal_subject"], form.validated_data["offset"]))
         if "subject" in request.query_params:
             from .wiki_schema import PropertyDisclosureQuery
             from .wiki_property_knowledge import list_property_readings
@@ -135,7 +142,15 @@ class WikiGrantDisclosureView(CgsView):
     def post(self, request, world_id):
         _author_query(request)
         if len(request._request.body) > 4096:
-            raise CgsError(413, "DISCLOSURE_TOO_LARGE", "Choose one grant and assessment time.")
+            raise CgsError(413, "DISCLOSURE_TOO_LARGE", "Choose one bounded artifact disclosure.")
+        if request.data.get("kind") == "temporal_assessment":
+            from .wiki_schema import TemporalDisclosureInput
+            from .wiki_temporal_knowledge import preview_temporal_disclosure
+            form = TemporalDisclosureInput(data=request.data)
+            form.is_valid(raise_exception=True)
+            data = form.validated_data
+            return Response(preview_temporal_disclosure(parse_id(world_id, "world_id"), request.user.pk,
+                data["evaluation"], data["snapshot"], data["question"], order_ids=data["order_ids"], coverage_ids=data["coverage_ids"]))
         if request.data.get("kind") == "property_reading":
             from .wiki_schema import PropertyDisclosureInput
             from .wiki_property_knowledge import preview_property_reading

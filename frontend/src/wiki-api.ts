@@ -395,7 +395,8 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiCommand =
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_value'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
+      temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
   | { op: 'restart_rule_discovery'; event_id: string }
@@ -519,12 +520,37 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
   state: 'queued' | 'leased' | 'expired' | 'computed' | 'failed' | 'stale' | 'historical' | 'cancelled'
   continuation_available: boolean; outstanding: string[]
 }
-export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'unsupported_artifact'; learned_at: number;
+export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'unsupported_artifact'; learned_at: number;
   learning_note?: string; learning_source_id?: string | null; author_only?: boolean; revision?: string; entry?: string;
   purpose?: string; roles?: Record<string, string>; holder?: string; ability?: string; issuer?: string;
   effective?: { from_tick: number; until_tick: number | null }; grant?: string; acquired_at?: number; ended_at?: number | null;
   assessment_tick?: number; acquisition?: string; retention?: string; status?: string; reason?: string; supersedes?: string | null;
-  subject?: { id: string; kind: string }; property?: string; value?: WikiRuleValue; about_tick?: number; stimulus?: string }
+  subject?: { id: string; kind: string }; property?: string; value?: WikiRuleValue; about_tick?: number; stimulus?: string;
+  assessment?: WikiTemporalAssessment; orders?: WikiDisclosedOrder[]; coverages?: WikiDisclosedCoverage[]; occurrences?: WikiDisclosedOccurrence[] }
+export type WikiDisclosedOccurrence = { id: string; name: string }
+export type WikiTemporalQuestion = { id: string; subject: { id: string; kind: string }; field: string; qualifier_id: string | null;
+  member_value: WikiValue | null; query: { kind: 'occurrence'; id: string; name: string } }
+export type WikiTemporalAssessment = Omit<WikiTemporalQuestion, 'id'> & {
+  state: 'value' | 'absent' | 'undetermined' | 'conflict' | 'conditional_conflict'; value: WikiRuleValue | null }
+export type WikiDisclosedOrder = { id: string; before_id: string; after_id: string; source_id: string; basis: string; active: true }
+export type WikiDisclosedCoverage = { id: string; entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null;
+  selection: 'slot' | 'collection'; initial_state_complete: boolean; from_tick: number | null; from_event_id: string | null;
+  through_tick: number | null; through_event_id: string | null; scope: 'all_producers'; source_id: string; basis: string; active: true }
+export type WikiTemporalDisclosure = { kind: 'temporal_assessment_disclosure'; version: 1; source_edit: number; digest: string; requires_author_only: boolean;
+  disclosure: { kind: 'temporal_assessment'; profile: string; assessment: WikiTemporalAssessment; orders: WikiDisclosedOrder[];
+    coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] };
+  support_options: { orders: WikiDisclosedOrder[]; coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] } }
+export type WikiDisclosureAssessment = { id: string; source_edit: number; status: string; snapshots: { id: string; questions: WikiTemporalQuestion[] }[] }
+export function getTemporalDisclosures(worldId: string, subject: string, offset: number, signal: AbortSignal) {
+  return request<{ assessments: WikiDisclosureAssessment[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/artifact-disclosures?'
+    + new URLSearchParams({ temporal_subject: subject, offset: String(offset) }), { signal })
+}
+export function previewTemporalDisclosure(worldId: string, token: string, evaluation: string, snapshot: string, question: string,
+  orderIds: string[], coverageIds: string[], signal: AbortSignal) {
+  return request<WikiTemporalDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+    body: JSON.stringify({ kind: 'temporal_assessment', evaluation, snapshot, question, order_ids: orderIds, coverage_ids: coverageIds }) })
+}
 export type WikiPropertyReadingDisclosure = { kind: 'property_reading_disclosure'; version: 1; source_edit: number; digest: string; requires_author_only: boolean;
   disclosure: { kind: 'property_reading'; subject: { id: string; kind: string }; property: string; value: WikiRuleValue; about_tick: number } }
 export type WikiDisclosureProperty = { id: string; property: string; name: string; from_tick: number; until_tick: number | null; author_only: boolean; superseded: boolean }
@@ -554,6 +580,12 @@ export function getArtifactKnowledge(worldId: string, actor: string, at: number 
   if (at !== null) params.set('at', String(at))
   if (viewpoint) params.set('view_as', viewpoint)
   return request<{ lessons: WikiArtifactKnowledge[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/entries/' + encodeURIComponent(actor) + '/artifact-knowledge?' + params, { signal })
+}
+export type WikiKnownOccurrence = { id: string; names: string[] }
+export function getKnownOccurrences(worldId: string, actor: string, learnedBy: number, offset: number, signal: AbortSignal) {
+  return request<{ kind: 'known_occurrences'; version: 1; occurrences: WikiKnownOccurrence[]; more: boolean; next_offset: number }>(
+    wikiPath(worldId) + '/entries/' + encodeURIComponent(actor) + '/artifact-knowledge?' +
+    new URLSearchParams({ at: String(learnedBy), view_as: actor, offset: String(offset), occurrences: 'true' }), { signal })
 }
 export type WikiActorResult = Omit<WikiActivationPreview, 'reasons' | 'effects'> & { kind: 'actor_result'; version: 2;
   effects: { operator: string; source_clause?: string; stage?: string; arguments: Record<string, WikiRuleValue> }[];

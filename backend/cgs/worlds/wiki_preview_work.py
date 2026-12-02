@@ -140,11 +140,14 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             from .wiki_actor_mechanisms import MECHANISM_PROFILE
             from .wiki_grant_knowledge import USE_PROFILE
             from .wiki_actor_responses import RESPONSE_PROFILE
-            purpose = lessons.filter(pk=selected.pk).values_list("snapshot__definition__purpose", flat=True).get()
+            from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+            from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
+            purpose, registry = lessons.filter(pk=selected.pk).values_list("snapshot__definition__purpose", "snapshot__definition__registry").get()
             if request.get("query_mode") and purpose != "response":
                 raise CgsError(422, "INVALID_ACTOR_QUERY_MODE", "Choose a taught response for this conditional response query.")
             request = {**request, "_captured_at": captured,
-                "_actor_profile": RESPONSE_PROFILE if purpose == "response" and request.get("query_mode") == "response"
+                "_actor_profile": ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
+                    else RESPONSE_PROFILE if purpose == "response" and request.get("query_mode") == "response"
                     else MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
                 "_belief_capture_version": 2}
             try:
