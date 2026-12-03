@@ -40,6 +40,12 @@ function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at,
         if (!option) return null
         const count = option.cost.distinct_edits
         const unavailable = !count && !option.fixed_issue_ids.length && !option.downstream_issue_ids.length
+        const reassignment = option.edits.find(edit => edit.field === 'assigned_grant' && edit.value?.kind === 'ref')
+        const replacement = reassignment?.value?.kind === 'ref' ? reassignment.value.ref : undefined
+        const replacementTime = reassignment?.effective.terms.find(term => term.kind === 'exact')
+        const qualification = preview.reasons.filter(reason => reason.code === 'REPLACEMENT_CONTINUING_CONTEXT'
+          && reason.evidence?.some(item => item.kind === 'grant' && item.id === replacement?.id)
+          && reason.evidence?.some(item => item.kind === 'ability_assignment' && item.id === reassignment?.subject.id))
         return <details className="wiki-repair-option" key={optionId}>
           <summary>{option.description} · {count} proposed {count === 1 ? 'change' : 'changes'}</summary>
           {unavailable && <p role="status">This rating correction is unavailable under the listed fixed conditions.</p>}
@@ -55,6 +61,16 @@ function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at,
                 {evidence.kind === 'source' ? entries.find(entry => entry.id === evidence.id)?.name ?? 'Source'
                   : evidence.kind === 'assertion' ? 'Captured rating evidence' : 'Saved feasibility finding'}</a></p>)}</li>)}</ul>
           {option.cost.assumptions.map(assumption => <p key={assumption}>{assumption}</p>)}
+          {qualification.map(reason => {
+            const holder = reason.evidence?.find(item => item.kind === 'character')
+            return <aside aria-label="Replacement qualification context" key={reason.id}>
+              <p>{reason.actual.value}</p>
+              {holder && replacement && replacementTime?.kind === 'exact' && <p>
+                <a href={wikiHref(worldId, { entryId: holder.id, at: replacementTime.tick, history: true }, '#wiki-grant-' + replacement.id)}
+                  target="_blank" rel="noreferrer">View replacement eligibility history in a new tab</a>
+              </p>}
+            </aside>
+          })}
           {option.downstream_issue_ids.length > 0 && <>
             <p>Follow-up checks for this option</p>
             <ul className="wiki-records wiki-repair-follow-ups">

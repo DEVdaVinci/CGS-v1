@@ -584,7 +584,7 @@ export type WikiRepairPreview = {
   base_evaluation: string
   base_edit: number
   root_issue_ids: string[]
-  reasons: { id: string; actual: { value: string }; evidence?: { id: string; kind: string }[] }[]
+  reasons: { id: string; code: string; actual: { value: string }; evidence?: { id: string; kind: string }[] }[]
   issues: { id: string; reason_ids: string[]; options: string[] }[]
   options: {
     id: string; description: string; downstream_issue_ids: string[]; edits: WikiRepairEdit[]
