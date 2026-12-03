@@ -42,10 +42,14 @@ def _question_applicability(authority):
 
 
 def evaluate_taught_journal(authority, lineage, journal):
+    return _evaluate_journal(authority, lineage, journal, derive_taught_journal)
+
+
+def _evaluate_journal(authority, lineage, journal, derive):
     _validate_kernel(authority)
     records = authority["revisions"]
     if (derive_initial_anchors(records, lineage["lesson_evidence"]) != lineage
-            or derive_taught_journal(records, lineage["lesson_evidence"]) != journal):
+            or derive(records, lineage["lesson_evidence"]) != journal):
         raise InvalidExpression("Retain the exact taught journal evidence and all valid order cases.")
     known = {row["id"] for row in records}
     completed, dependencies, period = [], [], None
@@ -53,7 +57,7 @@ def evaluate_taught_journal(authority, lineage, journal):
     for case in journal["cases"]:
         charge_nodes()
         context = {"orders": {journal["family"]: case["order"]},
-            "reference_families": {journal["hole"]["id"]: journal["family"]}}
+            "reference_families": {hole["id"]: journal["family"] for hole in journal.get("holes", [journal.get("hole")])}}
         audit = {}
         try:
             result, consumed = replay_authority_question(authority, audit=audit,

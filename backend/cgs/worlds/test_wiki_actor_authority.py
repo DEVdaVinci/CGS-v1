@@ -195,7 +195,7 @@ class ActorAuthorityTests(TransactionTestCase):
 
     @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
     def noninitial_correction_case(self, *, hole_correction=False, later_correction=False, chain=False,
-            ratings=("5", "5"), office_prior=False, legacy_hole=False):
+            ratings=("5", "5"), office_prior=False, legacy_hole=False, teach_second=True, teach_original=True, second_correction=False):
         from uuid import uuid4
         from .test_wiki_authority import literal, quantity, ref
         unused, question, power, power_definition, waiver = self.qualification_corpus(retention=False)
@@ -207,6 +207,8 @@ class ActorAuthorityTests(TransactionTestCase):
         second["effective"]["terms"][0]["tick"] = 6
         second["expression"]["bindings"]["issued_at"] = quantity("6", "tick")
         second["expression"]["args"] = [literal("boolean", value=False)]
+        if second_correction:
+            second["revision_intent"] = {"kind": "correction", "corrects": waiver}
         office_power = None
         if office_prior:
             office = self.entry("Office", "group")
@@ -225,6 +227,8 @@ class ActorAuthorityTests(TransactionTestCase):
         else:
             two = self.amend(waiver, second)
         third = deepcopy(second)
+        if not legacy_hole:
+            third["revision_intent"] = {"kind": "amendment"}
         third["expression"]["args"] = [literal("boolean", value=True)]
         if hole_correction:
             third["revision_intent"] = {"kind": "correction", "corrects": waiver}
@@ -254,7 +258,8 @@ class ActorAuthorityTests(TransactionTestCase):
             successor["effective"]["terms"][1]["tick"] = 24
             last = self.amend(five, successor)
         lesson = self.teach(question)
-        for revision in dict.fromkeys((power, waiver, two, four, five, last, *([office_power] if office_power else []))):
+        for revision in dict.fromkeys((power, *([waiver] if teach_original else []), *([two] if teach_second else []),
+                four, five, last, *([office_power] if office_power else []))):
             self.teach(revision)
         for identity, value in zip((self.a, self.b), ratings):
             fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=identity)
@@ -264,6 +269,180 @@ class ActorAuthorityTests(TransactionTestCase):
                 "source_id": str(fact.pk), "about_tick": 7, "learned_at": 8})
         return dict(question=question, power=power, power_definition=power_definition, waiver=waiver, original=original,
             two=two, three=three, four=four, five=five, last=last, lesson=lesson, hole_definition=third)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def multiple_journal_case(self, *, second_correction=False, hole_correction=False, missing_initial=False,
+            later_correction=False, ratings=("5", "5")):
+        case = self.noninitial_correction_case(teach_second=False, teach_original=not missing_initial,
+            second_correction=second_correction, hole_correction=hole_correction,
+            later_correction=later_correction or missing_initial, ratings=ratings)
+        sixth = deepcopy(WikiRuleRevision.objects.get(pk=case["two"]).definition)
+        sixth["revision_intent"] = {"kind": "correction", "corrects": case["two"]}
+        sixth["effective"]["terms"][1]["tick"] = 24
+        case["six"] = self.amend(case["five"], sixth)
+        self.teach(case["six"])
+        return case
+
+    def test_joint_missing_records_resolve_only_after_both_exact_disclosures(self):
+        import json
+        from .test_wiki_authority import literal
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_multiple_capture import replay_multiple_journal
+        case = self.multiple_journal_case()
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))
+        first, packet = captured["public"], captured["capture"]["authority"]
+        self.assertEqual((first["computation"], first["outcome"]["value"]["kind"]), ("complete", "unknown"))
+        self.assertEqual(packet["kind"], "actor_multiple_journal_snapshot")
+        self.assertEqual(len(packet["journal"]["holes"]), 2)
+        self.assertTrue({case["two"], case["three"]}.isdisjoint({row["id"] for row in packet["authority"]["revisions"]}))
+        with self.assertNumQueries(0):
+            replayed, unused = replay_multiple_journal(json.loads(json.dumps(packet)))
+        self.assertEqual(replayed["outcome"], first["outcome"])
+        old = {**self.actor_request(case["lesson"]), "_actor_profile": "actor-authority-v2.6"}
+        legacy = evaluate_actor(self.world, self.owner.pk, old)["public"]
+        self.assertEqual(legacy["computation"], "unsupported")
+        private = deepcopy(case["power_definition"])
+        private["expression"]["args"] = [literal("boolean", value=False)]
+        self.amend(case["power"], private)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+        self.teach(case["two"], learned=9)
+        middle = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"]
+        self.assertEqual(middle["outcome"]["value"]["kind"], "unknown")
+        self.teach(case["three"], learned=10)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 10))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": True})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"], middle)
+        old["_authority_source_edit"] = self.edit
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, old)["public"], legacy)
+
+    def test_joint_explicit_earlier_correction_prunes_the_remaining_false_order(self):
+        from .wiki_actor_preview import evaluate_actor
+        case = self.multiple_journal_case(second_correction=True)
+        first = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]
+        self.assertEqual(first["outcome"]["value"]["kind"], "unknown")
+        self.teach(case["two"], learned=9)
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))
+        self.assertEqual(captured["public"]["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertNotIn(case["three"], {row["id"] for row in captured["capture"]["authority"]["authority"]["revisions"]})
+        self.teach(case["three"], learned=10)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 10))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": True})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+
+    def test_joint_explicit_later_correction_resolves_false(self):
+        from .wiki_actor_preview import evaluate_actor
+        case = self.multiple_journal_case(hole_correction=True)
+        first = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]
+        self.assertEqual(first["outcome"]["value"]["kind"], "unknown")
+        self.teach(case["two"], learned=9)
+        middle = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"]
+        self.assertEqual(middle["outcome"]["value"]["kind"], "unknown")
+        self.teach(case["three"], learned=10)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 10))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": False})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"], middle)
+
+    def test_joint_identified_initial_record_and_ambiguous_positions_use_actual_final_bodies(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_multiple_capture import replay_multiple_journal
+        case = self.multiple_journal_case(missing_initial=True)
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))
+        first, packet = captured["public"], captured["capture"]["authority"]
+        self.assertEqual((first["computation"], first["outcome"]["value"]), ("complete", {"kind": "boolean", "value": True}))
+        self.assertEqual({item["id"] for item in packet["journal"]["holes"]}, {case["waiver"], case["two"], case["three"]})
+        self.assertTrue(any(item["ordinal"] is None for item in packet["journal"]["holes"]))
+        self.assertTrue({case["waiver"], case["two"], case["three"]}.isdisjoint({row["id"] for row in packet["authority"]["revisions"]}))
+        with self.assertNumQueries(0):
+            replayed, unused = replay_multiple_journal(json.loads(json.dumps(packet)))
+        self.assertEqual(replayed["outcome"], first["outcome"])
+        self.teach(case["two"], learned=9)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": True})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_joint_stale_correction_is_rejected_before_a_false_invariant(self):
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_multiple_journal import derive_multiple_journal
+        from .wiki_expressions import InvalidExpression
+        case = self.multiple_journal_case(later_correction=True, ratings=("0", "5"))
+        seventh = deepcopy(WikiRuleRevision.objects.get(pk=case["six"]).definition)
+        seventh["revision_intent"] = {"kind": "correction", "corrects": case["six"]}
+        seven = self.amend(case["six"], seventh)
+        self.teach(seven)
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))
+        self.assertEqual(captured["public"]["outcome"]["value"], {"kind": "boolean", "value": False})
+        packet = captured["capture"]["authority"]
+        records = deepcopy(packet["authority"]["revisions"])
+        next(row for row in records if row["id"] == seven)["definition"]["revision_intent"]["corrects"] = case["waiver"]
+        with self.assertNumQueries(0), self.assertRaisesMessage(InvalidExpression, "no valid correction history"):
+            derive_multiple_journal(records, packet["lineage"]["lesson_evidence"])
+
+    def test_joint_order_does_not_supply_an_original_clause_body(self):
+        from uuid import uuid4
+        from .test_wiki_authority import ref, quantity
+        from .wiki_actor_preview import evaluate_actor
+        case = self.multiple_journal_case(later_correction=True)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": True})
+        metadata = {"target": ref("definition_revision", case["three"]),
+            "clause": ref("clause", case["hole_definition"]["expression"]["clause"])}
+        root = deepcopy(case["power_definition"]["expression"])
+        root["clause"] = str(uuid4())
+        root["bindings"].update(metadata)
+        power, power_definition = self.definition(self.entry("Original-clause waiver power", "source"), "instrument", root,
+            roles={"holder": "character"}, result_domain="issuing_authority")
+        modifier = deepcopy(case["hole_definition"]["expression"])
+        modifier["clause"] = str(uuid4())
+        modifier["bindings"].update(metadata, authority=ref("definition_family", power_definition["family"]),
+            issued_at=quantity("6", "tick"))
+        revision, unused = self.definition(self.entry("Waiver of the original instrument", "source"), "instrument", modifier,
+            start=6, end=20, roles={"holder": "character"}, result_domain="waiver", policy="flag")
+        self.teach(power)
+        self.teach(revision)
+        first = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]
+        self.assertEqual((first["computation"], first["outcome"]["value"]["kind"]), ("complete", "unknown"))
+        self.teach(case["three"], learned=9)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": False})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_joint_correction_chain_keeps_the_same_unknown_order(self):
+        from .wiki_actor_preview import evaluate_actor
+        case = self.multiple_journal_case()
+        successor = deepcopy(WikiRuleRevision.objects.get(pk=case["six"]).definition)
+        successor["revision_intent"] = {"kind": "correction", "corrects": case["six"]}
+        successor["effective"]["terms"][1]["tick"] = 26
+        seven = self.amend(case["six"], successor)
+        self.teach(seven)
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))
+        self.assertEqual(captured["public"]["outcome"]["value"]["kind"], "unknown")
+        for case_order in captured["capture"]["authority"]["journal"]["cases"]:
+            representative = next(row for row in case_order["order"]["representatives"] if row["id"] == seven)
+            self.assertEqual(representative["correction_path"][:2], [case["six"], case["two"]])
+
+    def test_joint_known_format_downgrade_is_rejected(self):
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_multiple_journal import derive_multiple_journal
+        from .wiki_expressions import InvalidExpression
+        case = self.multiple_journal_case()
+        packet = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["capture"]["authority"]
+        records = deepcopy(packet["authority"]["revisions"])
+        next(row for row in records if row["id"] == case["six"])["definition"]["format_version"] = 3
+        with self.assertNumQueries(0), self.assertRaisesMessage(InvalidExpression, "no valid correction history"):
+            derive_multiple_journal(records, packet["lineage"]["lesson_evidence"])
+
+    def test_joint_case_overflow_stays_unfinished(self):
+        from unittest.mock import patch
+        from .wiki_actor_preview import evaluate_actor
+        case = self.multiple_journal_case(ratings=("0", "5"))
+        with patch("cgs.worlds.wiki_actor_authority_multiple_journal.MAX_JOURNAL_CASES", 1):
+            result = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]
+        self.assertEqual((result["computation"], result["coverage"], result["outcome"]), ("exhausted", "partial", None))
 
     def test_noninitial_journal_unknown_then_explicit_amendment_true(self):
         import json
@@ -474,6 +653,12 @@ class ActorAuthorityTests(TransactionTestCase):
         self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))["public"], result)
 
     def test_real_noninitial_journal_child_reopens_both_knowledge_results(self):
+        self.assert_real_journal_child()
+
+    def test_real_joint_journal_child_reopens_all_knowledge_results(self):
+        self.assert_real_journal_child(multiple=True)
+
+    def assert_real_journal_child(self, *, multiple=False):
         from uuid import uuid4
         from django.db import connection
         from .models import MutationReceipt, WikiRuleWork, WikiWorld
@@ -484,7 +669,7 @@ class ActorAuthorityTests(TransactionTestCase):
         self.authority_runtime_adapter.stop()
         with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
-            case = self.noninitial_correction_case()
+            case = self.multiple_journal_case() if multiple else self.noninitial_correction_case()
             self.inline_preview_adapter.stop()
             saved = []
 
@@ -509,8 +694,11 @@ class ActorAuthorityTests(TransactionTestCase):
             private["expression"]["args"] = [literal("boolean", value=False)]
             self.amend(case["power"], private)
             self.assertEqual(check(8), first)
-            self.teach(case["three"], learned=9)
-            self.assertEqual(check(9)["outcome"]["value"], {"kind": "boolean", "value": True})
+            if multiple:
+                self.teach(case["two"], learned=9)
+                self.assertEqual(check(9)["outcome"]["value"]["kind"], "unknown")
+            self.teach(case["three"], learned=10 if multiple else 9)
+            self.assertEqual(check(10 if multiple else 9)["outcome"]["value"], {"kind": "boolean", "value": True})
             for work, result in saved:
                 count = work.process_attempts.count()
                 reply = self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview")
@@ -1120,7 +1308,10 @@ class ActorAuthorityTests(TransactionTestCase):
     def test_runtime_taught_journal_and_mixed_lessons_survive_older_artifact_rollback(self):
         self.assert_mixed_actor_archive(journal=True)
 
-    def assert_mixed_actor_archive(self, *, relative_gap=False, journal=False):
+    def test_runtime_multiple_journal_and_mixed_lessons_survive_older_artifact_rollback(self):
+        self.assert_mixed_actor_archive(multiple=True)
+
+    def assert_mixed_actor_archive(self, *, relative_gap=False, journal=False, multiple=False):
         from uuid import uuid4
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor
@@ -1133,7 +1324,10 @@ class ActorAuthorityTests(TransactionTestCase):
         schema_settings = dict(connection.settings_dict)
         with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
-            if journal:
+            if multiple:
+                case = self.multiple_journal_case()
+                question, lesson = case['question'], case['lesson']
+            elif journal:
                 case = self.noninitial_correction_case()
                 question, lesson = case['question'], case['lesson']
             elif relative_gap:
@@ -1156,13 +1350,18 @@ class ActorAuthorityTests(TransactionTestCase):
             work = WikiRuleWork.objects.get(wiki_id=self.world, payload__preview_key=key)
             result = response.json() if response.status_code == 200 else PreviewWorkTests.finish(self, work)
             work.refresh_from_db()
-            if relative_gap or journal:
+            if relative_gap or journal or multiple:
                 self.assertEqual(result['outcome']['value']['kind'], 'unknown')
             else:
                 self.assertEqual(result['outcome']['value'],{'kind':'boolean','value':False})
             saved_work = deepcopy((work.payload, work.result))
             saved_output = deepcopy(work.chunks.get(position=0).outputs)
-            if journal:
+            if multiple:
+                self.assertEqual(saved_output['capture']['authority']['kind'], 'actor_multiple_journal_snapshot')
+                self.assertEqual(len(saved_output['capture']['authority']['journal']['holes']), 2)
+                self.assertEqual(len(saved_output['capture']['authority']['journal']['cases']), 21)
+                self.assertEqual(len(saved_output['capture']['authority']['proof']), 21)
+            elif journal:
                 self.assertEqual(saved_output['capture']['authority']['kind'], 'actor_taught_journal_snapshot')
                 self.assertEqual(len(saved_output['capture']['authority']['journal']['cases']), 3)
                 self.assertEqual(len(saved_output['capture']['authority']['proof']), 3)
@@ -1196,7 +1395,13 @@ class ActorAuthorityTests(TransactionTestCase):
             self.assertEqual((work.payload, work.result), saved_work)
             self.assertEqual(work.chunks.get(position=0).outputs, saved_output)
             self.assertEqual(self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview").json(), result)
-            if journal:
+            if multiple:
+                from .wiki_actor_authority_multiple_capture import replay_multiple_journal
+                restored_capture = work.chunks.get(position=0).outputs['capture']['authority']
+                with self.assertNumQueries(0):
+                    replayed, unused = replay_multiple_journal(restored_capture)
+                self.assertEqual(replayed['outcome'], result['outcome'])
+            elif journal:
                 from .wiki_actor_authority_journal_capture import replay_taught_journal
                 restored_capture = work.chunks.get(position=0).outputs['capture']['authority']
                 with self.assertNumQueries(0):

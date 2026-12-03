@@ -13,7 +13,7 @@ from .wiki_artifact_knowledge import public_artifact
 from .wiki_authority import (AuthorityContextRequired, AuthorityProfileExceeded, NeedAuthorityRead,
     MAX_AUTHORITY_READS, replay_authority_question)
 from .wiki_authority_definitions import AUTHORITY_REGISTRY, literal_ref, nodes
-from .wiki_authority_knowledge import (ACTOR_AUTHORITY_JOURNAL_PROFILE, ACTOR_AUTHORITY_PROFILES, DERIVED_LINEAGE_PROFILES, RELATIVE_GAP_PROFILES,
+from .wiki_authority_knowledge import (ACTOR_AUTHORITY_MULTIPLE_JOURNAL_PROFILE, ACTOR_AUTHORITY_PROFILES, DERIVED_LINEAGE_PROFILES, RELATIVE_GAP_PROFILES, JOURNAL_PROFILES,
     LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE, SELECTED_QUESTION_PLACEMENT_PROFILES)
 from .wiki_actor_authority_lineage import capture_derived_authority, derive_initial_anchors
 from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE
@@ -147,10 +147,13 @@ def evaluate_actor_authority(world_id, account_id, request):
                 if (record["definition"]["purpose"] == "instrument" and record["supersedes"] and record["supersedes"] not in by_revision
                         and not (derived_lineage is not None and record["supersedes"] in derived_lineage["initial_anchors"])):
                     missing.append(record)
-            if missing and profile == ACTOR_AUTHORITY_JOURNAL_PROFILE and derived_lineage["unresolved_corrections"]:
+            if missing and profile in JOURNAL_PROFILES and derived_lineage["unresolved_corrections"]:
                 from .wiki_actor_authority_journal import derive_taught_journal
-                journal = derive_taught_journal(records, {identity: item["lessons"] for identity, item in by_revision.items()})
-                if any(row["definition"]["family"] != journal["family"] or row["supersedes"] != journal["hole"]["id"] for row in missing):
+                from .wiki_actor_authority_multiple_journal import derive_multiple_journal
+                derive = derive_multiple_journal if profile == ACTOR_AUTHORITY_MULTIPLE_JOURNAL_PROFILE else derive_taught_journal
+                journal = derive(records, {identity: item["lessons"] for identity, item in by_revision.items()})
+                hole_ids = {hole["id"] for hole in journal.get("holes", [journal.get("hole")])}
+                if any(row["definition"]["family"] != journal["family"] or row["supersedes"] not in hole_ids for row in missing):
                     raise InvalidExpression("The exact journal reader requires complete supporting power lineage.")
             if missing and journal is None:
                 relative_gap = any(term["kind"] == "relative" for record in placement_records
@@ -183,7 +186,9 @@ def evaluate_actor_authority(world_id, account_id, request):
                 try:
                     if journal is not None:
                         from .wiki_actor_authority_journal_capture import evaluate_taught_journal
-                        computed, unused, journal_proof = evaluate_taught_journal(authority, derived_lineage, journal)
+                        from .wiki_actor_authority_multiple_capture import evaluate_multiple_journal
+                        evaluate = evaluate_multiple_journal if journal["kind"] == "taught_multiple_journal_order" else evaluate_taught_journal
+                        computed, unused, journal_proof = evaluate(authority, derived_lineage, journal)
                     else:
                         computed, unused = replay_authority_question(authority,
                             **({"_initial_anchors": derived_lineage["initial_anchors"]} if derived_lineage is not None else {}))
@@ -257,7 +262,9 @@ def evaluate_actor_authority(world_id, account_id, request):
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
         if journal is not None and authority is not None:
             from .wiki_actor_authority_journal_capture import capture_taught_journal
-            private_authority = capture_taught_journal(authority, derived_lineage, journal, journal_proof)
+            from .wiki_actor_authority_multiple_capture import capture_multiple_journal
+            capture = capture_multiple_journal if journal["kind"] == "taught_multiple_journal_order" else capture_taught_journal
+            private_authority = capture(authority, derived_lineage, journal, journal_proof)
         else:
             private_authority = capture_derived_authority(authority, derived_lineage) if derived_lineage is not None and authority and (
                 authority.get("kind") == "canonical_authority_question_snapshot") else authority

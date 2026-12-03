@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
 
-function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'audit', data: object = {}) {
+function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'multiple_journal' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const env = { CGS_E2E_AUTHORITY_MODE: mode, CGS_E2E_AUTHORITY_DATA: JSON.stringify(data), CGS_E2E_AUTHORITY_TEMPORAL: mode === 'temporal' ? '1' : '0' }
@@ -14,11 +14,12 @@ function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_g
   return JSON.parse(output.split(/\r?\n/).find(line => line.startsWith('CGS_ACTOR_AUTHORITY_NATIVE='))!.slice('CGS_ACTOR_AUTHORITY_NATIVE='.length))
 }
 
-for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned'] as const) {
+for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned', 'multiple_journal'] as const) {
 const correction = variant === 'correction'
-const noninitial = variant.startsWith('noninitial_')
+const multiple = variant === 'multiple_journal'
+const noninitial = variant.startsWith('noninitial_') || multiple
 const pruned = variant === 'noninitial_pruned'
-test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
+test(multiple ? 'joint missing journal teaches two exact lessons and reopens earlier knowledge' : noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
   test.setTimeout(300_000)
   page.setDefaultTimeout(25_000)
   const began = performance.now()
@@ -50,7 +51,7 @@ test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent a
     await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Mira Character', exact: true }).click()
     await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
     await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption(observer)
-    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill(correction ? '10' : '9')
+    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill(correction || multiple ? '10' : '9')
     await page.getByRole('button', { name: 'Show time', exact: true }).click()
     await expect(panel).toBeVisible()
   }
@@ -92,7 +93,7 @@ test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent a
     expect(review.disclosure.lineage.revision).toBe(ordinal)
     await expect(form.getByRole('button', { name: 'Save knowledge', exact: true })).toBeDisabled()
     if (history && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(false)
-    if (history && !correction) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
+    if (history && !correction && ordinal !== 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
     await form.getByRole('checkbox', { name: 'Teach this exact definition and lineage', exact: true }).check()
     await form.getByRole('spinbutton', { name: 'Learned at time', exact: true }).fill(String(learned))
     if (noninitial) {
@@ -147,37 +148,51 @@ test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent a
   const privateChange = await save(edit, 'Save authority definition')
   await character()
   expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
-  const rootLesson = noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
+  const rootLesson = multiple ? await teach(data.waiver_entry, data.earlier_revision, 9, true, 2) : noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
   const waiverLesson = correction || noninitial ? rootLesson : await teach(data.waiver_entry, data.waiver, 9)
   await page.reload()
-  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (noninitial ? 3 : correction ? 2 : 1))
+  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (multiple ? 2 : noninitial ? 3 : correction ? 2 : 1))
   await character(data.holder)
   await expect(panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true })).toHaveCount(0)
+  let intermediate: unknown
+  let finalLesson: string | undefined
+  if (multiple) {
+    intermediate = await check(questionLesson, 9, 'Unknown from permitted knowledge')
+    await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('joint-knowledge-still-unknown-9.png') })
+    expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
+    await character()
+    finalLesson = await teach(data.waiver_entry, data.missing_revision, 10, true, 3)
+    await page.reload()
+    await expect(panel.locator('#wiki-record-' + finalLesson)).toContainText('Captured family revision 3')
+    await character(data.holder)
+  }
+  const permittedLearned = multiple ? 10 : 9
   const permittedValue = noninitial ? variant !== 'noninitial_correction' : !correction
   const permittedHeading = permittedValue ? 'Condition met from permitted knowledge' : 'Condition unmet from permitted knowledge'
-  const permitted = await check(questionLesson, 9, permittedHeading)
+  const permitted = await check(questionLesson, permittedLearned, permittedHeading)
   expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: permittedValue })
   expect(JSON.stringify(permitted)).not.toContain(privateChange.record_id)
   expect(permitted.context.evidence_version).not.toBe(unknown.context.evidence_version)
   if (noninitial) {
     expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
-    expect(await check(questionLesson, 9, permittedHeading)).toEqual(permitted)
+    if (multiple) expect(await check(questionLesson, 9, 'Unknown from permitted knowledge')).toEqual(intermediate)
+    expect(await check(questionLesson, permittedLearned, permittedHeading)).toEqual(permitted)
   }
   await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('authority-knowledge-permitted.png') })
   const beforeReopen = authorityFixture('audit', data)
   if (noninitial) {
     const packets = beforeReopen.queries.map((row: { capture: { authority: { kind: string; journal?: { cases: unknown[] }; authority?: { revisions: { id: string }[] } } } }) => row.capture.authority)
-      .filter((packet: { kind: string }) => packet.kind === 'actor_taught_journal_snapshot')
+      .filter((packet: { kind: string }) => packet.kind === (multiple ? 'actor_multiple_journal_snapshot' : 'actor_taught_journal_snapshot'))
     expect(packets.length).toBeGreaterThan(0)
     for (const packet of packets) {
       expect(packet.journal.cases).toHaveLength(data.expected_order_cases)
-      expect(packet.authority.revisions.some((row: { id: string }) => row.id === data.missing_revision)).toBe(false)
+      expect(packet.authority.revisions.some((row: { id: string }) => row.id === data.missing_revision || multiple && row.id === data.earlier_revision)).toBe(false)
     }
   }
   await page.reload()
   const reopened = panel.getByRole('form', { name: 'Check actor knowledge', exact: true })
   await expect(reopened.getByRole('spinbutton', { name: 'Rule time', exact: true })).toHaveValue('7')
-  await expect(reopened.getByRole('spinbutton', { name: 'Knowledge as of time', exact: true })).toHaveValue('9')
+  await expect(reopened.getByRole('spinbutton', { name: 'Knowledge as of time', exact: true })).toHaveValue(String(permittedLearned))
   await expect(reopened.getByRole('combobox', { name: 'Bind holder', exact: true })).toHaveValue(data.holder)
   const cachedReply = page.waitForResponse(reply => reply.url().endsWith('/actor-previews') && reply.request().method() === 'POST')
   await reopened.getByRole('button', { name: 'Run knowledge check', exact: true }).click()
@@ -187,6 +202,7 @@ test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent a
   await expect(reopened.getByRole('heading', { name: permittedHeading, exact: true })).toBeVisible()
   const afterReopen = authorityFixture('audit', data)
   expect(afterReopen).toEqual(beforeReopen)
+  if (multiple) await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('joint-reopened-result.png') })
   if (correction) {
     await character()
     await teach(data.waiver_entry, data.waiver, 10, true)
@@ -217,7 +233,7 @@ test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent a
     row.attempts.some(attempt => attempt.return_code === 0) && row.attempts.every(attempt => attempt.receipt_id === null))).toBe(true)
   writeFileSync(info.outputPath('actor-authority-storage.json'), JSON.stringify(afterReopen, null, 2))
   writeFileSync(info.outputPath('actor-authority-results.json'), JSON.stringify({ world: data.world, questionLesson, rootLesson, waiverLesson,
-    privateRevision: privateChange.record_id, unknown, permitted }, null, 2))
+    privateRevision: privateChange.record_id, unknown, intermediate, finalLesson, permitted }, null, 2))
   expect(errors).toEqual([])
   console.log('ACTOR_AUTHORITY_NATIVE_ELAPSED_MS=' + Math.round(performance.now() - began))
 })
