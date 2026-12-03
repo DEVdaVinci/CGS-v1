@@ -83,6 +83,8 @@ export function AuthorityLessonPicker({ worldId, token, sourceEdit, entries, onC
       <h3>{name(definition.entry)} · {definition.purpose}</h3>
       <p>This lesson discloses family revision {review.disclosure.lineage.revision} and its exact saved definition.</p>
       <p>{review.disclosure.lineage.supersedes ? 'Prior revision reference: ' + review.disclosure.lineage.supersedes : 'Initial recorded revision.'}</p>
+      {definition.revision_intent?.kind === 'amendment' && <p>Recorded intent: amendment.</p>}
+      {!definition.revision_intent && review.disclosure.lineage.revision > 1 && <p>No named amendment or correction intent was stored for this earlier revision.</p>}
       {definition.revision_intent?.kind === 'correction' && <p>Correction of recorded revision {definition.revision_intent.corrects}. The erroneous account is replaced.</p>}
       <dl>{Object.entries(metadata ?? {}).map(([key, node]) => <div key={key}><dt>{labels[key] ?? key}</dt><dd>{valueText(node.value)}</dd></div>)}</dl>
       <p>Effective: {definition.effective.terms.map(term => term.kind === 'relative' ? `${term.order} occurrence ${term.event}`

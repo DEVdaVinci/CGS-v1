@@ -53,7 +53,8 @@ def _key(subject, field, qualifier, tick):
     return json.dumps([subject, field, qualifier, tick], sort_keys=True, separators=(",", ":"))
 
 
-def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, _adoptions=None, _initial_anchors=None):
+def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, _adoptions=None,
+        _initial_anchors=None, _taught_journals=None):
     """Use only the exact captured definitions, scope and field values."""
     if (snapshot.get("kind") != "canonical_authority_question_snapshot" or
             (snapshot.get("version"), snapshot.get("profile")) not in (
@@ -69,7 +70,8 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
     for row in rows.values():
         if row["definition"]["purpose"] == "instrument":
             families.setdefault(row["definition"]["family"], []).append(row)
-    families = {family: logical_revisions(values, initial_anchors=_initial_anchors) for family, values in families.items()}
+    families = {family: logical_revisions(values, initial_anchors=_initial_anchors,
+        _taught_order=(_taught_journals or {}).get("orders", {}).get(family)) for family, values in families.items()}
     reads = {row["key"]: row for row in snapshot["reads"]}
     reasons, dependencies, pins = [], [], set(snapshot["selected_revisions"])
     point = snapshot.get("query") or snapshot["frame"]["time"]["terms"][0]["tick"]
@@ -356,7 +358,8 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             # supplying the original clause. Route that possible edge, then
             # let reference_state retain the absent-body uncertainty.
             target_family = target["definition"]["family"] if target is not None else (
-                (_initial_anchors or {}).get(target_id, {}).get("family"))
+                (_initial_anchors or {}).get(target_id, {}).get("family") or
+                (_taught_journals or {}).get("reference_families", {}).get(target_id))
             if target_family is not None:
                 destination = target_family + ":" + literal_ref(metadata["clause"])["id"]
                 incoming.setdefault(destination, []).append(row)
@@ -524,11 +527,12 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
     return result, dependencies
 
 
-def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, _initial_anchors=None):
+def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None,
+        _initial_anchors=None, _taught_journals=None):
     """Evaluate missing adoption evidence without selecting a convenient branch."""
     if snapshot.get("version") not in (4, 5, 6):
         return _compute_authority_question(snapshot, audit=audit, temporal_read=temporal_read,
-            temporal_applicable=temporal_applicable, _initial_anchors=_initial_anchors)
+            temporal_applicable=temporal_applicable, _initial_anchors=_initial_anchors, _taught_journals=_taught_journals)
     pending, completed = [{}], []
     while pending:
         charge_nodes()
@@ -538,7 +542,8 @@ def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, tem
         details = {}
         try:
             result, dependencies = _compute_authority_question(snapshot, audit=details, temporal_read=temporal_read,
-                temporal_applicable=temporal_applicable, _adoptions=choices, _initial_anchors=_initial_anchors)
+                temporal_applicable=temporal_applicable, _adoptions=choices, _initial_anchors=_initial_anchors,
+                _taught_journals=_taught_journals)
         except NeedAdoptionChoice as request:
             pending.extend(({**choices, request.identity: False}, {**choices, request.identity: True}))
             continue
@@ -563,13 +568,15 @@ def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, tem
     return result, dependencies
 
 
-def replay_authority_question(snapshot, *, audit=None, progress=None, _initial_anchors=None):
+def replay_authority_question(snapshot, *, audit=None, progress=None, _initial_anchors=None, _taught_journals=None):
     """Preserve a captured unsupported computation without a database fallback."""
     try:
         if shared_authority_capture(snapshot):
             from .wiki_authority_temporal import replay_temporal_authority
-            return replay_temporal_authority(snapshot, audit=audit, progress=progress, _initial_anchors=_initial_anchors)
-        return resolve_authority_adoptions(snapshot, audit=audit, _initial_anchors=_initial_anchors)
+            return replay_temporal_authority(snapshot, audit=audit, progress=progress,
+                _initial_anchors=_initial_anchors, _taught_journals=_taught_journals)
+        return resolve_authority_adoptions(snapshot, audit=audit, _initial_anchors=_initial_anchors,
+            _taught_journals=_taught_journals)
     except UnsupportedCalculation as error:
         if isinstance(error.__cause__, (DivisionByZero, InvalidOperation)):
             raise CgsError(422, "AUTHORITY_CALCULATION_FAILED", str(error)) from error

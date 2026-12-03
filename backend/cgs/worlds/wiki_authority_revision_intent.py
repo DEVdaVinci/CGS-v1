@@ -1,8 +1,14 @@
 """Explicit record corrections retain the priority of the corrected record."""
 
 
-def logical_revisions(rows, *, initial_anchors=None):
+def logical_revisions(rows, *, initial_anchors=None, _taught_order=None):
     """Collapse only named corrections; legacy rows keep their old positions."""
+    if _taught_order is not None:
+        actual = {row["id"]: row for row in rows}
+        if (sorted(actual) != _taught_order["known_ids"] or any(row["definition"]["family"] != _taught_order["family"]
+                for row in rows) or any(item["id"] not in actual for item in _taught_order["representatives"])):
+            raise ValueError("Use the actual taught bodies with their validated private journal order.")
+        return [{**actual[item["id"]], **item} for item in _taught_order["representatives"]]
     ordered = sorted(rows, key=lambda row: row["revision"])
     by_id, anchors, representatives, paths, ordinals, intents = {}, {}, {}, {}, {}, {}
     for row in ordered:

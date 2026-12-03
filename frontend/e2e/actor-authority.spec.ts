@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
 
-function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'audit', data: object = {}) {
+function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const env = { CGS_E2E_AUTHORITY_MODE: mode, CGS_E2E_AUTHORITY_DATA: JSON.stringify(data), CGS_E2E_AUTHORITY_TEMPORAL: mode === 'temporal' ? '1' : '0' }
@@ -14,15 +14,18 @@ function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_g
   return JSON.parse(output.split(/\r?\n/).find(line => line.startsWith('CGS_ACTOR_AUTHORITY_NATIVE='))!.slice('CGS_ACTOR_AUTHORITY_NATIVE='.length))
 }
 
-for (const correction of [false, true]) {
-test(correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
+for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned'] as const) {
+const correction = variant === 'correction'
+const noninitial = variant.startsWith('noninitial_')
+const pruned = variant === 'noninitial_pruned'
+test(noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
   test.setTimeout(300_000)
   page.setDefaultTimeout(25_000)
   const began = performance.now()
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const resume = process.env.CGS_E2E_ACTOR_AUTHORITY_RESUME
-  const data = resume ? JSON.parse(readFileSync(resume, 'utf8')) : authorityFixture(correction ? 'correction' : 'seed')
+  const data = resume ? JSON.parse(readFileSync(resume, 'utf8')) : authorityFixture(variant)
   writeFileSync(info.outputPath('actor-authority-world.json'), JSON.stringify(data, null, 2))
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -90,9 +93,14 @@ test(correction ? 'taught amendment resolves a derived correction anchor without
     await expect(form.getByRole('button', { name: 'Save knowledge', exact: true })).toBeDisabled()
     if (history && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(false)
     if (history && !correction) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
-    await form.screenshot({ path: info.outputPath('authority-lesson-review-' + (++teachStep) + '.png') })
     await form.getByRole('checkbox', { name: 'Teach this exact definition and lineage', exact: true }).check()
     await form.getByRole('spinbutton', { name: 'Learned at time', exact: true }).fill(String(learned))
+    if (noninitial) {
+      expect(review.disclosure.definition.revision_intent.kind).toBe(variant === 'noninitial_correction' ? 'correction' : 'amendment')
+      if (variant === 'noninitial_correction') await expect(form).toContainText('Correction of recorded revision ' + data.waiver)
+      else await expect(form).toContainText('Recorded intent: amendment.')
+    }
+    await form.screenshot({ path: info.outputPath('authority-lesson-review-' + (++teachStep) + '.png') })
     const saved = await save(form, 'Save knowledge')
     await expect(form).toHaveCount(0)
     return saved.record_id as string
@@ -127,8 +135,9 @@ test(correction ? 'taught amendment resolves a derived correction anchor without
   const existingQuestion = (await existingView.json()).article.artifact_knowledge.find((item: { id: string; revision?: string; learned_at: number; profile?: string }) =>
     item.revision === data.question && item.learned_at === 8 && item.profile === 'cgs.captured-authority-definition-lesson.v1')
   const questionLesson = existingQuestion?.id ?? await teach(data.ability, data.question, 8)
-  const unknown = await check(questionLesson, 8, 'Unknown from permitted knowledge')
-  await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('authority-knowledge-unknown.png') })
+  const baselineHeading = pruned ? 'Condition met from permitted knowledge' : 'Unknown from permitted knowledge'
+  const unknown = await check(questionLesson, 8, baselineHeading)
+  await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath(pruned ? 'authority-knowledge-proven-order.png' : 'authority-knowledge-unknown.png') })
   await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Definitions', exact: true }).click()
   const instruments = page.getByRole('region', { name: 'Issuing powers and modifiers', exact: true })
   await instruments.locator('div').filter({ has: page.getByRole('heading', { name: data.power_name, exact: true }) })
@@ -137,20 +146,34 @@ test(correction ? 'taught amendment resolves a derived correction anchor without
   await edit.getByRole('group', { name: 'Beneficiary or issuing scope', exact: true }).getByRole('combobox', { name: 'Boolean value', exact: true }).selectOption('false')
   const privateChange = await save(edit, 'Save authority definition')
   await character()
-  expect(await check(questionLesson, 8, 'Unknown from permitted knowledge')).toEqual(unknown)
-  const rootLesson = correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
-  const waiverLesson = correction ? rootLesson : await teach(data.waiver_entry, data.waiver, 9)
+  expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
+  const rootLesson = noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
+  const waiverLesson = correction || noninitial ? rootLesson : await teach(data.waiver_entry, data.waiver, 9)
   await page.reload()
-  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (correction ? 2 : 1))
+  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (noninitial ? 3 : correction ? 2 : 1))
   await character(data.holder)
   await expect(panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true })).toHaveCount(0)
-  const permittedHeading = correction ? 'Condition unmet from permitted knowledge' : 'Condition met from permitted knowledge'
+  const permittedValue = noninitial ? variant !== 'noninitial_correction' : !correction
+  const permittedHeading = permittedValue ? 'Condition met from permitted knowledge' : 'Condition unmet from permitted knowledge'
   const permitted = await check(questionLesson, 9, permittedHeading)
-  expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: !correction })
+  expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: permittedValue })
   expect(JSON.stringify(permitted)).not.toContain(privateChange.record_id)
   expect(permitted.context.evidence_version).not.toBe(unknown.context.evidence_version)
+  if (noninitial) {
+    expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
+    expect(await check(questionLesson, 9, permittedHeading)).toEqual(permitted)
+  }
   await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('authority-knowledge-permitted.png') })
   const beforeReopen = authorityFixture('audit', data)
+  if (noninitial) {
+    const packets = beforeReopen.queries.map((row: { capture: { authority: { kind: string; journal?: { cases: unknown[] }; authority?: { revisions: { id: string }[] } } } }) => row.capture.authority)
+      .filter((packet: { kind: string }) => packet.kind === 'actor_taught_journal_snapshot')
+    expect(packets.length).toBeGreaterThan(0)
+    for (const packet of packets) {
+      expect(packet.journal.cases).toHaveLength(data.expected_order_cases)
+      expect(packet.authority.revisions.some((row: { id: string }) => row.id === data.missing_revision)).toBe(false)
+    }
+  }
   await page.reload()
   const reopened = panel.getByRole('form', { name: 'Check actor knowledge', exact: true })
   await expect(reopened.getByRole('spinbutton', { name: 'Rule time', exact: true })).toHaveValue('7')
@@ -170,7 +193,7 @@ test(correction ? 'taught amendment resolves a derived correction anchor without
     await character(data.holder)
     const fullyTaught = await check(questionLesson, 10, permittedHeading)
     expect(fullyTaught.outcome.value).toEqual(permitted.outcome.value)
-    expect(await check(questionLesson, 8, 'Unknown from permitted knowledge')).toEqual(unknown)
+    expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
     expect(await check(questionLesson, 9, permittedHeading)).toEqual(permitted)
     const finalAudit = authorityFixture('audit', data)
     expect(finalAudit.queries.every((row: { source_edit: number; capture: { profile: string; _audit: { source_edit: number } } }) =>
