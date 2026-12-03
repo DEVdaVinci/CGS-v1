@@ -18,14 +18,17 @@ def derive_multiple_journal(records, lesson_evidence):
     return derive_typed_journal(records, lesson_evidence, _legacy=True)
 
 
-def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_family=None):
+def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_family=None, _opaque_family=None):
+    if _opaque_family is not None and (_legacy or _issuing_family is not None):
+        raise InvalidExpression("Choose one compatible opaque journal reader.")
+    opaque_family = _opaque_family if _opaque_family is not None else _issuing_family
     lineage = derive_initial_anchors(records, lesson_evidence)
     unresolved = lineage["unresolved_corrections"]
-    if not unresolved and _issuing_family is None:
+    if not unresolved and opaque_family is None:
         return None
     corrected = {item["corrected"]: item for item in unresolved}
     correctors = {identity for item in unresolved for identity in item["corrections"]}
-    families = {_issuing_family} if _issuing_family is not None else {
+    families = {opaque_family} if opaque_family is not None else {
         row["definition"]["family"] for row in records if row["id"] in correctors}
     if len(families) != 1:
         raise InvalidExpression("Retain one same-kind journal before combining missing records.")
@@ -44,6 +47,8 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
         domain = next(iter(domains))
         if _issuing_family is not None and domain != "issuing_authority":
             raise InvalidExpression("Only an identified issuing journal may retain opaque governing records.")
+        if _opaque_family is not None and domain != "waiver":
+            raise InvalidExpression("This net-effect reader requires one typed waiver journal.")
         operators = {operator for operator in MODIFIER_PERMISSIONS if operator.split(".")[1] == domain}
         if domain == "issuing_authority":
             operators = {"O14.root", "O14.delegation"}
@@ -168,13 +173,13 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
             if not states:
                 break
         for state in states:
-            if _issuing_family is None and any(identity not in by_id for identity in state["representatives"].values()):
+            if opaque_family is None and any(identity not in by_id for identity in state["representatives"].values()):
                 raise InvalidExpression("A governing body remains untaught; retain its compatible completion reader.")
             representatives = [{"id": identity, "logical_revision": anchor, "logical_intent": state["intents"][anchor],
                 "correction_path": state["paths"][identity]} for anchor, identity in sorted(state["representatives"].items(), reverse=True)]
             order = {"family": family, "known_ids": sorted(by_id),
                 "representatives": [item for item in representatives if item["id"] in by_id]}
-            if _issuing_family is not None:
+            if opaque_family is not None:
                 order["opaque_representatives"] = [item for item in representatives if item["id"] not in by_id]
             cases.append({"hypothesis": {"positions": {identity: ordinal for ordinal, identity in sorted(identities.items()) if identity in missing},
                 "records": state["hypotheses"]}, "order": order})
@@ -182,9 +187,11 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
                 raise AuthorityProfileExceeded("The joint journal exceeds its 64-order-case profile.")
     if not cases:
         raise InvalidExpression("The disclosed joint journal has no valid correction history.")
-    return {"kind": "taught_opaque_issuing_journal_order" if _issuing_family is not None else (
-            "taught_multiple_journal_order" if _legacy else "taught_typed_journal_order"), "version": 1,
-        "profile": OPAQUE_ISSUING_JOURNAL_PROFILE if _issuing_family is not None else (
-            MULTIPLE_JOURNAL_PROFILE if _legacy else TYPED_JOURNAL_PROFILE),
+    return {"kind": "taught_opaque_waiver_journal_order" if _opaque_family is not None else (
+        "taught_opaque_issuing_journal_order" if _issuing_family is not None else (
+            "taught_multiple_journal_order" if _legacy else "taught_typed_journal_order")), "version": 1,
+        "profile": "cgs.taught-opaque-waiver-journal.v1" if _opaque_family is not None else (
+            OPAQUE_ISSUING_JOURNAL_PROFILE if _issuing_family is not None else (
+                MULTIPLE_JOURNAL_PROFILE if _legacy else TYPED_JOURNAL_PROFILE)),
         "family": family, "holes": [{"id": identity, "ordinal": positions.get(identity), "intent": "unknown", "logical_anchor": "unknown"}
             for identity in sorted(missing)], "lesson_evidence": {identity: sorted(lesson_evidence[identity]) for identity in sorted(by_id)}, "cases": cases}

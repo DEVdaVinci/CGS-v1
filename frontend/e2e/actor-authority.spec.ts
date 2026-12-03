@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
 
-function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'multiple_journal' | 'linked_journal' | 'linked_correction' | 'opaque_future' | 'opaque_retroactive' | 'audit', data: object = {}) {
+function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'multiple_journal' | 'linked_journal' | 'linked_correction' | 'opaque_future' | 'opaque_retroactive' | 'mixed_waiver_true' | 'mixed_waiver_false' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const env = { CGS_E2E_AUTHORITY_MODE: mode, CGS_E2E_AUTHORITY_DATA: JSON.stringify(data), CGS_E2E_AUTHORITY_TEMPORAL: mode === 'temporal' ? '1' : '0' }
@@ -14,15 +14,16 @@ function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_g
   return JSON.parse(output.split(/\r?\n/).find(line => line.startsWith('CGS_ACTOR_AUTHORITY_NATIVE='))!.slice('CGS_ACTOR_AUTHORITY_NATIVE='.length))
 }
 
-for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned', 'multiple_journal', 'linked_journal', 'linked_correction', 'opaque_future', 'opaque_retroactive'] as const) {
+for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned', 'multiple_journal', 'linked_journal', 'linked_correction', 'opaque_future', 'opaque_retroactive', 'mixed_waiver_true', 'mixed_waiver_false'] as const) {
 const correction = variant === 'correction'
 const opaque = variant === 'opaque_future' || variant === 'opaque_retroactive'
+const mixed = variant === 'mixed_waiver_true' || variant === 'mixed_waiver_false'
 const linked = variant === 'linked_journal' || variant === 'linked_correction'
 const linkedCorrection = variant === 'linked_correction'
-const multiple = variant === 'multiple_journal' || linked
+const multiple = variant === 'multiple_journal' || linked || mixed
 const noninitial = variant.startsWith('noninitial_') || multiple || opaque
 const pruned = variant === 'noninitial_pruned'
-test(opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens explicit disclosure' : linked ? 'linked journal ' + variant + ' teaches waiver and root bodies and reopens earlier knowledge' : multiple ? 'joint missing journal teaches two exact lessons and reopens earlier knowledge' : noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
+test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both disclosures and reopen earlier knowledge' : opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens explicit disclosure' : linked ? 'linked journal ' + variant + ' teaches waiver and root bodies and reopens earlier knowledge' : multiple ? 'joint missing journal teaches two exact lessons and reopens earlier knowledge' : noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
   test.setTimeout(300_000)
   page.setDefaultTimeout(25_000)
   const began = performance.now()
@@ -95,7 +96,7 @@ test(opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens 
     expect(review.disclosure.revision).toBe(revision)
     expect(review.disclosure.lineage.revision).toBe(ordinal)
     await expect(form.getByRole('button', { name: 'Save knowledge', exact: true })).toBeDisabled()
-    if (history && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(false)
+    if (history && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(mixed && revision === data.missing_revision && variant === 'mixed_waiver_true')
     if (history && !correction && ordinal !== 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
     await form.getByRole('checkbox', { name: 'Teach this exact definition and lineage', exact: true }).check()
     await form.getByRole('spinbutton', { name: 'Learned at time', exact: true }).fill(String(learned))
@@ -132,6 +133,10 @@ test(opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens 
     expect(JSON.stringify(result)).not.toContain('source_edit')
     expect(JSON.stringify(result)).not.toContain(data.private_source)
     await expect(form.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+    if (mixed && heading === 'Unknown from permitted knowledge') {
+      await expect(panel.getByLabel('Actor knowledge result')).toContainText('The untaught waiver, its amendment authority or the rule’s effective period remains unresolved from permitted evidence.')
+      await expect(panel.getByLabel('Actor knowledge result')).not.toContainText('Review this condition.')
+    }
     return result
   }
   await character()
@@ -148,12 +153,12 @@ test(opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens 
   await instruments.locator('div').filter({ has: page.getByRole('heading', { name: data.power_name, exact: true }) })
     .getByRole('button', { name: 'Edit authority instrument', exact: true }).click()
   const edit = page.getByRole('form', { name: 'Edit authority instrument', exact: true })
-  if (linked || opaque) await edit.getByRole('combobox', { name: 'Meaning of this edit', exact: true }).selectOption('amendment')
+  if (linked || opaque || mixed) await edit.getByRole('combobox', { name: 'Meaning of this edit', exact: true }).selectOption('amendment')
   await edit.getByRole('group', { name: 'Beneficiary or issuing scope', exact: true }).getByRole('combobox', { name: 'Boolean value', exact: true }).selectOption('false')
   const privateChange = await save(edit, 'Save authority definition')
   await character()
   expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
-  const rootLesson = opaque ? await teach(data.power_entry, data.missing_revision, 9, true, 2) : multiple ? await teach(data.waiver_entry, data.earlier_revision, 9, true, linked ? 3 : 2) : noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
+  const rootLesson = mixed ? await teach(data.power_entry, data.earlier_revision, 9, true, 2) : opaque ? await teach(data.power_entry, data.missing_revision, 9, true, 2) : multiple ? await teach(data.waiver_entry, data.earlier_revision, 9, true, linked ? 3 : 2) : noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
   const waiverLesson = correction || noninitial ? rootLesson : await teach(data.waiver_entry, data.waiver, 9)
   await page.reload()
   await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (opaque ? 2 : linked ? 3 : multiple ? 2 : noninitial ? 3 : correction ? 2 : 1))
@@ -166,13 +171,13 @@ test(opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens 
     await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('joint-knowledge-still-unknown-9.png') })
     expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
     await character()
-    finalLesson = await teach(linked ? data.root_entry : data.waiver_entry, data.missing_revision, 10, true, 3)
+    finalLesson = await teach(linked ? data.root_entry : data.waiver_entry, data.missing_revision, 10, true, mixed ? 2 : 3)
     await page.reload()
-    await expect(panel.locator('#wiki-record-' + finalLesson)).toContainText('Captured family revision 3')
+    await expect(panel.locator('#wiki-record-' + finalLesson)).toContainText('Captured family revision ' + (mixed ? 2 : 3))
     await character(data.holder)
   }
   const permittedLearned = multiple ? 10 : 9
-  const permittedValue = linkedCorrection || variant === 'opaque_retroactive' ? false : noninitial ? variant !== 'noninitial_correction' : !correction
+  const permittedValue = linkedCorrection || variant === 'opaque_retroactive' || variant === 'mixed_waiver_false' ? false : noninitial ? variant !== 'noninitial_correction' : !correction
   const permittedHeading = permittedValue ? 'Condition met from permitted knowledge' : 'Condition unmet from permitted knowledge'
   const permitted = await check(questionLesson, permittedLearned, permittedHeading)
   expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: permittedValue })
@@ -185,7 +190,16 @@ test(opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens 
   }
   await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('authority-knowledge-permitted.png') })
   const beforeReopen = authorityFixture('audit', data)
-  if (noninitial) {
+  if (mixed) {
+    const packets = beforeReopen.queries.map((row: { capture: { authority: { kind: string; records: { id: string }[]; journal: { cases: unknown[] }; proof: { regions: { details: { contexts: boolean[] } }[] } } } }) => row.capture.authority)
+      .filter((packet: { kind: string }) => packet.kind === 'actor_mixed_waiver_snapshot')
+    expect(packets.length).toBeGreaterThan(0)
+    expect(packets.some((packet: { journal: { cases: unknown[] } }) => packet.journal.cases.length === data.expected_order_cases)).toBe(true)
+    for (const packet of packets) {
+      expect(packet.records.some((row: { id: string }) => row.id === data.missing_revision)).toBe(false)
+      expect(packet.proof.regions.some((region: { details: { contexts: boolean[] } }) => region.details.contexts.some(Boolean))).toBe(true)
+    }
+  } else if (noninitial) {
     const packets = beforeReopen.queries.map((row: { capture: { authority: { kind: string; journal?: { cases: unknown[]; journals?: unknown[] }; authority?: { revisions: { id: string }[] } } } }) => row.capture.authority)
       .filter((packet: { kind: string; journal?: { journals?: unknown[] } }) => packet.kind === (opaque ? 'actor_opaque_issuing_snapshot' : linked ? 'actor_linked_journal_snapshot' : multiple ? 'actor_multiple_journal_snapshot' : 'actor_taught_journal_snapshot') && (!linked || packet.journal?.journals?.length === 2))
     expect(packets.length).toBeGreaterThan(0)
@@ -339,8 +353,8 @@ test(relativeGap ? 'relative predecessor remains unknown until explicitly taught
   let reportedUnknown: unknown
   if (relativeGap) {
     reportedUnknown = await check(9, 'Unknown from permitted knowledge')
-    await expect(panel.getByLabel('Actor knowledge result')).toContainText('The predecessor or the rule’s effective period remains unresolved from permitted evidence.')
-    await expect(panel.getByLabel('Actor knowledge result')).toContainText('The predecessor has not been taught. Its governing effect could change the conclusion.')
+    await expect(panel.getByLabel('Actor knowledge result')).toContainText('The untaught waiver, its amendment authority or the rule’s effective period remains unresolved from permitted evidence.')
+    await expect(panel.getByLabel('Actor knowledge result')).not.toContainText('Review this condition.')
     await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('missing-relative-unknown.png') })
     await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption('')
     await page.getByRole('button', { name: 'Show time', exact: true }).click()

@@ -13,7 +13,7 @@ from .wiki_artifact_knowledge import public_artifact
 from .wiki_authority import (AuthorityContextRequired, AuthorityProfileExceeded, NeedAuthorityRead,
     MAX_AUTHORITY_READS, replay_authority_question)
 from .wiki_authority_definitions import AUTHORITY_REGISTRY, literal_ref, nodes
-from .wiki_authority_knowledge import (ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE, ACTOR_AUTHORITY_LINKED_JOURNAL_PROFILE, ACTOR_AUTHORITY_MULTIPLE_JOURNAL_PROFILE, ACTOR_AUTHORITY_PROFILES, DERIVED_LINEAGE_PROFILES, RELATIVE_GAP_PROFILES, JOURNAL_PROFILES,
+from .wiki_authority_knowledge import (ACTOR_AUTHORITY_MIXED_WAIVER_PROFILE, ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE, ACTOR_AUTHORITY_LINKED_JOURNAL_PROFILE, ACTOR_AUTHORITY_MULTIPLE_JOURNAL_PROFILE, ACTOR_AUTHORITY_PROFILES, DERIVED_LINEAGE_PROFILES, RELATIVE_GAP_PROFILES, JOURNAL_PROFILES,
     LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE, SELECTED_QUESTION_PLACEMENT_PROFILES)
 from .wiki_actor_authority_lineage import capture_derived_authority, derive_initial_anchors
 from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE
@@ -147,14 +147,26 @@ def evaluate_actor_authority(world_id, account_id, request):
                 if (record["definition"]["purpose"] == "instrument" and record["supersedes"] and record["supersedes"] not in by_revision
                         and not (derived_lineage is not None and record["supersedes"] in derived_lineage["initial_anchors"])):
                     missing.append(record)
-            if missing and profile == ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE:
+            if missing and profile == ACTOR_AUTHORITY_MIXED_WAIVER_PROFILE:
+                from .wiki_actor_authority_mixed_waiver import derive_mixed_waiver, capture_mixed_waiver
+                mixed = derive_mixed_waiver(records, {identity: item["lessons"] for identity, item in by_revision.items()})
+                if mixed is not None:
+                    reader = readers.setdefault(request["tick"], ActorReader(actor, request, known))
+                    positions = TaughtAuthorityPositions(actor, request, lessons, captured, artifacts, entries, known)
+                    placement = positions.positions(placement_records)
+                    timing_evidence = [{"kind": "event_report", "id": identity} for identity in sorted(positions.reports)] + [
+                        {"kind": "artifact_observation", "id": identity} for identity in sorted(positions.packets)]
+                    completed, abstract = capture_mixed_waiver(definition, bindings, request["tick"], selected.snapshot["revision"],
+                        records, by_revision, reader, derived_lineage, mixed, placement, timing_evidence)
+                    raise AuthorityKnowledgeCompletion(completed, abstract)
+            if missing and profile in (ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE, ACTOR_AUTHORITY_MIXED_WAIVER_PROFILE):
                 from .wiki_actor_authority_opaque_journal import derive_opaque_journals
                 journal = derive_opaque_journals(records, {identity: item["lessons"] for identity, item in by_revision.items()})
             if missing and journal is None and profile in JOURNAL_PROFILES and derived_lineage["unresolved_corrections"]:
                 from .wiki_actor_authority_journal import derive_taught_journal
                 from .wiki_actor_authority_multiple_journal import derive_multiple_journal
                 from .wiki_actor_authority_linked_journal import derive_linked_journals
-                derive = derive_linked_journals if profile in (ACTOR_AUTHORITY_LINKED_JOURNAL_PROFILE, ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE) else (
+                derive = derive_linked_journals if profile in (ACTOR_AUTHORITY_LINKED_JOURNAL_PROFILE, ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE, ACTOR_AUTHORITY_MIXED_WAIVER_PROFILE) else (
                     derive_multiple_journal if profile == ACTOR_AUTHORITY_MULTIPLE_JOURNAL_PROFILE else derive_taught_journal)
                 journal = derive(records, {identity: item["lessons"] for identity, item in by_revision.items()})
             if missing and journal is not None:
