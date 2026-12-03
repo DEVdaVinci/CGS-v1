@@ -13,7 +13,7 @@ from .wiki_artifact_knowledge import public_artifact
 from .wiki_authority import (AuthorityContextRequired, AuthorityProfileExceeded, NeedAuthorityRead,
     MAX_AUTHORITY_READS, replay_authority_question)
 from .wiki_authority_definitions import AUTHORITY_REGISTRY, literal_ref, nodes
-from .wiki_authority_knowledge import (ACTOR_AUTHORITY_DERIVED_PROFILE, ACTOR_AUTHORITY_PROFILES,
+from .wiki_authority_knowledge import (ACTOR_AUTHORITY_RELATIVE_GAP_PROFILE, ACTOR_AUTHORITY_PROFILES, DERIVED_LINEAGE_PROFILES,
     LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE, SELECTED_QUESTION_PLACEMENT_PROFILES)
 from .wiki_actor_authority_lineage import capture_derived_authority, derive_initial_anchors
 from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE
@@ -82,7 +82,7 @@ def evaluate_actor_authority(world_id, account_id, request):
         positions = derived_lineage = None
         entries = {str(actor.pk)}
         try:
-            inventory = taught_inventory(lessons, selected, include_journal_targets=profile == ACTOR_AUTHORITY_DERIVED_PROFILE)
+            inventory = taught_inventory(lessons, selected, include_journal_targets=profile in DERIVED_LINEAGE_PROFILES)
             candidates = {str(actor.pk), *(ref["id"] for ref in request["bindings"].values())}
             for lesson in inventory:
                 candidates.update(lesson.public_refs)
@@ -140,7 +140,7 @@ def evaluate_actor_authority(world_id, account_id, request):
             if not matches_rule_time(selected_numeric, request["tick"]):
                 raise AuthorityKnowledgeCompletion({"applicability": "outside", "revisions": [selected.snapshot["revision"]]},
                     {"kind": "actor_authority_outside", "version": 1, "revision": selected.snapshot["revision"]})
-            if profile == ACTOR_AUTHORITY_DERIVED_PROFILE:
+            if profile in DERIVED_LINEAGE_PROFILES:
                 derived_lineage = derive_initial_anchors(records, {identity: item["lessons"] for identity, item in by_revision.items()})
             missing = []
             for record in records:
@@ -148,9 +148,20 @@ def evaluate_actor_authority(world_id, account_id, request):
                         and not (derived_lineage is not None and record["supersedes"] in derived_lineage["initial_anchors"])):
                     missing.append(record)
             if missing:
-                if any(term["kind"] == "relative" for record in placement_records for term in record["definition"]["effective"]["terms"]):
+                relative_gap = any(term["kind"] == "relative" for record in placement_records
+                    for term in record["definition"]["effective"]["terms"])
+                if relative_gap and profile != ACTOR_AUTHORITY_RELATIVE_GAP_PROFILE:
                     raise InvalidExpression("Incomplete relative lineage requires its joint completion reader.")
                 reader = readers.setdefault(request["tick"], ActorReader(actor, request, known))
+                if relative_gap:
+                    from .wiki_actor_authority_relative_gap import capture_relative_gap
+                    positions = TaughtAuthorityPositions(actor, request, lessons, captured, artifacts, entries, known)
+                    placement = positions.positions(placement_records)
+                    timing_evidence = [{"kind": "event_report", "id": identity} for identity in sorted(positions.reports)] + [
+                        {"kind": "artifact_observation", "id": identity} for identity in sorted(positions.packets)]
+                    completed, abstract = capture_relative_gap(definition, bindings, request["tick"], selected.snapshot["revision"],
+                        records, missing, by_revision, reader, derived_lineage, placement, timing_evidence)
+                    raise AuthorityKnowledgeCompletion(completed, abstract)
                 completed, abstract = missing_waiver_completion(definition, bindings, records, missing, by_revision, reader,
                     **({"derived_lineage": derived_lineage} if derived_lineage is not None else {}))
                 raise AuthorityKnowledgeCompletion(completed, abstract)

@@ -13,7 +13,7 @@ from cgs.worlds.models import (MutationReceipt, WikiArtifactObservation, WikiAss
     WikiRuleRevision, WikiRuleWork, WikiWorld, World)
 from cgs.worlds.services import create_world
 from cgs.worlds.test_wiki_actor_authority import ActorAuthorityTests
-from cgs.worlds.wiki_authority_knowledge import require_authority_knowledge
+from cgs.worlds.wiki_authority_knowledge import require_authority_knowledge, ACTOR_AUTHORITY_PROFILE
 
 if os.environ.get("CGS_E2E_ALLOW_FIXTURES") != "1" or not settings.WIKI_AUTHORITY_KNOWLEDGE_WRITES:
     raise RuntimeError("Use only the explicitly prepared disposable authority-knowledge app.")
@@ -44,7 +44,8 @@ if os.environ.get("CGS_E2E_AUTHORITY_MODE") == "audit":
     print("CGS_ACTOR_AUTHORITY_NATIVE=" + json.dumps(audit, default=str), flush=True)
     sys.exit(0)
 correction = os.environ.get("CGS_E2E_AUTHORITY_MODE") == "correction"
-temporal = os.environ.get("CGS_E2E_AUTHORITY_TEMPORAL") == "1"
+relative_gap = os.environ.get("CGS_E2E_AUTHORITY_MODE") == "relative_gap"
+temporal = os.environ.get("CGS_E2E_AUTHORITY_TEMPORAL") == "1" or relative_gap
 title = ("Corrected authority " if correction else "Reported authority " if temporal else "Taught authority ") + uuid4().hex[:8]
 unused, created = create_world(owner.pk, uuid4(), title)
 fixture = ActorAuthorityTests()
@@ -53,7 +54,7 @@ fixture.path = f"/api/v1/worlds/{fixture.world}/wiki"
 fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "10"})
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
-data = {"title": title, "world": fixture.world, "runtime": role[0]}
+data = {"title": title, "world": fixture.world, "runtime": role[0], "profile": ACTOR_AUTHORITY_PROFILE}
 if correction:
     case = fixture.initial_correction_case()
     question, power, power_definition, waiver = (case[key] for key in ('question', 'power', 'power_definition', 'waiver'))
@@ -64,23 +65,28 @@ if correction:
         waiver=waiver, waiver_entry=waiver_definition['entry'], intervening=case['intervening'],
         corrected=case['corrected'], lesson=case['lesson'])
 elif temporal:
-    lesson, opening = fixture.relative_authority_case()
+    lesson, opening = fixture.relative_authority_case(missing_intermediate=True) if relative_gap else fixture.relative_authority_case()
+    if relative_gap:
+        missing = WikiRuleRevision.objects.get(pk=fixture.relative_prior)
+        data.update(missing_revision=str(missing.pk), waiver_entry=missing.definition["entry"])
     fixture.apply({"op": "edit_event", "event_id": opening, "name": "Opening", "date_precision": "exact", "tick": 9})
     # An explicitly taught older question has its own irrelevant timing. Even
     # contradictory reports about that occurrence cannot govern the selection.
-    selected = WikiArtifactObservation.objects.get(pk=lesson).definition_revision_id
-    numeric = deepcopy(WikiRuleRevision.objects.get(pk=selected).definition)
-    unused_event = fixture.apply({"op": "record_event", "name": "Unused historical occurrence",
-        "date_precision": "exact", "tick": 2, "changes": []})
-    old = deepcopy(numeric)
-    old["effective"]["terms"].append({"kind": "relative", "event": unused_event, "order": "before"})
-    historical = fixture.amend(str(selected), old)
-    current = fixture.amend(historical, numeric)
-    fixture.teach(historical)
-    lesson = fixture.teach(current)
-    unused_reports = [fixture.apply({"op": "record_event_report", "event_id": unused_event,
-        "observer_id": fixture.holder, "title": "Unused date " + str(tick), "learned_at": 8,
-        "reported_tick": tick}) for tick in (2, 6)]
+    unused_reports = []
+    if not relative_gap:
+        selected = WikiArtifactObservation.objects.get(pk=lesson).definition_revision_id
+        numeric = deepcopy(WikiRuleRevision.objects.get(pk=selected).definition)
+        unused_event = fixture.apply({"op": "record_event", "name": "Unused historical occurrence",
+            "date_precision": "exact", "tick": 2, "changes": []})
+        old = deepcopy(numeric)
+        old["effective"]["terms"].append({"kind": "relative", "event": unused_event, "order": "before"})
+        historical = fixture.amend(str(selected), old)
+        current = fixture.amend(historical, numeric)
+        fixture.teach(historical)
+        lesson = fixture.teach(current)
+        unused_reports = [fixture.apply({"op": "record_event_report", "event_id": unused_event,
+            "observer_id": fixture.holder, "title": "Unused date " + str(tick), "learned_at": 8,
+            "reported_tick": tick}) for tick in (2, 6)]
     data.update(lesson=lesson, opening=opening, unused_reports=unused_reports)
 else:
     ability, question, power, power_definition, waiver = fixture.qualification_corpus(retention=False)

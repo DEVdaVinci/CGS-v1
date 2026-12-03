@@ -531,7 +531,7 @@ class ActorAuthorityTests(TransactionTestCase):
         self.assertEqual((result["computation"], result["applicability"], result["outcome"]), ("complete", "outside", None))
 
     @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
-    def relative_authority_case(self):
+    def relative_authority_case(self, *, missing_intermediate=False, ratings=("5", "5")):
         from uuid import uuid4
         from .test_wiki_authority import literal, quantity, ref
         unused, question, original_power, power_definition, waiver = self.qualification_corpus(retention=False)
@@ -554,14 +554,176 @@ class ActorAuthorityTests(TransactionTestCase):
         successor["expression"]["bindings"]["issued_at"] = quantity("5", "tick")
         successor["effective"]["terms"][0]["tick"] = 6
         current = self.amend(prior, successor)
+        self.relative_prior = prior
         lesson = self.teach(question)
         for revision in (original_power, relative_power, waiver, prior, current):
-            self.teach(revision)
-        for identity in (self.a, self.b):
+            if not missing_intermediate or revision != prior:
+                self.teach(revision)
+        for identity, value in zip((self.a, self.b), ratings):
             fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=identity)
+            if fact.value != value:
+                self.apply({"op": "correct_fact", "assertion_id": str(fact.pk), "value": value, "citation_id": self.source})
             self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
                 "source_id": str(fact.pk), "about_tick": 7, "learned_at": 8})
         return lesson, opening
+
+    def test_missing_relative_predecessor_keeps_issuer_unknown_until_taught(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_relative_gap import replay_relative_gap
+        from .wiki_authority_knowledge import ACTOR_AUTHORITY_DERIVED_PROFILE
+        lesson, opening = self.relative_authority_case(missing_intermediate=True)
+        first = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))
+        unknown = first["public"]
+        self.assertEqual((unknown["computation"], unknown["outcome"]["value"]["kind"]), ("complete", "unknown"))
+        legacy = {**self.actor_request(lesson), "_actor_profile": ACTOR_AUTHORITY_DERIVED_PROFILE}
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, legacy)["public"]["computation"], "unsupported")
+        with self.assertNumQueries(0):
+            replay = replay_relative_gap(json.loads(json.dumps(first["capture"]["authority"])))
+        self.assertEqual(replay["outcome"], unknown["outcome"])
+        self.apply({"op": "edit_event", "event_id": opening, "name": "Opening", "date_precision": "exact", "tick": 9})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"], unknown)
+        self.apply({"op": "record_event_report", "event_id": opening, "observer_id": self.holder,
+            "title": "Reported Opening", "learned_at": 9, "reported_tick": 4})
+        reported = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))["public"]
+        self.assertEqual(reported["outcome"]["value"]["kind"], "unknown")
+        self.teach(self.relative_prior, learned=10)
+        taught = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 10))["public"]
+        self.assertEqual(taught["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"], unknown)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))["public"], reported)
+
+    def relative_gap_question(self):
+        lesson, opening = self.relative_authority_case(missing_intermediate=True)
+        selected = WikiArtifactObservation.objects.get(pk=lesson)
+        definition = deepcopy(selected.snapshot["definition"])
+        definition["effective"]["terms"].append({"kind": "relative", "event": opening, "order": "after"})
+        revision = self.amend(str(selected.definition_revision_id), definition)
+        return self.teach(revision), opening
+
+    def assert_relative_gap_period(self, report, applicability):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_relative_gap import replay_relative_gap
+        lesson, opening = self.relative_gap_question()
+        before = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"]
+        self.assertEqual((before["applicability"], before["outcome"]["value"]["kind"]), ("undetermined", "unknown"))
+        self.apply({"op": "record_event_report", "event_id": opening, "observer_id": self.holder,
+            "title": "Reported question boundary", "learned_at": 9, **report})
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))
+        result = captured["public"]
+        self.assertEqual((result["computation"], result["applicability"]), ("complete", applicability), result)
+        self.assertEqual(result["outcome"], None if applicability == "outside" else {
+            "type": "eligibility", "value": {"kind": "unknown", "reason": "Missing taught lineage or relative applicability is unresolved."}})
+        with self.assertNumQueries(0):
+            replay = replay_relative_gap(json.loads(json.dumps(captured["capture"]["authority"])))
+        self.assertEqual((replay["applicability"], replay["outcome"]), (result["applicability"], result["outcome"]))
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"], before)
+
+    def test_missing_relative_question_after6_applies_at7(self):
+        self.assert_relative_gap_period({"reported_tick": 6}, "applies")
+
+    def test_missing_relative_question_after7_is_outside_at7(self):
+        self.assert_relative_gap_period({"reported_tick": 7}, "outside")
+
+    def test_missing_relative_question_range6to7_keeps_joint_applicability(self):
+        self.assert_relative_gap_period({"earliest_tick": 6, "latest_tick": 7}, "undetermined")
+
+    def test_conflicting_missing_relative_reports_cannot_prove_a_boolean(self):
+        from .wiki_actor_preview import evaluate_actor
+        lesson, opening = self.relative_authority_case(missing_intermediate=True, ratings=("0", "5"))
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": False})
+        for tick in (6, 7):
+            self.apply({"op": "record_event_report", "event_id": opening, "observer_id": self.holder,
+                "title": "Conflicting report " + str(tick), "learned_at": 9, "reported_tick": tick})
+        result = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))["public"]
+        self.assertEqual((result["computation"], result["applicability"], result["outcome"]["value"]["kind"]),
+            ("complete", "undetermined", "unknown"))
+        self.assertIn("AUTHORITY_RELATIVE_GAP_CONFLICT", {reason["code"] for reason in result["reasons"]})
+
+    def test_missing_relative_region_overflow_is_unfinished_not_a_boolean(self):
+        from unittest.mock import patch
+        from .wiki_actor_preview import evaluate_actor
+        lesson, unused = self.relative_gap_question()
+        with patch("cgs.worlds.wiki_temporal_regions.MAX_REGIONS", 1):
+            result = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"]
+        self.assertEqual((result["computation"], result["coverage"], result["outcome"]), ("exhausted", "partial", None))
+
+    def test_relative_gap_one_family_cannot_fix_two_failed_conjuncts(self):
+        from .wiki_actor_preview import evaluate_actor
+        lesson, unused = self.relative_authority_case(missing_intermediate=True, ratings=("0", "5"))
+        result = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"]
+        self.assertEqual(result["outcome"]["value"], {"kind": "boolean", "value": False})
+
+    def relative_gap_false_dispositions(self, *, disjunction=False):
+        from .test_wiki_authority import literal
+        lesson, unused = self.relative_authority_case(missing_intermediate=True, ratings=("5", "10"))
+        selected = WikiArtifactObservation.objects.get(pk=lesson)
+        definition = deepcopy(selected.snapshot["definition"])
+        predicate = definition["expression"]["args"][0]
+        if disjunction:
+            predicate["operator"] = "O05"
+        for requirement in predicate["args"]:
+            requirement["bindings"]["when_waived"] = literal("boolean", value=False)
+        return self.teach(self.amend(str(selected.definition_revision_id), definition))
+
+    def test_relative_gap_false_disposition_can_defeat_a_raw_true_predicate(self):
+        from .wiki_actor_preview import evaluate_actor
+        lesson = self.relative_gap_false_dispositions()
+        result = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"]
+        self.assertEqual(result["outcome"]["value"]["kind"], "unknown")
+
+    def test_relative_gap_true_disjunction_is_invariant_under_one_false_disposition(self):
+        from .wiki_actor_preview import evaluate_actor
+        lesson = self.relative_gap_false_dispositions(disjunction=True)
+        result = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))["public"]
+        self.assertEqual(result["outcome"]["value"], {"kind": "boolean", "value": True})
+
+    def test_real_relative_gap_child_reopens_unknown_and_explicitly_taught_true(self):
+        from uuid import uuid4
+        from .models import MutationReceipt, WikiRuleWork, WikiWorld
+        from .test_wiki_authority_preview import AuthorityPreviewTests
+        from .test_wiki_preview_work import PreviewWorkTests
+        from .wiki_temporal_runtime import retire_runtime_logins
+        self.authority_runtime_adapter.stop()
+        with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
+            retire_runtime_logins(admin, retired_roles=[retired], database=admin.info.dbname)
+            lesson, opening = self.relative_authority_case(missing_intermediate=True)
+            self.inline_preview_adapter.stop()
+            saved = []
+
+            def check(learned):
+                request = {key: value for key, value in self.actor_request(lesson, learned).items() if not key.startswith("_")}
+                before = (WikiWorld.objects.get(pk=self.world).edit_counter, MutationReceipt.objects.count())
+                key = str(uuid4())
+                response = self.browser.post(self.path + "/actor-previews", request, content_type="application/json",
+                    headers={"X-CSRFToken": self.token, "Idempotency-Key": key})
+                self.assertIn(response.status_code, (200, 202), response.json())
+                work = WikiRuleWork.objects.get(wiki_id=self.world, payload__preview_key=key)
+                result = response.json() if response.status_code == 200 else PreviewWorkTests.finish(self, work)
+                self.assertTrue(work.process_attempts.filter(return_code=0, receipt__isnull=True).exists())
+                self.assertIsNone(work.original_receipt_id)
+                self.assertEqual((WikiWorld.objects.get(pk=self.world).edit_counter, MutationReceipt.objects.count()), before)
+                saved.append((work, result))
+                return result
+
+            unknown = check(8)
+            self.assertEqual(unknown["outcome"]["value"]["kind"], "unknown")
+            self.apply({"op": "edit_event", "event_id": opening, "name": "Opening", "date_precision": "exact", "tick": 9})
+            self.assertEqual(check(8), unknown)
+            self.apply({"op": "record_event_report", "event_id": opening, "observer_id": self.holder,
+                "title": "Explicit timing", "learned_at": 9, "reported_tick": 4})
+            self.assertEqual(check(9)["outcome"]["value"]["kind"], "unknown")
+            self.teach(self.relative_prior, learned=10)
+            self.assertEqual(check(10)["outcome"]["value"], {"kind": "boolean", "value": True})
+            for work, result in saved:
+                count = work.process_attempts.count()
+                reply = self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview")
+                self.assertEqual(reply.status_code, 200, reply.json())
+                self.assertEqual(reply.json(), result)
+                self.assertEqual(work.process_attempts.count(), count)
+                self.assertEqual(work.chunks.get().outputs["capture"]["_audit"]["source_edit"], work.source_edit)
 
     def test_relative_authority_uses_reported_time_without_canonical_date_fallback(self):
         from .wiki_actor_preview import evaluate_actor
@@ -624,6 +786,12 @@ class ActorAuthorityTests(TransactionTestCase):
         self.assertEqual(work.process_attempts.count(), attempts)
 
     def test_runtime_mixed_lessons_and_actor_result_survive_older_artifact_rollback(self):
+        self.assert_mixed_actor_archive()
+
+    def test_runtime_relative_gap_and_mixed_lessons_survive_older_artifact_rollback(self):
+        self.assert_mixed_actor_archive(relative_gap=True)
+
+    def assert_mixed_actor_archive(self, *, relative_gap=False):
         from uuid import uuid4
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor
@@ -636,11 +804,17 @@ class ActorAuthorityTests(TransactionTestCase):
         schema_settings = dict(connection.settings_dict)
         with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
-            case = self.initial_correction_case()
-            question, lesson = case['question'], case['lesson']
+            if relative_gap:
+                lesson, opening = self.relative_authority_case(missing_intermediate=True)
+                question = str(WikiArtifactObservation.objects.get(pk=lesson).definition_revision_id)
+                self.apply({"op": "record_event_report", "event_id": opening, "observer_id": self.holder,
+                    "title": "Archived reported date", "learned_at": 9, "reported_tick": 4})
+            else:
+                case = self.initial_correction_case()
+                question, lesson = case['question'], case['lesson']
+                self.teach(case['intervening'], learned=9)
             old = self.apply({"op": "record_artifact_observation", "observer_id": self.holder,
                 "source_kind": "definition_revision", "source_id": question, "learned_at": 8})
-            self.teach(case['intervening'], learned=9)
             self.inline_preview_adapter.stop()
             request = {key: value for key, value in self.actor_request(lesson, 9).items() if not key.startswith("_")}
             key = str(uuid4())
@@ -650,10 +824,17 @@ class ActorAuthorityTests(TransactionTestCase):
             work = WikiRuleWork.objects.get(wiki_id=self.world, payload__preview_key=key)
             result = response.json() if response.status_code == 200 else PreviewWorkTests.finish(self, work)
             work.refresh_from_db()
-            self.assertEqual(result['outcome']['value'],{'kind':'boolean','value':False})
+            if relative_gap:
+                self.assertEqual(result['outcome']['value']['kind'], 'unknown')
+            else:
+                self.assertEqual(result['outcome']['value'],{'kind':'boolean','value':False})
             saved_work = deepcopy((work.payload, work.result))
             saved_output = deepcopy(work.chunks.get(position=0).outputs)
-            self.assertEqual(saved_output['capture']['authority']['lineage']['initial_anchors'][case['waiver']]['ordinal'],1)
+            if relative_gap:
+                self.assertEqual(saved_output['capture']['authority']['kind'], 'actor_authority_relative_gap')
+                self.assertTrue(saved_output['capture']['authority']['regions'])
+            else:
+                self.assertEqual(saved_output['capture']['authority']['lineage']['initial_anchors'][case['waiver']]['ordinal'],1)
             saved_lessons = list(WikiArtifactObservation.objects.filter(observer_id=self.holder).order_by("pk").values(
                 "id", "format_version", "snapshot", "source_edit", "public_refs"))
             runtime_settings = dict(connection.settings_dict)
@@ -679,6 +860,12 @@ class ActorAuthorityTests(TransactionTestCase):
             self.assertEqual((work.payload, work.result), saved_work)
             self.assertEqual(work.chunks.get(position=0).outputs, saved_output)
             self.assertEqual(self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview").json(), result)
+            if relative_gap:
+                from .wiki_actor_authority_relative_gap import replay_relative_gap
+                restored_capture = work.chunks.get(position=0).outputs['capture']['authority']
+                with self.assertNumQueries(0):
+                    replayed = replay_relative_gap(restored_capture)
+                self.assertEqual(replayed['outcome'], result['outcome'])
             with connection.cursor() as cursor:
                 cursor.execute("SELECT current_user, to_regclass('wiki_authority_target')")
                 actual_user, target_index = cursor.fetchone()

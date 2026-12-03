@@ -132,8 +132,12 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
   const namedOutputs = pairs(preview.result?.outcome?.type === 'mechanism_outputs' ? preview.result.outcome.value
     : preview.result?.reasons.find(item => item.code === 'NAMED_OUTPUTS')?.actual)
   const reasonLabels: Record<string, string> = { ...authorityReasonLabels,
-    AUTHORITY_LINEAGE_UNRESOLVED: 'The taught predecessor could change the conclusion. More lineage evidence is needed.',
+    AUTHORITY_LINEAGE_UNRESOLVED: 'The predecessor has not been taught. Its governing effect could change the conclusion.',
     AUTHORITY_LINEAGE_INVARIANT: 'The conclusion is unchanged across the compatible effects of the untaught predecessor.',
+    AUTHORITY_RELATIVE_GAP_VALUE: 'The conclusion is unchanged across the compatible effects of the untaught predecessor.',
+    AUTHORITY_RELATIVE_GAP_ABSENT: 'This rule is outside its effective period under the permitted timing evidence.',
+    AUTHORITY_RELATIVE_GAP_CONFLICT: 'The disclosed timing reports conflict. An authority conclusion cannot be established.',
+    AUTHORITY_RELATIVE_GAP_UNDETERMINED: 'The predecessor or the rule’s effective period remains unresolved from permitted evidence.',
     DISCLOSED_AWARD_MET: 'A disclosed award meets the award route.',
     GRANT_KNOWLEDGE_REQUIRED: 'No dated grant assessment has been disclosed for this holder and ability.',
     GRANT_ASSESSMENT_PASSED: 'The disclosed grant assessment permits this dated activation check.',

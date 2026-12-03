@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
 
-function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'audit', data: object = {}) {
+function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const env = { CGS_E2E_AUTHORITY_MODE: mode, CGS_E2E_AUTHORITY_DATA: JSON.stringify(data), CGS_E2E_AUTHORITY_TEMPORAL: mode === 'temporal' ? '1' : '0' }
@@ -174,7 +174,7 @@ test(correction ? 'taught amendment resolves a derived correction anchor without
     expect(await check(questionLesson, 9, permittedHeading)).toEqual(permitted)
     const finalAudit = authorityFixture('audit', data)
     expect(finalAudit.queries.every((row: { source_edit: number; capture: { profile: string; _audit: { source_edit: number } } }) =>
-      row.capture.profile === 'actor-authority-v2.4' && row.capture._audit.source_edit === row.source_edit)).toBe(true)
+      row.capture.profile === data.profile && row.capture._audit.source_edit === row.source_edit)).toBe(true)
     expect(finalAudit.queries.some((row: { capture: { authority: { lineage?: { initial_anchors: Record<string, unknown> } } } }) =>
       row.capture.authority.lineage?.initial_anchors[data.waiver])).toBe(true)
     await page.reload()
@@ -201,12 +201,13 @@ test(correction ? 'taught amendment resolves a derived correction anchor without
 
 }
 
-test('reported occurrence time enables taught authority and reopens its actor Timeline evidence', async ({ page }, info) => {
+for (const relativeGap of [false, true]) {
+test(relativeGap ? 'relative predecessor remains unknown until explicitly taught and saved results reopen' : 'reported occurrence time enables taught authority and reopens its actor Timeline evidence', async ({ page }, info) => {
   test.setTimeout(240_000)
   page.setDefaultTimeout(25_000)
   const began = performance.now()
   const resume = process.env.CGS_E2E_ACTOR_TEMPORAL_RESUME
-  const data = resume ? JSON.parse(readFileSync(resume, 'utf8')) : authorityFixture('temporal')
+  const data = resume ? JSON.parse(readFileSync(resume, 'utf8')) : authorityFixture(relativeGap ? 'relative_gap' : 'temporal')
   writeFileSync(info.outputPath('actor-authority-world.json'), JSON.stringify(data, null, 2))
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -228,7 +229,7 @@ test('reported occurrence time enables taught authority and reopens its actor Ti
     await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Mira Character', exact: true }).click()
     await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
     await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption(actor)
-    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill('9')
+    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill(relativeGap ? '10' : '9')
     await page.getByRole('button', { name: 'Show time', exact: true }).click()
     await expect(panel).toBeVisible()
   }
@@ -281,7 +282,55 @@ test('reported occurrence time enables taught authority and reopens its actor Ti
   await expect(form).toHaveCount(0)
   await character(data.holder)
   expect(await check(8, 'Unknown from permitted knowledge')).toEqual(unknown)
-  const permitted = await check(9, 'Condition met from permitted knowledge')
+  let missingLesson: string | undefined
+  let reportedUnknown: unknown
+  if (relativeGap) {
+    reportedUnknown = await check(9, 'Unknown from permitted knowledge')
+    await expect(panel.getByLabel('Actor knowledge result')).toContainText('The predecessor or the rule’s effective period remains unresolved from permitted evidence.')
+    await expect(panel.getByLabel('Actor knowledge result')).toContainText('The predecessor has not been taught. Its governing effect could change the conclusion.')
+    await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('missing-relative-unknown.png') })
+    await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption('')
+    await page.getByRole('button', { name: 'Show time', exact: true }).click()
+    await panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true }).click()
+    const disclosure = panel.getByRole('form', { name: 'Record artifact knowledge', exact: true })
+    await disclosure.getByRole('combobox', { name: 'Lesson type', exact: true }).selectOption('authority_definition')
+    const catalogue = page.waitForResponse(response => response.url().includes('/authority-definitions?') && response.url().includes('entry_id=' + data.waiver_entry))
+    await disclosure.getByRole('combobox', { name: 'Definition article', exact: true }).selectOption(data.waiver_entry)
+    const choices = await (await catalogue).json()
+    const revisions = disclosure.getByRole('combobox', { name: 'Captured authority revision', exact: true })
+    if (!choices.definitions.some((row: { id: string }) => row.id === data.missing_revision)) {
+      await revisions.selectOption(choices.definitions[0].id)
+      const history = page.waitForResponse(response => response.url().includes('/authority-definition-families/') && response.url().includes('/revisions?'))
+      await disclosure.getByRole('button', { name: 'Load earlier family revisions', exact: true }).click()
+      expect((await history).status()).toBe(200)
+    }
+    await revisions.selectOption(data.missing_revision)
+    const review = page.waitForResponse(response => response.url().endsWith('/artifact-disclosures') && response.request().method() === 'POST')
+    await disclosure.getByRole('button', { name: 'Review authority disclosure', exact: true }).click()
+    const reviewed = await (await review).json()
+    expect(reviewed.disclosure.revision).toBe(data.missing_revision)
+    expect(reviewed.disclosure.lineage.revision).toBe(2)
+    await disclosure.getByRole('checkbox', { name: 'Teach this exact definition and lineage', exact: true }).check()
+    await disclosure.getByRole('spinbutton', { name: 'Learned at time', exact: true }).fill('10')
+    await disclosure.screenshot({ path: info.outputPath('missing-relative-disclosure.png') })
+    pending = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
+    await disclosure.getByRole('button', { name: 'Save knowledge', exact: true }).click()
+    reply = await pending
+    for (let step = 0; reply.status() === 202 && step < 16; step++) {
+      pending = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
+      await page.getByRole('button', { name: 'Continue validation', exact: true }).click()
+      reply = await pending
+    }
+    expect(reply.status(), await reply.text()).toBe(200)
+    missingLesson = (await reply.json()).record_id
+    await expect(disclosure).toHaveCount(0)
+    await page.reload()
+    await expect(panel.locator('#wiki-record-' + missingLesson)).toContainText('Learned at time 10')
+    await character(data.holder)
+    expect(await check(8, 'Unknown from permitted knowledge')).toEqual(unknown)
+    expect(await check(9, 'Unknown from permitted knowledge')).toEqual(reportedUnknown)
+  }
+  const permitted = await check(relativeGap ? 10 : 9, 'Condition met from permitted knowledge')
   expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: true })
   expect(permitted.visible_dependencies).toContainEqual({ kind: 'event_report', id: report })
   for (const id of data.unused_reports ?? []) expect(permitted.visible_dependencies).not.toContainEqual({ kind: 'event_report', id })
@@ -296,7 +345,7 @@ test('reported occurrence time enables taught authority and reopens its actor Ti
   await reported.screenshot({ path: info.outputPath('actor-authority-reported-time.png') })
   await page.goto(articleUrl)
   const reopened = panel.getByRole('form', { name: 'Check actor knowledge', exact: true })
-  await expect(reopened.getByRole('spinbutton', { name: 'Knowledge as of time', exact: true })).toHaveValue('9')
+  await expect(reopened.getByRole('spinbutton', { name: 'Knowledge as of time', exact: true })).toHaveValue(relativeGap ? '10' : '9')
   const cached = page.waitForResponse(response => response.url().endsWith('/actor-previews') && response.request().method() === 'POST')
   await reopened.getByRole('button', { name: 'Run knowledge check', exact: true }).click()
   const reopenedReply = await cached
@@ -305,6 +354,8 @@ test('reported occurrence time enables taught authority and reopens its actor Ti
   expect(authorityFixture('audit', data)).toEqual(before)
   await reopened.screenshot({ path: info.outputPath('actor-authority-temporal-reopened.png') })
   expect(errors).toEqual([])
-  writeFileSync(info.outputPath('actor-authority-temporal-results.json'), JSON.stringify({ ...data, report, unknown, permitted, storage: before }, null, 2))
+  writeFileSync(info.outputPath('actor-authority-temporal-results.json'), JSON.stringify({ ...data, report, missingLesson, unknown, reportedUnknown, permitted, storage: before }, null, 2))
   console.log('ACTOR_AUTHORITY_TEMPORAL_NATIVE_ELAPSED_MS=' + Math.round(performance.now() - began))
 })
+
+}
