@@ -722,6 +722,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 can_edit=can_edit(membership), edit_counter=wiki.edit_counter if wiki else 0,
                 history_authoring=bool(settings.WIKI_SYMBOLIC_HISTORY_WRITES),
                 authority_authoring=bool(settings.WIKI_SCOPED_AUTHORITY_WRITES),
+                authority_enactment_authoring=bool(settings.WIKI_AUTHORITY_ENACTMENT_WRITES),
                 rule_policy=wiki.rule_policy if wiki else "flag",
                 shared_library=describe_library(world_id),
                 mechanisms=[{"id": str(row.pk), "revision": row.revision, "definition": row.definition}

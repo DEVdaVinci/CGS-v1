@@ -6,7 +6,7 @@ import { getWiki, getWikiAuthorityCatalog, getWikiAuthorityHistory, getWikiAutho
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 
 export const authorityRegistry = '00000000-0000-4000-8000-000000000021'
-type AuthorityDraft = WikiAuthorityDefinition & { format_version: 3; revision_intent: NonNullable<WikiAuthorityDefinition['revision_intent']> }
+type AuthorityDraft = WikiAuthorityDefinition & { format_version: 3 | 4; revision_intent: NonNullable<WikiAuthorityDefinition['revision_intent']> }
 const constant = (value: Parameters<typeof valueNode>[0]) => valueNode(value)
 function valueNode(value: { kind: string; value?: string | boolean; ref?: { id: string; kind: string }; decimal?: string; unit?: string }): Expr { return { kind: 'const', value } }
 const text = (value: string) => constant({ kind: 'text', value })
@@ -51,11 +51,12 @@ function initialDefinition(instrument: boolean): AuthorityDraft {
     }) as unknown as WikiAuthorityDefinition['expression'] }
 }
 
-export function AuthorityForm({ entries, fields, events, revisions, correctable, revision, instrument = false, entry, at, ...actions }: FormActions & {
+export function AuthorityForm({ entries, fields, events, revisions, correctable, revision, instrument = false, entry, at, enactmentEnabled = false, ...actions }: FormActions & {
   entries: WikiEntry[]; fields: WikiField[]; events: WikiEvent[]; revisions: WikiAuthorityRevision[]; correctable?: string[]; revision?: WikiAuthorityRevision; instrument?: boolean; entry?: WikiEntry; at: number | null
+  enactmentEnabled?: boolean
 }) {
   const [definition, setDefinition] = useState<AuthorityDraft>(() => revision ? { ...revision.definition,
-    format_version: 3, revision_intent: { kind: 'amendment' } } : { ...initialDefinition(instrument), ...(entry ? { entry: entry.id } : {}),
+    format_version: revision.definition.format_version === 4 ? 4 : 3, revision_intent: { kind: 'amendment' } } : { ...initialDefinition(instrument), ...(entry ? { entry: entry.id } : {}),
       ...(entry?.kind === 'ability' && !instrument ? { purpose: 'acquisition' as const, result_domain: 'eligibility' as const, roles: { holder: 'character' } } : {}) })
   const [policy, setPolicy] = useState<'strict' | 'flag'>('flag')
   const node = asNode(definition), isInstrument = definition.purpose === 'instrument'
@@ -90,6 +91,25 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
         corrects => update({ revision_intent: { kind: 'correction', corrects } }))}
       <p>Corrections replace the named erroneous account. In-world amendments require independent authority; they do not establish their own right to govern.</p>
     </>}
+    {revision && isInstrument && ['O14.waiver', 'O14.replacement', 'O14.priority'].includes(node.operator) && <fieldset disabled={!enactmentEnabled}>
+      <legend>Enactment and displacement scope</legend>
+      <label className="field">Scope of this reissue<select value={definition.enactment?.kind ?? 'universal_scope'} onChange={event => update({
+        format_version: 4, enactment: event.currentTarget.value === 'exact_scope'
+          ? { kind: 'exact_scope', bindings: { [role]: { kind: subjectKind, id: '' } } } : { kind: 'universal_scope' },
+      })}>
+        <option value="universal_scope">All beneficiaries under independently established scope</option>
+        <option value="exact_scope">Only one explicitly bound beneficiary</option>
+      </select></label>
+      {definition.enactment?.kind === 'exact_scope' && <>
+        <p>This reissue displaces the earlier instrument only for the named {role}. Its independent issuing path is checked with this saved binding.</p>
+        {select('Enacted beneficiary', definition.enactment.bindings[role]?.id ?? '', entries.filter(entry => subjectKind === 'entity'
+          || (subjectKind === 'character' ? ['person', 'organism'].includes(entry.kind) : entry.kind === subjectKind)), id => update({
+          format_version: 4, enactment: { kind: 'exact_scope', bindings: { [role]: { kind: subjectKind, id } } },
+        }))}
+      </>}
+      <p>The applicability predicate below is separate from this displacement scope. A person chosen in Preview does not supply an enactment binding.</p>
+      {!enactmentEnabled && <p>Explicit enactment authoring requires its compatible deployment.</p>}
+    </fieldset>}
     {!isInstrument && <label className="field">Question phase<select value={definition.purpose} disabled={Boolean(revision)} onChange={event => {
       const purpose = event.currentTarget.value as 'compliance' | 'feasibility' | 'acquisition' | 'retention'
       const nextRole = ['acquisition', 'retention'].includes(purpose) ? 'holder' : 'subject'
@@ -191,20 +211,22 @@ function useAuthorityCatalogue(worldId: string, sourceEdit: number, entryId?: st
   return { rows, busy, error, next, more }
 }
 
-export function AuthorityPanel({ worldId, sourceEdit, entryId, entries, onEdit, onPreview }: {
+export function AuthorityPanel({ worldId, sourceEdit, entryId, entries, onEdit, onPreview, enactmentEnabled = false }: {
   worldId: string; sourceEdit: number; entryId?: string; entries: WikiEntry[]
+  enactmentEnabled?: boolean
   onEdit?: (instrument: boolean, revision?: WikiAuthorityRevision) => void; onPreview?: (revision: WikiAuthorityRevision) => void
 }) {
   const page = useAuthorityCatalogue(worldId, sourceEdit, entryId)
   return <section aria-label="Authority definitions">
     {page.busy && <p role="status">Reading authority definitions…</p>}{page.error && <p role="alert">{page.error}</p>}
-    {(page.rows.length > 0 || onEdit || !entryId) && <AuthorityDefinitions revisions={page.rows} entries={entries} onEdit={onEdit} onPreview={onPreview} />}
+    {(page.rows.length > 0 || onEdit || !entryId) && <AuthorityDefinitions revisions={page.rows} entries={entries} onEdit={onEdit} onPreview={onPreview} enactmentEnabled={enactmentEnabled} />}
     {page.next && <button type="button" className="button secondary" disabled={page.busy} onClick={() => void page.more()}>Load more authority definitions</button>}
   </section>
 }
 
-export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision, instrument, entry, at, ...actions }: FormActions & {
+export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision, instrument, entry, at, enactmentEnabled = false, ...actions }: FormActions & {
   worldId: string; sourceEdit: number; entries: WikiEntry[]; fields: WikiField[]; revision?: WikiAuthorityRevision; instrument?: boolean; entry?: WikiEntry; at: number | null
+  enactmentEnabled?: boolean
 }) {
   const catalogue = useAuthorityCatalogue(worldId, sourceEdit)
   const [events, setEvents] = useState<WikiEvent[]>([]), [history, setHistory] = useState<(WikiAuthorityRevision & { correctable: boolean })[]>([])
@@ -247,7 +269,7 @@ export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision
     {catalogue.next && <button type="button" className="button secondary" disabled={catalogue.busy || actions.busy} onClick={() => void catalogue.more()}>Load more target definitions</button>}
     {before !== null && <button type="button" className="button secondary" disabled={reading || actions.busy} onClick={() => void older()}>Load earlier family revisions</button>}
     {ready && <AuthorityForm {...actions} entries={entries} fields={fields} events={events} revisions={revisions} revision={revision} instrument={instrument} entry={entry}
-      correctable={history.filter(row => row.correctable).map(row => row.id)} at={at} />}
+      correctable={history.filter(row => row.correctable).map(row => row.id)} at={at} enactmentEnabled={enactmentEnabled} />}
     {!ready && <button type="button" className="button secondary" onClick={actions.onCancel}>Close</button>}
   </section>
 }
@@ -272,9 +294,10 @@ function AuthorityEffectiveTerms({ value, events, onChange }: { value: WikiAutho
   </div>)}<button type="button" className="button secondary" onClick={() => onChange({ ...value, terms: [...value.terms, { kind: 'upper', tick: 0, inclusive: false }] })}>Add effective bound</button></fieldset>
 }
 
-export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview }: {
+export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview, enactmentEnabled = false }: {
   revisions: WikiAuthorityRevision[]; entries: WikiEntry[]; onEdit?: (instrument: boolean, revision?: WikiAuthorityRevision) => void
   onPreview?: (revision: WikiAuthorityRevision) => void
+  enactmentEnabled?: boolean
 }) {
   return <>{[false, true].map(instrument => <section key={String(instrument)} className="wiki-block" aria-label={instrument ? 'Issuing powers and modifiers' : 'Authority questions'}>
     <div className="wiki-card-heading"><h2>{instrument ? 'Issuing powers and modifiers' : 'Authority questions'}</h2>
@@ -286,7 +309,9 @@ export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview }: 
         {' · '}{textValue(asNode(row.definition).bindings.operation)}</p>
       <p>Issuer: {entries.find(entry => entry.id === refId(asNode(row.definition).bindings.issuer))?.name ?? 'Recorded issuer'}
         {' · '}Jurisdiction or domain: {entries.find(entry => entry.id === refId(asNode(row.definition).bindings.jurisdiction))?.name ?? 'Recorded domain'}</p>
-      {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(instrument, row)}>Edit authority {instrument ? 'instrument' : 'question'}</button>}
+      {row.definition.enactment && <p>Reissue scope: {row.definition.enactment.kind === 'universal_scope' ? 'All beneficiaries under independently established scope'
+        : Object.entries(row.definition.enactment.bindings).map(([role, party]) => `${role}: ${entries.find(entry => entry.id === party.id)?.name ?? 'Saved beneficiary'}`).join(', ')}</p>}
+      {onEdit && <button type="button" className="button secondary" disabled={row.definition.format_version === 4 && !enactmentEnabled} onClick={() => onEdit(instrument, row)}>Edit authority {instrument ? 'instrument' : 'question'}</button>}
       {!instrument && onPreview && <button type="button" className="button secondary" onClick={() => onPreview(row)}>Evaluate authority question</button>}
     </div>)}
   </section>)}</>

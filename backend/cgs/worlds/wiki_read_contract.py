@@ -4,7 +4,7 @@ from cgs.api import CgsError
 
 
 WIKI_READ_VERSION_HEADER = "X-CGS-Wiki-Read-Version"
-WIKI_READ_VERSION = "8"
+WIKI_READ_VERSION = "9"
 
 
 def require_compatible_reader(request):

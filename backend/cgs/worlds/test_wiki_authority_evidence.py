@@ -32,7 +32,7 @@ class AuthorityFindingEvidenceTests(TransactionTestCase):
         self.correct_a()
         finding = self.check()
         original = deepcopy((finding.result, finding.snapshots))
-        self.assertEqual(finding.snapshots[0]["version"], 4)
+        self.assertEqual(finding.snapshots[0]["version"], 6)
         from .wiki_authority_evidence import operational_evidence_query
         from .wiki_operational_rules import describe_check
         from django.db import connection

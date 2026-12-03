@@ -45,7 +45,7 @@ class AuthorityAdoptionTests(TransactionTestCase):
         self.amend(self.waiver, attempted)
         current = WikiRuleEvaluation.objects.filter(check_id=original.check_id).latest("source_edit")
         self.assertEqual(current.result["outcome"]["value"], {"kind": "boolean", "value": True})
-        self.assertEqual(current.snapshots[0]["version"], 4)
+        self.assertEqual(current.snapshots[0]["version"], 6)
         from .wiki_authority import replay_authority_question
         from .wiki_authority_definitions import AUTHORITY_INTENT_PROFILE
         from django.db import connection

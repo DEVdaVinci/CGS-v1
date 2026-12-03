@@ -36,7 +36,7 @@ class AuthorityCursorSupported(Func):
 for _authority_part in ("inventory", "capture"):
     _authority_value = "(%(expressions)s->'temporal'->'" + _authority_part + "')"
     _authority_pairs = ",".join("'" + json.dumps([version, profile]) + "'::jsonb" for version, profile in AUTHORITY_READERS)
-    AuthorityCursorSupported.template = "(" + AuthorityCursorSupported.template + " AND (NOT (%(expressions)s ? 'temporal') OR NOT (%(expressions)s->'temporal' ? '" + _authority_part + "') OR COALESCE((" + _authority_value + "->>'kind')='canonical_authority_question_snapshot' AND jsonb_build_array(" + _authority_value + "->'version'," + _authority_value + "->'profile') IN (" + _authority_pairs + ") AND (" + _authority_value + "->'version' <> '4'::jsonb OR jsonb_typeof(" + _authority_value + "->'temporal')='boolean'),FALSE)))"
+    AuthorityCursorSupported.template = "(" + AuthorityCursorSupported.template + " AND (NOT (%(expressions)s ? 'temporal') OR NOT (%(expressions)s->'temporal' ? '" + _authority_part + "') OR COALESCE((" + _authority_value + "->>'kind')='canonical_authority_question_snapshot' AND jsonb_build_array(" + _authority_value + "->'version'," + _authority_value + "->'profile') IN (" + _authority_pairs + ") AND (" + _authority_value + "->'version' NOT IN ('4'::jsonb,'5'::jsonb,'6'::jsonb) OR jsonb_typeof(" + _authority_value + "->'temporal')='boolean'),FALSE)))"
 
 
 class LegacyResponseCursorSupported(Func):

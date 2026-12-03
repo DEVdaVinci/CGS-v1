@@ -8,7 +8,7 @@ from .wiki_expressions import InvalidExpression, validate_expression
 from .wiki_rule_revisions import _rule_bounds
 from .wiki_schema import ACTORS, ENTITY_KINDS, MAX_CLOCK
 from .wiki_authority_profiles import (AUTHORITY_PROFILE, AUTHORITY_TEMPORAL_PROFILE, AUTHORITY_INTENT_PROFILE,
-    AUTHORITY_ADOPTION_PROFILE, shared_authority_capture)
+    AUTHORITY_ADOPTION_PROFILE, AUTHORITY_ENACTMENT_PROFILE, AUTHORITY_SELECTION_PROFILE, shared_authority_capture)
 
 
 AUTHORITY_REGISTRY = "00000000-0000-4000-8000-000000000021"
@@ -109,6 +109,17 @@ def validate_authority_definition(wiki, definition):
         if node.get("kind") != "call":
             raise InvalidExpression("Choose the declared governing or instrument operation.")
         operator, bindings = node["operator"], node["bindings"]
+        if definition.get("format_version") == 4:
+            if operator not in MODIFIER_PERMISSIONS:
+                raise InvalidExpression("Explicit enactment scope belongs to a modifying instrument.")
+            enactment = definition["enactment"]
+            if enactment["kind"] == "exact_scope":
+                if set(enactment["bindings"]) != set(definition["roles"]):
+                    raise InvalidExpression("Bind every declared beneficiary role explicitly for this scoped reissue.")
+                for role, reference in enactment["bindings"].items():
+                    if reference["kind"] != definition["roles"][role]:
+                        raise InvalidExpression("The enactment beneficiary must have the declared role type.")
+                    _entry_reference(wiki, {"kind": "const", "value": {"kind": "ref", "ref": reference}})
         if not COMMON <= bindings.keys():
             raise InvalidExpression("Declare issuer, jurisdiction and operation explicitly.")
         _entry_reference(wiki, bindings["issuer"], party=True)

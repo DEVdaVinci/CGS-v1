@@ -77,7 +77,7 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
-    if definition.get("format_version") == 3:
+    if definition.get("format_version") in (3, 4):
         from .wiki_authority_definitions import AUTHORITY_REGISTRY
         if definition["registry"] != AUTHORITY_REGISTRY or "outputs" in definition or definition.get("stages"):
             reject("UNSUPPORTED_DEFINITION_FORMAT", "Use the registered explicit revision-intent reader.")
@@ -89,6 +89,10 @@ def save_rule_revision(wiki, command):
         from .wiki_authority_runtime import require_authority_runtime
         require_authority_runtime(command, force=True)
         validate_authority_definition(wiki, definition)
+        if definition.get("format_version") == 4:
+            from django.conf import settings
+            if not getattr(settings, "WIKI_AUTHORITY_ENACTMENT_WRITES", False):
+                raise CgsError(503, "ENACTMENT_AUTHORING_UNAVAILABLE", "Explicit enactment requires its compatible deployment and reader.")
     elif definition["purpose"] == "mechanism":
         from .wiki_mechanisms import MechanismCompiler
         from .wiki_expressions import InvalidExpression
@@ -135,9 +139,11 @@ def save_rule_revision(wiki, command):
         if definition["purpose"] == "instrument" and previous.definition.get("result_domain") != definition.get("result_domain"):
             reject("INSTRUMENT_KIND_CHANGED", "Create a separate instrument for a different kind of legal effect.")
 
-    if previous is not None and previous.definition.get("format_version") == 3 and definition.get("format_version") != 3:
+    if previous is not None and previous.definition.get("format_version", 1) >= 3 and definition.get("format_version", 1) < previous.definition["format_version"]:
         reject("RETAIN_REVISION_INTENT", "Keep the explicit amendment/correction reader and choose this edit's intent.")
-    if definition.get("format_version") == 3:
+    if definition.get("format_version") in (3, 4):
+        if definition.get("format_version") == 4 and previous is None:
+            reject("INVALID_ENACTMENT_REISSUE", "Choose the earlier instrument whose scoped force this reissue changes.")
         intent = definition["revision_intent"]
         if (intent["kind"] == "initial") != (previous is None):
             reject("INVALID_REVISION_INTENT", "Choose initial for a new family, otherwise amendment or correction.")

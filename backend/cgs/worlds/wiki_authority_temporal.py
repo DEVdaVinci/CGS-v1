@@ -2,7 +2,7 @@
 import json
 from uuid import NAMESPACE_URL, uuid5
 
-from .wiki_authority_definitions import AUTHORITY_TEMPORAL_PROFILE, AUTHORITY_INTENT_PROFILE, AUTHORITY_ADOPTION_PROFILE
+from .wiki_authority_definitions import AUTHORITY_TEMPORAL_PROFILE, AUTHORITY_INTENT_PROFILE, AUTHORITY_ADOPTION_PROFILE, AUTHORITY_ENACTMENT_PROFILE, AUTHORITY_SELECTION_PROFILE
 from .wiki_temporal import ZERO, SharedPlacement, UpperBound
 from .wiki_temporal_expressions import _atom, _point as _expression_point
 from .wiki_temporal_inventory import prepare_captured_temporal_slot
@@ -38,7 +38,7 @@ def capture_authority_position(wiki, visible, query):
 def prepare_temporal_authority(snapshot):
     """No SQL, live definitions, independent date choices or representative ticks."""
     from .wiki_authority import resolve_authority_adoptions
-    if (snapshot.get("version"), snapshot.get("profile")) not in ((2, AUTHORITY_TEMPORAL_PROFILE), (3, AUTHORITY_INTENT_PROFILE), (4, AUTHORITY_ADOPTION_PROFILE)):
+    if (snapshot.get("version"), snapshot.get("profile")) not in ((2, AUTHORITY_TEMPORAL_PROFILE), (3, AUTHORITY_INTENT_PROFILE), (4, AUTHORITY_ADOPTION_PROFILE), (5, AUTHORITY_ENACTMENT_PROFILE), (6, AUTHORITY_SELECTION_PROFILE)):
         raise ValueError("Retain the compatible shared authority reader.")
     points, constraints, readers = set(), {}, {}
     def merge(graph, query):

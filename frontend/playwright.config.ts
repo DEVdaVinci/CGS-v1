@@ -5,7 +5,7 @@ export default defineConfig({
   outputDir: './test-results/browser-current',
   workers: 1,
   use: {
-    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '8' },
+    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '9' },
     baseURL: process.env.CGS_E2E_URL ?? 'http://127.0.0.1:8000',
     channel: 'chrome',
     viewport: { width: 1240, height: 840 },

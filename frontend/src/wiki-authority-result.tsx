@@ -4,13 +4,17 @@ export const authorityReasonLabels: Record<string, string> = {
   RAW_CONDITION_MET: 'Raw criterion met', RAW_CONDITION_UNMET: 'Raw criterion not met', RAW_INPUT_UNRESOLVED: 'Raw criterion needs evidence',
   CONDITION_MET: 'Criterion met', CONDITION_UNMET: 'Criterion not met', INPUT_UNRESOLVED: 'Input needs evidence',
   CLAUSE_WAIVED: 'Requirement waived', INSTRUMENT_UNAUTHORIZED: 'Issuing authority not established', INSTRUMENT_OUTSIDE_EFFECTIVE_TIME: 'Instrument outside its effective interval',
-  INSTRUMENT_BENEFICIARY_OUTSIDE: 'Beneficiary outside this instrument’s scope', INSTRUMENT_SCOPE_MISMATCH: 'Instrument jurisdiction or operation does not match',
+  INSTRUMENT_BENEFICIARY_OUTSIDE: 'Instrument applicability predicate not met', INSTRUMENT_SCOPE_MISMATCH: 'Instrument jurisdiction or operation does not match',
   INSTRUMENT_TARGET_REVIEW_REQUIRED: 'Target meaning needs review', INSTRUMENT_DISPLACED: 'Instrument displaced by a governing instrument',
   AUTHORITY_ADOPTION_REJECTED: 'Attempted amendment cannot establish its adoption', AUTHORITY_ADOPTION_UNRESOLVED: 'Amendment adoption needs independent evidence',
   SELF_AUTHORITY_EXCLUDED: 'Self-authorization excluded', CLAUSE_WAIVER_UNRESOLVED: 'Waiver needs evidence', REPLACEMENT_APPLIES: 'Replacement condition applies',
   REPLACEMENT_UNRESOLVED: 'Replacement needs evidence', PRIORITY_APPLIES: 'Authorized priority applies', PRIORITY_UNRESOLVED: 'Priority needs evidence',
   AUTHORITY_PRECEDENCE_CYCLE: 'Authority precedence cycle', CONDITIONAL_PRECEDENCE_CYCLE: 'Conditional precedence cycle',
   RECORDED_CORRECTION_APPLIED: 'Named editorial correction applied', AUTHORITY_REPLACEMENT_CONFLICT: 'Surviving replacements conflict',
+  ENACTMENT_OUTSIDE_DISPLACEMENT_SCOPE: 'This successor is outside the named beneficiary scope; only applicable prior force is considered',
+  AUTHORITY_TEMPORAL_PROVEN: 'Authority conclusion determined across captured histories',
+  AUTHORITY_TEMPORAL_UNDETERMINED: 'Authority conclusion depends on unresolved history',
+  AUTHORITY_TEMPORAL_CONFLICT: 'Conflicting captured authority history',
 }
 
 export function AuthorityConclusion({ conclusion, entries, status }: { conclusion: WikiGrantAuthorityConclusion; entries: WikiEntry[]; status?: string }) {
@@ -30,6 +34,22 @@ export function AuthorityConclusion({ conclusion, entries, status }: { conclusio
       {(reason.actual || reason.expected) && <> · Actual {value(reason.actual)} · Required {value(reason.expected)}</>}
     </li>)}</ul>
     <details><summary>Captured issuing and precedence evidence</summary>
+      {conclusion.precedence.enactments && <section aria-label="Captured enactment scope">
+        {Object.entries(conclusion.precedence.enactments).map(([revision, enactment]) => <div key={revision}>
+          <p>{enactment.scope.kind === 'exact_scope' ? 'Exact displacement scope: ' + Object.entries(enactment.scope.bindings ?? {}).map(([role, party]) =>
+            `${role}: ${entries.find(entry => entry.id === party.id)?.name ?? 'Saved beneficiary'}`).join(', ') : enactment.scope.kind === 'universal_scope'
+            ? 'All beneficiaries under independently established scope.' : 'Earlier recorded amendment scope.'}</p>
+          <p>{enactment.outside_scope ? 'Outside this query’s displacement scope. Adoption was not assessed for this query.'
+            : enactment.adopted === true ? 'Independent issuance established.' : enactment.adopted === false ? 'Independent issuance rejected; only applicable prior force is considered.' : 'Independent issuance needs evidence.'}</p>
+          {!enactment.outside_scope && enactment.adopted === true && enactment.predecessor && conclusion.reasons.some(reason =>
+            reason.code === 'INSTRUMENT_BENEFICIARY_OUTSIDE' && reason.evidence.some(evidence => evidence.id === revision)) &&
+            <p>The adopted successor’s applicability predicate is not met. Its predecessor stays displaced within this scope.</p>}
+          <details><summary>Saved instrument references</summary><p>Instrument revision {revision}</p>
+            {enactment.predecessor && <p>Prior governing revision {enactment.predecessor}</p>}
+            {enactment.issuance_path.map(id => <p key={id}>Issuing evidence revision {id}</p>)}
+          </details>
+        </div>)}
+      </section>}
       <ul>{conclusion.revisions.map(id => <li key={id}>Pinned definition revision {id}</li>)}</ul>
       {conclusion.precedence.graph && <table><thead><tr><th>Captured clause</th><th>Eligible before priority</th><th>Governing</th></tr></thead>
         <tbody>{Object.entries(conclusion.precedence.graph.effective).map(([clause, effective]) => <tr key={clause}>

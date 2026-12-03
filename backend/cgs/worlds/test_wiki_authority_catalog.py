@@ -28,7 +28,7 @@ class AuthorityCatalogTests(TransactionTestCase):
             self.assertEqual(response.status_code, 200, response.content)
             payload = response.json()["article"] if suffix else response.json()
             self.assertEqual([row["id"] for row in payload["operational_rules"]], [ordinary])
-            self.assertEqual(response.json()["read_version"], 8)
+            self.assertEqual(response.json()["read_version"], 9)
         catalog = self.browser.get(self.path + "/authority-definitions", {"source_edit": self.edit})
         self.assertEqual(catalog.status_code, 200, catalog.content)
         self.assertIn(self.rule, {row["id"] for row in catalog.json()["definitions"]})

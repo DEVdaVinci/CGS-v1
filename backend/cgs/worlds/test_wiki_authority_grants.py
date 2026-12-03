@@ -96,6 +96,44 @@ class AuthorityGrantTests(TransactionTestCase):
             rejected = preview_rating_candidate(self.world, self.owner.pk, request)
         self.assertEqual(rejected["computation"], "unsupported")
 
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_exact_holder_enactment_changes_only_its_grant_and_preserves_joint_proofs(self):
+        from .models import WikiRuleRevision
+        from .test_wiki_expressions import literal
+        ability, acquisition, unused, power_definition, waiver = self.qualification_corpus(retention=False)
+        self.correct_a()
+        other = self.entry("Tarin", "person")
+        self.fact(other, "actual_rating", "5", qualifier_id=self.a)
+        self.fact(other, "actual_rating", "5", qualifier_id=self.b)
+        universal = deepcopy(WikiRuleRevision.objects.get(pk=waiver).definition)
+        universal.update(format_version=3, revision_intent={"kind": "amendment"})
+        universal["expression"]["args"] = [literal("boolean", value=True)]
+        prior = self.amend(waiver, universal)
+        grants = [WikiLearnedAbility.objects.get(pk=self.apply({"op": "record_learned_ability", "character_id": holder,
+            "ability_id": ability, "learned_at": 7, "policy": "flag"})) for holder in (self.holder, other)]
+        original = [grant.evaluations.latest("source_edit") for grant in grants]
+        self.assertEqual([row.status for row in original], ["passed", "passed"])
+        power = deepcopy(power_definition["expression"])
+        power["args"] = [call("O03.EQ", {"kind": "role", "name": "holder"}, ref("character", self.holder))]
+        unused, scoped = self.definition(self.entry("Mira qualification issuing scope", "source"), "instrument", power,
+            roles={"holder": "character"}, start=6, result_domain="issuing_authority")
+        successor = deepcopy(universal)
+        successor.update(format_version=4, enactment={"kind": "exact_scope", "bindings": {"holder": {"kind": "character", "id": self.holder}}})
+        successor["expression"]["args"] = [literal("boolean", value=False)]
+        successor["expression"]["bindings"].update(authority=ref("definition_family", scoped["family"]), issued_at=quantity("6", "tick"))
+        successor["effective"]["terms"][0]["tick"] = 6
+        self.amend(prior, successor)
+        current = [grant.evaluations.latest("source_edit") for grant in grants]
+        self.assertEqual([row.status for row in current], ["failed", "passed"])
+        from .wiki_temporal_grants import grant_answer_intervals
+        for row in [*original, *current]:
+            saved = deepcopy(row.temporal_proof.snapshot)
+            with CaptureQueriesContext(connection) as queries:
+                intervals, replayed = grant_answer_intervals(saved)
+            self.assertEqual(len(queries), 0)
+            self.assertEqual(replayed, row.temporal_proof.snapshot)
+        self.assertEqual(current[0].temporal_proof.snapshot["authorities"][0]["version"], 6)
+
     def test_interrupted_authority_grant_keeps_completed_family_and_input_prefix(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -230,13 +268,28 @@ class AuthorityGrantTests(TransactionTestCase):
             self.assertEqual(replayed, evaluation.temporal_proof.snapshot)
 
     def test_private_waiver_changes_do_not_disclose_qualification_until_reviewed_assessment_lesson(self):
+        self.qualification_knowledge_pair()
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_private_exact_enactment_is_not_disclosed_until_a_reviewed_grant_lesson(self):
+        self.qualification_knowledge_pair(enactment=True)
+
+    def qualification_knowledge_pair(self, *, enactment=False):
         from .test_wiki_expressions import literal
         from .wiki_rule_eligibility import RATING_REGISTRY_V1
         ability, acquisition, power, power_definition, waiver = self.qualification_corpus(retention=False)
         self.correct_a()
+        if enactment:
+            from .models import WikiRuleRevision
+            scoped = deepcopy(WikiRuleRevision.objects.get(pk=waiver).definition)
+            scoped.update(format_version=4, revision_intent={"kind": "amendment"}, enactment={"kind": "exact_scope",
+                "bindings": {"holder": {"kind": "character", "id": self.holder}}})
+            waiver = self.amend(waiver, scoped)
         identity = self.apply({"op": "record_learned_ability", "character_id": self.holder,
             "ability_id": ability, "learned_at": 7, "policy": "flag"})
         grant = WikiLearnedAbility.objects.get(pk=identity)
+        if enactment:
+            self.assertEqual(grant.evaluations.latest("source_edit").temporal_proof.snapshot["authorities"][0]["version"], 6)
         resource = self.entry("Focus reserve", "resource")
         balance = self.fact(self.holder, "resource_amount", "12", qualifier_id=resource)
         self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion", "source_id": balance,

@@ -71,6 +71,8 @@ def definition_references(wiki, definition, *, author_only=False):
             reference(value["ref"]["id"], value["ref"]["kind"])
     for stage in definition.get("stages", []):
         reference(stage["mechanism_revision"], "definition_revision")
+    for beneficiary in definition.get("enactment", {}).get("bindings", {}).values():
+        reference(beneficiary["id"], beneficiary["kind"])
     if len(refs) > 512:
         reject("KNOWLEDGE_REFERENCE_LIMIT", "A lesson has more than 512 referenced identities.")
     return sorted(refs)

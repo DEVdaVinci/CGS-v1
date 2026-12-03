@@ -14,6 +14,7 @@ from .test_wiki_authority import AuthorityTests, AUTHORITY_REGISTRY, ref, text
 from .test_wiki_expressions import call, literal
 from .test_wiki_temporal_authoring import TemporalAuthoringTests
 from .wiki_temporal_runtime import retire_runtime_logins
+from .wiki_preview_profiles import PREVIEW_RUNTIME_EPOCH
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -31,8 +32,8 @@ class AuthorityPreviewTests(TransactionTestCase):
 
     @contextmanager
     def enabled(self):
-        with override_settings(WIKI_SCOPED_AUTHORITY_WRITES=True, WIKI_AUTHORITY_RUNTIME_EPOCH="author-authority-v1"), patch.dict(os.environ, {
-                "CGS_SCOPED_AUTHORITY_WRITES": "1", "CGS_AUTHORITY_RUNTIME_EPOCH": "author-authority-v1"}):
+        with override_settings(WIKI_SCOPED_AUTHORITY_WRITES=True, WIKI_AUTHORITY_RUNTIME_EPOCH=PREVIEW_RUNTIME_EPOCH), patch.dict(os.environ, {
+                "CGS_SCOPED_AUTHORITY_WRITES": "1", "CGS_AUTHORITY_RUNTIME_EPOCH": PREVIEW_RUNTIME_EPOCH}):
             yield
 
     def test_default_off_and_live_old_login_block_new_authority_without_partial_canon(self):
@@ -93,9 +94,14 @@ class AuthorityPreviewTests(TransactionTestCase):
     def test_future_authority_capture_reader_is_preserved_before_a_parent_claim(self):
         from .wiki_preview_work import preview_status, resume_preview, _execution_provider
         self.entry("Retained authority work")
-        for part in ("inventory", "capture"):
-            cursor = {"checks": 3, "temporal": {"version": 1, part: {
-                "kind": "canonical_authority_question_snapshot", "version": 999, "profile": "future-reader", "opaque": ["preserve"]}}}
+        headers = (
+            {"kind": "canonical_authority_question_snapshot", "version": 999, "profile": "future-reader", "opaque": ["preserve"]},
+            {"kind": "canonical_authority_question_snapshot", "version": 5, "profile": "cgs.explicit-enactment-authority.v1"},
+            {"kind": "canonical_authority_question_snapshot", "version": 5, "profile": "cgs.explicit-enactment-authority.v1", "temporal": 0},
+        )
+        headers += tuple({"kind": "canonical_authority_question_snapshot", "version": 6, "profile": "cgs.selected-enactment-authority.v1", **extra} for extra in ({}, {"temporal": 0}))
+        for part, header in ((part, header) for part in ("inventory", "capture") for header in headers):
+            cursor = {"checks": 3, "temporal": {"version": 1, part: deepcopy(header)}}
             work = WikiRuleWork.objects.create(wiki_id=self.world, principal=self.owner, kind="preview_rule", source_edit=self.edit, expected_edit=self.edit,
                 payload={"authority_scope": True, "preview_key": str(uuid4()), "provider_profile": "cgs.author-scoped-authority.v1",
                     "request": {"purpose": "compliance"}}, cursor=deepcopy(cursor))
@@ -188,7 +194,7 @@ class AuthorityPreviewTests(TransactionTestCase):
             self.assertEqual(after_reads, (before[0] + 1, before[1] + 1))
             self.assertEqual(work.process_attempts.count(), attempts)
 
-    def test_real_version4_preview_reopens_its_owned_adoption_evidence(self):
+    def test_real_current_preview_reopens_its_owned_adoption_evidence(self):
         corpus = self.corpus
         def amended_corpus():
             corpus()
@@ -199,7 +205,7 @@ class AuthorityPreviewTests(TransactionTestCase):
         with patch.object(self, "corpus", side_effect=amended_corpus):
             self.test_real_authority_preview_pins_provider_and_reopens_without_canon_or_recomputation()
         work = WikiRuleWork.objects.get(wiki_id=self.world, kind="preview_rule")
-        self.assertEqual(work.cursor["temporal"]["capture"]["version"], 4)
+        self.assertEqual(work.cursor["temporal"]["capture"]["version"], 6)
 
     def test_saved_conditional_cases_keep_the_captured_occurrence_after_name_and_date_correction(self):
         from .test_wiki_preview_work import PreviewWorkTests

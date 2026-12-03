@@ -534,7 +534,15 @@
       "type": "object",
       "properties": {
         "format_version": {
-          "enum": [2, 3]
+          "enum": [2, 3, 4]
+        },
+        "enactment": {
+          "oneOf": [
+            {"type": "object", "properties": {"kind": {"const": "exact_scope"}, "bindings": {
+              "type": "object", "additionalProperties": {"$ref": "#/$defs/Ref"}, "minProperties": 1, "maxProperties": 128}},
+              "required": ["kind", "bindings"], "additionalProperties": false},
+            {"type": "object", "properties": {"kind": {"const": "universal_scope"}}, "required": ["kind"], "additionalProperties": false}
+          ]
         },
         "revision_intent": {
           "oneOf": [
@@ -629,8 +637,10 @@
       ],
       "additionalProperties": false,
       "allOf": [
-        {"if": {"required": ["revision_intent"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"const": 3}}}},
-        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 3}}}, "then": {"required": ["revision_intent"]}}
+        {"if": {"required": ["revision_intent"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"enum": [3, 4]}}}},
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"enum": [3, 4]}}}, "then": {"required": ["revision_intent"]}},
+        {"if": {"required": ["enactment"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}},
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}, "then": {"required": ["enactment"]}}
       ]
     },
     "Selection": {
