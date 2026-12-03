@@ -236,6 +236,13 @@ class WikiGrantDisclosureView(CgsView):
         _author_query(request)
         if len(request._request.body) > 4096:
             raise CgsError(413, "DISCLOSURE_TOO_LARGE", "Choose one bounded artifact disclosure.")
+        if request.data.get("kind") == "authority_definition":
+            from .wiki_schema import AuthorityDisclosureInput
+            from .wiki_authority_knowledge import preview_authority_disclosure
+            form = AuthorityDisclosureInput(data=request.data)
+            form.is_valid(raise_exception=True)
+            return Response(preview_authority_disclosure(parse_id(world_id, "world_id"), request.user.pk,
+                form.validated_data["revision"]))
         if request.data.get("kind") == "temporal_assessment":
             from .wiki_schema import TemporalDisclosureInput
             from .wiki_temporal_knowledge import preview_temporal_disclosure

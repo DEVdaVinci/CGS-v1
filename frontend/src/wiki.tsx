@@ -1706,7 +1706,8 @@ export function Wiki({ account, worldId, onAuthError }: {
                               onSave={canBuild && view.history_authoring ? save : undefined} />}
                           knowledgePanel={isWikiActor(activeArticle.entry) && (!view.viewpoint || view.viewpoint.id === activeArticle.entry.id) &&
                             <ActorKnowledge key={activeArticle.entry.id + ':' + (view.viewpoint?.id ?? 'author') + ':' + view.at + ':' + JSON.stringify(activeArticle.artifact_knowledge)} worldId={worldId} accountId={account.account_id} token={account.csrf_token}
-                              article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} viewpoint={view.viewpoint?.id} onSave={canBuild ? save : undefined} busy={navigationLocked} />}
+                              article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} viewpoint={view.viewpoint?.id} onSave={canBuild ? save : undefined} busy={navigationLocked}
+                              authorityEnabled={view.authority_knowledge_authoring} sourceEdit={view.edit_counter} />}
                           breadcrumbs={<nav className="wiki-breadcrumbs" aria-label="Article location">
                             <WorkspaceLink className="wiki-reference" href={sectionHref('overview')} disabled={navigationLocked}
                               onFollow={() => selectSection('overview')}>World overview</WorkspaceLink>

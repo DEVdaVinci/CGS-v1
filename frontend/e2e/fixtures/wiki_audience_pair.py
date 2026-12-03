@@ -13,7 +13,7 @@ from cgs.worlds.wiki_writes import save_wiki_change
 if os.environ.get("CGS_E2E_ALLOW_FIXTURES") != "1":
     raise RuntimeError("Use only the explicitly authorized disposable W2 environment.")
 
-owner = get_user_model().objects.get(username="e2e-owner")
+owner = get_user_model().objects.get(username=os.environ.get("CGS_E2E_USERNAME", "e2e-owner"))
 mode = os.environ.get("CGS_E2E_FIXTURE_MODE", "seed")
 if mode == "seed":
     title = "Audience pair " + str(uuid4())[:8]

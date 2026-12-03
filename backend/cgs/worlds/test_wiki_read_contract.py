@@ -33,7 +33,7 @@ class WikiReadContractTests(TransactionTestCase):
                               "changes": [{"entry_id": door, "field": "status", "value": "Open"}]})
         before = self.stored()
         for suffix in ("", "/timeline", "/entries/" + door):
-            for version in ("", "1", "2", "3", "4", "5", "6", "7", "8", "10"):
+            for version in ("", "1", "2", "3", "4", "5", "6", "7", "8", "9", "11"):
                 response = self.browser.get(self.path + suffix, headers={"X-CGS-Wiki-Read-Version": version})
                 self.assertEqual(response.status_code, 426, response.json())
                 self.assertEqual(response.json()["code"], "WIKI_READER_UPDATE_REQUIRED")
@@ -50,7 +50,7 @@ class WikiReadContractTests(TransactionTestCase):
             self.assertNotIn(closed, article["overview_assertion_ids"])
             self.assertEqual(article, self.article(door, tick))
         timeline = self.browser.get(self.path + "/timeline").json()
-        self.assertEqual(timeline["read_version"], 9)
+        self.assertEqual(timeline["read_version"], 10)
         self.assertEqual(timeline["timeline"][0]["id"], opening)
         self.assertEqual(timeline["timeline"][0]["changes"][0]["previous_value"], "Closed")
         cause = timeline["timeline"][0]["cause_state"][0]
@@ -59,6 +59,7 @@ class WikiReadContractTests(TransactionTestCase):
         self.assertNotIn("from_tick", cause)
         self.assertEqual(self.stored(), before)
 
+    @override_settings(WIKI_AUTHORITY_KNOWLEDGE_WRITES=True)
     def test_uniform_upgrade_response_and_actor_permitted_disclosure(self):
         actor = self.entry("Observer", "person")
         door = self.entry("Door")
@@ -80,6 +81,7 @@ class WikiReadContractTests(TransactionTestCase):
         self.assertNotIn("assertions", before)
         self.assertNotIn("authority_authoring", before)
         self.assertNotIn("authority_enactment_authoring", before)
+        self.assertNotIn("authority_knowledge_authoring", before)
         self.assertEqual(before["observations"], [])
         self.fact(hidden, "status", "Closed")
         self.assertEqual(self.article(door, 2, actor), before)
@@ -87,6 +89,7 @@ class WikiReadContractTests(TransactionTestCase):
                     "source_id": fact, "learned_at": 2})
         after = self.article(door, 2, actor)
         self.assertNotIn("authority_enactment_authoring", after)
+        self.assertNotIn("authority_knowledge_authoring", after)
         self.assertEqual([row["value"] for row in after["observations"]], ["Open"])
         self.assertNotIn("assertions", after)
         self.assertEqual(after, self.article(door, 2, actor))

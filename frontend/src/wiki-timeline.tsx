@@ -67,7 +67,7 @@ function EventReportList({ reports, linked, onCorrect }: {
   onCorrect?: (report: WikiEventReport) => void
 }) {
   return <ul className="wiki-records">{reports.map((report) => (
-    <li className="wiki-record" key={report.id}>
+    <li className="wiki-record" key={report.id} id={'wiki-record-' + report.id}>
       <article aria-label={report.title}>
         <header className="wiki-card-heading">
           <div>

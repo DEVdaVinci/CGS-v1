@@ -1,6 +1,8 @@
 import { ApiError, request } from './api'
 import type { Expr } from './wiki-operational-rules'
 
+export const wikiReadVersion = 10
+
 export type WikiKind = 'person' | 'place' | 'group' | 'class' | 'ability' | 'item'
   | 'species' | 'organism' | 'culture' | 'role' | 'resource' | 'body_part' | 'trait' | 'goal'
   | 'image' | 'model_3d' | 'texture' | 'animation' | 'map' | 'territory' | 'era'
@@ -277,11 +279,11 @@ export type WikiAuthorityCatalog = { kind: 'authority_definition_catalog'; versi
 export type WikiAuthorityHistory = { kind: 'authority_revision_history'; version: 1; source_edit: number; family: string; revisions: (WikiAuthorityRevision & { correctable: boolean })[]; next: number | null }
 export function getWikiAuthorityCatalog(worldId: string, sourceEdit: number, signal: AbortSignal, after?: string, entryId?: string) {
   return request<WikiAuthorityCatalog>(wikiPath(worldId) + '/authority-definitions?' + new URLSearchParams({ source_edit: String(sourceEdit),
-    ...(after ? { after } : {}), ...(entryId ? { entry_id: entryId } : {}) }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    ...(after ? { after } : {}), ...(entryId ? { entry_id: entryId } : {}) }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export function getWikiAuthorityHistory(worldId: string, sourceEdit: number, family: string, signal: AbortSignal, before?: number) {
   return request<WikiAuthorityHistory>(wikiPath(worldId) + '/authority-definition-families/' + family + '/revisions?'
-    + new URLSearchParams({ source_edit: String(sourceEdit), ...(before ? { before: String(before) } : {}) }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    + new URLSearchParams({ source_edit: String(sourceEdit), ...(before ? { before: String(before) } : {}) }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export function getWikiAuthorityRevision(worldId: string, id: string, signal: AbortSignal) {
   return request<WikiAuthorityRevision>(wikiPath(worldId) + '/definitions/revisions/' + id, { signal })
@@ -358,7 +360,7 @@ export type WikiGrantProof = { kind: 'grant_temporal_proof'; version: 1 | 2; id:
   snapshot: WikiGrantLegacySnapshot | (Omit<WikiGrantLegacySnapshot, 'version' | 'reads'> & { version: 2; legacy: WikiGrantLegacySnapshot; authorities: WikiAuthorityCapture[] }) }
 export function getWikiGrantProof(worldId: string, proofId: string, signal: AbortSignal) {
   return request<WikiGrantProof>(wikiPath(worldId) + '/grant-temporal-proofs/' + proofId,
-    { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export type WikiOperationalCheck = {
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
@@ -369,7 +371,7 @@ export type WikiOperationalFactSnapshot = { kind?: 'assertion'; id: string; entr
 export type WikiAuthorityEvidenceRef = { kind: 'canonical_authority_evidence_ref'; version: 1; evaluation_id: string; source_edit: number; profile: string }
 export function getWikiAuthorityFindingEvidence(worldId: string, evaluationId: string, section: WikiAuthorityPreviewEvidence['section'], offset: number, signal: AbortSignal) {
   return request<WikiAuthorityPreviewEvidence>(wikiPath(worldId) + '/operational-findings/' + evaluationId + '/authority-evidence?'
-    + new URLSearchParams({ section, offset: String(offset), limit: '5', historical: 'true' }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    + new URLSearchParams({ section, offset: String(offset), limit: '5', historical: 'true' }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export type WikiArticle = {
   artifact_knowledge?: WikiArtifactKnowledge[]
@@ -440,9 +442,10 @@ export type WikiArticle = {
   age_years?: number | null
 }
 export type WikiView = {
-  read_version: 9
+  read_version: typeof wikiReadVersion
   authority_authoring?: boolean
   authority_enactment_authoring?: boolean
+  authority_knowledge_authoring?: boolean
   history_authoring?: boolean
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
@@ -500,7 +503,7 @@ export type WikiCanonicalCommand = WikiCanonicalBasis & (
       active: boolean; end_relation?: 'same_boundary' })
 export type WikiCommand =
   | WikiCanonicalCommand
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
@@ -627,6 +630,7 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
   continuation_available: boolean; outstanding: string[]
 }
 export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'unsupported_artifact'; learned_at: number;
+  profile?: string; lineage?: { revision: number; supersedes: string | null };
   learning_note?: string; learning_source_id?: string | null; author_only?: boolean; revision?: string; entry?: string;
   purpose?: string; roles?: Record<string, string>; holder?: string; ability?: string; issuer?: string;
   effective?: { from_tick: number; until_tick: number | null }; grant?: string; acquired_at?: number; ended_at?: number | null;
@@ -666,7 +670,7 @@ export function getHistoryEvidence<T = WikiHistoryRecord>(worldId: string, kind:
   const params = new URLSearchParams({ kind })
   for (const [key, value] of Object.entries(scope)) if (value !== undefined) params.set(key, String(value))
   return request<WikiHistoryEvidence<T>>(wikiPath(worldId) + '/history-evidence?' + params,
-    { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export type WikiStateQuestion = { entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null; query: WikiHistoryPosition }
 export type WikiStateResult = { kind: 'canonical_slot_states'; version: 1; source_edit: number; computation: 'complete';
@@ -706,6 +710,13 @@ export type WikiDisclosureGrant = { id: string; ability: string; ability_name: s
 export function getDisclosureGrants(worldId: string, holder: string, offset: number, signal: AbortSignal) {
   return request<{ grants: WikiDisclosureGrant[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/artifact-disclosures?'
     + new URLSearchParams({ holder, offset: String(offset) }), { signal })
+}
+export type WikiAuthorityDisclosure = { kind: 'authority_definition_disclosure'; version: 1; source_edit: number; digest: string;
+  disclosure: { kind: 'definition_revision'; profile: string; revision: string; definition: WikiAuthorityDefinition;
+    lineage: { revision: number; supersedes: string | null } } }
+export function previewAuthorityDisclosure(worldId: string, token: string, revision: string, signal: AbortSignal) {
+  return request<WikiAuthorityDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token }, body: JSON.stringify({ kind: 'authority_definition', revision }) })
 }
 export function previewGrantDisclosure(worldId: string, token: string, grant: string, tick: number, signal: AbortSignal) {
   return request<WikiGrantDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST', signal,
@@ -772,9 +783,9 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': '9' },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
   }).then(view => {
-    if (view.read_version !== 9) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
+    if (view.read_version !== wikiReadVersion) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
 }
@@ -932,11 +943,11 @@ export type WikiHistoryPage<T> = WikiHistoryPageInfo & { history: T[] }
 export function getWikiGrantHistory<T>(worldId: string, grantId: string, phase: 'acquisition' | 'retention', at: number,
   baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiHistoryPage<T>>(wikiPath(worldId) + '/grants/' + grantId + '/history?'
-    + new URLSearchParams({ phase, at: String(at), base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    + new URLSearchParams({ phase, at: String(at), base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export function getWikiOperationalHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiHistoryPage<WikiOperationalCheck>>(wikiPath(worldId) + '/entries/' + entryId + '/operational-history?'
-    + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': '9' } })
+    + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export function getWikiResponseHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiResponseHistoryPage>(wikiPath(worldId) + '/entries/' + entryId + '/response-history?'

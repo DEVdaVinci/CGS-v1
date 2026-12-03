@@ -9,7 +9,8 @@ test('captured rules and awards reopen and give knowledge-scoped answers without
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use only disposable W2')
   const script = readFileSync(new URL('./fixtures/wiki_audience_pair.py', import.meta.url), 'utf8')
   function fixture(mode: string, data: object = {}) {
-    const env = { CGS_E2E_ALLOW_FIXTURES: '1', CGS_E2E_FIXTURE_MODE: mode, CGS_E2E_FIXTURE_DATA: JSON.stringify(data) }
+    const env = { CGS_E2E_ALLOW_FIXTURES: '1', CGS_E2E_FIXTURE_MODE: mode, CGS_E2E_FIXTURE_DATA: JSON.stringify(data),
+      CGS_E2E_USERNAME: process.env.CGS_E2E_USERNAME ?? 'e2e-owner' }
     const output = execFileSync('docker', ['exec', '-i', container!, 'python', 'manage.py', 'shell'], {
       input: `import os\nos.environ.update(${JSON.stringify(env)})\n` + script, encoding: 'utf8', timeout: 90_000,
     })
@@ -17,7 +18,7 @@ test('captured rules and awards reopen and give knowledge-scoped answers without
   }
   let data = fixture('seed')
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByRole('searchbox', { name: 'Find a world', exact: true }).fill(data.title)

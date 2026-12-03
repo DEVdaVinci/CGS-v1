@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--api", default="cgs-w2-grant-ui-api-1")
     parser.add_argument("--image", required=True)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2"))
+    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3"))
     args = parser.parse_args()
     if not args.apply or not args.api.startswith("cgs-w2-"):
         raise SystemExit("Use --apply only for the disposable W2 API.")
@@ -63,7 +63,7 @@ def main():
         raise SystemExit("Preserve and resolve the disposable app's explicit media mount before cutover.")
     required_epoch = run(["docker", "run", "--rm", args.image, "python", "-c",
         "import importlib,importlib.util;name='cgs.worlds.wiki_preview_profiles';print(importlib.import_module(name).PREVIEW_RUNTIME_EPOCH if importlib.util.find_spec(name) else 'history-v5')"]).strip()
-    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2"):
+    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3"):
         raise SystemExit("Use a compatible helper for this image's runtime epoch.")
     existing_layer = private_file.exists()
     prefix = project.replace("-", "_")
@@ -80,28 +80,31 @@ def main():
         operator = {key: str(value).replace("$$", "$") for key, value in config["services"]["migrate"]["environment"].items()}
         runtime = {key: str(value).replace("$$", "$") for key, value in config["services"]["api"]["environment"].items()}
         if epoch != prior_epoch:
-            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1"), ("author-response-v1", "author-authority-v1"), ("author-authority-v1", "author-enactment-v1"), ("author-enactment-v1", "author-enactment-v2")):
+            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1"), ("author-response-v1", "author-authority-v1"), ("author-authority-v1", "author-enactment-v1"), ("author-enactment-v1", "author-enactment-v2"), ("author-enactment-v2", "author-knowledge-v1"), ("author-knowledge-v1", "author-knowledge-v2"), ("author-knowledge-v2", "author-knowledge-v3")):
                 raise SystemExit("Retain the compatible runtime; this helper has no transition for these epochs.")
             retired = list(dict.fromkeys([*retired, runtime["CGS_DB_USER"]]))
-            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
+            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-knowledge-v3": "_runtime_knowledge_v3", "author-knowledge-v2": "_runtime_knowledge_v2", "author-knowledge-v1": "_runtime_knowledge_v1", "author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
     else:
         epoch = args.runtime_epoch or "history-v5"
         if epoch != required_epoch:
             raise SystemExit("Select the image's explicit --runtime-epoch before preparing the deployment.")
         retired = [base["CGS_DB_USER"]]
-        runtime_role = prefix + {"author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
+        runtime_role = prefix + {"author-knowledge-v3": "_runtime_knowledge_v3", "author-knowledge-v2": "_runtime_knowledge_v2", "author-knowledge-v1": "_runtime_knowledge_v1", "author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
         operator_role = prefix + "_migrator_v5"
         operator = {**base, "CGS_DB_USER": operator_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "0"}
         runtime = {**base, "CGS_DB_USER": runtime_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "1"}
         config = {"x-w2-history": {"project": project}, "services": {}}
-    if (not retired or len(retired) > 8 or any(not isinstance(role, str) or not role for role in retired)
+    # Match the existing backend fence's bounded 32-role inventory. Keep every
+    # earlier retired login named when adding the knowledge-v2 credential.
+    if (not retired or len(retired) > 32 or any(not isinstance(role, str) or not role for role in retired)
             or any(len(name.encode()) > 63 for name in (*retired, runtime["CGS_DB_USER"], operator["CGS_DB_USER"]))):
         raise SystemExit("Retain bounded, explicitly named runtime roles.")
     shared = {"CGS_COMPATIBLE_RUNTIME_ROLE": runtime["CGS_DB_USER"], "CGS_RETIRED_RUNTIME_ROLES": ",".join(retired)}
     operator, runtime = {**operator, **shared}, {**runtime, **shared}
-    operator.update(CGS_SCOPED_AUTHORITY_WRITES="0", CGS_AUTHORITY_ENACTMENT_WRITES="0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
-    runtime.update(CGS_SCOPED_AUTHORITY_WRITES="1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2") else "0",
-        CGS_AUTHORITY_ENACTMENT_WRITES="1" if epoch in ("author-enactment-v1", "author-enactment-v2") else "0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
+    operator.update(CGS_SCOPED_AUTHORITY_WRITES="0", CGS_AUTHORITY_ENACTMENT_WRITES="0", CGS_AUTHORITY_KNOWLEDGE_WRITES="0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
+    runtime.update(CGS_SCOPED_AUTHORITY_WRITES="1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3") else "0",
+        CGS_AUTHORITY_ENACTMENT_WRITES="1" if epoch in ("author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3") else "0",
+        CGS_AUTHORITY_KNOWLEDGE_WRITES="1" if epoch in ("author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3") else "0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
     config["x-w2-history"].update(retired=retired, epoch=epoch)
     for values in (base, operator, runtime):
         secret_values.update(value for key, value in values.items() if "PASSWORD" in key or "SECRET" in key)
@@ -185,11 +188,11 @@ print('STATE='+json.dumps({'assertion_digest':digest.hexdigest(),'assertions':Wi
 """
     def state():
         return json.loads(next(line[6:] for line in image_shell(fingerprint, {**operator,
-            "W2_FULL_DOMAIN_STATE": "1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2") else "0"}, with_media=True).splitlines() if line.startswith("STATE=")))
+            "W2_FULL_DOMAIN_STATE": "1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3") else "0"}, with_media=True).splitlines() if line.startswith("STATE=")))
     installed = inspect("cgs-v1-api-1")["Image"]
     db_id = run([*compose, "ps", "-q", "db"]).strip()
     original_mounts = [(row["Type"], row.get("Name"), row["Destination"]) for row in meta["Mounts"]]
-    old_binary_probe = epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2") and base["CGS_DB_USER"] in retired
+    old_binary_probe = epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3") and base["CGS_DB_USER"] in retired
     old_connected_before_retirement = False
     if old_binary_probe:
         old_role = image_shell("""import os

@@ -180,7 +180,7 @@ test('authors a grounded B-only waiver, corrects expiry and reopens original fin
   const result = await page.request.get(`/api/v1/worlds/${data.world}/wiki/entries/${data.holder}`, { params: { at: 19 } })
   expect(result.status()).toBe(200)
   const saved = await result.json() as WikiView
-  expect(saved.read_version).toBe(9)
+  expect(saved.read_version).toBe(10)
   expect(saved.article!.rule_evaluations!.slice(0, 3).map(row => row.status)).toEqual(['failed', 'passed', 'failed'])
   await definitions()
   await page.getByRole('button', { name: 'New operational rule', exact: true }).click()

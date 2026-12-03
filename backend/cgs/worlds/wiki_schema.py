@@ -982,6 +982,11 @@ class GrantDisclosureQuery(StrictSerializer):
     offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
 
 
+class AuthorityDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("authority_definition",))
+    revision = WikiRef()
+
+
 class GrantDisclosureInput(StrictSerializer):
     kind = serializers.ChoiceField(choices=("grant_assessment",))
     grant = WikiRef()
@@ -1016,7 +1021,7 @@ class TemporalDisclosureInput(StrictSerializer):
 class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
-    source_kind = serializers.ChoiceField(choices=("definition_revision", "quest_award", "grant_assessment", "property_value", "temporal_assessment"))
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "authority_definition", "quest_award", "grant_assessment", "property_value", "temporal_assessment"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -1034,6 +1039,10 @@ class RecordArtifactObservation(StrictSerializer):
 
     def validate(self, attrs):
         temporal_fields = ("temporal_snapshot_id", "temporal_question_id", "disclosed_order_ids", "disclosed_coverage_ids")
+        if attrs["source_kind"] == "authority_definition":
+            if "disclosure_digest" not in attrs or any(key in attrs for key in (*temporal_fields, "about_tick", "assessment_tick", "supersedes")):
+                raise serializers.ValidationError("Review the exact authority definition and disclosed lineage before teaching it.")
+            return attrs
         if attrs["source_kind"] == "temporal_assessment":
             if any(key not in attrs for key in ("temporal_snapshot_id", "temporal_question_id", "disclosure_digest")):
                 raise serializers.ValidationError("Review the exact saved temporal question and disclosed support before teaching it.")

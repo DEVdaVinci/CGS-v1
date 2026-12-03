@@ -723,6 +723,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 history_authoring=bool(settings.WIKI_SYMBOLIC_HISTORY_WRITES),
                 authority_authoring=bool(settings.WIKI_SCOPED_AUTHORITY_WRITES),
                 authority_enactment_authoring=bool(settings.WIKI_AUTHORITY_ENACTMENT_WRITES),
+                authority_knowledge_authoring=bool(getattr(settings, "WIKI_AUTHORITY_KNOWLEDGE_WRITES", False)),
                 rule_policy=wiki.rule_policy if wiki else "flag",
                 shared_library=describe_library(world_id),
                 mechanisms=[{"id": str(row.pk), "revision": row.revision, "definition": row.definition}

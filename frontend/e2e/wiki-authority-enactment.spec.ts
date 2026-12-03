@@ -93,7 +93,7 @@ test('authors one beneficiary reissue and reopens the unaffected prior waiver', 
   const current = await page.request.get(api + '/entries/' + data.holder, { params: { at: 7 } })
   expect(current.status()).toBe(200)
   const view = await current.json()
-  expect(view.read_version).toBe(9)
+  expect(view.read_version).toBe(10)
   const finding = view.article.rule_evaluations.find((row: { check_id: string }) => row.check_id === data.mira_check)
   expect(finding.status).toBe(expiry ? 'passed' : 'failed')
   const evidence = await page.request.get(api + '/operational-findings/' + finding.id + '/authority-evidence', { params: { historical: 'true' } })

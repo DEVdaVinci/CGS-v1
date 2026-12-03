@@ -780,14 +780,18 @@ class AuthorityTests(TransactionTestCase):
         self.assertEqual(len(large[1][0]["revisions"]), len(small[1][0]["revisions"]))
         self.assertEqual(large[3], small[3])
         with connection.cursor() as cursor:
-            cursor.execute("ANALYZE worlds_wikirulerevision")
+            # The bulk fixture changes the family join cardinality too. Do not
+            # let statistics left by an earlier flushed test decide the plan.
+            for table in ("worlds_wikientry", "worlds_wikirulefamily", "worlds_wikirulerevision", "worlds_wikirulework"):
+                cursor.execute("ANALYZE " + table)
         import json
         query = WikiRuleRevision.objects.filter(family__entry__wiki_id=self.world,
             source_edit__lte=self.edit, definition__registry=AUTHORITY_REGISTRY, definition__purpose="instrument",
             definition__expression__operator__in=("O14.waiver", "O14.replacement", "O14.priority"),
             definition__expression__bindings__target__value__ref__id__in=[self.rule]).order_by("family_id")
-        plan = json.loads(query.explain(format="json"))
+        plan = json.loads(query.explain(format="json", analyze=True, buffers=True))
         self.assertIn("wiki_authority_target", json.dumps(plan))
+        self.assertEqual(plan[0]["Plan"]["Actual Rows"], 1)
 
     def test_potential_scope_and_new_waiver_wake_the_question_without_unrelated_rechecks(self):
         from .models import WikiAnalysisContext

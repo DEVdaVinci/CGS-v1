@@ -5,9 +5,10 @@ export default defineConfig({
   outputDir: './test-results/browser-current',
   workers: 1,
   use: {
-    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '9' },
+    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '10' },
     baseURL: process.env.CGS_E2E_URL ?? 'http://127.0.0.1:8000',
     channel: 'chrome',
+    launchOptions: process.env.CGS_E2E_SOFTWARE_RENDERING === '1' ? { args: ['--disable-gpu'] } : undefined,
     viewport: { width: 1240, height: 840 },
   },
 })

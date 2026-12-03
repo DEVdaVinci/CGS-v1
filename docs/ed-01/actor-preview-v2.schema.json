@@ -1,8 +1,87 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CGS actor knowledge previews v2",
-  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }, { "$ref": "#/$defs/TemporalAssessmentDisclosure" }],
+  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }, { "$ref": "#/$defs/TemporalAssessmentDisclosure" }, { "$ref": "#/$defs/AuthorityDefinitionDisclosure" }],
   "$defs": {
+    "AuthorityDefinitionDisclosure": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "authority_definition_disclosure"
+        },
+        "version": {
+          "const": 1
+        },
+        "source_edit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "disclosure": {
+          "$ref": "#/$defs/AuthorityDefinitionLesson"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "source_edit",
+        "digest",
+        "disclosure"
+      ],
+      "additionalProperties": false
+    },
+    "AuthorityDefinitionLesson": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "definition_revision"
+        },
+        "profile": {
+          "const": "cgs.captured-authority-definition-lesson.v1"
+        },
+        "revision": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "definition": {
+          "$ref": "integration-v1.schema.json#/$defs/Definition"
+        },
+        "lineage": {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "supersedes": {
+              "oneOf": [
+                {
+                  "$ref": "integration-v1.schema.json#/$defs/Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "revision",
+            "supersedes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "kind",
+        "profile",
+        "revision",
+        "definition",
+        "lineage"
+      ],
+      "additionalProperties": false
+    },
     "DisclosedOccurrence": {
       "type": "object", "properties": { "id": { "$ref": "integration-v1.schema.json#/$defs/Id" }, "name": { "type": "string", "maxLength": 500 } },
       "required": ["id", "name"], "additionalProperties": false

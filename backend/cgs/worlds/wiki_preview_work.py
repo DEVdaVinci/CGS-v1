@@ -251,14 +251,19 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             from .wiki_actor_responses import RESPONSE_PROFILE
             from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
             from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
-            purpose, registry = lessons.filter(pk=selected.pk).values_list("snapshot__definition__purpose", "snapshot__definition__registry").get()
+            from .wiki_authority_knowledge import ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE
+            purpose, registry, lesson_format, lesson_profile = lessons.filter(pk=selected.pk).values_list(
+                "snapshot__definition__purpose", "snapshot__definition__registry", "format_version", "snapshot__profile").get()
+            authority_lesson = lesson_format == 5 and lesson_profile == AUTHORITY_LESSON_PROFILE
             if request.get("query_mode") and purpose != "response":
                 raise CgsError(422, "INVALID_ACTOR_QUERY_MODE", "Choose a taught response for this conditional response query.")
             request = {**request, "_captured_at": captured,
-                "_actor_profile": ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
+                "_actor_profile": ACTOR_AUTHORITY_PROFILE if authority_lesson else ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
                     else RESPONSE_PROFILE if purpose == "response" and request.get("query_mode") == "response"
                     else MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
                 "_belief_capture_version": 2}
+            if authority_lesson:
+                request["_authority_source_edit"] = wiki.edit_counter
             try:
                 with work_budget(WorkBudget(profile())):
                     request["_belief_capture"] = belief_capture_signature(actor, request)

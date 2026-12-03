@@ -28,7 +28,7 @@ _, created = create_world(owner.pk, uuid4(), title)
 fixture = AuthorityEnactmentTests()
 fixture.owner, fixture.world, fixture.edit = owner, created["world"]["id"], 0
 fixture.path = f"/api/v1/worlds/{fixture.world}/wiki"
-fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "9"})
+fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "10"})
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 prior, successor, other, original = fixture.scoped_case()

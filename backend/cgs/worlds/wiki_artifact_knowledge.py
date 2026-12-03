@@ -24,7 +24,7 @@ def _walk(value):
             pending.extend(current)
 
 
-def definition_references(wiki, definition, *, author_only=False):
+def definition_references(wiki, definition, *, author_only=False, authority=False):
     """Validate core references without disclosing provenance or other revision bodies."""
     entry_for(wiki, definition["entry"])
     refs = {definition["entry"]}
@@ -39,7 +39,7 @@ def definition_references(wiki, definition, *, author_only=False):
             if row is None:
                 raise resource_unavailable()
             refs.add(str(row.family.entry_id))
-        elif kind == "rule_family":
+        elif kind == "rule_family" or authority and kind == "definition_family":
             row = WikiRuleFamily.objects.filter(pk=identity, entry__wiki=wiki).first()
             if row is None:
                 raise resource_unavailable()
@@ -62,7 +62,7 @@ def definition_references(wiki, definition, *, author_only=False):
                 events = events.exclude(node_kind="group")
             if not events.exists():
                 raise resource_unavailable()
-        elif kind != "stage":
+        elif kind != "stage" and not (authority and kind == "clause"):
             reject("UNSUPPORTED_KNOWLEDGE_REFERENCE", "This reference needs a registered captured-knowledge profile.")
 
     core = {key: value for key, value in definition.items() if key != "source"}
@@ -84,7 +84,11 @@ def record_artifact_observation(wiki, command):
         reject("INVALID_OBSERVER", "Choose a character or organism who learns this artifact.")
     revision = award = grant = property_value = temporal_evaluation = None
     format_version = 1
-    if command["source_kind"] == "definition_revision":
+    if command["source_kind"] == "authority_definition":
+        from .wiki_authority_knowledge import prepare_authority_lesson
+        revision, snapshot, refs = prepare_authority_lesson(wiki, command)
+        format_version = 5
+    elif command["source_kind"] == "definition_revision":
         revision = WikiRuleRevision.objects.filter(pk=command["source_id"], family__entry__wiki=wiki).first()
         if revision is None:
             raise resource_unavailable()
@@ -163,10 +167,12 @@ def artifact_visible(row, available):
 
 
 def public_artifact(row, known_ids=()):
-    if (row.format_version not in (1, 2, 3, 4) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
+    if (row.format_version not in (1, 2, 3, 4, 5) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
             or row.format_version == 3 and (not row.property_value_id or row.snapshot.get("kind") != "property_reading")
             or row.format_version == 4 and (not row.temporal_evaluation_id or row.snapshot.get("kind") != "temporal_assessment"
-                or row.snapshot.get("profile") != "cgs.captured-temporal-state-lesson.v1")):
+                or row.snapshot.get("profile") != "cgs.captured-temporal-state-lesson.v1")
+            or row.format_version == 5 and (row.snapshot.get("kind") != "definition_revision"
+                or row.snapshot.get("profile") != "cgs.captured-authority-definition-lesson.v1")):
         return {"id": str(row.pk), "kind": "unsupported_artifact", "learned_at": row.learned_at}
     snapshot = deepcopy(row.snapshot)
     snapshot.pop("_audit", None)
@@ -200,7 +206,7 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
         "snapshot__acquired_at", "snapshot__ended_at", "snapshot__assessment_tick", "snapshot__acquisition",
         "snapshot__retention", "snapshot__status", "snapshot__reason", "snapshot__supersedes",
         "snapshot__subject", "snapshot__property", "snapshot__value", "snapshot__about_tick",
-        "snapshot__profile", "snapshot__assessment", "snapshot__orders", "snapshot__coverages", "snapshot__occurrences",
+        "snapshot__profile", "snapshot__lineage", "snapshot__assessment", "snapshot__orders", "snapshot__coverages", "snapshot__occurrences",
         "snapshot__definition__expression__bindings__stimulus__value__ref__id")
     if not author:
         query = permitted_artifact_sources(query.filter(author_only=False)).alias(_visible_refs=VisibleArtifactReferences(F("public_refs"), F("observer__wiki_id"))).filter(_visible_refs=True)
@@ -213,10 +219,14 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
                 row["format_version"] == 2 and row["snapshot__kind"] == "grant_assessment") or (
                 row["format_version"] == 3 and row["property_value_id"] and row["snapshot__kind"] == "property_reading") or (
                 row["format_version"] == 4 and row["temporal_evaluation_id"] and row["snapshot__kind"] == "temporal_assessment"
-                and row["snapshot__profile"] == "cgs.captured-temporal-state-lesson.v1") else "unsupported_artifact"}
+                and row["snapshot__profile"] == "cgs.captured-temporal-state-lesson.v1") or (
+                row["format_version"] == 5 and row["snapshot__kind"] == "definition_revision"
+                and row["snapshot__profile"] == "cgs.captured-authority-definition-lesson.v1") else "unsupported_artifact"}
         if data["kind"] == "definition_revision":
             data.update(revision=row["snapshot__revision"], entry=row["snapshot__definition__entry"],
                 purpose=row["snapshot__definition__purpose"], roles=row["snapshot__definition__roles"])
+            if row["format_version"] == 5:
+                data.update(profile=row["snapshot__profile"], lineage=row["snapshot__lineage"])
             if data["purpose"] == "response":
                 data["stimulus"] = row["snapshot__definition__expression__bindings__stimulus__value__ref__id"]
         elif data["kind"] == "quest_award":

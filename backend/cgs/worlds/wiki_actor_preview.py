@@ -66,13 +66,18 @@ def authorize_result(world_id, account_id, request, authorization):
     ids = authorization.get("beliefs", [])
     if permitted_beliefs(actor, request).filter(pk__in=ids).count() != len(ids):
         raise resource_unavailable()
+    if authorization.get("fingerprint_version") == 3:
+        from .wiki_actor_authority_temporal import eligible_date_reports
+        ids = authorization.get("reports", [])
+        if eligible_date_reports(actor, request).filter(pk__in=ids).count() != len(ids):
+            raise resource_unavailable()
     if authorization.get("fingerprint") != evidence_fingerprint(actor, authorization):
         raise CgsError(409, "ACTOR_EVIDENCE_CHANGED", "Captured permitted evidence changed. Start a new knowledge check.")
 
 
 def evidence_fingerprint(actor, authorization):
-    from .models import WikiArtifactObservation, WikiObservation
-    if authorization.get("fingerprint_version", 1) not in (1, 2):
+    from .models import WikiArtifactObservation, WikiObservation, WikiEventReport
+    if authorization.get("fingerprint_version", 1) not in (1, 2, 3):
         raise CgsError(422, "COMPATIBLE_READER_REQUIRED", "This evidence capture requires a compatible reader.")
     # Small SQL hashes preserve complete snapshots without transferring their bodies
     # through result/status control callers. This fence is private audit metadata.
@@ -86,8 +91,11 @@ def evidence_fingerprint(actor, authorization):
     beliefs = WikiProposition.objects.filter(holder=actor, pk__in=authorization["beliefs"]).order_by("pk").values(*belief_fields)
     support = WikiProposition.additional_evidence.through.objects.filter(wikiproposition_id__in=authorization["beliefs"]).order_by(
         "wikiproposition_id", "wikiobservation_id").values("wikiproposition_id", "wikiobservation_id")
-    return digest_json(json.loads(json.dumps({"artifacts": list(artifacts), "observations": list(observations),
-        "beliefs": list(beliefs), "support": list(support)}, cls=DjangoJSONEncoder)))
+    content = {"artifacts": list(artifacts), "observations": list(observations), "beliefs": list(beliefs), "support": list(support)}
+    if authorization.get("fingerprint_version") == 3:
+        content["reports"] = list(WikiEventReport.objects.filter(observer=actor, pk__in=authorization["reports"]).order_by("pk").values(
+            "id", "event_id", "reported_tick", "earliest_tick", "latest_tick", "learned_at", "author_only"))
+    return digest_json(json.loads(json.dumps(content, cls=DjangoJSONEncoder)))
 
 
 class ActorReader:
@@ -186,6 +194,10 @@ def belief_capture_signature(actor, request):
 
 
 def evaluate_actor(world_id, account_id, request):
+    from .wiki_authority_knowledge import ACTOR_AUTHORITY_PROFILES
+    if request.get("_actor_profile") in ACTOR_AUTHORITY_PROFILES:
+        from .wiki_actor_authority import evaluate_actor_authority
+        return evaluate_actor_authority(world_id, account_id, request)
     from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
     if request.get("_actor_profile") == ACTOR_TEMPORAL_PROFILE:
         from .wiki_actor_temporal import evaluate_actor_temporal

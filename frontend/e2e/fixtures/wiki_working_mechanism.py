@@ -19,7 +19,7 @@ if not world:
     f = TemporalGrantTests()
     f.owner, f.world, f.edit = owner, created["world"]["id"], 0
     f.path = "/api/v1/worlds/" + f.world + "/wiki"
-    f.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "9"})
+    f.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "10"})
     f.browser.force_login(owner)
     f.token = f.browser.get("/api/v1/session").json()["csrf_token"]
     holder, process, source = f.entry("Mira", "person"), f.entry("Reserve survey", "process"), f.entry("Reserve histories", "source")
