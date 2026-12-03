@@ -54,7 +54,7 @@ def _key(subject, field, qualifier, tick):
 
 
 def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, _adoptions=None,
-        _initial_anchors=None, _taught_journals=None):
+        _initial_anchors=None, _taught_journals=None, _opaque_power=None):
     """Use only the exact captured definitions, scope and field values."""
     if (snapshot.get("kind") != "canonical_authority_question_snapshot" or
             (snapshot.get("version"), snapshot.get("profile")) not in (
@@ -261,6 +261,8 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
         if len(excluded) > 32:
             raise AuthorityProfileExceeded("The independent issuing chain exceeds the 32-level authority profile.")
         candidates = families.get(family, [])
+        if _opaque_power is not None:
+            candidates = _opaque_power.candidates(family, candidates)
         possible, evidence = set(), set()
 
         def rights(row):
@@ -284,6 +286,15 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
 
         for row in candidates:
             charge_nodes()
+            if row.get("_opaque_issuing"):
+                if row["id"] in excluded:
+                    continue
+                state = _opaque_power.value(row["id"], issuer, target_definition, target_clause, tick,
+                    permission=permission, need_delegate=need_delegate, enactment_bindings=enactment_bindings)
+                if state == "skip":
+                    continue
+                possible.add(state)
+                return resolve(possible), sorted(evidence)
             pin(row)
             evidence.add(row["id"])
             if not applicable(row, tick):
@@ -528,11 +539,12 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
 
 
 def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None,
-        _initial_anchors=None, _taught_journals=None):
+        _initial_anchors=None, _taught_journals=None, _opaque_power=None):
     """Evaluate missing adoption evidence without selecting a convenient branch."""
     if snapshot.get("version") not in (4, 5, 6):
         return _compute_authority_question(snapshot, audit=audit, temporal_read=temporal_read,
-            temporal_applicable=temporal_applicable, _initial_anchors=_initial_anchors, _taught_journals=_taught_journals)
+            temporal_applicable=temporal_applicable, _initial_anchors=_initial_anchors, _taught_journals=_taught_journals,
+            _opaque_power=_opaque_power)
     pending, completed = [{}], []
     while pending:
         charge_nodes()
@@ -543,7 +555,7 @@ def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, tem
         try:
             result, dependencies = _compute_authority_question(snapshot, audit=details, temporal_read=temporal_read,
                 temporal_applicable=temporal_applicable, _adoptions=choices, _initial_anchors=_initial_anchors,
-                _taught_journals=_taught_journals)
+                _taught_journals=_taught_journals, _opaque_power=_opaque_power)
         except NeedAdoptionChoice as request:
             pending.extend(({**choices, request.identity: False}, {**choices, request.identity: True}))
             continue
@@ -568,15 +580,15 @@ def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, tem
     return result, dependencies
 
 
-def replay_authority_question(snapshot, *, audit=None, progress=None, _initial_anchors=None, _taught_journals=None):
+def replay_authority_question(snapshot, *, audit=None, progress=None, _initial_anchors=None, _taught_journals=None, _opaque_power=None):
     """Preserve a captured unsupported computation without a database fallback."""
     try:
         if shared_authority_capture(snapshot):
             from .wiki_authority_temporal import replay_temporal_authority
             return replay_temporal_authority(snapshot, audit=audit, progress=progress,
-                _initial_anchors=_initial_anchors, _taught_journals=_taught_journals)
+                _initial_anchors=_initial_anchors, _taught_journals=_taught_journals, _opaque_power=_opaque_power)
         return resolve_authority_adoptions(snapshot, audit=audit, _initial_anchors=_initial_anchors,
-            _taught_journals=_taught_journals)
+            _taught_journals=_taught_journals, _opaque_power=_opaque_power)
     except UnsupportedCalculation as error:
         if isinstance(error.__cause__, (DivisionByZero, InvalidOperation)):
             raise CgsError(422, "AUTHORITY_CALCULATION_FAILED", str(error)) from error

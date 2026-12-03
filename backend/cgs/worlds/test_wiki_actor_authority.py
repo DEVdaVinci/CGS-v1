@@ -283,6 +283,324 @@ class ActorAuthorityTests(TransactionTestCase):
         self.teach(case["six"])
         return case
 
+    def prior_root_body_case(self, *, root_start=6, later_start=6, later_permission=True):
+        from .test_wiki_authority import literal, quantity
+        unused, question, power, original, waiver = self.qualification_corpus(retention=False)
+        self.correct_a()
+        second = deepcopy(original)
+        second.update(format_version=3, revision_intent={"kind": "amendment"})
+        second["effective"]["terms"][0]["tick"] = root_start
+        second["expression"]["bindings"]["issued_at"] = quantity(str(root_start), "tick")
+        second["expression"]["args"] = [literal("boolean", value=False)]
+        two = self.amend(power, second)
+        third = deepcopy(second)
+        third["effective"]["terms"][0]["tick"] = later_start
+        third["expression"]["bindings"]["issued_at"] = quantity(str(later_start), "tick")
+        third["expression"]["args"] = [literal("boolean", value=later_permission)]
+        three = self.amend(two, third)
+        fourth = deepcopy(second)
+        fourth["effective"]["terms"][0]["tick"] = 8
+        fourth["expression"]["bindings"]["issued_at"] = quantity("8", "tick")
+        four = self.amend(three, fourth)
+        fifth = deepcopy(third)
+        fifth["revision_intent"] = {"kind": "correction", "corrects": three}
+        fifth["effective"]["terms"].append({"kind": "upper", "tick": 32, "inclusive": False})
+        five = self.amend(four, fifth)
+        lesson = self.teach(question)
+        for revision in (power, three, four, five, waiver):
+            self.teach(revision)
+        for identity in (self.a, self.b):
+            fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=identity)
+            for tick in (5, 7):
+                self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+                    "source_id": str(fact.pk), "about_tick": tick, "learned_at": 8})
+        return dict(question=question, lesson=lesson, initial=power, two=two, three=three,
+            four=four, five=five, definition=fifth, waiver=waiver, family=original["family"],
+            power=five, power_definition=fifth)
+
+    def test_missing_final_root_body_retains_past_issuance_uncertainty_until_true_disclosure(self):
+        self.assert_prior_root_body_disclosure(root_start=6)
+
+    def test_missing_final_root_body_retains_past_issuance_uncertainty_until_false_disclosure(self):
+        self.assert_prior_root_body_disclosure(root_start=0)
+
+    def assert_prior_root_body_disclosure(self, *, root_start):
+        import json
+        from .test_wiki_authority import literal
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_opaque_capture import replay_opaque_journal
+        case = self.prior_root_body_case(root_start=root_start)
+        before = {}
+        for tick in (5, 7):
+            request = {**self.actor_request(case["lesson"]), "tick": tick}
+            captured = evaluate_actor(self.world, self.owner.pk, request)
+            before[tick], packet = captured["public"], captured["capture"]["authority"]
+            self.assertEqual((before[tick]["computation"], before[tick]["outcome"]["value"]["kind"]), ("complete", "unknown"))
+            self.assertEqual(packet["kind"], "actor_opaque_issuing_snapshot")
+            self.assertEqual(len(packet["journal"]["cases"]), 3)
+            self.assertNotIn(case["two"], {row["id"] for row in packet["authority"]["revisions"]})
+            self.assertTrue(all("definition" not in row for ordering in packet["journal"]["cases"]
+                for row in ordering["order"]["orders"][case["family"]]["opaque_representatives"]))
+            with self.assertNumQueries(0):
+                replayed, unused = replay_opaque_journal(json.loads(json.dumps(packet)))
+            self.assertEqual((replayed["applicability"], replayed["outcome"]),
+                (before[tick]["applicability"], before[tick]["outcome"]))
+            old = evaluate_actor(self.world, self.owner.pk, {**request, "_actor_profile": "actor-authority-v2.8"})["public"]
+            self.assertEqual(old["computation"], "unsupported")
+        private = deepcopy(case["definition"])
+        private["revision_intent"] = {"kind": "amendment"}
+        private["expression"]["args"] = [literal("boolean", value=False)]
+        self.amend(case["five"], private)
+        for tick in (5, 7):
+            self.assertEqual(evaluate_actor(self.world, self.owner.pk,
+                {**self.actor_request(case["lesson"]), "tick": tick})["public"], before[tick])
+        self.teach(case["two"], learned=9)
+        for tick in (5, 7):
+            taught = evaluate_actor(self.world, self.owner.pk, {**self.actor_request(case["lesson"], 9), "tick": tick})["public"]
+            self.assertEqual(taught["outcome"]["value"], {"kind": "boolean", "value": root_start == 6})
+            self.assertEqual(evaluate_actor(self.world, self.owner.pk,
+                {**self.actor_request(case["lesson"]), "tick": tick})["public"], before[tick])
+
+    def test_later_known_root_proves_every_issuance_and_use_call(self):
+        from .wiki_actor_preview import evaluate_actor
+        case = self.prior_root_body_case(root_start=0, later_start=0)
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))
+        self.assertEqual(captured["public"]["outcome"]["value"], {"kind": "boolean", "value": True})
+        for history in captured["capture"]["authority"]["proof"]:
+            for alternative in history["precedence"]["alternatives"]:
+                self.assertEqual(alternative["calls"], [])
+                self.assertEqual(alternative["choices"], {})
+
+    def test_later_known_denial_proves_every_issuance_and_use_call(self):
+        from .wiki_actor_preview import evaluate_actor
+        case = self.prior_root_body_case(root_start=0, later_start=0, later_permission=False)
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))
+        self.assertEqual(captured["public"]["outcome"]["value"], {"kind": "boolean", "value": False})
+        self.assertTrue(all(not alternative["calls"] for history in captured["capture"]["authority"]["proof"]
+            for alternative in history["precedence"]["alternatives"]))
+
+    def test_one_untaught_instrument_cannot_authorize_two_incompatible_clauses(self):
+        import json
+        from .test_wiki_authority import literal, quantity, ref, text
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_opaque_capture import replay_opaque_journal
+        unused, question, unused, original, waiver = self.qualification_corpus(retention=False)
+        expression = deepcopy(original["expression"])
+        expression["args"] = [literal("boolean", value=False)]
+        power, first = self.definition(self.entry("One-clause issuing journal", "source"), "instrument", expression,
+            roles={"holder": "character"}, result_domain="issuing_authority")
+        second = deepcopy(first)
+        second.update(format_version=3, revision_intent={"kind": "amendment"})
+        second["expression"]["args"] = [literal("boolean", value=True)]
+        two = self.amend(power, second)
+        third = deepcopy(second)
+        third["effective"]["terms"][0]["tick"] = 8
+        third["expression"]["bindings"]["issued_at"] = quantity("8", "tick")
+        third["expression"]["args"] = [literal("boolean", value=False)]
+        three = self.amend(two, third)
+        waiver_expression = deepcopy(WikiRuleRevision.objects.get(pk=waiver).definition["expression"])
+        waiver_expression["args"] = [literal("boolean", value=True)]
+        waiver_expression["bindings"]["authority"] = ref("definition_family", first["family"])
+        waiver_expression["bindings"]["chain_policy"] = text("issuance")
+        lesson = self.teach(question)
+        for revision in (power, three):
+            self.teach(revision)
+        for name, clause in (("A", self.a_clause), ("B", self.b_clause)):
+            body = deepcopy(waiver_expression)
+            body["bindings"]["clause"] = ref("clause", clause["clause"])
+            identity, unused = self.definition(self.entry(name + " explicit waiver", "source"), "instrument", body,
+                roles={"holder": "character"}, result_domain="waiver", start=5, end=20)
+            self.teach(identity)
+        for identity in (self.a, self.b):
+            fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=identity)
+            self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+                "source_id": str(fact.pk), "about_tick": 7, "learned_at": 8})
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson))
+        self.assertEqual(captured["public"]["outcome"]["value"], {"kind": "boolean", "value": False})
+        packet = captured["capture"]["authority"]
+        with self.assertNumQueries(0):
+            replayed, unused = replay_opaque_journal(json.loads(json.dumps(packet)))
+        self.assertEqual(replayed["outcome"], captured["public"]["outcome"])
+        for history in packet["proof"]:
+            for alternative in history["precedence"]["alternatives"]:
+                signatures = {json.loads(key)[2] for key, value in alternative["choices"].items()
+                    if value and json.loads(key)[:2] == ["grant", two]}
+                self.assertLessEqual(len(signatures), 1)
+        self.teach(two, learned=9)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))["public"]["outcome"],
+            captured["public"]["outcome"])
+
+    def test_opaque_adoption_fallback_and_false_rights_have_distinct_effects(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        case = self.prior_root_body_case(later_start=8)
+        packet = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["capture"]["authority"]
+        fallback, lost_rights = set(), False
+        for history in packet["proof"]:
+            intent = history["hypothesis"][case["family"]]["records"][case["two"]]["kind"]
+            for alternative in history["precedence"]["alternatives"]:
+                choices = [(json.loads(key), value) for key, value in alternative["choices"].items()]
+                if any(parts[:2] == ["adopted", case["two"]] and not value for parts, value in choices):
+                    self.assertEqual(alternative["result"]["outcome"]["value"],
+                        {"kind": "boolean", "value": intent != "correction"})
+                    fallback.add(intent)
+                active = {parts[2][1]: value for parts, value in choices
+                    if parts[:2] == ["active", case["two"]] and parts[2][0] == "tick"}
+                rights = {parts[2][1]: value for parts, value in choices
+                    if parts[:2] == ["rights", case["two"]] and parts[2][0] == "tick"}
+                if active.get(5) is True and active.get(7) is True and rights.get(5) is True and rights.get(7) is False:
+                    self.assertEqual(alternative["result"]["outcome"]["value"], {"kind": "boolean", "value": False})
+                    lost_rights = True
+        self.assertEqual(fallback, {"legacy_revision", "amendment", "correction"})
+        self.assertTrue(lost_rights)
+
+    def test_repeated_opaque_power_call_shares_one_answer_at_the_same_position(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        case = self.prior_root_body_case(later_start=8)
+        packet = evaluate_actor(self.world, self.owner.pk,
+            {**self.actor_request(case["lesson"]), "tick": 5})["capture"]["authority"]
+        observed = False
+        for history in packet["proof"]:
+            for alternative in history["precedence"]["alternatives"]:
+                if len(alternative["calls"]) >= 2:
+                    self.assertTrue(all(call["point"] == ["tick", 5] for call in alternative["calls"]))
+                    keys = [json.loads(key) for key in alternative["choices"] if json.loads(key)[0] == "rights"]
+                    self.assertLessEqual(len(keys), 1)
+                    observed = observed or len(keys) == 1
+        self.assertTrue(observed)
+
+    def test_opaque_effective_interval_cannot_skip_an_interior_numeric_position(self):
+        from .test_wiki_authority import quantity
+        from .wiki_actor_preview import evaluate_actor
+        case = self.prior_root_body_case(later_start=8)
+        expression = deepcopy(WikiRuleRevision.objects.get(pk=case["waiver"]).definition["expression"])
+        expression["bindings"]["issued_at"] = quantity("3", "tick")
+        earlier, unused = self.definition(self.entry("Earlier continuing B waiver", "source"), "instrument", expression,
+            roles={"holder": "character"}, result_domain="waiver", start=3, end=20)
+        self.teach(earlier)
+        packet = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["capture"]["authority"]
+        self.assertTrue(any("interior numeric point" in rejected["reason"] for history in packet["proof"]
+            for rejected in history["precedence"]["rejected"]))
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_opaque_issuing_body_and_reported_issuance_share_one_temporal_placement(self):
+        import json
+        from .test_wiki_authority import ref
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_opaque_capture import replay_opaque_journal
+        case = self.prior_root_body_case(later_start=8)
+        ceremony = self.apply({"op": "record_event", "name": "Opaque issuing ceremony",
+            "date_precision": "exact", "tick": 5, "changes": []})
+        waiver = deepcopy(WikiRuleRevision.objects.get(pk=case["waiver"]).definition)
+        waiver.update(format_version=4, revision_intent={"kind": "correction", "corrects": case["waiver"]},
+            enactment={"kind": "universal_scope"})
+        waiver["expression"]["bindings"]["issued_at"] = ref("occurrence", ceremony)
+        self.teach(self.amend(case["waiver"], waiver))
+        first = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]
+        self.assertEqual((first["computation"], first["outcome"]["value"]["kind"]), ("complete", "unknown"))
+        report = self.apply({"op": "record_event_report", "event_id": ceremony, "observer_id": self.holder,
+            "title": "Ceremony reported at5", "learned_at": 9, "reported_tick": 5})
+        captured = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))
+        middle, packet = captured["public"], captured["capture"]["authority"]
+        self.assertEqual((middle["computation"], middle["outcome"]["value"]["kind"]), ("complete", "unknown"))
+        self.assertIn({"kind": "event_report", "id": report}, middle["visible_dependencies"])
+        self.assertTrue(packet["authority"]["temporal"])
+        with self.assertNumQueries(0):
+            replayed, unused = replay_opaque_journal(json.loads(json.dumps(packet)))
+        self.assertEqual(replayed["outcome"], middle["outcome"])
+        same = evaluate_actor(self.world, self.owner.pk, {**self.actor_request(case["lesson"], 9), "tick": 5})
+        observed = False
+        for history in same["capture"]["authority"]["proof"]:
+            for region in history["precedence"]["regions"]:
+                for alternative in region["details"]["precedence"]["alternatives"]:
+                    keys = [json.loads(key) for key in alternative["choices"] if json.loads(key)[0] == "rights"]
+                    self.assertLessEqual(len(keys), 1)
+                    observed = observed or len(alternative["calls"]) >= 2 and len(keys) == 1
+        self.assertTrue(observed)
+        with self.assertNumQueries(0):
+            replayed, unused = replay_opaque_journal(json.loads(json.dumps(same["capture"]["authority"])))
+        self.assertEqual(replayed["outcome"], same["public"]["outcome"])
+        self.teach(case["two"], learned=10)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 10))["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": False})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, {**self.actor_request(case["lesson"], 10), "tick": 5})["public"]["outcome"]["value"],
+            {"kind": "boolean", "value": True})
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"], first)
+        self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], 9))["public"], middle)
+
+    def test_opaque_bound_exhaustion_never_becomes_a_complete_conclusion(self):
+        from unittest.mock import patch
+        from .wiki_actor_preview import evaluate_actor
+        case = self.prior_root_body_case()
+        with patch("cgs.worlds.wiki_actor_authority_opaque_capture.MAX_BOUND_ALTERNATIVES", 1):
+            result = evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"]))["public"]
+        self.assertEqual((result["computation"], result["coverage"], result["outcome"]), ("exhausted", "partial", None))
+
+    def test_known_corrected_root_preserves_the_existing_missing_waiver_completion(self):
+        from .test_wiki_authority import literal, quantity
+        from .wiki_actor_preview import evaluate_actor
+        unused,question,power,original,waiver=self.qualification_corpus(retention=False)
+        self.correct_a()
+        corrected=deepcopy(original)
+        corrected.update(format_version=3,revision_intent={"kind":"correction","corrects":power})
+        root=self.amend(power,corrected)
+        second=deepcopy(WikiRuleRevision.objects.get(pk=waiver).definition)
+        second.update(format_version=3,revision_intent={"kind":"amendment"})
+        second["effective"]["terms"][0]["tick"]=6
+        second["expression"]["bindings"]["issued_at"]=quantity("6","tick")
+        second["expression"]["args"]=[literal("boolean",value=False)]
+        two=self.amend(waiver,second)
+        third=deepcopy(second)
+        third["effective"]["terms"][0]["tick"]=8
+        third["expression"]["bindings"]["issued_at"]=quantity("8","tick")
+        third["expression"]["args"]=[literal("boolean",value=True)]
+        three=self.amend(two,third)
+        lesson=self.teach(question)
+        for revision in (root,waiver,three): self.teach(revision)
+        for identity in (self.a,self.b):
+            fact=WikiAssertion.objects.get(entry_id=self.holder,field="actual_rating",qualifier_id=identity)
+            self.apply({"op":"record_observation","observer_id":self.holder,"source_kind":"assertion","source_id":str(fact.pk),"about_tick":7,"learned_at":8})
+        old=evaluate_actor(self.world,self.owner.pk,{**self.actor_request(lesson),"_actor_profile":"actor-authority-v2.8"})["public"]
+        new=evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson))["public"]
+        self.assertEqual(old["computation"],"complete")
+        self.assertEqual(new["computation"],old["computation"])
+        self.assertEqual(new["outcome"],old["outcome"])
+
+    def test_opaque_reference_compatibility_does_not_conflate_changed_clause_meanings(self):
+        from .test_wiki_authority import quantity
+        from .wiki_actor_authority_opaque_power import NeedOpaqueChoice, OpaquePowerBound
+        from .wiki_authority_definitions import clause_node
+        case = self.prior_root_body_case()
+        original = deepcopy(WikiRuleRevision.objects.get(pk=case["question"]).definition)
+        changed = deepcopy(original)
+        clause_node(changed, self.b_clause["clause"])["args"][0]["args"][1] = quantity("20", "rating_level")
+        current = self.amend(case["question"], changed)
+        equivalent = deepcopy(original)
+        equivalent["effective"]["terms"].append({"kind": "upper", "tick": 40, "inclusive": False})
+        self.amend(current, equivalent)
+
+        def possibilities(target):
+            pending, results = [{}], set()
+            with self.assertNumQueries(0):
+                while pending:
+                    choices = pending.pop()
+                    self.assertLess(len(pending), 64)
+                    bound = OpaquePowerBound({}, choices)
+                    try:
+                        values = tuple(bound.value(case["two"], {"kind": "group", "id": self.bank}, definition,
+                            self.b_clause["clause"], 5, permission="waive", need_delegate=False,
+                            enactment_bindings=None) for definition in (original, target))
+                    except NeedOpaqueChoice as request:
+                        pending.extend(({**choices, request.key: False}, {**choices, request.key: True}))
+                        continue
+                    results.add(values)
+            return results
+
+        self.assertIn((True, False), possibilities(changed))
+        self.assertIn((False, True), possibilities(changed))
+        self.assertTrue(all(left == right for left, right in possibilities(equivalent)))
+
     @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
     def linked_journal_case(self, *, root_only=False, root_correction=False, waiver_correction=False, multiple_waiver=False, root_later_correction=False, ratings=("5", "5")):
         from .test_wiki_authority import literal, quantity
@@ -888,7 +1206,10 @@ class ActorAuthorityTests(TransactionTestCase):
     def test_real_linked_journal_child_reopens_all_knowledge_results(self):
         self.assert_real_journal_child(linked=True)
 
-    def assert_real_journal_child(self, *, multiple=False, linked=False):
+    def test_real_opaque_issuing_child_reopens_all_knowledge_results(self):
+        self.assert_real_journal_child(opaque=True)
+
+    def assert_real_journal_child(self, *, multiple=False, linked=False, opaque=False):
         from uuid import uuid4
         from django.db import connection
         from .models import MutationReceipt, WikiRuleWork, WikiWorld
@@ -899,7 +1220,8 @@ class ActorAuthorityTests(TransactionTestCase):
         self.authority_runtime_adapter.stop()
         with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
-            case = self.linked_journal_case() if linked else self.multiple_journal_case() if multiple else self.noninitial_correction_case()
+            case = self.prior_root_body_case() if opaque else (
+                self.linked_journal_case() if linked else self.multiple_journal_case() if multiple else self.noninitial_correction_case())
             self.inline_preview_adapter.stop()
             saved = []
 
@@ -921,7 +1243,7 @@ class ActorAuthorityTests(TransactionTestCase):
             first = check(8)
             self.assertEqual(first["outcome"]["value"]["kind"], "unknown")
             private = deepcopy(case["power_definition"])
-            if linked:
+            if linked or opaque:
                 private["revision_intent"] = {"kind": "amendment"}
             private["expression"]["args"] = [literal("boolean", value=False)]
             self.amend(case["power"], private)
@@ -929,7 +1251,7 @@ class ActorAuthorityTests(TransactionTestCase):
             if multiple or linked:
                 self.teach(case["two"], learned=9)
                 self.assertEqual(check(9)["outcome"]["value"]["kind"], "unknown")
-            self.teach(case["three"], learned=10 if multiple or linked else 9)
+            self.teach(case["two"] if opaque else case["three"], learned=10 if multiple or linked else 9)
             self.assertEqual(check(10 if multiple or linked else 9)["outcome"]["value"], {"kind": "boolean", "value": True})
             for work, result in saved:
                 count = work.process_attempts.count()
@@ -1546,7 +1868,10 @@ class ActorAuthorityTests(TransactionTestCase):
     def test_runtime_linked_journal_and_mixed_lessons_survive_older_artifact_rollback(self):
         self.assert_mixed_actor_archive(linked=True)
 
-    def assert_mixed_actor_archive(self, *, relative_gap=False, journal=False, multiple=False, linked=False):
+    def test_runtime_opaque_issuing_and_mixed_lessons_survive_older_artifact_rollback(self):
+        self.assert_mixed_actor_archive(opaque=True)
+
+    def assert_mixed_actor_archive(self, *, relative_gap=False, journal=False, multiple=False, linked=False, opaque=False):
         from uuid import uuid4
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor
@@ -1559,7 +1884,10 @@ class ActorAuthorityTests(TransactionTestCase):
         schema_settings = dict(connection.settings_dict)
         with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
-            if linked:
+            if opaque:
+                case = self.prior_root_body_case()
+                question, lesson = case['question'], case['lesson']
+            elif linked:
                 case = self.linked_journal_case()
                 question, lesson = case['question'], case['lesson']
             elif multiple:
@@ -1588,13 +1916,17 @@ class ActorAuthorityTests(TransactionTestCase):
             work = WikiRuleWork.objects.get(wiki_id=self.world, payload__preview_key=key)
             result = response.json() if response.status_code == 200 else PreviewWorkTests.finish(self, work)
             work.refresh_from_db()
-            if relative_gap or journal or multiple or linked:
+            if relative_gap or journal or multiple or linked or opaque:
                 self.assertEqual(result['outcome']['value']['kind'], 'unknown')
             else:
                 self.assertEqual(result['outcome']['value'],{'kind':'boolean','value':False})
             saved_work = deepcopy((work.payload, work.result))
             saved_output = deepcopy(work.chunks.get(position=0).outputs)
-            if linked:
+            if opaque:
+                self.assertEqual(saved_output['capture']['authority']['kind'], 'actor_opaque_issuing_snapshot')
+                self.assertEqual(len(saved_output['capture']['authority']['journal']['cases']), 3)
+                self.assertEqual(len(saved_output['capture']['authority']['proof']), 3)
+            elif linked:
                 self.assertEqual(saved_output['capture']['authority']['kind'], 'actor_linked_journal_snapshot')
                 self.assertEqual(len(saved_output['capture']['authority']['journal']['journals']), 2)
                 self.assertEqual(len(saved_output['capture']['authority']['journal']['cases']), 9)
@@ -1638,7 +1970,13 @@ class ActorAuthorityTests(TransactionTestCase):
             self.assertEqual((work.payload, work.result), saved_work)
             self.assertEqual(work.chunks.get(position=0).outputs, saved_output)
             self.assertEqual(self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview").json(), result)
-            if linked:
+            if opaque:
+                from .wiki_actor_authority_opaque_capture import replay_opaque_journal
+                restored_capture = work.chunks.get(position=0).outputs['capture']['authority']
+                with self.assertNumQueries(0):
+                    replayed, unused = replay_opaque_journal(restored_capture)
+                self.assertEqual(replayed['outcome'], result['outcome'])
+            elif linked:
                 from .wiki_actor_authority_linked_capture import replay_linked_journal
                 restored_capture = work.chunks.get(position=0).outputs['capture']['authority']
                 with self.assertNumQueries(0):

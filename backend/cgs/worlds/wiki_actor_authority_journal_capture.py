@@ -45,7 +45,7 @@ def evaluate_taught_journal(authority, lineage, journal):
     return _evaluate_journal(authority, lineage, journal, derive_taught_journal)
 
 
-def _evaluate_journal(authority, lineage, journal, derive, *, context_for_case=None):
+def _evaluate_journal(authority, lineage, journal, derive, *, context_for_case=None, replay_for_case=None):
     _validate_kernel(authority)
     records = authority["revisions"]
     if (derive_initial_anchors(records, lineage["lesson_evidence"]) != lineage
@@ -61,7 +61,7 @@ def _evaluate_journal(authority, lineage, journal, derive, *, context_for_case=N
             "reference_families": {hole["id"]: journal["family"] for hole in journal.get("holes", [journal.get("hole")])}}
         audit = {}
         try:
-            result, consumed = replay_authority_question(authority, audit=audit,
+            result, consumed = (replay_for_case or replay_authority_question)(authority, audit=audit,
                 _initial_anchors=lineage["initial_anchors"], _taught_journals=context)
         except AuthorityContextRequired as error:
             # A possible order requiring more authority context is retained.

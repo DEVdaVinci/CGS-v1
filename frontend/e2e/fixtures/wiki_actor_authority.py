@@ -44,7 +44,8 @@ if os.environ.get("CGS_E2E_AUTHORITY_MODE") == "audit":
     print("CGS_ACTOR_AUTHORITY_NATIVE=" + json.dumps(audit, default=str), flush=True)
     sys.exit(0)
 mode = os.environ.get("CGS_E2E_AUTHORITY_MODE")
-noninitial = mode in ("noninitial_amendment", "noninitial_correction", "noninitial_pruned", "multiple_journal", "linked_journal", "linked_correction")
+opaque = mode in ("opaque_future", "opaque_retroactive")
+noninitial = opaque or mode in ("noninitial_amendment", "noninitial_correction", "noninitial_pruned", "multiple_journal", "linked_journal", "linked_correction")
 correction = mode == "correction"
 relative_gap = os.environ.get("CGS_E2E_AUTHORITY_MODE") == "relative_gap"
 temporal = os.environ.get("CGS_E2E_AUTHORITY_TEMPORAL") == "1" or relative_gap
@@ -57,7 +58,15 @@ fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", header
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 data = {"title": title, "world": fixture.world, "runtime": role[0], "profile": ACTOR_AUTHORITY_PROFILE, "variant": mode}
-if noninitial:
+if opaque:
+    case = fixture.prior_root_body_case(root_start=0 if mode == "opaque_retroactive" else 6)
+    question, power, power_definition, waiver = (case[key] for key in ('question', 'power', 'power_definition', 'waiver'))
+    data.update(ability=WikiRuleRevision.objects.get(pk=question).definition['entry'], question=question, power=power,
+        power_family=power_definition['family'], power_entry=power_definition['entry'],
+        power_name=WikiEntry.objects.get(pk=power_definition['entry']).name,
+        waiver=waiver, waiver_entry=WikiRuleRevision.objects.get(pk=waiver).definition['entry'],
+        missing_revision=case['two'], lesson=case['lesson'], expected_order_cases=3)
+elif noninitial:
     case = fixture.linked_journal_case(root_correction=mode == 'linked_correction') if mode in ('linked_journal', 'linked_correction') else fixture.multiple_journal_case() if mode == 'multiple_journal' else fixture.noninitial_correction_case(hole_correction=mode == "noninitial_correction", later_correction=mode == "noninitial_pruned")
     question, power, power_definition, waiver = (case[key] for key in ('question', 'power', 'power_definition', 'waiver'))
     data.update(ability=WikiRuleRevision.objects.get(pk=question).definition['entry'], question=question, power=power,

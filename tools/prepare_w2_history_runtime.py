@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--api", default="cgs-w2-grant-ui-api-1")
     parser.add_argument("--image", required=True)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9"))
+    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11"))
     args = parser.parse_args()
     if not args.apply or not args.api.startswith("cgs-w2-"):
         raise SystemExit("Use --apply only for the disposable W2 API.")
@@ -63,7 +63,7 @@ def main():
         raise SystemExit("Preserve and resolve the disposable app's explicit media mount before cutover.")
     required_epoch = run(["docker", "run", "--rm", args.image, "python", "-c",
         "import importlib,importlib.util;name='cgs.worlds.wiki_preview_profiles';print(importlib.import_module(name).PREVIEW_RUNTIME_EPOCH if importlib.util.find_spec(name) else 'history-v5')"]).strip()
-    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9"):
+    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11"):
         raise SystemExit("Use a compatible helper for this image's runtime epoch.")
     existing_layer = private_file.exists()
     prefix = project.replace("-", "_")
@@ -80,16 +80,16 @@ def main():
         operator = {key: str(value).replace("$$", "$") for key, value in config["services"]["migrate"]["environment"].items()}
         runtime = {key: str(value).replace("$$", "$") for key, value in config["services"]["api"]["environment"].items()}
         if epoch != prior_epoch:
-            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1"), ("author-response-v1", "author-authority-v1"), ("author-authority-v1", "author-enactment-v1"), ("author-enactment-v1", "author-enactment-v2"), ("author-enactment-v2", "author-knowledge-v1"), ("author-knowledge-v1", "author-knowledge-v2"), ("author-knowledge-v2", "author-knowledge-v3"), ("author-knowledge-v3", "author-knowledge-v4"), ("author-knowledge-v4", "author-knowledge-v5"), ("author-knowledge-v5", "author-knowledge-v6"), ("author-knowledge-v6", "author-knowledge-v7"), ("author-knowledge-v7", "author-knowledge-v8"), ("author-knowledge-v8", "author-knowledge-v9")):
+            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1"), ("author-response-v1", "author-authority-v1"), ("author-authority-v1", "author-enactment-v1"), ("author-enactment-v1", "author-enactment-v2"), ("author-enactment-v2", "author-knowledge-v1"), ("author-knowledge-v1", "author-knowledge-v2"), ("author-knowledge-v2", "author-knowledge-v3"), ("author-knowledge-v3", "author-knowledge-v4"), ("author-knowledge-v4", "author-knowledge-v5"), ("author-knowledge-v5", "author-knowledge-v6"), ("author-knowledge-v6", "author-knowledge-v7"), ("author-knowledge-v7", "author-knowledge-v8"), ("author-knowledge-v8", "author-knowledge-v9"), ("author-knowledge-v9", "author-knowledge-v10"), ("author-knowledge-v10", "author-knowledge-v11")):
                 raise SystemExit("Retain the compatible runtime; this helper has no transition for these epochs.")
             retired = list(dict.fromkeys([*retired, runtime["CGS_DB_USER"]]))
-            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-knowledge-v9": "_runtime_knowledge_v9", "author-knowledge-v8": "_runtime_knowledge_v8", "author-knowledge-v7": "_runtime_knowledge_v7", "author-knowledge-v6": "_runtime_knowledge_v6", "author-knowledge-v5": "_runtime_knowledge_v5", "author-knowledge-v4": "_runtime_knowledge_v4", "author-knowledge-v3": "_runtime_knowledge_v3", "author-knowledge-v2": "_runtime_knowledge_v2", "author-knowledge-v1": "_runtime_knowledge_v1", "author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
+            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-knowledge-v11": "_runtime_knowledge_v11", "author-knowledge-v10": "_runtime_knowledge_v10", "author-knowledge-v9": "_runtime_knowledge_v9", "author-knowledge-v8": "_runtime_knowledge_v8", "author-knowledge-v7": "_runtime_knowledge_v7", "author-knowledge-v6": "_runtime_knowledge_v6", "author-knowledge-v5": "_runtime_knowledge_v5", "author-knowledge-v4": "_runtime_knowledge_v4", "author-knowledge-v3": "_runtime_knowledge_v3", "author-knowledge-v2": "_runtime_knowledge_v2", "author-knowledge-v1": "_runtime_knowledge_v1", "author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
     else:
         epoch = args.runtime_epoch or "history-v5"
         if epoch != required_epoch:
             raise SystemExit("Select the image's explicit --runtime-epoch before preparing the deployment.")
         retired = [base["CGS_DB_USER"]]
-        runtime_role = prefix + {"author-knowledge-v9": "_runtime_knowledge_v9", "author-knowledge-v8": "_runtime_knowledge_v8", "author-knowledge-v7": "_runtime_knowledge_v7", "author-knowledge-v6": "_runtime_knowledge_v6", "author-knowledge-v5": "_runtime_knowledge_v5", "author-knowledge-v4": "_runtime_knowledge_v4", "author-knowledge-v3": "_runtime_knowledge_v3", "author-knowledge-v2": "_runtime_knowledge_v2", "author-knowledge-v1": "_runtime_knowledge_v1", "author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
+        runtime_role = prefix + {"author-knowledge-v11": "_runtime_knowledge_v11", "author-knowledge-v10": "_runtime_knowledge_v10", "author-knowledge-v9": "_runtime_knowledge_v9", "author-knowledge-v8": "_runtime_knowledge_v8", "author-knowledge-v7": "_runtime_knowledge_v7", "author-knowledge-v6": "_runtime_knowledge_v6", "author-knowledge-v5": "_runtime_knowledge_v5", "author-knowledge-v4": "_runtime_knowledge_v4", "author-knowledge-v3": "_runtime_knowledge_v3", "author-knowledge-v2": "_runtime_knowledge_v2", "author-knowledge-v1": "_runtime_knowledge_v1", "author-enactment-v2": "_runtime_enactment_v2", "author-enactment-v1": "_runtime_enactment_v1", "author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
         operator_role = prefix + "_migrator_v5"
         operator = {**base, "CGS_DB_USER": operator_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "0"}
         runtime = {**base, "CGS_DB_USER": runtime_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "1"}
@@ -102,9 +102,9 @@ def main():
     shared = {"CGS_COMPATIBLE_RUNTIME_ROLE": runtime["CGS_DB_USER"], "CGS_RETIRED_RUNTIME_ROLES": ",".join(retired)}
     operator, runtime = {**operator, **shared}, {**runtime, **shared}
     operator.update(CGS_SCOPED_AUTHORITY_WRITES="0", CGS_AUTHORITY_ENACTMENT_WRITES="0", CGS_AUTHORITY_KNOWLEDGE_WRITES="0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
-    runtime.update(CGS_SCOPED_AUTHORITY_WRITES="1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9") else "0",
-        CGS_AUTHORITY_ENACTMENT_WRITES="1" if epoch in ("author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9") else "0",
-        CGS_AUTHORITY_KNOWLEDGE_WRITES="1" if epoch in ("author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9") else "0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
+    runtime.update(CGS_SCOPED_AUTHORITY_WRITES="1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11") else "0",
+        CGS_AUTHORITY_ENACTMENT_WRITES="1" if epoch in ("author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11") else "0",
+        CGS_AUTHORITY_KNOWLEDGE_WRITES="1" if epoch in ("author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11") else "0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
     config["x-w2-history"].update(retired=retired, epoch=epoch)
     for values in (base, operator, runtime):
         secret_values.update(value for key, value in values.items() if "PASSWORD" in key or "SECRET" in key)
@@ -188,11 +188,11 @@ print('STATE='+json.dumps({'assertion_digest':digest.hexdigest(),'assertions':Wi
 """
     def state():
         return json.loads(next(line[6:] for line in image_shell(fingerprint, {**operator,
-            "W2_FULL_DOMAIN_STATE": "1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9") else "0"}, with_media=True).splitlines() if line.startswith("STATE=")))
+            "W2_FULL_DOMAIN_STATE": "1" if epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11") else "0"}, with_media=True).splitlines() if line.startswith("STATE=")))
     installed = inspect("cgs-v1-api-1")["Image"]
     db_id = run([*compose, "ps", "-q", "db"]).strip()
     original_mounts = [(row["Type"], row.get("Name"), row["Destination"]) for row in meta["Mounts"]]
-    old_binary_probe = epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9") and base["CGS_DB_USER"] in retired
+    old_binary_probe = epoch in ("author-authority-v1", "author-enactment-v1", "author-enactment-v2", "author-knowledge-v1", "author-knowledge-v2", "author-knowledge-v3", "author-knowledge-v4", "author-knowledge-v5", "author-knowledge-v6", "author-knowledge-v7", "author-knowledge-v8", "author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11") and base["CGS_DB_USER"] in retired
     old_connected_before_retirement = False
     if old_binary_probe:
         old_role = image_shell("""import os
@@ -239,8 +239,20 @@ else:
         if "OLD_WRITER_AFTER=retired-login-rejected" not in excluded:
             raise RuntimeError("The actual earlier writer exclusion probe did not complete.")
         print("CUTOVER_STEP actual earlier binary rejected before migration and enablement", flush=True)
+    reader_audit = None
+    if epoch == "author-knowledge-v11" and prior_epoch == "author-knowledge-v10":
+        output = image_shell("""import json
+from cgs.worlds.models import WikiRuleWork
+count=sum(1 for payload in WikiRuleWork.objects.values_list('payload',flat=True).iterator()
+    if isinstance(payload,dict) and isinstance(payload.get('request'),dict)
+    and payload['request'].get('_actor_profile')=='actor-authority-v2.9')
+assert count==0,'Retain a compatible reader and audit saved actor .9 work before changing this unreleased routing.'
+print('UNRELEASED_READER_AUDIT='+json.dumps({'profile':'actor-authority-v2.9','saved_work_all_states':count}))
+""", operator)
+        reader_audit = json.loads(next(line[len("UNRELEASED_READER_AUDIT="):] for line in output.splitlines() if line.startswith("UNRELEASED_READER_AUDIT=")))
+        print("CUTOVER_STEP unreleased actor reader has no saved work after old-writer exclusion", flush=True)
     format_audit = None
-    if epoch == "author-knowledge-v9":
+    if epoch in ("author-knowledge-v9", "author-knowledge-v10", "author-knowledge-v11"):
         # The corrected typed reader must preserve every already saved packet.
         # Run this after prior writers are excluded and before enabling writes.
         output = image_shell("""import json
@@ -306,7 +318,7 @@ print('W2_SCHEMA='+json.dumps([name for app,name in leaves]))
               "worlds": len(after["heads"]), "assertion_digest": after["assertion_digest"],
               "domain_records": after["domain_records"], "domain_digest": after["domain_digest"],
               "media_files": after["media_files"], "media_digest": after["media_digest"],
-              "authority_format_audit": format_audit,
+              "authority_format_audit": format_audit, "unreleased_reader_audit": reader_audit,
               "previous_binary_exclusion": "retired-login-rejected" if old_binary_probe else "previously-retired",
               "previous_connection_probe": "verified-before-retirement" if old_connected_before_retirement else "already-retired",
               "elapsed_seconds": round(time.monotonic() - execution_started, 3),
