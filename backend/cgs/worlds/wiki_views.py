@@ -149,6 +149,36 @@ class WikiWorkingHistoryView(CgsView):
             parse_id(capture_id, "capture_id"), **query.validated_data))
 
 
+class WikiAuthorityEvidenceView(CgsView):
+    def get(self, request, world_id, work_id=None, request_key=None, evaluation_id=None):
+        from .wiki_authority_evidence import read_authority_preview_evidence, read_authority_preview_key, read_authority_finding_evidence
+        from .wiki_schema import AuthorityEvidenceQuery
+        query = AuthorityEvidenceQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        if evaluation_id is not None:
+            world_id = parse_id(world_id, "world_id")
+            wiki_access(world_id, request.user.pk)
+            require_compatible_reader(request)
+            return Response(read_authority_finding_evidence(world_id, request.user.pk, parse_id(evaluation_id, "evaluation_id"), **query.validated_data))
+        reader = read_authority_preview_key if request_key is not None else read_authority_preview_evidence
+        return _preview_reply(reader(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(request_key, "request_key") if request_key is not None else parse_id(work_id, "work_id"), **query.validated_data))
+
+
+class WikiAuthorityCatalogView(CgsView):
+    def get(self, request, world_id, family_id=None):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        from .wiki_authority_catalog import read_authority_catalog, read_authority_revision_history
+        from .wiki_schema import AuthorityCatalogQuery, AuthorityRevisionHistoryQuery
+        form = (AuthorityRevisionHistoryQuery if family_id is not None else AuthorityCatalogQuery)(data=request.query_params.dict())
+        form.is_valid(raise_exception=True)
+        if family_id is not None:
+            return Response(read_authority_revision_history(world_id, request.user.pk, parse_id(family_id, "family_id"), **form.validated_data))
+        return Response(read_authority_catalog(world_id, request.user.pk, **form.validated_data))
+
+
 class WikiResponseTemporalHistoryView(CgsView):
     def get(self, request, world_id, capture_id, published=False):
         from .wiki_temporal_responses import read_response_history_evidence

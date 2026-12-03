@@ -46,7 +46,7 @@ def project_author_result(frame, *, revisions, reasons, effects, outcome, depend
     return result
 
 
-def preview_rating_candidate(world_id, account_id, request, *, author_rating_profile=None):
+def preview_rating_candidate(world_id, account_id, request, *, author_rating_profile=None, authority_work_scope=None):
     wiki_access(world_id, account_id)
     if not within_rule_shape_limits(request) or not rule_validator("Preview").is_valid(request):
         raise CgsError(422, "VALIDATION_FAILED", "Provide a valid version 1 rule preview.")
@@ -78,6 +78,23 @@ def preview_rating_candidate(world_id, account_id, request, *, author_rating_pro
         return unsupported("UNSUPPORTED_TYPED_INPUT_FORMAT")
     if "outputs" in definition and definition.get("format_version") != 2:
         return unsupported("UNSUPPORTED_DEFINITION_FORMAT")
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY
+    from .wiki_preview_profiles import AUTHOR_AUTHORITY_PROFILE
+    if author_rating_profile == AUTHOR_AUTHORITY_PROFILE and definition["registry"] != AUTHORITY_REGISTRY:
+        raise CgsError(409, "PREVIEW_PROVIDER_UNAVAILABLE", "Retain the preview's exact registered provider.")
+    if definition["registry"] == AUTHORITY_REGISTRY:
+        if authority_work_scope is False or author_rating_profile not in (None, AUTHOR_AUTHORITY_PROFILE):
+            raise CgsError(409, "PREVIEW_PROVIDER_UNAVAILABLE", "This authority preview requires its explicit compatible provider.")
+        if request["purpose"] != definition["purpose"] or definition["purpose"] not in ("compliance", "feasibility", "acquisition", "retention"):
+            return unsupported("UNSUPPORTED_AUTHORITY_PREVIEW")
+        qualification = definition["purpose"] in ("acquisition", "retention")
+        if request["bindings"].get("holder" if qualification else "subject") != request["subject"]:
+            return unsupported("UNSUPPORTED_PREVIEW_BINDING")
+        from .wiki_authority import authority_result
+        from .wiki_temporal_work import temporal_continuation
+        return authority_result(world_id, account_id, definition, request["bindings"], frame, revisions,
+            _query={"kind": "tick", "tick": terms[0]["tick"]} if qualification and len(terms) == 1 and terms[0]["kind"] == "exact" else None,
+            _candidate=selection["kind"] == "candidate", _cache=temporal_continuation())[0]
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         if (frame["time"]["kind"] != "undefined" and

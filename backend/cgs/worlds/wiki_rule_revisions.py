@@ -77,10 +77,19 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
-    if ("outputs" in definition or "format_version" in definition) and (
+    if definition.get("format_version") == 3:
+        from .wiki_authority_definitions import AUTHORITY_REGISTRY
+        if definition["registry"] != AUTHORITY_REGISTRY or "outputs" in definition or definition.get("stages"):
+            reject("UNSUPPORTED_DEFINITION_FORMAT", "Use the registered explicit revision-intent reader.")
+    elif ("outputs" in definition or "format_version" in definition) and (
             definition.get("format_version") != 2 or definition["purpose"] not in ("use", "mechanism")):
         reject("UNSUPPORTED_DEFINITION_FORMAT", "Named outputs require the registered version 2 mechanism/composition reader.")
-    if definition["purpose"] == "mechanism":
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY, validate_authority_definition
+    if definition["registry"] == AUTHORITY_REGISTRY:
+        from .wiki_authority_runtime import require_authority_runtime
+        require_authority_runtime(command, force=True)
+        validate_authority_definition(wiki, definition)
+    elif definition["purpose"] == "mechanism":
         from .wiki_mechanisms import MechanismCompiler
         from .wiki_expressions import InvalidExpression
         try:
@@ -123,6 +132,24 @@ def save_rule_revision(wiki, command):
             raise CgsError(409, "STALE_RULE_REVISION", "Reopen the current rule revision before saving.")
         if previous.definition["purpose"] != definition["purpose"]:
             reject("RULE_PHASE_CHANGED", "Create a separate rule for the other phase.")
+        if definition["purpose"] == "instrument" and previous.definition.get("result_domain") != definition.get("result_domain"):
+            reject("INSTRUMENT_KIND_CHANGED", "Create a separate instrument for a different kind of legal effect.")
+
+    if previous is not None and previous.definition.get("format_version") == 3 and definition.get("format_version") != 3:
+        reject("RETAIN_REVISION_INTENT", "Keep the explicit amendment/correction reader and choose this edit's intent.")
+    if definition.get("format_version") == 3:
+        intent = definition["revision_intent"]
+        if (intent["kind"] == "initial") != (previous is None):
+            reject("INVALID_REVISION_INTENT", "Choose initial for a new family, otherwise amendment or correction.")
+        if intent["kind"] == "correction":
+            from .wiki_authority_revision_intent import logical_revisions
+            rows = [{"id": str(row.pk), "revision": row.revision, "definition": row.definition}
+                for row in family.revisions.order_by("revision")[:513]]
+            if len(rows) > 512:
+                reject("REVISION_INTENT_LIMIT", "Use a compatible larger explicit revision reader.")
+            current = logical_revisions(rows)
+            if intent["corrects"] not in {row["id"] for row in current}:
+                reject("INVALID_CORRECTION_TARGET", "Review the current earlier record in this family before correcting it.")
 
     revision = WikiRuleRevision.objects.create(
         family=family, revision=previous.revision + 1 if previous else 1,

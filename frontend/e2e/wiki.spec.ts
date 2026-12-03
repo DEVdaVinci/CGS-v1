@@ -5,7 +5,7 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   const password = process.env.CGS_E2E_PASSWORD
   if (!password) throw new Error('Set CGS_E2E_PASSWORD for the disposable browser test accounts.')
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const name = worldLabel + ' ' + crypto.randomUUID().slice(0, 8)
@@ -234,6 +234,13 @@ test('authors typed load and authority rules from Definitions and reopens findin
     await preview.getByRole('combobox', { name: 'Subject', exact: true }).selectOption({ label: subject })
     await preview.getByLabel('Evaluate at time').fill(String(tick))
     await preview.getByRole('button', { name: 'Preview rule', exact: true }).click()
+    await expect.poll(async () => {
+      const result = preview.getByRole('region', { name: 'Rule result' })
+      if (await result.isVisible()) return true
+      const continuation = preview.getByRole('button', { name: 'Continue preview', exact: true })
+      if (await continuation.isVisible() && await continuation.isEnabled()) await continuation.click()
+      return result.isVisible()
+    }, { timeout: 60_000 }).toBeTruthy()
     await expect(preview.getByRole('region', { name: 'Rule result' })).toContainText(outcome)
     await preview.getByLabel('Save policy').selectOption('flag')
     await preview.getByRole('button', { name: 'Save finding' }).click()
@@ -271,7 +278,7 @@ test('authors typed load and authority rules from Definitions and reopens findin
   expect(saved.rule_evaluations?.map(check => check.status).sort()).toEqual(['failed', 'passed', 'unresolved'])
   const authoritySnapshot = saved.rule_evaluations?.find(check => check.status === 'passed')?.snapshots[0]
   expect(authoritySnapshot?.kind).toBe('assertion')
-  expect(authoritySnapshot && authoritySnapshot.kind !== 'canonical_temporal_expression_snapshot' ? authoritySnapshot.citation_id : undefined).toBe(register)
+  expect(authoritySnapshot && (!authoritySnapshot.kind || authoritySnapshot.kind === 'assertion') ? authoritySnapshot.citation_id : undefined).toBe(register)
   const loads = (await readWiki(page, '/entries/' + bridge, { overview: 1 })).article!
   expect(loads.rule_evaluations?.map(check => check.status).sort()).toEqual(['failed', 'passed', 'unresolved'])
   expect(loads.rule_evaluations?.map(check => check.subject_id).sort()).toEqual(vehicles.sort())

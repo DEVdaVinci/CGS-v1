@@ -2,10 +2,12 @@ import { useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, type FormActions } from './wiki-forms'
 import { getWikiOperationalHistory, previewWikiOperational, type WikiHistoryPageInfo, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
-  type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue, type WikiStage } from './wiki-api'
+  type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue, type WikiStage, type WikiOperationalFactSnapshot } from './wiki-api'
 import { invokeNode } from './wiki-mechanism-types'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { TemporalEvidence } from './wiki-temporal-evidence'
+import { AuthorityFindingEvidence } from './wiki-authority-finding'
+import { authorityReasonLabels } from './wiki-authority-result'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
@@ -46,13 +48,14 @@ const operators = [
 ]
 
 export function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false,
-  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds, stages, mechanisms }: {
+  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds, stages, mechanisms, governing = false }: {
   node: Expr; onChange: (node: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; subjectKind: string; depth?: number; label?: string; disabled?: boolean
   roles?: { name: string; label: string }[]; unitChoices?: { value: string; label: string }[]
   roleKinds?: Record<string, string>
   stages?: WikiStage[]; mechanisms?: WikiRuleRevision[]
+  governing?: boolean
 }) {
-  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, stages, mechanisms, depth: depth + 1 }
+  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, stages, mechanisms, governing, depth: depth + 1 }
   const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'role.' + node.name : node.kind === 'const' ? node.value.kind : node.kind
   const unitControl = (value: string, update: (unit: string) => void) => unitChoices ? <select required value={value} onChange={event => update(event.currentTarget.value)}>
     <option value="">Choose a unit</option>{unitChoices.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
@@ -67,7 +70,8 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
   return <fieldset disabled={disabled}><legend>{label}</legend>
     <label className="field">Expression<select value={selected} onChange={event => {
       const choice = event.currentTarget.value
-      if (choice === 'stage_output') onChange({ kind: 'stage_output', stage: stages?.[0]?.id ?? '', port: stages?.[0]?.outputs[0]?.name ?? '' })
+      if (choice === 'O14.requirement') onChange(call(choice, [fresh('boolean')], { when_waived: constant({ kind: 'boolean', value: true }) }))
+      else if (choice === 'stage_output') onChange({ kind: 'stage_output', stage: stages?.[0]?.id ?? '', port: stages?.[0]?.outputs[0]?.name ?? '' })
       else if (choice === 'stage_milestone') onChange({ kind: 'stage_milestone', stage: stages?.[0]?.id ?? '', milestone: 'completed' })
       else if (choice === 'O04.at_least') onChange(call(choice, [{ kind: 'stage_milestone', stage: stages?.[0]?.id ?? '', milestone: 'completed' }], { count: constant({ kind: 'quantity', decimal: '1', unit: 'scalar' }) }))
       else if (choice === 'O01.available') onChange(call(choice, [{ kind: 'stage_output', stage: stages?.[0]?.id ?? '', port: stages?.[0]?.outputs[0]?.name ?? '' }]))
@@ -77,6 +81,7 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
     }}>
       {operators.filter(([value]) => value !== 'subject').map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       {roles.map(role => <option key={role.name} value={'role.' + role.name}>{role.label}</option>)}
+      {governing && <option value="O14.requirement">Requirement with an explicit waiver disposition</option>}
       {stages && <><option value="stage_output">Stage output</option><option value="stage_milestone">Stage milestone</option><option value="O01.available">Named output is available</option><option value="O01.first_resolved">Prefer first available stage output</option><option value="O04.at_least">At least K distinct stages</option></>}
       {mechanisms && <option value="O24">Shared mechanism output</option>}
       <option value="collection">Bounded collection</option>
@@ -114,7 +119,20 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
         {['started', 'qualified_output', 'completed', 'failed', 'skipped'].map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}
       </select></label>}
     </> : node.kind === 'call' ? <>
-      {node.operator === 'O24' ? <>
+      {node.operator === 'O14.requirement' && governing ? <>
+        <ExpressionEditor {...context} label="Raw criterion" node={node.args[0]} onChange={next => onChange({ ...node, args: [next] })} />
+        <label className="field">When this requirement is waived<select value={node.bindings.when_waived.kind === 'const' ? String(node.bindings.when_waived.value.value) : ''}
+          onChange={event => binding('when_waived', constant({ kind: 'boolean', value: event.currentTarget.value === 'true' }))}>
+          <option value="true">Count as satisfied</option><option value="false">Count as breached</option></select></label>
+        <label className="checkbox"><input type="checkbox" checked={Boolean(node.bindings.when_displaced)} onChange={event => {
+          const { when_displaced: _previous, ...remaining } = node.bindings
+          onChange({ ...node, bindings: event.currentTarget.checked ? { ...remaining, when_displaced: constant({ kind: 'boolean', value: false }) } : remaining })
+        }} />Declare what direct priority displacement means</label>
+        {node.bindings.when_displaced && <label className="field">When displaced by direct priority<select
+          value={node.bindings.when_displaced.kind === 'const' ? String(node.bindings.when_displaced.value.value) : ''}
+          onChange={event => binding('when_displaced', constant({ kind: 'boolean', value: event.currentTarget.value === 'true' }))}>
+          <option value="true">Count as satisfied</option><option value="false">Count as breached</option></select></label>}
+      </> : node.operator === 'O24' ? <>
         <label className="field">Mechanism revision<select required value={node.bindings.definition.kind === 'const' ? node.bindings.definition.value.ref?.id ?? '' : ''}
           onChange={event => {
             const revision = mechanisms?.find(row => row.id === event.currentTarget.value)
@@ -256,7 +274,7 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
   return <div aria-label="Rule result" role="region">
     <p><strong>{result.applicability === 'outside' ? 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
       ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence'}</strong> · {result.outcome?.type} · Computation {result.computation}</p>
-    <ul>{result.reasons.map(reason => <li key={reason.id}>{codes[reason.code] ?? reason.code}
+    <ul>{result.reasons.map(reason => <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
       {' · Actual '}{showValue(reason.actual, entries)}{' · Required '}{showValue(reason.expected, entries)}</li>)}</ul>
   </div>
 }
@@ -315,7 +333,9 @@ export function OperationalChecks({ worldId, entryId, checks, historyPage, entri
         <RuleResult result={check.result} entries={entries} />
         {check.snapshots.filter(fact => fact.kind === 'canonical_temporal_expression_snapshot').map(capture =>
           <TemporalEvidence key={capture.id} capture={capture} entries={entries} entryHref={entryHref} onOccurrence={onOccurrence} />)}
-        <ul aria-label="Captured evidence">{check.snapshots.filter(fact => fact.kind !== 'canonical_temporal_expression_snapshot').map(fact => <li key={fact.id}>
+        {check.snapshots.filter(fact => fact.kind === 'canonical_authority_evidence_ref').map(capture =>
+          <AuthorityFindingEvidence key={capture.evaluation_id} worldId={worldId} evaluationId={capture.evaluation_id} entries={entries} />)}
+        <ul aria-label="Captured evidence">{check.snapshots.filter((fact): fact is WikiOperationalFactSnapshot => !fact.kind || fact.kind === 'assertion').map(fact => <li key={fact.id}>
           <a href={entryHref(fact.entry_id, check.tick) + '#wiki-record-' + fact.id}>Captured fact · {entries.find(item => item.id === fact.entry_id)?.name}</a>
           {' · '}{entries.find(entry => entry.id === fact.value)?.name ?? fact.value}{fact.source && ` · ${fact.source}`}
           {fact.citation_id && <> · <a href={entryHref(fact.citation_id, null)}>Source</a></>}

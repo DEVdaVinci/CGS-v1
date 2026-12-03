@@ -18,6 +18,24 @@ class WorkingHistoryQuery(StrictSerializer):
     limit = serializers.IntegerField(default=5, min_value=1, max_value=10)
 
 
+class AuthorityEvidenceQuery(WorkingHistoryQuery):
+    section = serializers.ChoiceField(choices=("cases", "revisions", "reads", "temporal_reads"), default="cases")
+    offset = serializers.IntegerField(default=0, min_value=0, max_value=512)
+
+
+class AuthorityCatalogQuery(StrictSerializer):
+    source_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    limit = serializers.IntegerField(default=20, min_value=1, max_value=50)
+    after = serializers.UUIDField(required=False)
+    entry_id = serializers.UUIDField(required=False)
+
+
+class AuthorityRevisionHistoryQuery(StrictSerializer):
+    source_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    limit = serializers.IntegerField(default=20, min_value=1, max_value=50)
+    before = serializers.IntegerField(required=False, min_value=1)
+
+
 ACTORS = ("person", "organism")
 EVENT_PERFORMERS = (*ACTORS, "group", "item")
 DEFINITIONS = ("class", "species")

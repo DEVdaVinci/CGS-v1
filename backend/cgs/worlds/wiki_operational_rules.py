@@ -45,6 +45,9 @@ def field_type(subject_kind, key, qualifier, link=False):
 
 
 def validate_operational_definition(wiki, definition):
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY, validate_authority_definition
+    if definition["registry"] == AUTHORITY_REGISTRY:
+        return validate_authority_definition(wiki, definition)
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, validate_temporal_definition
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         return validate_temporal_definition(wiki, definition)
@@ -133,6 +136,11 @@ from .wiki_work_budget import candidate_check
 
 @candidate_check
 def operational_result(world_id, account_id, definition, bindings, frame, revisions):
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY
+    if definition["registry"] == AUTHORITY_REGISTRY:
+        from .wiki_authority import authority_result
+        from .wiki_temporal_work import temporal_continuation
+        return authority_result(world_id, account_id, definition, bindings, frame, revisions, _cache=temporal_continuation())
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions)
@@ -220,13 +228,22 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
         result, snapshots, dependencies = temporal_operational_result(wiki.pk, account_id, definition, bindings,
             frame, [row["id"] for row in rows], revision_candidates=rows)
     else:
-        if occurrence_id is not None or bindings is not None:
+        from .wiki_authority_definitions import AUTHORITY_REGISTRY, literal_ref
+        authority = definition["registry"] == AUTHORITY_REGISTRY
+        if authority and occurrence_id is not None:
+            operand = definition["expression"]["bindings"].get("occurrence")
+            if operand is None or literal_ref(operand, "occurrence")["id"] != str(occurrence_id):
+                reject("INVALID_CHECK_OCCURRENCE", "Bind the occurrence explicitly declared by this authority question.")
+        elif occurrence_id is not None:
+            reject("UNSUPPORTED_CHECK_CONTEXT", "This pinned registry requires its original exact-tick subject context.")
+        if bindings is not None:
             reject("UNSUPPORTED_CHECK_CONTEXT", "This pinned registry requires its original exact-tick subject context.")
         result, snapshots, dependencies = operational_result(wiki.pk, account_id, definition, {"subject": binding}, frame, [str(revision.pk)])
     root_placeholder = previous is not None and not previous.result
     unchanged = previous and not root_placeholder and (previous.revision_id, previous.result["outcome"], previous.result["reasons"], previous.dependencies) == (
         revision.pk, result["outcome"], result["reasons"], dependencies)
-    joint_capture = snapshots and snapshots[0].get("kind") == "canonical_temporal_expression_snapshot"
+    joint_capture = snapshots and snapshots[0].get("kind") in (
+        "canonical_temporal_expression_snapshot", "canonical_authority_question_snapshot")
     if (temporal or joint_capture) and previous and not root_placeholder:
         unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
     if unchanged:
@@ -263,6 +280,14 @@ def refresh_operational_checks(wiki, command, account_id, impact=None):
     checks = operational_recheck_scope(wiki, command, impact)
     for check in checks.select_related("revision__family", "subject"):
         from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+        from .wiki_authority_definitions import AUTHORITY_REGISTRY
+        if check.revision.definition["registry"] == AUTHORITY_REGISTRY:
+            # Carry the head; the captured authority provider resolves the
+            # explicit supersession lineage separately in every placement.
+            _save_check(wiki, check.revision.family.revisions.latest("revision"), check.subject, check.tick,
+                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair") else wiki.rule_policy,
+                account_id, previous=check, occurrence_id=check.occurrence_id)
+            continue
         if check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1:
             _save_check(wiki, check.revision, check.subject, check.tick,
                 command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "record_rule_evaluation") else wiki.rule_policy,
@@ -280,10 +305,11 @@ def refresh_operational_checks(wiki, command, account_id, impact=None):
 
 
 def describe_check(check):
+    from .wiki_authority_evidence import describe_operational_snapshots
     return {"id": str(check.pk), "check_id": str(check.check_id), "revision_id": str(check.revision_id),
             "entry_id": str(check.revision.family.entry_id), "subject_id": str(check.subject_id), "tick": check.tick,
             "source_edit": check.source_edit, "status": check_status(check.result), "result": check.result,
-            "snapshots": check.snapshots,
+            "snapshots": describe_operational_snapshots(check),
             **({"occurrence_id": str(check.occurrence_id)} if check.occurrence_id else {})}
 
 

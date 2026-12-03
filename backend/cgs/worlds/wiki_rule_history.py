@@ -89,19 +89,21 @@ def operational_history_rows(entry, base_edit):
 
 def operational_article_history(entry, base_edit):
     from .wiki_operational_rules import describe_check
+    from .wiki_authority_evidence import operational_evidence_query
     scoped = operational_history_rows(entry, base_edit)
     current = scoped.order_by("check_id", "-source_edit", "id").distinct("check_id").values("pk")
     page = _page(scoped.only("id", "source_edit").order_by("-source_edit", "id"),
         lambda row: {"id": str(row.pk)}, base_edit)
     page_ids = [row["id"] for row in page["history"]]
     query = scoped.filter(Q(pk__in=Subquery(current)) | Q(pk__in=page_ids)).select_related("revision__family").order_by("-source_edit", "id")
-    return [describe_check(row) for row in query], {key: value for key, value in page.items() if key != "history"}
+    return [describe_check(row) for row in operational_evidence_query(query)], {key: value for key, value in page.items() if key != "history"}
 
 
 def operational_history_page(entry, base_edit, after=None, focus=None):
     from .wiki_operational_rules import describe_check
+    from .wiki_authority_evidence import operational_evidence_query
     query = operational_history_rows(entry, base_edit).select_related("revision__family").order_by("-source_edit", "id")
-    return _page(query, describe_check, base_edit, after, focus=focus)
+    return _page(operational_evidence_query(query), describe_check, base_edit, after, focus=focus)
 
 
 def _source(world_id, account_id, base_edit):

@@ -534,7 +534,23 @@
       "type": "object",
       "properties": {
         "format_version": {
-          "const": 2
+          "enum": [2, 3]
+        },
+        "revision_intent": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {"kind": {"enum": ["initial", "amendment"]}},
+              "required": ["kind"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "correction"}, "corrects": {"$ref": "#/$defs/Id"}},
+              "required": ["kind", "corrects"],
+              "additionalProperties": false
+            }
+          ]
         },
         "outputs": {
           "type": "object",
@@ -611,7 +627,11 @@
         "registry",
         "source"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"required": ["revision_intent"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"const": 3}}}},
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 3}}}, "then": {"required": ["revision_intent"]}}
+      ]
     },
     "Selection": {
       "oneOf": [

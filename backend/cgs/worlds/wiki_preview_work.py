@@ -15,10 +15,22 @@ from .wiki_work_control import PREVIEW_KINDS, work_summaries
 from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
 from .wiki_preview_profiles import (legacy_rating_cursor_supported, legacy_response_cursor_supported,
-    preview_providers, author_preview_provider, AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE)
+    preview_providers, author_preview_provider, authority_preview_request, authority_cursor_supported, AUTHOR_AUTHORITY_PROFILE,
+    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE)
+
+
+def _authority_scope(work):
+    value = work.control_authority_scope if hasattr(work, "control_authority_scope") else work.payload.get("authority_scope")
+    return work.kind == "preview_rule" and value is True
+
+
+def _authority_cursor(work):
+    return work.control_authority_cursor if hasattr(work, "control_authority_cursor") else authority_cursor_supported(work.cursor)
 
 
 def _versioned_work(work):
+    if _authority_scope(work):
+        return True
     if work.kind == "preview_response":
         return True
     purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
@@ -30,6 +42,8 @@ def _provider(work):
 
 
 def _work_providers(work):
+    if _authority_scope(work):
+        return AUTHOR_AUTHORITY_PROFILE, None
     if work.kind == "preview_response":
         return AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
     purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
@@ -55,6 +69,10 @@ def _execution_provider(work, *, adopt=False):
     if not _versioned_work(work):
         return None
     provider = _provider(work)
+    if _authority_scope(work):
+        if provider != AUTHOR_AUTHORITY_PROFILE or not _authority_cursor(work):
+            raise _provider_unavailable()
+        return provider
     if provider is None and adopt:
         # Older author previews had no captured temporal inventory or regional
         # cursor. Keep their exact numeric executor, ID and request identity.
@@ -90,6 +108,9 @@ def _guard(work, wiki, generation, *, adopt_provider=False):
     if digest_json(work.payload["request"]) != work.payload["preview_digest"]:
         raise CgsError(409, "PREVIEW_INPUT_CHANGED", "The captured preview input changed.")
     _execution_provider(work, adopt=adopt_provider)
+    if _authority_scope(work):
+        from .wiki_authority_runtime import require_authority_runtime
+        require_authority_runtime(force=True)
 
 
 def _owned(world_id, account_id, work_id):
@@ -128,7 +149,7 @@ def describe_preview(work):
         outstanding.append(work.control_outstanding)
     if not _current_provider(work) and state in ("queued", "leased", "expired"):
         outstanding.append("This task retains its earlier provider; fresh previews use the current provider.")
-    unavailable = _versioned_work(work) and (_provider(work) not in (None, *_work_providers(work))
+    unavailable = (_authority_scope(work) and (_provider(work) != AUTHOR_AUTHORITY_PROFILE or not _authority_cursor(work))) or _versioned_work(work) and (_provider(work) not in (None, *_work_providers(work))
         or (_provider(work) in (None, _work_providers(work)[1]) and not _legacy_cursor(work)))
     if unavailable:
         outstanding.append("The unfinished provider cannot be established for this retained cursor; a compatible reader is required.")
@@ -181,7 +202,11 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
             raise resource_unavailable()
         wiki_access(world_id, account_id)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
-        provider = author_preview_provider(kind, request)
+        authority = authority_preview_request(world_id, account_id, kind, request, source_edit)
+        if authority:
+            from .wiki_authority_runtime import require_authority_runtime
+            require_authority_runtime(force=True)
+        provider = author_preview_provider(kind, request, authority=authority)
         generated = f"{account_id}:{kind}:{digest}" + (":" + provider if provider is not None else "")
         key = str(request_key or uuid5(UUID(str(world_id)), generated))
         work = work_summaries(claim=True).select_for_update(of=("self",)).filter(
@@ -195,6 +220,8 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
                 "profile": profile(worker=True), "process_profile": process_profile()}
             if provider is not None:
                 payload["provider_profile"] = provider
+            if authority:
+                payload["authority_scope"] = True
             work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind=kind,
                 source_edit=source_edit, expected_edit=source_edit, payload=payload)
     return resume_preview(world_id, account_id, work.pk)
@@ -263,6 +290,8 @@ def resume_preview(world_id, account_id, work_id):
         elif work.source_edit != work.control_source_edit:
             raise _stale()
         if _versioned_work(work) and work.state != "complete":
+            if _authority_scope(work) and (_provider(work) != AUTHOR_AUTHORITY_PROFILE or not _authority_cursor(work)):
+                raise _provider_unavailable()
             if _provider(work) not in (None, *_work_providers(work)):
                 raise _provider_unavailable()
             if _provider(work) in (None, _work_providers(work)[1]) and not _legacy_cursor(work):
@@ -298,7 +327,7 @@ def run_claimed_preview(claim):
     work = WikiRuleWork.objects.select_related("wiki").get(pk=claim.work_id)
     budget = WorkBudget(work.payload["profile"])
     cache = ResponseContinuation(work.pk, work.pk, work.cursor.get("cache"), budget) if work.kind == "preview_response" else None
-    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if work.kind in ("preview_rule", "preview_response") and not work.payload.get("actor_scope") else None
+    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if work.kind in ("preview_rule", "preview_response") and not work.payload.get("actor_scope") and not _authority_scope(work) else None
     result, outstanding = None, None
     before = digest_json(work.cursor)
     try:
@@ -306,6 +335,8 @@ def run_claimed_preview(claim):
             with work_budget(budget), continuing_temporal(temporal):
                 _guard(work, work.wiki, claim.generation, adopt_provider=True)
                 pinned_provider = _execution_provider(work)
+                if _authority_scope(work):
+                    temporal = TemporalContinuation(work.cursor.get("temporal"), budget)
                 request = work.payload["request"]
                 if cache is not None:
                     with continuing_response(cache):
@@ -320,7 +351,11 @@ def run_claimed_preview(claim):
                             from .wiki_temporal_state import preview_requested_states
                             result = preview_requested_states(work.wiki_id, work.principal_id, request)
                         else:
-                            result = preview_rating_candidate(work.wiki_id, work.principal_id, request, author_rating_profile=pinned_provider)
+                            # The continuation must be selected after its pinned
+                            # provider is authorized, before evaluating inputs.
+                            with continuing_temporal(temporal):
+                                result = preview_rating_candidate(work.wiki_id, work.principal_id, request,
+                                    author_rating_profile=pinned_provider, authority_work_scope=_authority_scope(work))
                 elif work.kind in ("preview_repairs", "preview_repair_ranges"):
                     result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
                 else:

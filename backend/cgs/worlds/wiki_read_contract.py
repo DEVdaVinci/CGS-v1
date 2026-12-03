@@ -4,7 +4,7 @@ from cgs.api import CgsError
 
 
 WIKI_READ_VERSION_HEADER = "X-CGS-Wiki-Read-Version"
-WIKI_READ_VERSION = "7"
+WIKI_READ_VERSION = "8"
 
 
 def require_compatible_reader(request):
@@ -12,7 +12,7 @@ def require_compatible_reader(request):
     # cutover, never a signal that a particular world has symbolic data.
     if request.headers.get(WIKI_READ_VERSION_HEADER) != WIKI_READ_VERSION:
         raise CgsError(426, "WIKI_READER_UPDATE_REQUIRED",
-                       "Update the Wiki reader to version 7 and reopen this page.")
+                       f"Update the Wiki reader to version {WIKI_READ_VERSION} and reopen this page.")
 
 
 def _assertion(record, intervals):
@@ -50,10 +50,19 @@ def project_wiki_read(response):
     selection. It is not an assertion about a fabricated present-day tick.
     """
     intervals = response.get("_temporal_intervals", {})
-    result = {**{key: value for key, value in response.items() if key != "_temporal_intervals"}, "read_version": 7}
+    result = {**{key: value for key, value in response.items() if key != "_temporal_intervals"}, "read_version": int(WIKI_READ_VERSION)}
+    # Authority operands have their own typed authoring/reader path. A legacy
+    # rating/operational editor cannot retain their issuer, scope and targets.
+    def legacy_rules(rows):
+        return [row for row in rows if row["definition"]["registry"] != "00000000-0000-4000-8000-000000000021"]
+    if "operational_rules" in result:
+        result["operational_rules"] = legacy_rules(result["operational_rules"])
     article = response.get("article")
     if article is not None:
         article = dict(article)
+        for key in ("operational_rules", "acquisition_rules", "retention_rules"):
+            if key in article:
+                article[key] = legacy_rules(article[key])
         if "assertions" in article:
             article["assertions"] = [_assertion(row, intervals) for row in article["assertions"]]
             article["overview_assertion_ids"] = [row["id"] for row in article["assertions"]

@@ -180,6 +180,7 @@ class TemporalResponseTests(TransactionTestCase):
 
     def test_populated_response_proof_downgrade_preserves_capture_and_evaluation(self):
         from django.db.migrations.executor import MigrationExecutor
+        schema_settings = dict(connection.settings_dict)
         with self.runtime() as (admin, previous, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
             self.departure()
@@ -187,8 +188,28 @@ class TemporalResponseTests(TransactionTestCase):
             evaluation = WikiResponseEvaluation.objects.get(pk=identity)
             proof = evaluation.temporal_proofs.get()
             artifact, snapshot = deepcopy(evaluation.result), deepcopy(proof.snapshot)
-            with self.assertRaisesRegex(RuntimeError, "Response temporal proofs are populated"):
-                MigrationExecutor(connection).migrate([("worlds", "0065_grant_temporal_proofs")])
+            runtime_settings = dict(connection.settings_dict)
+            connection.close()
+            connection.settings_dict.update(schema_settings)
+            latest = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Response temporal proofs are populated"):
+                    MigrationExecutor(connection).migrate([("worlds", "0065_grant_temporal_proofs")])
+            finally:
+                try:
+                    MigrationExecutor(connection).migrate(latest)
+                finally:
+                    connection.close()
+                    connection.settings_dict.update(runtime_settings)
+            from psycopg import sql
+            admin.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(
+                sql.Identifier(runtime_settings["USER"])))
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT current_user")
+                self.assertEqual(cursor.fetchone()[0], runtime_settings["USER"])
+                for index in WikiRuleRevision._meta.indexes:
+                    cursor.execute("SELECT to_regclass(%s)", [index.name])
+                    self.assertIsNotNone(cursor.fetchone()[0])
             evaluation.refresh_from_db(); proof.refresh_from_db()
             self.assertEqual((evaluation.result, proof.snapshot), (artifact, snapshot))
 

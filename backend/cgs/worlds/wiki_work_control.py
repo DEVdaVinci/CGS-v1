@@ -1,10 +1,13 @@
 """Small work projections for callers outside the bounded analysis child."""
 
+import json
+
 from django.contrib.postgres.fields import ArrayField
 from django.db.models import BooleanField, Case, CharField, F, Func, JSONField, Q, TextField, Value, When
 from .models import WikiRuleWork
 from .services import digest_json
 from .wiki_preview_profiles import LEGACY_AUTHOR_RATING_PROFILE, LEGACY_AUTHOR_FRAME_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
+from .wiki_authority_profiles import AUTHORITY_READERS
 
 PREVIEW_KINDS = ("preview_rule", "preview_response", "preview_repairs", "preview_actor", "preview_actor_use", "preview_actor_response", "preview_repair_ranges")
 
@@ -20,6 +23,20 @@ class LegacyRatingCursorSupported(Func):
     template = "((%(expressions)s - 'checks' - 'temporal') = '{}'::jsonb AND (NOT (%(expressions)s ? 'temporal') OR (%(expressions)s->'temporal') IN ('{}'::jsonb,'{\"version\":1}'::jsonb)))"
     arity = 1
     output_field = BooleanField()
+
+
+class AuthorityCursorSupported(Func):
+    template = "(jsonb_typeof(%(expressions)s)='object' AND (%(expressions)s - 'checks' - 'temporal')='{}'::jsonb AND (NOT (%(expressions)s ? 'temporal') OR (%(expressions)s->'temporal')='{}'::jsonb OR (jsonb_typeof(%(expressions)s->'temporal')='object' AND (%(expressions)s->'temporal'->'version')='1'::jsonb AND ((%(expressions)s->'temporal') - 'version' - 'input' - 'inventory' - 'regions' - 'capture')='{}'::jsonb)))"
+    arity = 1
+    output_field = BooleanField()
+
+
+# Read only the nested artifact headers in PostgreSQL. A future artifact must
+# be preserved before a parent claims/decodes the potentially large cursor.
+for _authority_part in ("inventory", "capture"):
+    _authority_value = "(%(expressions)s->'temporal'->'" + _authority_part + "')"
+    _authority_pairs = ",".join("'" + json.dumps([version, profile]) + "'::jsonb" for version, profile in AUTHORITY_READERS)
+    AuthorityCursorSupported.template = "(" + AuthorityCursorSupported.template + " AND (NOT (%(expressions)s ? 'temporal') OR NOT (%(expressions)s->'temporal' ? '" + _authority_part + "') OR COALESCE((" + _authority_value + "->>'kind')='canonical_authority_question_snapshot' AND jsonb_build_array(" + _authority_value + "->'version'," + _authority_value + "->'profile') IN (" + _authority_pairs + ") AND (" + _authority_value + "->'version' <> '4'::jsonb OR jsonb_typeof(" + _authority_value + "->'temporal')='boolean'),FALSE)))"
 
 
 class LegacyResponseCursorSupported(Func):
@@ -38,6 +55,9 @@ def work_summaries(query=None, *, claim=False):
         "control_actor_scope": F("payload__actor_scope"), "control_actor_digest": F("payload__actor_digest"),
         "control_actor_authorization": F("result__actor_authorization"),
         "control_provider_profile": F("payload__provider_profile"),
+        "control_authority_scope": F("payload__authority_scope"),
+        "control_authority_cursor": Case(When(payload__authority_scope=True,
+            then=AuthorityCursorSupported("cursor")), default=Value(True), output_field=BooleanField()),
         "control_preview_purpose": F("payload__request__purpose"),
         "control_legacy_rating_cursor": Case(When(
             Q(kind="preview_rule", payload__request__purpose__in=("acquisition", "retention", "use", "mechanism")) &

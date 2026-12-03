@@ -8,7 +8,7 @@ test('reopens sourced acquisition and retention proofs without inventing a date 
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const output = execFileSync('docker', ['exec', '-i', '-e', 'CGS_E2E_ALLOW_FIXTURES=1', container, 'python', 'manage.py', 'shell'], {
-    input: readFileSync(new URL('./fixtures/wiki_grant_temporal.py', import.meta.url), 'utf8'), encoding: 'utf8', timeout: 120_000,
+    input: `import os\nos.environ['CGS_E2E_USERNAME'] = ${JSON.stringify(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')}\n` + readFileSync(new URL('./fixtures/wiki_grant_temporal.py', import.meta.url), 'utf8'), encoding: 'utf8', timeout: 120_000,
   })
   const data = JSON.parse(output.split(/\r?\n/).find(line => line.startsWith('CGS_GRANT_TEMPORAL='))!.slice('CGS_GRANT_TEMPORAL='.length))
   const errors: string[] = []
@@ -18,7 +18,7 @@ test('reopens sourced acquisition and retention proofs without inventing a date 
   const asset = (await root!.text()).match(/\/static\/cgs\/assets\/index-[\w-]+\.js/)?.[0]
   expect(asset).toBe(process.env.CGS_E2E_EXPECTED_ASSET)
   expect((await page.request.get(asset!)).status()).toBe(200)
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByRole('searchbox', { name: 'Find a world', exact: true }).fill(data.title)

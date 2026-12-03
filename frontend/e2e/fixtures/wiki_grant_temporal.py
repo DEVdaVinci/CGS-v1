@@ -9,13 +9,13 @@ from cgs.worlds.test_wiki_temporal_grants import TemporalGrantTests
 
 if os.environ.get("CGS_E2E_ALLOW_FIXTURES") != "1":
     raise RuntimeError("Explicit disposable fixture opt-in is required.")
-owner = get_user_model().objects.get(username="e2e-owner")
+owner = get_user_model().objects.get(username=os.environ.get("CGS_E2E_USERNAME", "e2e-owner"))
 title = "Grant history " + uuid4().hex[:8]
 _, created = create_world(owner.pk, uuid4(), title)
 fixture = TemporalGrantTests()
 fixture.owner, fixture.world, fixture.edit = owner, created["world"]["id"], 0
 fixture.path = f"/api/v1/worlds/{fixture.world}/wiki"
-fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "7"})
+fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", headers={"X-CGS-Wiki-Read-Version": "8"})
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 fixture.corpus()

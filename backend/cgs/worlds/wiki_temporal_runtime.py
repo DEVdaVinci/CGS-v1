@@ -28,12 +28,16 @@ def require_history_runtime(command):
     from django.conf import settings
     from django.db import connection
     from cgs.api import CgsError
+    from .wiki_authority_runtime import require_authority_runtime
+    authority_fence = require_authority_runtime(command)
     enabled = getattr(settings, "WIKI_SYMBOLIC_HISTORY_WRITES", False)
     if not enabled:
         if command["op"] in HISTORY_OPERATIONS:
             raise CgsError(503, "HISTORY_AUTHORING_UNAVAILABLE", "Canonical history authoring requires the compatible deployment and retired server credentials.")
         return
     try:
+        if authority_fence is not None:
+            return authority_fence
         return verify_runtime_exclusion(connection,
             runtime_role=getattr(settings, "WIKI_COMPATIBLE_RUNTIME_ROLE", ""),
             retired_roles=getattr(settings, "WIKI_RETIRED_RUNTIME_ROLES", ()),

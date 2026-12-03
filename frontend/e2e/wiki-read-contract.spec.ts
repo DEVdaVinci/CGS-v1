@@ -10,7 +10,7 @@ test('reopens compatible article and Timeline reads and rejects stale readers un
   expect(root?.status()).toBe(200)
   const served = await root!.text()
   expect(served).toMatch(/index-[\w-]+\.js/)
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const title = 'Reader contract ' + crypto.randomUUID().slice(0, 8)
@@ -38,7 +38,7 @@ test('reopens compatible article and Timeline reads and rejects stale readers un
   const read = async (suffix: string, at = 0) => {
     const response = await page.request.get(api + suffix, { params: { at } })
     expect(response.status()).toBe(200)
-    const body = await response.json(); expect(body.read_version).toBe(7)
+    const body = await response.json(); expect(body.read_version).toBe(8)
     return body
   }
   const before = await read('/entries/' + door)

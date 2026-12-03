@@ -5,7 +5,7 @@ import {
   assertionIntervalText, causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
-  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView,
+  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView, type WikiAuthorityRevision,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
@@ -22,6 +22,8 @@ import { ActorKnowledge } from './wiki-actor-knowledge'
 import { CanonicalHistoryPanel } from './wiki-history-authoring'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { GrantTemporalProof } from './wiki-grant-proof'
+import { AuthorityConclusion } from './wiki-authority-result'
+import { AuthorityEditor, AuthorityPanel, AuthorityPreview } from './wiki-authority'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -69,11 +71,13 @@ type RuleEdit =
   | { kind: 'shared-preview'; emission: WikiRuleRevision }
   | { kind: 'operational-rule'; revision?: WikiRuleRevision }
   | { kind: 'operational-preview'; revision: WikiRuleRevision }
+  | { kind: 'authority-definition'; instrument: boolean; revision?: WikiAuthorityRevision }
+  | { kind: 'authority-preview'; revision: WikiAuthorityRevision }
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
   | { kind: 'activation-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
   | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string }
-type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'shared-preview' | 'grant-repairs' }>
+type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'authority-preview' | 'shared-preview' | 'grant-repairs' }>
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
   | { kind: 'calendar' } | { kind: 'world-introduction' }
@@ -515,6 +519,11 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
     {evaluation.source && <p className="muted">Grant source {evaluation.source}</p>}
     {evaluation.rules.map((rule) => (
       <div key={rule.revision_id}>
+        {!view.viewpoint && rule.mode === 'authority' && rule.authority && <section>
+          <p>Authority criterion across captured histories: {rule.status}.</p>
+          {('cases' in rule.authority ? rule.authority.cases : [rule.authority]).map((conclusion, index) =>
+            <AuthorityConclusion key={index} conclusion={conclusion} entries={view.entries} />)}
+        </section>}
         {rule.quest_award && <p><strong>Eligible through quest award.</strong>{' '}
           Issued by <EntryReference {...display} id={rule.quest_award.issuer_id} at={rule.quest_award.from_tick} />
           {' · Evidence '}<EntryReference {...display} id={rule.quest_award.source_id} at={null} />
@@ -666,6 +675,9 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {!view.viewpoint && article.operational_rules && <OperationalRules rules={article.operational_rules} entries={view.entries}
         onEdit={edit && (revision => edit({ kind: 'operational-rule', revision }))}
         onPreview={preview && (revision => preview({ kind: 'operational-preview', revision }))} />}
+      {!view.viewpoint && view.edit_counter !== undefined && <AuthorityPanel worldId={display.worldId} sourceEdit={view.edit_counter} entryId={article.entry.id} entries={view.entries}
+        onEdit={view.authority_authoring && edit ? (instrument, revision) => edit({ kind: 'authority-definition', instrument, revision }) : undefined}
+        onPreview={preview && (revision => preview({ kind: 'authority-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
         entries={view.entries} entryHref={display.entryHref} onOccurrence={onTimeline} />}
       {!view.viewpoint && <DiscoveryScopes rules={[...(article.operational_rules ?? []), ...(article.acquisition_rules ?? []),
@@ -1627,6 +1639,11 @@ export function Wiki({ account, worldId, onAuthError }: {
                 <>
                   {editing?.kind === 'operational-rule' && <OperationalRuleForm {...actions}
                     entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
+                  {editing?.kind === 'authority-definition' && view.edit_counter !== undefined && <AuthorityEditor {...actions}
+                    worldId={worldId} sourceEdit={view.edit_counter} entries={view.entries} fields={view.fields} entry={activeArticle?.entry}
+                    revision={editing.revision} instrument={editing.instrument} at={view.at} />}
+                  {editing?.kind === 'authority-preview' && view.edit_counter !== undefined && <AuthorityPreview {...actions}
+                    worldId={worldId} token={account.csrf_token} edit={view.edit_counter} entries={view.entries} revision={editing.revision} at={view.at} canSave={canBuild} />}
                   {editing?.kind === 'operational-preview' && view.edit_counter !== undefined && <OperationalPreview {...actions}
                     canSave={canBuild}
                     revision={editing.revision} entries={view.entries} worldId={worldId} token={account.csrf_token}
@@ -1668,6 +1685,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         && editing.kind !== 'mechanism-definition' && editing.kind !== 'mechanism-preview'
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
                         && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview'
+                        && editing.kind !== 'authority-definition' && editing.kind !== 'authority-preview'
                         && editing.kind !== 'library-definition' && editing.kind !== 'property-value' && editing.kind !== 'shared-preview'
                         && editing.kind !== 'discovery-scope' && editing.kind !== 'rule-review'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
@@ -1728,6 +1746,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                     <OperationalRules rules={view.operational_rules ?? []} entries={view.entries}
                       onEdit={canBuild ? revision => beginEdit({ kind: 'operational-rule', revision }) : undefined}
                       onPreview={canAnalyze && !navigationLocked ? revision => beginEdit({ kind: 'operational-preview', revision }) : undefined} />}
+                  {!editing && !activeArticle && section === 'definitions' && !view.viewpoint && view.edit_counter !== undefined &&
+                    <AuthorityPanel worldId={worldId} sourceEdit={view.edit_counter} entries={view.entries}
+                      onEdit={canBuild && view.authority_authoring ? (instrument, revision) => beginEdit({ kind: 'authority-definition', instrument, revision }) : undefined}
+                      onPreview={canAnalyze && !navigationLocked ? revision => beginEdit({ kind: 'authority-preview', revision }) : undefined} />}
                   {!editing && <WikiDirectory key={section} section={section} entries={view.entries} currentId={entryId}
                     disabled={navigationLocked} actions={catalogActions} hrefFor={(entry) => articleHref(entry, section)}
                     onOpen={(entry) => openArticle(entry, section)} onPlaces={() => selectSection('places')} />}

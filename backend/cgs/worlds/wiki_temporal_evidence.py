@@ -10,3 +10,8 @@ class RegionPage(Func):
 class CapturedEvents(Func):
     template = "(SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb) FROM jsonb_path_query(%(expressions)s,'$.**.captures[*].events[*]') AS found(item))"
     output_field = JSONField()
+
+
+class CapturedAuthorityEvents(Func):
+    template = "(SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb) FROM jsonb_path_query(%(expressions)s,'$.**.events[*]') AS found(item))"
+    output_field = JSONField()

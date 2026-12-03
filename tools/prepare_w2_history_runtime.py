@@ -17,10 +17,11 @@ def main():
     parser.add_argument("--api", default="cgs-w2-grant-ui-api-1")
     parser.add_argument("--image", required=True)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1"))
+    parser.add_argument("--runtime-epoch", choices=("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1"))
     args = parser.parse_args()
     if not args.apply or not args.api.startswith("cgs-w2-"):
         raise SystemExit("Use --apply only for the disposable W2 API.")
+    execution_started = time.monotonic()
     secret_values = set()
 
     def redact(value):
@@ -53,9 +54,15 @@ def main():
     if not all(Path(name).is_file() for name in files):
         raise SystemExit("Preserve and resolve the current deployment's Compose files first.")
     base = dict(item.split("=", 1) for item in meta["Config"]["Env"] if item.startswith("CGS_"))
+    secret_values.update(value for key, value in base.items() if "PASSWORD" in key or "SECRET_KEY" in key)
+    previous_image = meta["Image"]
+    media_root = base.get("CGS_MEDIA_ROOT", "/workspace/backend/media").rstrip("/")
+    media_mounts = [row for row in meta["Mounts"] if row["Destination"].rstrip("/") == media_root]
+    if len(media_mounts) != 1 or media_mounts[0]["Type"] not in ("volume", "bind"):
+        raise SystemExit("Preserve and resolve the disposable app's explicit media mount before cutover.")
     required_epoch = run(["docker", "run", "--rm", args.image, "python", "-c",
         "import importlib,importlib.util;name='cgs.worlds.wiki_preview_profiles';print(importlib.import_module(name).PREVIEW_RUNTIME_EPOCH if importlib.util.find_spec(name) else 'history-v5')"]).strip()
-    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1"):
+    if required_epoch not in ("history-v5", "author-rating-v1", "author-frame-v1", "author-response-v1", "author-authority-v1"):
         raise SystemExit("Use a compatible helper for this image's runtime epoch.")
     existing_layer = private_file.exists()
     prefix = project.replace("-", "_")
@@ -72,16 +79,16 @@ def main():
         operator = {key: str(value).replace("$$", "$") for key, value in config["services"]["migrate"]["environment"].items()}
         runtime = {key: str(value).replace("$$", "$") for key, value in config["services"]["api"]["environment"].items()}
         if epoch != prior_epoch:
-            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1")):
+            if (prior_epoch, epoch) not in (("history-v5", "author-rating-v1"), ("author-rating-v1", "author-frame-v1"), ("author-frame-v1", "author-response-v1"), ("author-response-v1", "author-authority-v1")):
                 raise SystemExit("Retain the compatible runtime; this helper has no transition for these epochs.")
             retired = list(dict.fromkeys([*retired, runtime["CGS_DB_USER"]]))
-            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
+            runtime = {**runtime, "CGS_DB_USER": prefix + {"author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1"}[epoch], "CGS_DB_PASSWORD": secrets.token_hex(32)}
     else:
         epoch = args.runtime_epoch or "history-v5"
         if epoch != required_epoch:
             raise SystemExit("Select the image's explicit --runtime-epoch before preparing the deployment.")
         retired = [base["CGS_DB_USER"]]
-        runtime_role = prefix + {"author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
+        runtime_role = prefix + {"author-authority-v1": "_runtime_authority_v1", "author-response-v1": "_runtime_response_v1", "author-frame-v1": "_runtime_frame_v1", "author-rating-v1": "_runtime_rating_v1", "history-v5": "_runtime_v5"}[epoch]
         operator_role = prefix + "_migrator_v5"
         operator = {**base, "CGS_DB_USER": operator_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "0"}
         runtime = {**base, "CGS_DB_USER": runtime_role, "CGS_DB_PASSWORD": secrets.token_hex(32), "CGS_SYMBOLIC_HISTORY_WRITES": "1"}
@@ -91,6 +98,8 @@ def main():
         raise SystemExit("Retain bounded, explicitly named runtime roles.")
     shared = {"CGS_COMPATIBLE_RUNTIME_ROLE": runtime["CGS_DB_USER"], "CGS_RETIRED_RUNTIME_ROLES": ",".join(retired)}
     operator, runtime = {**operator, **shared}, {**runtime, **shared}
+    operator.update(CGS_SCOPED_AUTHORITY_WRITES="0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
+    runtime.update(CGS_SCOPED_AUTHORITY_WRITES="1" if epoch == "author-authority-v1" else "0", CGS_AUTHORITY_RUNTIME_EPOCH=epoch)
     config["x-w2-history"].update(retired=retired, epoch=epoch)
     for values in (base, operator, runtime):
         secret_values.update(value for key, value in values.items() if "PASSWORD" in key or "SECRET" in key)
@@ -101,9 +110,11 @@ def main():
     compose = ["docker", "compose", "-p", project, *[part for name in [*files, str(private_file)] for part in ("-f", name)]]
     run([*compose, "config", "--quiet"])
 
-    def image_shell(program, values):
+    def image_shell(program, values, *, with_media=False, image=None):
+        volumes = [part for row in media_mounts for part in ("--volume",
+            (row["Name"] if row["Type"] == "volume" else row["Source"]) + ":" + row["Destination"] + ":ro")] if with_media else []
         command = ["docker", "run", "--rm", "--init", "-i", "--network", network,
-                   *[part for key in values for part in ("--env", key)], args.image, "python", "manage.py", "shell"]
+                   *volumes, *[part for key in values for part in ("--env", key)], image or args.image, "python", "manage.py", "shell"]
         return run(command, input=program, env={**os.environ, **values})
 
     provisioning = """import os,json
@@ -134,29 +145,98 @@ print('ROLES_READY')
         "W2_OPERATOR": operator["CGS_DB_USER"], "W2_RETIRED": json.dumps(retired),
         "W2_RUNTIME_PASSWORD": runtime["CGS_DB_PASSWORD"], "W2_OPERATOR_PASSWORD": operator["CGS_DB_PASSWORD"]})
     print("CUTOVER_STEP separate runtime and administrator ready", flush=True)
-    fingerprint = """import hashlib,json
+    fingerprint = """import hashlib,json,os
+from pathlib import Path
+from django.apps import apps
+from django.conf import settings
 from cgs.worlds.models import WikiAssertion,WikiWorld,WikiRuleRevision,MutationReceipt
+def normal(value):
+ if isinstance(value,(bytes,bytearray,memoryview)):
+  return {'bytes_sha256':hashlib.sha256(bytes(value)).hexdigest()}
+ return str(value)
 digest=hashlib.sha256()
 for row in WikiAssertion.objects.order_by('id').values().iterator(chunk_size=256):
  digest.update(json.dumps(row,sort_keys=True,default=str,separators=(',',':')).encode())
+domain_digest=hashlib.sha256()
+domain_records=0
+models=apps.get_app_config('worlds').get_models(include_auto_created=True) if os.environ.get('W2_FULL_DOMAIN_STATE')=='1' else []
+for model in sorted(models,key=lambda item:item._meta.db_table):
+ domain_digest.update(model._meta.db_table.encode())
+ for row in model._base_manager.order_by(model._meta.pk.name).values().iterator(chunk_size=128):
+  domain_digest.update(json.dumps(row,sort_keys=True,default=normal,separators=(',',':')).encode())
+  domain_records+=1
+media_digest=hashlib.sha256()
+media_root=Path(settings.MEDIA_ROOT)
+media_files=0
+if media_root.exists():
+ for path in sorted(item for item in media_root.rglob('*') if item.is_file()):
+  media_digest.update(path.relative_to(media_root).as_posix().encode())
+  with path.open('rb') as stream:
+   for block in iter(lambda:stream.read(65536),b''):
+    media_digest.update(block)
+  media_files+=1
 print('STATE='+json.dumps({'assertion_digest':digest.hexdigest(),'assertions':WikiAssertion.objects.count(),
  'heads':[(str(pk),head) for pk,head in WikiWorld.objects.order_by('pk').values_list('pk','edit_counter')],
- 'definitions':WikiRuleRevision.objects.count(),'receipts':MutationReceipt.objects.count()}))
+ 'definitions':WikiRuleRevision.objects.count(),'receipts':MutationReceipt.objects.count(),
+ 'domain_records':domain_records,'domain_digest':domain_digest.hexdigest(),
+ 'media_files':media_files,'media_digest':media_digest.hexdigest()}))
 """
     def state():
-        return json.loads(next(line[6:] for line in image_shell(fingerprint, operator).splitlines() if line.startswith("STATE=")))
-    before = state()
+        return json.loads(next(line[6:] for line in image_shell(fingerprint, {**operator,
+            "W2_FULL_DOMAIN_STATE": "1" if epoch == "author-authority-v1" else "0"}, with_media=True).splitlines() if line.startswith("STATE=")))
     installed = inspect("cgs-v1-api-1")["Image"]
     db_id = run([*compose, "ps", "-q", "db"]).strip()
     original_mounts = [(row["Type"], row.get("Name"), row["Destination"]) for row in meta["Mounts"]]
+    old_binary_probe = epoch == "author-authority-v1" and base["CGS_DB_USER"] in retired
+    old_connected_before_retirement = False
+    if old_binary_probe:
+        old_role = image_shell("""import os
+from django.db import connection
+with connection.cursor() as cursor:
+ cursor.execute('SELECT rolcanlogin FROM pg_roles WHERE rolname=%s',[os.environ['W2_OLD_ROLE']])
+ row=cursor.fetchone()
+ assert row is not None
+ print('OLD_ROLE_CAN_LOGIN='+('1' if row[0] else '0'))
+""", {**operator, "W2_OLD_ROLE": base["CGS_DB_USER"]})
+        if "OLD_ROLE_CAN_LOGIN=1" in old_role:
+            image_shell("""import os
+from django.db import connection
+with connection.cursor() as cursor:
+ cursor.execute('SELECT current_user')
+ assert cursor.fetchone()[0]==os.environ['CGS_DB_USER']
+print('OLD_WRITER_BEFORE=connected')
+""", base, image=previous_image)
+            old_connected_before_retirement = True
+            print("CUTOVER_STEP previous binary and credential verified before exclusion", flush=True)
+        else:
+            if "OLD_ROLE_CAN_LOGIN=0" not in old_role:
+                raise RuntimeError("The previous runtime role could not be established.")
+            print("CUTOVER_STEP resuming with previous login already retired", flush=True)
     run([*compose, "stop", "api", "rule-worker"])
-    run([*compose, "up", "--no-deps", "--abort-on-container-exit", "--exit-code-from", "migrate", "migrate"])
-    print("CUTOVER_STEP compatible schema migrated with runtime stopped", flush=True)
     retired_output = run([*compose, "run", "--rm", "--no-deps", "migrate", "python", "manage.py",
                           "retire_history_runtime", "--database", operator["CGS_DB_NAME"],
                           *[part for role in retired for part in ("--retired", role)]])
     retirement = json.loads(next(line for line in retired_output.splitlines() if line.startswith("{")))
     print("CUTOVER_STEP old login retired and sessions drained", flush=True)
+    if old_binary_probe:
+        excluded = image_shell("""import os
+from django.db import connection,OperationalError
+try:
+ with connection.cursor() as cursor:
+  cursor.execute('SELECT 1')
+except OperationalError as error:
+ expected='role "'+os.environ['CGS_DB_USER']+'" is not permitted to log in'
+ assert expected in str(error), 'Require the explicit retired-login rejection, not a network or password failure.'
+ print('OLD_WRITER_AFTER=retired-login-rejected')
+else:
+ raise RuntimeError('The actual earlier writer can still reach the database.')
+""", base, image=previous_image)
+        if "OLD_WRITER_AFTER=retired-login-rejected" not in excluded:
+            raise RuntimeError("The actual earlier writer exclusion probe did not complete.")
+        print("CUTOVER_STEP actual earlier binary rejected before migration and enablement", flush=True)
+    before = state()
+    run([*compose, "up", "--no-deps", "--abort-on-container-exit", "--exit-code-from", "migrate", "migrate"])
+    print("CUTOVER_STEP compatible schema migrated with runtime stopped", flush=True)
     run([*compose, "up", "--no-deps", "--detach", "api"])
     proof_output = run([*compose, "run", "--rm", "--no-deps", "api", "python", "manage.py", "verify_history_runtime"])
     proof = json.loads(next(line for line in proof_output.splitlines() if line.startswith("{")))
@@ -198,6 +278,11 @@ print('W2_SCHEMA='+json.dumps([name for app,name in leaves]))
               "retirement": retirement, "proof": proof, "canonical_data_unchanged": True,
               "assertions": after["assertions"], "definitions": after["definitions"], "receipts": after["receipts"],
               "worlds": len(after["heads"]), "assertion_digest": after["assertion_digest"],
+              "domain_records": after["domain_records"], "domain_digest": after["domain_digest"],
+              "media_files": after["media_files"], "media_digest": after["media_digest"],
+              "previous_binary_exclusion": "retired-login-rejected" if old_binary_probe else "previously-retired",
+              "previous_connection_probe": "verified-before-retirement" if old_connected_before_retirement else "already-retired",
+              "elapsed_seconds": round(time.monotonic() - execution_started, 3),
               "database_container_preserved": True, "media_volume_preserved": True, "installed_image_unchanged": installed}
     output = Path(__file__).resolve().parents[1] / "frontend/test-results/history-runtime-cutover.json"
     output.parent.mkdir(parents=True, exist_ok=True)

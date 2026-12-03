@@ -36,7 +36,7 @@ def captured_addresses(deps, snapshot):
         if isinstance(dependency, dict) and dependency.get("field") in FIELDS:
             deps.field(dependency["subject"]["id"], dependency["field"], 0, None)
         deps.temporal_events.update(row["id"] for row in value.get("events", []) if isinstance(row, dict) and row.get("id"))
-        for key in ("snapshot", "captures", "reads", "fixed_reads", "positions"):
+        for key in ("snapshot", "captures", "reads", "fixed_reads", "positions", "temporal_reads", "authorities", "legacy"):
             if key in value:
                 pending.append(value[key])
 

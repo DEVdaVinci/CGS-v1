@@ -6,7 +6,7 @@ from cgs.web import world_library
 from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
-    WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView, WikiGrantTemporalProofView, WikiWorkingHistoryView, WikiResponseTemporalHistoryView, WikiResponsePreviewKeyView,
+    WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView, WikiGrantTemporalProofView, WikiWorkingHistoryView, WikiAuthorityEvidenceView, WikiAuthorityCatalogView, WikiResponseTemporalHistoryView, WikiResponsePreviewKeyView,
     WikiEventDiscoveryView, WikiResponsePreviewView, WikiResponseHistoryView, WikiGrantHistoryView, WikiOperationalHistoryView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
 
@@ -36,6 +36,11 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/grant-temporal-proofs/<str:proof_id>", WikiGrantTemporalProofView.as_view(), name="wiki-grant-temporal-proof"),
     path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>", WikiRuleWorkView.as_view(), name="wiki-rule-work"),
     path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>/preview", WikiPreviewResultView.as_view(), name="wiki-preview-result"),
+    path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>/authority-evidence", WikiAuthorityEvidenceView.as_view(), name="wiki-authority-evidence"),
+    path("api/v1/worlds/<str:world_id>/wiki/authority-preview-keys/<str:request_key>/evidence", WikiAuthorityEvidenceView.as_view(), name="wiki-authority-evidence-key"),
+    path("api/v1/worlds/<str:world_id>/wiki/operational-findings/<str:evaluation_id>/authority-evidence", WikiAuthorityEvidenceView.as_view(), name="wiki-authority-finding-evidence"),
+    path("api/v1/worlds/<str:world_id>/wiki/authority-definitions", WikiAuthorityCatalogView.as_view(), name="wiki-authority-catalog"),
+    path("api/v1/worlds/<str:world_id>/wiki/authority-definition-families/<str:family_id>/revisions", WikiAuthorityCatalogView.as_view(), name="wiki-authority-revisions"),
     path("api/v1/worlds/<str:world_id>/wiki/preview-histories/<str:capture_id>", WikiWorkingHistoryView.as_view(), name="wiki-working-history"),
     path("api/v1/worlds/<str:world_id>/wiki/response-preview-histories/<str:capture_id>", WikiResponseTemporalHistoryView.as_view(), name="wiki-response-preview-history"),
     path("api/v1/worlds/<str:world_id>/wiki/response-temporal-proofs/<str:capture_id>", WikiResponseTemporalHistoryView.as_view(), {"published": True}, name="wiki-response-temporal-proof"),

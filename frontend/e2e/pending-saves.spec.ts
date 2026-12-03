@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
-import type { WikiView } from '../src/wiki-api'
+import type { WikiView, WikiHistoryPage, WikiOperationalCheck } from '../src/wiki-api'
 
 test('keeps a large strict edit outside canon through reload and receipt recovery', async ({ page }, info) => {
   test.setTimeout(240_000)
   page.setDefaultTimeout(15_000)
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const title = 'Pending validation ' + crypto.randomUUID().slice(0, 8)
@@ -111,12 +111,28 @@ test('keeps a large strict edit outside canon through reload and receipt recover
   await expect(page.locator('#wiki-record-' + fact).getByText('20', { exact: true })).toBeVisible()
   const saved = await article(owner)
   expect(saved.edit_counter).toBe(beforeEdit + 1)
-  expect(saved.article!.rule_evaluations).toHaveLength(514)
-  expect(saved.article!.rule_evaluations!.filter(row => originals.includes(row.id)).every(row => {
-    const snapshot = row.snapshots[0]; return snapshot.kind !== 'canonical_temporal_expression_snapshot' && snapshot.value === '10'
+  const history = new Map(saved.article!.rule_evaluations!.map(row => [row.id, row]))
+  let historyPage = saved.article!.rule_evaluations_page
+  for (let pages = 0; historyPage?.more; pages++) {
+    expect(pages).toBeLessThan(50)
+    expect(historyPage.next_after).not.toBeNull()
+    const response = await page.request.get(wiki + '/entries/' + owner + '/operational-history', {
+      params: { base_edit: saved.edit_counter!, after: historyPage.next_after! },
+    })
+    expect(response.status()).toBe(200)
+    const packet = await response.json() as WikiHistoryPage<WikiOperationalCheck>
+    expect(packet.base_edit).toBe(saved.edit_counter)
+    packet.history.forEach(row => history.set(row.id, row))
+    historyPage = packet
+  }
+  const allChecks = [...history.values()]
+  expect(allChecks).toHaveLength(514)
+  expect(allChecks.filter(row => originals.includes(row.id))).toHaveLength(257)
+  expect(allChecks.filter(row => originals.includes(row.id)).every(row => {
+    const snapshot = row.snapshots[0]; return (!snapshot.kind || snapshot.kind === 'assertion') && snapshot.value === '10'
   })).toBeTruthy()
-  expect(saved.article!.rule_evaluations!.filter(row => !originals.includes(row.id)).every(row => {
-    const snapshot = row.snapshots[0]; return snapshot.kind !== 'canonical_temporal_expression_snapshot' && snapshot.value === '20'
+  expect(allChecks.filter(row => !originals.includes(row.id)).every(row => {
+    const snapshot = row.snapshots[0]; return (!snapshot.kind || snapshot.kind === 'assertion') && snapshot.value === '20'
   })).toBeTruthy()
   await page.locator('#wiki-record-' + fact).scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('reopened-strict-edit.png') })

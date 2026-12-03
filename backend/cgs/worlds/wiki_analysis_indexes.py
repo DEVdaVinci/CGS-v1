@@ -154,6 +154,30 @@ class Dependencies:
 
 def _grant_dependencies(deps, grant, phase):
     from .wiki_rule_eligibility import compile_rating_requirements
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY
+    if WikiRuleRevision.objects.filter(family__entry=grant.ability, definition__purpose=phase,
+            definition__registry=AUTHORITY_REGISTRY).exists():
+        from .wiki_authority_inventory import potential_authority_dependencies
+        revisions = list(WikiRuleRevision.objects.filter(family__entry=grant.ability,
+            definition__purpose=phase).order_by("family_id", "revision")[:513])
+        if len(revisions) > 512:
+            deps.fallback("The mixed qualification revision inventory exceeds its selective profile.")
+            return
+        deps.temporal = True
+        deps.add(f"definition-entry:{grant.ability_id}:{phase}")
+        deps.add("grant:" + str(grant.pk))
+        primary = [row for row in revisions if row.definition["registry"] == AUTHORITY_REGISTRY]
+        potential_authority_dependencies(deps, primary, {"holder": [str(grant.character_id)]})
+        for row in revisions:
+            if row.definition["registry"] == AUTHORITY_REGISTRY:
+                continue
+            deps.add("definition-family:" + str(row.family_id))
+            plan = compile_rating_requirements(row.definition["expression"])
+            if plan.conditions:
+                deps.field(grant.character_id, "actual_rating", 0, None)
+            if plan.quest_issuer:
+                deps.add(f"quest:{grant.ability_id}:{plan.quest_issuer[0]}", grant.character_id, 0, None)
+        return
     from .wiki_temporal_grants import grant_needs_history
     if grant_needs_history(grant, phase, grant.learned_at if phase == "acquisition" else None):
         deps.temporal = True
@@ -180,6 +204,18 @@ def _grant_dependencies(deps, grant, phase):
 
 
 def _operational_dependencies(deps, check):
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY
+    if check.revision.definition["registry"] == AUTHORITY_REGISTRY:
+        from .wiki_authority_inventory import potential_authority_dependencies
+        from .wiki_temporal_dependencies import captured_addresses
+        primary = list(check.revision.family.revisions.order_by("revision")[:513])
+        if len(primary) > 512:
+            deps.fallback("The authority question lineage exceeds its selective profile.")
+            return
+        potential_authority_dependencies(deps, primary, {"subject": [str(check.subject_id)]})
+        for snapshot in check.snapshots:
+            captured_addresses(deps, snapshot)
+        return
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
     if (check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1 or
             any(row.get("kind") == "canonical_temporal_expression_snapshot" for row in check.snapshots)):
@@ -455,6 +491,13 @@ class Impact:
             if command["supersedes"] is None or definition["purpose"] in ("property", "stimulus", "response", "emission", "interception"):
                 add(f"definition-entry:{definition['entry']}:{definition['purpose']}")
             definitions = [item for item in (before["previous_definition"], definition) if item]
+            from .wiki_authority_definitions import AUTHORITY_REGISTRY, MODIFIER_PERMISSIONS, literal_ref
+            from .wiki_authority_inventory import AUTHORITY_TARGET_PREFIX
+            targets = {literal_ref(item["expression"]["bindings"]["target"])["id"] for item in definitions
+                if item["registry"] == AUTHORITY_REGISTRY and item["expression"].get("operator") in MODIFIER_PERMISSIONS}
+            if targets:
+                for family in WikiRuleRevision.objects.filter(pk__in=targets, family__entry__wiki=wiki).values_list("family_id", flat=True).distinct():
+                    add(AUTHORITY_TARGET_PREFIX + str(family))
             for item in definitions:
                 bindings = item["expression"].get("bindings", {})
                 if item["purpose"] == "response":

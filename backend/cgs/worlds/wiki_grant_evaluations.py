@@ -123,9 +123,15 @@ def grant_recheck_scope(wiki, command, affected, impact=None):
         return grants.none(), wiki.rule_policy
     operation = command["op"]
     if operation == "save_definition_revision":
-        if command["definition"]["purpose"] not in ("acquisition", "retention"):
+        from .wiki_authority_definitions import AUTHORITY_REGISTRY
+        if command["definition"]["purpose"] == "instrument" and command["definition"]["registry"] == AUTHORITY_REGISTRY:
+            abilities = WikiRuleRevision.objects.filter(family__entry__wiki=wiki,
+                definition__purpose__in=("acquisition", "retention"), definition__registry=AUTHORITY_REGISTRY).values("family__entry_id")
+            grants = grants.filter(ability_id__in=abilities)
+        elif command["definition"]["purpose"] not in ("acquisition", "retention"):
             return grants.none(), wiki.rule_policy
-        grants = grants.filter(ability_id=command["definition"]["entry"])
+        else:
+            grants = grants.filter(ability_id=command["definition"]["entry"])
         policy = command["policy"]
     elif operation == "record_quest_award":
         grants = grants.filter(ability_id=command["ability_id"], character_id=command["holder_id"])
@@ -140,7 +146,11 @@ def grant_recheck_scope(wiki, command, affected, impact=None):
     elif any(field in ("actual_rating", "character_class", "species", "extra_class", "inherits_from") for _, field in affected):
         policy = wiki.rule_policy
     else:
-        return grants.none(), wiki.rule_policy
+        from .wiki_authority_definitions import AUTHORITY_REGISTRY
+        abilities = WikiRuleRevision.objects.filter(family__entry__wiki=wiki,
+            definition__purpose__in=("acquisition", "retention"), definition__registry=AUTHORITY_REGISTRY).values("family__entry_id")
+        grants = grants.filter(ability_id__in=abilities)
+        policy = wiki.rule_policy
     if impact is not None:
         grants = impact.grants(grants)
     return grants, policy

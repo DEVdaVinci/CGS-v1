@@ -535,6 +535,10 @@ class WikiRuleRevision(PublishedRecord):
 
     class Meta:
         constraints = generation_constraints(["family", "revision"], "wiki_unique_rule_revision") + generation_constraints(["supersedes"], "wiki_rule_successor")
+        indexes = [models.Index(KeyTransform("id", KeyTransform("ref", KeyTransform("value", KeyTransform("target",
+            KeyTransform("bindings", KeyTransform("expression", "definition")))))),
+            condition=Q(definition__registry="00000000-0000-4000-8000-000000000021", definition__purpose="instrument"),
+            name="wiki_authority_target")]
 
     @property
     def successor(self):

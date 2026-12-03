@@ -24,6 +24,10 @@ MAX_AWARDS = 512
 
 
 def grant_needs_history(grant, purpose, tick=None):
+    from .wiki_authority_definitions import AUTHORITY_REGISTRY
+    if WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id,
+            definition__purpose=purpose, definition__registry=AUTHORITY_REGISTRY).exists():
+        return True
     from .wiki_fixed_temporal import slot_has_history, world_has_history
     wiki = grant.character.wiki
     if not world_has_history(wiki):
@@ -37,7 +41,7 @@ def grant_needs_history(grant, purpose, tick=None):
 
 
 @candidate_check
-def capture_grant_question(grant, purpose, account_id, source_edit, *, tick=None, _cache=None):
+def capture_grant_question(grant, purpose, account_id, source_edit, *, tick=None, _cache=None, _legacy_only=False):
     """Capture a complete phase; range mode leaves the query position free."""
     if purpose not in ("acquisition", "retention") or (purpose == "acquisition" and tick != grant.learned_at):
         raise ValueError("Assess acquisition at its grant time and retention at its explicit query scope.")
@@ -52,11 +56,18 @@ def capture_grant_question(grant, purpose, account_id, source_edit, *, tick=None
         if wiki.edit_counter != source_edit:
             raise CgsError(409, "STALE_WIKI", "Reopen the current grant assessment.")
         visible = temporal_visible_source(world_id, source_edit, nested=nested)
+        from .wiki_authority_definitions import AUTHORITY_REGISTRY
+        if not _legacy_only and WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id,
+                definition__purpose=purpose, definition__registry=AUTHORITY_REGISTRY).exists():
+            from .wiki_authority_grants import capture_authority_grant_question
+            return capture_authority_grant_question(grant, purpose, account_id, source_edit, tick=tick, _cache=_cache)
         query = {"kind": "range"} if tick is None else {"kind": "tick", "tick": tick}
         snapshot = deepcopy(_cache.state.get("grant_inputs")) if _cache is not None else None
         if snapshot is None:
-            revisions = list(WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id,
-                definition__purpose=purpose).select_related("family").order_by("family_id", "-revision")[:MAX_RULE_REVISIONS + 1])
+            revision_query = WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id, definition__purpose=purpose)
+            if _legacy_only:
+                revision_query = revision_query.exclude(definition__registry=AUTHORITY_REGISTRY)
+            revisions = list(revision_query.select_related("family").order_by("family_id", "-revision")[:MAX_RULE_REVISIONS + 1])
             if len(revisions) > MAX_RULE_REVISIONS:
                 raise TemporalProfileExceeded("grant rule revisions")
             plans = [compile_rating_requirements(row.definition["expression"]) for row in revisions]
@@ -96,6 +107,9 @@ def capture_grant_question(grant, purpose, account_id, source_edit, *, tick=None
 
 
 def prepare_grant_question(snapshot):
+    from .wiki_authority_grants import AUTHORITY_GRANT_PROFILE, prepare_authority_grant_question
+    if (snapshot.get("version"), snapshot.get("profile")) == (2, AUTHORITY_GRANT_PROFILE):
+        return prepare_authority_grant_question(snapshot)
     if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) != (
             "canonical_grant_phase_proof", 1, GRANT_PROOF_PROFILE):
         raise ValueError("Retain the compatible grant history proof reader.")
@@ -192,6 +206,8 @@ def summarize_grant_interval(proof, interval):
             "quest_award": first["quest_award"] if len(awards) == 1 else None, "checks": checks,
             "temporal": {"cases": interval["cases"], "varying_actuals": varying,
                 "applicability_varies": len(alternatives) != len(packets), "quest_varies": len(awards) > 1}})
+        if first.get("mode") == "authority":
+            summaries[-1]["authority"] = {"cases": list({json.dumps(row["authority"], sort_keys=True): row["authority"] for row in alternatives}.values())}
     status = interval["conclusions"][0] if len(interval["conclusions"]) == 1 and not interval["conflict"] else "unresolved"
     return status, summaries
 
@@ -209,7 +225,7 @@ def same_grant_proof(first, second):
 def persist_grant_proof(wiki, grant, phase, snapshot):
     from .models import WikiGrantTemporalProof
     row, created = WikiGrantTemporalProof.objects.get_or_create(grant=grant, phase=phase, source_edit=wiki.edit_counter + 1,
-        defaults={"profile": GRANT_PROOF_PROFILE, "snapshot": snapshot})
+        defaults={"profile": snapshot["profile"], "snapshot": snapshot})
     if not created and row.snapshot != snapshot:
         raise ValueError("One grant phase generation cannot contain incompatible captured proofs.")
     return row
@@ -228,11 +244,11 @@ def read_grant_proof(world_id, account_id, proof_id):
             source_edit__lte=head).first()
         if proof is None:
             raise resource_unavailable()
-        if (proof.profile != GRANT_PROOF_PROFILE or
-                (proof.snapshot.get("kind"), proof.snapshot.get("version"), proof.snapshot.get("profile")) !=
-                ("canonical_grant_phase_proof", 1, GRANT_PROOF_PROFILE)):
+        from .wiki_authority_grants import AUTHORITY_GRANT_PROFILE
+        if (proof.profile != proof.snapshot.get("profile") or proof.snapshot.get("kind") != "canonical_grant_phase_proof" or
+                (proof.snapshot.get("version"), proof.profile) not in ((1, GRANT_PROOF_PROFILE), (2, AUTHORITY_GRANT_PROFILE))):
             raise CgsError(426, "GRANT_PROOF_READER_UPDATE_REQUIRED", "Retain the compatible captured grant reader.")
-        result = {"kind": "grant_temporal_proof", "version": 1, "id": str(proof.pk),
+        result = {"kind": "grant_temporal_proof", "version": proof.snapshot["version"], "id": str(proof.pk),
             "source_edit": proof.source_edit, "snapshot": proof.snapshot}
         try:
             with work_budget(WorkBudget(profile())) as budget:
