@@ -35,7 +35,7 @@ def capture_authority_position(wiki, visible, query):
         "orders": [{"id": str(row.pk), "source_id": str(row.source_id)} for row in orders.values()]}
 
 
-def prepare_temporal_authority(snapshot):
+def prepare_temporal_authority(snapshot, *, _initial_anchors=None):
     """No SQL, live definitions, independent date choices or representative ticks."""
     from .wiki_authority import resolve_authority_adoptions
     if (snapshot.get("version"), snapshot.get("profile")) not in ((2, AUTHORITY_TEMPORAL_PROFILE), (3, AUTHORITY_INTENT_PROFILE), (4, AUTHORITY_ADOPTION_PROFILE), (5, AUTHORITY_ENACTMENT_PROFILE), (6, AUTHORITY_SELECTION_PROFILE)):
@@ -95,7 +95,7 @@ def prepare_temporal_authority(snapshot):
             return all(region.test(UpperBound(point, term["event"], -1, (term["event"],))) if term["order"] == "before"
                 else region.test(UpperBound(term["event"], point, -1, (term["event"],))) for term in relative)
         result, dependencies = resolve_authority_adoptions(snapshot, audit=precedence,
-            temporal_read=read, temporal_applicable=applicable)
+            temporal_read=read, temporal_applicable=applicable, _initial_anchors=_initial_anchors)
         details = {"result": result, "dependencies": dependencies, "precedence": precedence}
         evidence = tuple(sorted({ref["id"] for reason in result["reasons"] for ref in reason["evidence"]}))
         outcome = result["outcome"]
@@ -110,8 +110,8 @@ def prepare_temporal_authority(snapshot):
     return graph, evaluate
 
 
-def replay_temporal_authority(snapshot, *, audit=None, progress=None):
-    graph, evaluate = prepare_temporal_authority(snapshot)
+def replay_temporal_authority(snapshot, *, audit=None, progress=None, _initial_anchors=None):
+    graph, evaluate = prepare_temporal_authority(snapshot, _initial_anchors=_initial_anchors)
     resolution = evaluate_regions(graph, evaluate, progress=progress)
     diagnostics = [leaf.value.details for leaf in resolution.alternatives if leaf.value.details]
     from .wiki_rule_preview import _result

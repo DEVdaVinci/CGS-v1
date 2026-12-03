@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
 
-function authorityFixture(mode: 'seed' | 'temporal' | 'audit', data: object = {}) {
+function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const env = { CGS_E2E_AUTHORITY_MODE: mode, CGS_E2E_AUTHORITY_DATA: JSON.stringify(data), CGS_E2E_AUTHORITY_TEMPORAL: mode === 'temporal' ? '1' : '0' }
@@ -14,14 +14,15 @@ function authorityFixture(mode: 'seed' | 'temporal' | 'audit', data: object = {}
   return JSON.parse(output.split(/\r?\n/).find(line => line.startsWith('CGS_ACTOR_AUTHORITY_NATIVE='))!.slice('CGS_ACTOR_AUTHORITY_NATIVE='.length))
 }
 
-test('teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
+for (const correction of [false, true]) {
+test(correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
   test.setTimeout(300_000)
   page.setDefaultTimeout(25_000)
   const began = performance.now()
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const resume = process.env.CGS_E2E_ACTOR_AUTHORITY_RESUME
-  const data = resume ? JSON.parse(readFileSync(resume, 'utf8')) : authorityFixture('seed')
+  const data = resume ? JSON.parse(readFileSync(resume, 'utf8')) : authorityFixture(correction ? 'correction' : 'seed')
   writeFileSync(info.outputPath('actor-authority-world.json'), JSON.stringify(data, null, 2))
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -39,11 +40,14 @@ test('teaches reviewed authority revisions and reopens independent permitted kno
   await page.getByRole('button', { name: 'Build', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Rule and award knowledge', exact: true })
   async function character(observer = '') {
+    if (!observer && await page.getByRole('button', { name: 'Exit character view', exact: true }).isVisible()) {
+      await page.getByRole('button', { name: 'Exit character view', exact: true }).click()
+    }
     await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Characters', exact: true }).click()
     await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Mira Character', exact: true }).click()
     await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
     await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption(observer)
-    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill('9')
+    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill(correction ? '10' : '9')
     await page.getByRole('button', { name: 'Show time', exact: true }).click()
     await expect(panel).toBeVisible()
   }
@@ -60,7 +64,7 @@ test('teaches reviewed authority revisions and reopens independent permitted kno
     return reply.json()
   }
   let teachStep = 0
-  async function teach(article: string, revision: string, learned: number, history = false) {
+  async function teach(article: string, revision: string, learned: number, history = false, ordinal = 1) {
     await panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true }).click()
     const form = panel.getByRole('form', { name: 'Record artifact knowledge', exact: true })
     await form.getByRole('combobox', { name: 'Lesson type', exact: true }).selectOption('authority_definition')
@@ -82,9 +86,10 @@ test('teaches reviewed authority revisions and reopens independent permitted kno
     await form.getByRole('button', { name: 'Review authority disclosure', exact: true }).click()
     const review = await (await reviewReply).json()
     expect(review.disclosure.revision).toBe(revision)
-    expect(review.disclosure.lineage.revision).toBe(1)
+    expect(review.disclosure.lineage.revision).toBe(ordinal)
     await expect(form.getByRole('button', { name: 'Save knowledge', exact: true })).toBeDisabled()
-    if (history) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
+    if (history && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(false)
+    if (history && !correction) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
     await form.screenshot({ path: info.outputPath('authority-lesson-review-' + (++teachStep) + '.png') })
     await form.getByRole('checkbox', { name: 'Teach this exact definition and lineage', exact: true }).check()
     await form.getByRole('spinbutton', { name: 'Learned at time', exact: true }).fill(String(learned))
@@ -133,14 +138,15 @@ test('teaches reviewed authority revisions and reopens independent permitted kno
   const privateChange = await save(edit, 'Save authority definition')
   await character()
   expect(await check(questionLesson, 8, 'Unknown from permitted knowledge')).toEqual(unknown)
-  const rootLesson = await teach(data.power_entry, data.power, 9, true)
-  const waiverLesson = await teach(data.waiver_entry, data.waiver, 9)
+  const rootLesson = correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
+  const waiverLesson = correction ? rootLesson : await teach(data.waiver_entry, data.waiver, 9)
   await page.reload()
-  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision 1')
+  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (correction ? 2 : 1))
   await character(data.holder)
   await expect(panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true })).toHaveCount(0)
-  const permitted = await check(questionLesson, 9, 'Condition met from permitted knowledge')
-  expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: true })
+  const permittedHeading = correction ? 'Condition unmet from permitted knowledge' : 'Condition met from permitted knowledge'
+  const permitted = await check(questionLesson, 9, permittedHeading)
+  expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: !correction })
   expect(JSON.stringify(permitted)).not.toContain(privateChange.record_id)
   expect(permitted.context.evidence_version).not.toBe(unknown.context.evidence_version)
   await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('authority-knowledge-permitted.png') })
@@ -155,9 +161,34 @@ test('teaches reviewed authority revisions and reopens independent permitted kno
   const cached = await cachedReply
   expect(cached.status()).toBe(200)
   expect(await cached.json()).toEqual(permitted)
-  await expect(reopened.getByRole('heading', { name: 'Condition met from permitted knowledge', exact: true })).toBeVisible()
+  await expect(reopened.getByRole('heading', { name: permittedHeading, exact: true })).toBeVisible()
   const afterReopen = authorityFixture('audit', data)
   expect(afterReopen).toEqual(beforeReopen)
+  if (correction) {
+    await character()
+    await teach(data.waiver_entry, data.waiver, 10, true)
+    await character(data.holder)
+    const fullyTaught = await check(questionLesson, 10, permittedHeading)
+    expect(fullyTaught.outcome.value).toEqual(permitted.outcome.value)
+    expect(await check(questionLesson, 8, 'Unknown from permitted knowledge')).toEqual(unknown)
+    expect(await check(questionLesson, 9, permittedHeading)).toEqual(permitted)
+    const finalAudit = authorityFixture('audit', data)
+    expect(finalAudit.queries.every((row: { source_edit: number; capture: { profile: string; _audit: { source_edit: number } } }) =>
+      row.capture.profile === 'actor-authority-v2.4' && row.capture._audit.source_edit === row.source_edit)).toBe(true)
+    expect(finalAudit.queries.some((row: { capture: { authority: { lineage?: { initial_anchors: Record<string, unknown> } } } }) =>
+      row.capture.authority.lineage?.initial_anchors[data.waiver])).toBe(true)
+    await page.reload()
+    const finalForm = panel.getByRole('form', { name: 'Check actor knowledge', exact: true })
+    await expect(finalForm.getByRole('spinbutton', { name: 'Knowledge as of time', exact: true })).toHaveValue('9')
+    const finalCachedReply = page.waitForResponse(reply => reply.url().endsWith('/actor-previews') && reply.request().method() === 'POST')
+    await finalForm.getByRole('button', { name: 'Run knowledge check', exact: true }).click()
+    const finalCached = await finalCachedReply
+    expect(finalCached.status()).toBe(200)
+    expect(await finalCached.json()).toEqual(permitted)
+    expect(authorityFixture('audit', data)).toEqual(finalAudit)
+    await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('correction-reopened-result.png') })
+    writeFileSync(info.outputPath('correction-authority-storage.json'), JSON.stringify({ fullyTaught, audit: finalAudit }, null, 2))
+  }
   expect(afterReopen.queries.length).toBeGreaterThan(0)
   expect(afterReopen.queries.every((row: { attempts: { receipt_id: string | null; return_code: number }[] }) =>
     row.attempts.some(attempt => attempt.return_code === 0) && row.attempts.every(attempt => attempt.receipt_id === null))).toBe(true)
@@ -167,6 +198,8 @@ test('teaches reviewed authority revisions and reopens independent permitted kno
   expect(errors).toEqual([])
   console.log('ACTOR_AUTHORITY_NATIVE_ELAPSED_MS=' + Math.round(performance.now() - began))
 })
+
+}
 
 test('reported occurrence time enables taught authority and reopens its actor Timeline evidence', async ({ page }, info) => {
   test.setTimeout(240_000)

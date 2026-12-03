@@ -13,8 +13,9 @@ from .wiki_artifact_knowledge import public_artifact
 from .wiki_authority import (AuthorityContextRequired, AuthorityProfileExceeded, NeedAuthorityRead,
     MAX_AUTHORITY_READS, replay_authority_question)
 from .wiki_authority_definitions import AUTHORITY_REGISTRY, literal_ref, nodes
-from .wiki_authority_knowledge import (ACTOR_AUTHORITY_PROFILE, ACTOR_AUTHORITY_PROFILES,
-    LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE)
+from .wiki_authority_knowledge import (ACTOR_AUTHORITY_DERIVED_PROFILE, ACTOR_AUTHORITY_PROFILES,
+    LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE, SELECTED_QUESTION_PLACEMENT_PROFILES)
+from .wiki_actor_authority_lineage import capture_derived_authority, derive_initial_anchors
 from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE
 from .wiki_actor_authority_uncertainty import AuthorityKnowledgeCompletion, missing_waiver_completion
 from .wiki_actor_authority_temporal import TaughtAuthorityPositions
@@ -23,15 +24,16 @@ from .wiki_rule_wire import actor_validator
 from .wiki_work_budget import charge_nodes
 
 
-def taught_inventory(lessons, selected):
+def taught_inventory(lessons, selected, *, include_journal_targets=False):
     """Follow taught references in SQL before limits; never query canon's graph."""
     eligible = lessons.filter(format_version=5, snapshot__profile=AUTHORITY_LESSON_PROFILE,
         snapshot__kind="definition_revision", snapshot__definition__registry=AUTHORITY_REGISTRY)
     family = selected.snapshot["definition"]["family"]
     families, references, revisions, retained = {family}, {selected.snapshot["revision"]}, set(), {}
+    journal_targets = set()
     while True:
         scope = (Q(snapshot__definition__family__in=sorted(families)) | Q(snapshot__revision__in=sorted(references))
-            | Q(snapshot__definition__expression__bindings__target__value__ref__id__in=sorted(revisions)))
+            | Q(snapshot__definition__expression__bindings__target__value__ref__id__in=sorted(revisions | journal_targets)))
         rows = list(eligible.exclude(pk__in=retained).filter(scope).order_by("id")[:513 - len(retained)])
         if not rows:
             break
@@ -43,6 +45,13 @@ def taught_inventory(lessons, selected):
             snapshot, definition = lesson.snapshot, lesson.snapshot["definition"]
             families.add(definition["family"])
             revisions.add(snapshot["revision"])
+            if include_journal_targets:
+                # These are disclosed identities, not captured bodies. They
+                # can nevertheless be exact targets of other taught records.
+                targets = {identity for identity in (snapshot.get("lineage", {}).get("supersedes"),
+                    definition.get("revision_intent", {}).get("corrects")) if isinstance(identity, str)}
+                journal_targets.update(targets)
+                references.update(targets)
             metadata = definition["expression"].get("bindings", {})
             for key in ("target", "preferred"):
                 if key in metadata:
@@ -70,10 +79,10 @@ def evaluate_actor_authority(world_id, account_id, request):
             "revisions": [], "applicability": "undetermined", "computation": "complete", "outcome": None,
             "reasons": [], "effects": [], "coverage": "complete", "outstanding": [], "visible_dependencies": []}
         captured, artifacts, readers, by_revision, authority = [], set(), {}, {}, None
-        positions = None
+        positions = derived_lineage = None
         entries = {str(actor.pk)}
         try:
-            inventory = taught_inventory(lessons, selected)
+            inventory = taught_inventory(lessons, selected, include_journal_targets=profile == ACTOR_AUTHORITY_DERIVED_PROFILE)
             candidates = {str(actor.pk), *(ref["id"] for ref in request["bindings"].values())}
             for lesson in inventory:
                 candidates.update(lesson.public_refs)
@@ -125,21 +134,25 @@ def evaluate_actor_authority(world_id, account_id, request):
             # comparisons. Their effective periods never replace this selected
             # question's period or supply occurrence constraints for it.
             placement_records = [record for record in records if record["id"] == selected.snapshot["revision"]
-                or record["definition"]["purpose"] == "instrument"] if profile == ACTOR_AUTHORITY_PROFILE else records
+                or record["definition"]["purpose"] == "instrument"] if profile in SELECTED_QUESTION_PLACEMENT_PROFILES else records
             from .wiki_rule_revisions import matches_rule_time
             selected_numeric = [term for term in definition["effective"]["terms"] if term["kind"] != "relative"]
             if not matches_rule_time(selected_numeric, request["tick"]):
                 raise AuthorityKnowledgeCompletion({"applicability": "outside", "revisions": [selected.snapshot["revision"]]},
                     {"kind": "actor_authority_outside", "version": 1, "revision": selected.snapshot["revision"]})
+            if profile == ACTOR_AUTHORITY_DERIVED_PROFILE:
+                derived_lineage = derive_initial_anchors(records, {identity: item["lessons"] for identity, item in by_revision.items()})
             missing = []
             for record in records:
-                if record["definition"]["purpose"] == "instrument" and record["supersedes"] and record["supersedes"] not in by_revision:
+                if (record["definition"]["purpose"] == "instrument" and record["supersedes"] and record["supersedes"] not in by_revision
+                        and not (derived_lineage is not None and record["supersedes"] in derived_lineage["initial_anchors"])):
                     missing.append(record)
             if missing:
                 if any(term["kind"] == "relative" for record in placement_records for term in record["definition"]["effective"]["terms"]):
                     raise InvalidExpression("Incomplete relative lineage requires its joint completion reader.")
                 reader = readers.setdefault(request["tick"], ActorReader(actor, request, known))
-                completed, abstract = missing_waiver_completion(definition, bindings, records, missing, by_revision, reader)
+                completed, abstract = missing_waiver_completion(definition, bindings, records, missing, by_revision, reader,
+                    **({"derived_lineage": derived_lineage} if derived_lineage is not None else {}))
                 raise AuthorityKnowledgeCompletion(completed, abstract)
             frame = {"world": str(world_id), "branch": str(world_id), "source_edit": request["_authority_source_edit"],
                 "perspective": {"kind": "canon"}, "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": request["tick"]}]}}
@@ -152,7 +165,8 @@ def evaluate_actor_authority(world_id, account_id, request):
                 authority.update(temporal=True, positions=placement, source_edit=request["_authority_source_edit"])
             while True:
                 try:
-                    computed, unused = replay_authority_question(authority)
+                    computed, unused = replay_authority_question(authority,
+                        **({"_initial_anchors": derived_lineage["initial_anchors"]} if derived_lineage is not None else {}))
                     break
                 except NeedAuthorityRead as pending:
                     if len(authority["reads"]) >= MAX_AUTHORITY_READS:
@@ -222,6 +236,8 @@ def evaluate_actor_authority(world_id, account_id, request):
             "observations": sorted(observations), "beliefs": sorted(beliefs), "reports": sorted(reports)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
         return {"public": result, "authorization": authorization, "capture": {"profile": profile,
-            "artifacts": captured, "values": sorted(values.values(), key=lambda item: item["id"]), "authority": authority,
+            "artifacts": captured, "values": sorted(values.values(), key=lambda item: item["id"]),
+            "authority": capture_derived_authority(authority, derived_lineage) if derived_lineage is not None
+                and authority and authority.get("kind") == "canonical_authority_question_snapshot" else authority,
             "reports": [reports[identity] for identity in sorted(reports)],
             "_audit": {"source_edit": request["_authority_source_edit"]}}}

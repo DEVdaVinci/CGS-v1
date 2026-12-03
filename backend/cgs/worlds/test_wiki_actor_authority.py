@@ -105,15 +105,269 @@ class ActorAuthorityTests(TransactionTestCase):
             self.apply({'op':'record_observation','observer_id':self.holder,'source_kind':'assertion','source_id':str(fact.pk),'about_tick':7,'learned_at':9})
         before=evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson,9))['public']
         self.assertEqual(before['outcome']['value'],{'kind':'boolean','value':True},before)
+        retained_request=self.actor_request(lesson,9)
+        retained_request['_actor_profile']='actor-authority-v2.3'
+        retained_before=evaluate_actor(self.world,self.owner.pk,retained_request)['public']
         for tick in (4,9):
             self.apply({'op':'record_event_report','event_id':opening,'observer_id':self.holder,'title':'Irrelevant report '+str(tick),'learned_at':9,'reported_tick':tick})
         after=evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson,9))['public']
         self.assertEqual(after,before)
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,retained_request)['public'],retained_before)
+        self.assertEqual(retained_before['outcome']['value'],{'kind':'boolean','value':True})
         legacy_request=self.actor_request(lesson,9)
         legacy_request['_actor_profile']='actor-authority-v2.2'
         legacy=evaluate_actor(self.world,self.owner.pk,legacy_request)['public']
         self.assertEqual(legacy['outcome']['value']['kind'],'unknown')
         self.assertEqual(legacy['outcome']['value']['reason'],'Conflicting temporal evidence.')
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def initial_correction_case(self, *, amendment_from=6):
+        from .test_wiki_authority import literal, quantity
+        unused,question,power,power_definition,waiver=self.qualification_corpus(retention=False)
+        self.correct_a()
+        original=deepcopy(WikiRuleRevision.objects.get(pk=waiver).definition)
+        amendment=deepcopy(original)
+        amendment.update(format_version=4,revision_intent={'kind':'amendment'},enactment={'kind':'exact_scope','bindings':{'holder':{'kind':'character','id':self.holder}}})
+        amendment['effective']['terms'][0]['tick']=amendment_from
+        amendment['expression']['bindings']['issued_at']=quantity(str(amendment_from),'tick')
+        amendment['expression']['args']=[literal('boolean',value=False)]
+        intervening=self.amend(waiver,amendment)
+        correction=deepcopy(original)
+        correction.update(format_version=4,revision_intent={'kind':'correction','corrects':waiver},enactment={'kind':'universal_scope'})
+        correction['effective']['terms'][1]['tick']=22
+        corrected=self.amend(intervening,correction)
+        lesson=self.teach(question)
+        self.teach(power)
+        correction_lesson=self.teach(corrected)
+        for identity in (self.a,self.b):
+            fact=WikiAssertion.objects.get(entry_id=self.holder,field='actual_rating',qualifier_id=identity)
+            self.apply({'op':'record_observation','observer_id':self.holder,'source_kind':'assertion','source_id':str(fact.pk),'about_tick':7,'learned_at':8})
+        return dict(question=question,power=power,power_definition=power_definition,waiver=waiver,original=original,
+            intervening=intervening,corrected=corrected,lesson=lesson,correction_lesson=correction_lesson)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_correction_anchor_is_derived_without_the_erroneous_body(self):
+        from uuid import uuid4
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_lineage import replay_derived_authority
+        from .test_wiki_authority import literal, quantity
+        case=self.initial_correction_case()
+        question,power,power_definition,waiver=(case[key] for key in ('question','power','power_definition','waiver'))
+        intervening,lesson,correction_lesson=(case[key] for key in ('intervening','lesson','correction_lesson'))
+        request={'kind':'preview','version':1,'purpose':'acquisition','overlay':[],
+            'subject':{'id':self.holder,'kind':'character'},'bindings':{'holder':{'id':self.holder,'kind':'character'}},
+            'definition':{'kind':'saved','revision':question},
+            'frame':{'world':self.world,'branch':self.world,'source_edit':self.edit,'perspective':{'kind':'canon'},'time':{'kind':'constraints','terms':[{'kind':'exact','tick':7}]}}}
+        reply=self.browser.post(self.path+'/evaluations/preview',request,content_type='application/json',headers={'X-CSRFToken':self.token,'Idempotency-Key':str(uuid4())})
+        self.assertEqual(reply.status_code,200,reply.json())
+        canon=reply.json()
+        self.assertEqual(canon['outcome']['value'],{'kind':'boolean','value':False},canon)
+        before=evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson))['public']
+        private=deepcopy(power_definition)
+        private['expression']['args']=[literal('boolean',value=False)]
+        self.amend(power,private)
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson))['public'],before)
+        amendment_lesson=self.teach(intervening,learned=9)
+        permitted_capture=evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson,9))
+        permitted=permitted_capture['public']
+        captured=permitted_capture['capture']['authority']
+        self.assertEqual(captured['kind'],'actor_derived_authority_snapshot')
+        anchor=captured['lineage']['initial_anchors'][waiver]
+        self.assertEqual(anchor['ordinal'],1)
+        self.assertEqual(set(anchor['evidence']),{correction_lesson,amendment_lesson})
+        self.assertNotIn(waiver,{row['id'] for row in captured['authority']['revisions']})
+        with self.assertNumQueries(0):
+            replayed,unused=replay_derived_authority(captured)
+        self.assertEqual(replayed['outcome']['value'],{'kind':'boolean','value':False})
+        legacy_request=self.actor_request(lesson,9)
+        legacy_request['_actor_profile']='actor-authority-v2.3'
+        legacy=evaluate_actor(self.world,self.owner.pk,legacy_request)['public']
+        self.assertEqual(legacy['computation'],'unsupported')
+        self.assertIsNone(legacy['outcome'])
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson))['public'],before)
+        self.teach(waiver,learned=10)
+        full=evaluate_actor(self.world,self.owner.pk,self.actor_request(lesson,10))['public']
+        self.assertEqual(full['outcome']['value'],{'kind':'boolean','value':False},full)
+        self.assertEqual(before['computation'],'complete',before)
+        self.assertEqual(before['outcome']['value']['kind'],'unknown',before)
+        self.assertEqual(permitted['computation'],'complete',permitted)
+        self.assertEqual(permitted['outcome']['value'],{'kind':'boolean','value':False},permitted)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def original_clause_case(self, *, change=None):
+        from uuid import uuid4
+        from .test_wiki_authority import literal, ref, quantity
+        case=self.initial_correction_case(amendment_from=8)
+        if change:
+            corrected=deepcopy(WikiRuleRevision.objects.get(pk=case['corrected']).definition)
+            corrected['revision_intent']={'kind':'correction','corrects':case['corrected']}
+            if change=='address':
+                corrected['expression']['clause']=str(uuid4())
+            elif change=='meaning':
+                corrected['expression']['args']=[literal('boolean',value=True)]
+            else:
+                raise AssertionError('Unknown correction control')
+            case['latest_correction']=self.amend(case['corrected'],corrected)
+            self.teach(case['latest_correction'])
+        self.teach(case['intervening'],learned=9)
+        metadata={'target':ref('definition_revision',case['waiver']),
+            'clause':ref('clause',case['original']['expression']['clause'])}
+        root=deepcopy(case['power_definition']['expression'])
+        root['clause']=str(uuid4())
+        root['bindings'].update(metadata)
+        power,power_definition=self.definition(self.entry('Withdrawal power','source'),'instrument',root,
+            roles={'holder':'character'},result_domain='issuing_authority')
+        withdrawal=deepcopy(case['original']['expression'])
+        withdrawal['clause']=str(uuid4())
+        withdrawal['bindings'].update(metadata,authority=ref('definition_family',power_definition['family']),
+            issued_at=quantity('6','tick'))
+        revision,unused=self.definition(self.entry('Withdrawal of original waiver','source'),'instrument',withdrawal,
+            start=6,end=20,roles={'holder':'character'},result_domain='waiver',policy='flag')
+        self.teach(power,learned=9)
+        self.teach(revision,learned=9)
+        case.update(withdrawal=revision,withdrawal_power=power,withdrawal_power_definition=power_definition)
+        return case
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_derived_order_does_not_supply_an_untaught_original_clause(self):
+        from uuid import uuid4
+        from .test_wiki_authority import ref, quantity
+        from .wiki_actor_preview import evaluate_actor
+        case=self.original_clause_case()
+        unknown=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public']
+        self.assertEqual(unknown['computation'],'complete',unknown)
+        self.assertEqual(unknown['outcome']['value']['kind'],'unknown',unknown)
+        self.teach(case['waiver'],learned=10)
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public'],unknown)
+        known=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],10))['public']
+        self.assertEqual(known['computation'],'complete',known)
+        self.assertEqual(known['outcome']['value'],{'kind':'boolean','value':False},known)
+
+    def test_unrelated_original_clause_address_does_not_disable_the_current_waiver(self):
+        from .wiki_actor_preview import evaluate_actor
+        case=self.original_clause_case(change='address')
+        known=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public']
+        self.assertEqual(known['computation'],'complete',known)
+        self.assertEqual(known['outcome']['value'],{'kind':'boolean','value':True},known)
+        self.teach(case['waiver'],learned=10)
+        later=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],10))['public']
+        self.assertEqual(later['outcome']['value'],{'kind':'boolean','value':True},later)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_same_clause_id_with_changed_meaning_stays_unresolved_after_teaching(self):
+        from .test_wiki_authority import ref
+        from .wiki_actor_preview import evaluate_actor
+        case=self.original_clause_case(change='meaning')
+        before=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public']
+        self.assertEqual(before['outcome']['value']['kind'],'unknown',before)
+        self.teach(case['waiver'],learned=10)
+        after=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],10))['public']
+        self.assertEqual(after['computation'],'complete',after)
+        self.assertEqual(after['outcome']['value']['kind'],'unknown',after)
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public'],before)
+        # Explicitly correcting both references resolves compatibility. Neither
+        # the shared clause ID nor new private canon may retarget old lessons.
+        power=deepcopy(case['withdrawal_power_definition'])
+        power.update(format_version=3,revision_intent={'kind':'correction','corrects':case['withdrawal_power']})
+        power['expression']['bindings']['target']=ref('definition_revision',case['latest_correction'])
+        corrected_power=self.amend(case['withdrawal_power'],power)
+        withdrawal=deepcopy(WikiRuleRevision.objects.get(pk=case['withdrawal']).definition)
+        withdrawal.update(format_version=4,revision_intent={'kind':'correction','corrects':case['withdrawal']},
+            enactment={'kind':'universal_scope'})
+        withdrawal['expression']['bindings']['target']=ref('definition_revision',case['latest_correction'])
+        corrected_withdrawal=self.amend(case['withdrawal'],withdrawal)
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],10))['public'],after)
+        self.teach(corrected_power,learned=11)
+        self.teach(corrected_withdrawal,learned=11)
+        resolved=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],11))['public']
+        self.assertEqual(resolved['computation'],'complete',resolved)
+        self.assertEqual(resolved['outcome']['value'],{'kind':'boolean','value':False},resolved)
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],10))['public'],after)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_derived_initial_anchor_joins_reported_issuance_time(self):
+        from .test_wiki_authority import literal
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_lineage import replay_derived_authority
+        case=self.initial_correction_case()
+        opening=self.apply({'op':'record_event','name':'Opening','date_precision':'exact','tick':9,'changes':[]})
+        power=deepcopy(case['power_definition'])
+        power.update(format_version=3,revision_intent={'kind':'correction','corrects':case['power']})
+        power['effective']['terms'].append({'kind':'relative','event':opening,'order':'after'})
+        relative_power=self.amend(case['power'],power)
+        self.teach(relative_power)
+        prior=deepcopy(WikiRuleRevision.objects.get(pk=case['corrected']).definition)
+        prior['revision_intent']={'kind':'correction','corrects':case['corrected']}
+        prior['expression']['args']=[literal('boolean',value=False)]
+        corrected_prior=self.amend(case['corrected'],prior)
+        self.teach(corrected_prior)
+        amendment=deepcopy(WikiRuleRevision.objects.get(pk=case['intervening']).definition)
+        amendment['revision_intent']={'kind':'correction','corrects':case['intervening']}
+        amendment['expression']['args']=[literal('boolean',value=True)]
+        corrected_amendment=self.amend(corrected_prior,amendment)
+        self.teach(case['intervening'],learned=9)
+        self.teach(corrected_amendment,learned=9)
+        before=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public']
+        self.assertEqual(before['computation'],'complete',before)
+        self.assertEqual(before['outcome']['value']['kind'],'unknown',before)
+        self.apply({'op':'edit_event','event_id':opening,'name':'Opening','date_precision':'exact','tick':12})
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public'],before)
+        report=self.apply({'op':'record_event_report','event_id':opening,'observer_id':self.holder,
+            'title':'Opening reported at4','learned_at':10,'reported_tick':4})
+        self.assertEqual(evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],9))['public'],before)
+        captured=evaluate_actor(self.world,self.owner.pk,self.actor_request(case['lesson'],10))
+        known=captured['public']
+        self.assertEqual(known['outcome']['value'],{'kind':'boolean','value':True},known)
+        self.assertIn({'kind':'event_report','id':report},known['visible_dependencies'])
+        with self.assertNumQueries(0):
+            replayed,unused=replay_derived_authority(captured['capture']['authority'])
+        self.assertEqual(replayed['outcome']['value'],{'kind':'boolean','value':True})
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_real_derived_anchor_child_keeps_prior_unknown_and_explicit_false(self):
+        from uuid import uuid4
+        from django.db import connection
+        from .models import MutationReceipt, WikiRuleWork, WikiWorld
+        from .test_wiki_authority import literal
+        from .test_wiki_authority_preview import AuthorityPreviewTests
+        from .test_wiki_preview_work import PreviewWorkTests
+        from .wiki_temporal_runtime import retire_runtime_logins
+        self.authority_runtime_adapter.stop()
+        with AuthorityPreviewTests.runtime(self) as (admin,previous,retired),AuthorityPreviewTests.enabled(self):
+            retire_runtime_logins(admin,retired_roles=[retired],database=connection.settings_dict['NAME'])
+            case=self.initial_correction_case()
+            self.inline_preview_adapter.stop()
+            works=[]
+            def check(learned):
+                request={key:value for key,value in self.actor_request(case['lesson'],learned).items() if not key.startswith('_')}
+                before=(WikiWorld.objects.get(pk=self.world).edit_counter,MutationReceipt.objects.count())
+                key=str(uuid4())
+                response=self.browser.post(self.path+'/actor-previews',request,content_type='application/json',
+                    headers={'X-CSRFToken':self.token,'Idempotency-Key':key})
+                self.assertIn(response.status_code,(200,202),response.json())
+                work=WikiRuleWork.objects.get(wiki_id=self.world,payload__preview_key=key)
+                result=response.json() if response.status_code==200 else PreviewWorkTests.finish(self,work)
+                self.assertTrue(work.process_attempts.filter(return_code=0,receipt__isnull=True).exists())
+                self.assertIsNone(work.original_receipt_id)
+                self.assertEqual((WikiWorld.objects.get(pk=self.world).edit_counter,MutationReceipt.objects.count()),before)
+                works.append(work)
+                return result
+            first=check(8)
+            self.assertEqual(first['outcome']['value']['kind'],'unknown',first)
+            private=deepcopy(case['power_definition'])
+            private['expression']['args']=[literal('boolean',value=False)]
+            self.amend(case['power'],private)
+            self.assertEqual(check(8),first)
+            self.teach(case['intervening'],learned=9)
+            known=check(9)
+            self.assertEqual(known['outcome']['value'],{'kind':'boolean','value':False},known)
+            for work,result in ((works[0],first),(works[-1],known)):
+                attempts=work.process_attempts.count()
+                response=self.browser.get(self.path+'/rule-work/'+str(work.pk)+'/preview')
+                self.assertEqual(response.status_code,200,response.json())
+                self.assertEqual(response.json(),result)
+                self.assertEqual(work.process_attempts.count(),attempts)
+                self.assertEqual(work.chunks.get().outputs['capture']['_audit']['source_edit'],work.source_edit)
 
     def test_reviewed_authority_lesson_keeps_exact_lineage_and_private_audit(self):
         unused, question, power, definition, waiver = self.qualification_corpus(retention=False)
@@ -162,7 +416,10 @@ class ActorAuthorityTests(TransactionTestCase):
             works.append(work)
             self.assertTrue(work.process_attempts.filter(return_code=0).exists())
             stored = work.chunks.get(position=0).outputs
-            self.assertEqual(stored["capture"]["authority"]["frame"]["source_edit"], work.source_edit)
+            authority=stored["capture"]["authority"]
+            if authority.get("kind")=="actor_derived_authority_snapshot":
+                authority=authority["authority"]
+            self.assertEqual(authority["frame"]["source_edit"], work.source_edit)
             self.assertNotIn("source_edit", str(result))
             self.assertIsNone(work.original_receipt_id)
             attempts = work.process_attempts.count()
@@ -379,12 +636,13 @@ class ActorAuthorityTests(TransactionTestCase):
         schema_settings = dict(connection.settings_dict)
         with AuthorityPreviewTests.runtime(self) as (admin, previous, retired), AuthorityPreviewTests.enabled(self):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
-            unused, question, unused, unused, unused = self.qualification_corpus(retention=False)
+            case = self.initial_correction_case()
+            question, lesson = case['question'], case['lesson']
             old = self.apply({"op": "record_artifact_observation", "observer_id": self.holder,
                 "source_kind": "definition_revision", "source_id": question, "learned_at": 8})
-            lesson = self.teach(question)
+            self.teach(case['intervening'], learned=9)
             self.inline_preview_adapter.stop()
-            request = {key: value for key, value in self.actor_request(lesson).items() if not key.startswith("_")}
+            request = {key: value for key, value in self.actor_request(lesson, 9).items() if not key.startswith("_")}
             key = str(uuid4())
             response = self.browser.post(self.path + "/actor-previews", request, content_type="application/json",
                 headers={"X-CSRFToken": self.token, "Idempotency-Key": key})
@@ -392,8 +650,11 @@ class ActorAuthorityTests(TransactionTestCase):
             work = WikiRuleWork.objects.get(wiki_id=self.world, payload__preview_key=key)
             result = response.json() if response.status_code == 200 else PreviewWorkTests.finish(self, work)
             work.refresh_from_db()
+            self.assertEqual(result['outcome']['value'],{'kind':'boolean','value':False})
             saved_work = deepcopy((work.payload, work.result))
-            saved_lessons = list(WikiArtifactObservation.objects.filter(pk__in=(old, lesson)).order_by("pk").values(
+            saved_output = deepcopy(work.chunks.get(position=0).outputs)
+            self.assertEqual(saved_output['capture']['authority']['lineage']['initial_anchors'][case['waiver']]['ordinal'],1)
+            saved_lessons = list(WikiArtifactObservation.objects.filter(observer_id=self.holder).order_by("pk").values(
                 "id", "format_version", "snapshot", "source_edit", "public_refs"))
             runtime_settings = dict(connection.settings_dict)
             connection.close()
@@ -411,11 +672,12 @@ class ActorAuthorityTests(TransactionTestCase):
                     connection.close()
                     connection.settings_dict.update(runtime_settings)
             admin.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(sql.Identifier(runtime_settings["USER"])))
-            self.assertEqual(list(WikiArtifactObservation.objects.filter(pk__in=(old, lesson)).order_by("pk").values(
+            self.assertEqual(list(WikiArtifactObservation.objects.filter(observer_id=self.holder).order_by("pk").values(
                 "id", "format_version", "snapshot", "source_edit", "public_refs")), saved_lessons)
             work.refresh_from_db()
             self.assertEqual((work.kind, work.state), ("preview_actor", "complete"))
             self.assertEqual((work.payload, work.result), saved_work)
+            self.assertEqual(work.chunks.get(position=0).outputs, saved_output)
             self.assertEqual(self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview").json(), result)
             with connection.cursor() as cursor:
                 cursor.execute("SELECT current_user, to_regclass('wiki_authority_target')")

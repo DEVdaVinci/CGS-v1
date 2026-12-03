@@ -13,15 +13,21 @@ class AuthorityKnowledgeCompletion(Exception):
         self.result, self.capture = result, capture
 
 
-def missing_waiver_completion(definition, bindings, records, missing, by_revision, reader):
+def missing_waiver_completion(definition, bindings, records, missing, by_revision, reader, *, derived_lineage=None):
     families = {row["definition"]["family"] for row in missing}
     modifiers = [row for row in records if row["definition"]["purpose"] == "instrument"
         and row["definition"]["expression"]["operator"] not in ("O14.root", "O14.delegation")]
+    if derived_lineage is not None:
+        from .wiki_authority_revision_intent import logical_revisions
+        for family in families:
+            logical_revisions([row for row in records if row["definition"]["family"] == family],
+                initial_anchors=derived_lineage["initial_anchors"])
     if (len(families) != 1 or not modifiers or any(row["definition"]["family"] not in families
             or row["definition"]["expression"]["operator"] != "O14.waiver" for row in modifiers)
-            or any(row["definition"].get("revision_intent", {}).get("kind") == "correction" for row in modifiers)
+            or derived_lineage is None and any(row["definition"].get("revision_intent", {}).get("kind") == "correction" for row in modifiers)
             or any(row["definition"]["purpose"] != "instrument" or row["definition"].get("result_domain") != "waiver"
-                or row["definition"].get("revision_intent", {}).get("kind") != "amendment" for row in missing)):
+                or row["definition"].get("revision_intent", {}).get("kind") not in (
+                    ("amendment", "correction") if derived_lineage is not None else ("amendment",)) for row in missing)):
         raise InvalidExpression("This incomplete taught lineage needs its compatible linked-modifier completion reader.")
     predicate = definition["expression"]["args"][0]
     requirements = {node["clause"]: node for node in nodes(predicate) if node.get("operator") == "O14.requirement"}
@@ -57,7 +63,8 @@ def missing_waiver_completion(definition, bindings, records, missing, by_revisio
         "actual": outcome, "expected": None, "evidence": [{"kind": "artifact_observation", "id": identity} for identity in evidence], "parents": []})
     return {"applicability": "applies", "computation": "complete", "outcome": {
         "type": definition.get("result_domain", definition["purpose"]), "value": outcome}, "reasons": raw_reasons,
-        "revisions": sorted(by_revision)}, {"kind": "actor_authority_possibilities", "version": 1,
-            "profile": "cgs.correlated-missing-waiver.v1", "missing_lineage": [{"revision": row["id"],
+        "revisions": sorted(by_revision)}, {"kind": "actor_authority_possibilities", "version": 2 if derived_lineage is not None else 1,
+            "profile": "cgs.correlated-missing-waiver.v2" if derived_lineage is not None else "cgs.correlated-missing-waiver.v1",
+            **({"derived_lineage": deepcopy(derived_lineage)} if derived_lineage is not None else {}), "missing_lineage": [{"revision": row["id"],
                 "predecessor": row["supersedes"], "family": row["definition"]["family"]} for row in missing],
             "alternatives": choices, "raw_value": choices[0]["value"]}

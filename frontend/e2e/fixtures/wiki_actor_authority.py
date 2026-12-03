@@ -31,20 +31,21 @@ with connection.cursor() as cursor:
 if os.environ.get("CGS_E2E_AUTHORITY_MODE") == "audit":
     data = json.loads(os.environ["CGS_E2E_AUTHORITY_DATA"])
     world = World.objects.get(pk=data["world"], owner=owner)
-    if not world.title.startswith(("Taught authority ", "Reported authority ")):
+    if not world.title.startswith(("Taught authority ", "Reported authority ", "Corrected authority ")):
         raise RuntimeError("Audit only the disposable authority fixture.")
     audit = {"head": WikiWorld.objects.get(pk=world.pk).edit_counter,
         "receipts": MutationReceipt.objects.filter(world=world).count(),
         "lessons": list(WikiArtifactObservation.objects.filter(observer_id=data["holder"]).order_by("id").values(
             "id", "format_version", "snapshot", "learned_at", "source_edit")),
-        "queries": [{"id": str(row.pk), "payload": row.payload,
+        "queries": [{"id": str(row.pk), "source_edit": row.source_edit, "payload": row.payload,
             "attempts": list(row.process_attempts.values("return_code", "receipt_id", "elapsed_seconds")),
-            "public": row.chunks.get().outputs["public"]}
+            "public": row.chunks.get().outputs["public"], "capture": row.chunks.get().outputs["capture"]}
             for row in WikiRuleWork.objects.filter(wiki_id=world.pk, kind="preview_actor", state="complete").order_by("created_at")]}
     print("CGS_ACTOR_AUTHORITY_NATIVE=" + json.dumps(audit, default=str), flush=True)
     sys.exit(0)
+correction = os.environ.get("CGS_E2E_AUTHORITY_MODE") == "correction"
 temporal = os.environ.get("CGS_E2E_AUTHORITY_TEMPORAL") == "1"
-title = ("Reported authority " if temporal else "Taught authority ") + uuid4().hex[:8]
+title = ("Corrected authority " if correction else "Reported authority " if temporal else "Taught authority ") + uuid4().hex[:8]
 unused, created = create_world(owner.pk, uuid4(), title)
 fixture = ActorAuthorityTests()
 fixture.owner, fixture.world, fixture.edit = owner, created["world"]["id"], 0
@@ -53,7 +54,16 @@ fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", header
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 data = {"title": title, "world": fixture.world, "runtime": role[0]}
-if temporal:
+if correction:
+    case = fixture.initial_correction_case()
+    question, power, power_definition, waiver = (case[key] for key in ('question', 'power', 'power_definition', 'waiver'))
+    waiver_definition = WikiRuleRevision.objects.get(pk=waiver).definition
+    data.update(ability=WikiRuleRevision.objects.get(pk=question).definition['entry'], question=question, power=power,
+        power_family=power_definition['family'], power_entry=power_definition['entry'],
+        power_name=WikiEntry.objects.get(pk=power_definition['entry']).name,
+        waiver=waiver, waiver_entry=waiver_definition['entry'], intervening=case['intervening'],
+        corrected=case['corrected'], lesson=case['lesson'])
+elif temporal:
     lesson, opening = fixture.relative_authority_case()
     fixture.apply({"op": "edit_event", "event_id": opening, "name": "Opening", "date_precision": "exact", "tick": 9})
     # An explicitly taught older question has its own irrelevant timing. Even
@@ -84,4 +94,4 @@ else:
         power_entry=power_definition["entry"], power_name=WikiEntry.objects.get(pk=power_definition["entry"]).name,
         waiver=waiver, waiver_entry=waiver_definition["entry"])
 data.update(holder=fixture.holder, private_source=fixture.source, head=fixture.edit)
-print("CGS_ACTOR_AUTHORITY_NATIVE=" + json.dumps(data), flush=True)
+print("CGS_ACTOR_AUTHORITY_NATIVE=" + json.dumps(data, default=str), flush=True)
