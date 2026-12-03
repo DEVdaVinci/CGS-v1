@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
-import { getWikiGrantRepairs, wikiHref, type WikiEntry, type WikiGrantEvaluation, type WikiRepairCondition, type WikiRepairPreview } from './wiki-api'
+import { getWikiGrantRepairs, getWikiRetentionRepairs, wikiHref, type WikiEntry, type WikiGrantEvaluation, type WikiRepairCondition, type WikiRepairPreview, type WikiRetentionRepairGoal } from './wiki-api'
 import { TimeInput, type FormActions } from './wiki-forms'
 
 function conditionText(node: WikiRepairCondition, entries: WikiEntry[]): string {
@@ -88,13 +88,14 @@ function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at,
   </ul>
 }
 
-export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token, holderId, canSave = true }: FormActions & {
+export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, entries, onSave, busy, token, holderId, canSave = true, retention }: FormActions & {
   evaluation: WikiGrantEvaluation; worldId: string; token: string; baseEdit: number; at: number | null; onClose: () => void; entries: WikiEntry[]
   canSave?: boolean
   holderId: string
+  retention?: { from_tick: number; until_tick: number | null; goal: WikiRetentionRepairGoal }
 }) {
   const [inputs, setInputs] = useState<{ at: number; keepAccess: boolean; ratings: Record<string, string> }>({
-    at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: true, ratings: {} })
+    at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: retention?.goal !== 'access_dependents', ratings: {} })
   const [ratingDraft, setRatingDraft] = useState<Record<string, string>>({})
   const [ratingTraits, setRatingTraits] = useState<string[]>([])
   const work = usePreviewWork<WikiRepairPreview>(worldId)
@@ -104,9 +105,11 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   useEffect(() => {
     work.reset(); setChoices({})
-    void work.run((key, signal) => getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, signal, key, inputs.ratings))
+    void work.run((key, signal) => retention
+      ? getWikiRetentionRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, retention.goal, signal, key, inputs.ratings)
+      : getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, signal, key, inputs.ratings))
     return work.reset
-  }, [worldId, evaluation.id, baseEdit, inputs])
+  }, [worldId, evaluation.id, baseEdit, inputs, retention?.goal])
   useEffect(() => {
     if (!preview) return
     const traits = new Set<string>()
@@ -141,9 +144,14 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   const edits = [...selected.values()]
   const proposed = Object.fromEntries(Object.entries(ratingDraft).filter(([, value]) => value.trim() !== ''))
   const ratingsChanged = JSON.stringify(Object.entries(proposed).sort()) !== JSON.stringify(Object.entries(inputs.ratings).sort())
-  return <section aria-label="Review repairs" className="wiki-form">
-    <h2>Review repairs</h2>
-    <p>Compare changes for the acquisition check at time {evaluation.learned_at}. This preview preserves the recorded finding and actual events.</p>
+  const compatible = !preview || preview.base_evaluation === evaluation.id &&
+    (retention ? preview.kind === 'retention_repair_tree' && preview.goal === retention.goal : preview.kind !== 'retention_repair_tree')
+  return <section aria-label={retention ? 'Review retention repairs' : 'Review repairs'} className="wiki-form">
+    <h2>{retention ? 'Review retention repairs' : 'Review repairs'}</h2>
+    {retention ? <p>{retention.goal === 'access_dependents' ? 'Review the remaining assignments after access ended.'
+      : `Compare continuing eligibility from time ${retention.from_tick}${retention.until_tick === null ? ' onward' : ` until time ${retention.until_tick} exclusive`}.`}
+      {' '}Acquisition, earlier findings and actual events remain in History.</p>
+      : <p>Compare changes for the acquisition check at time {evaluation.learned_at}. This preview preserves the recorded finding and actual events.</p>}
     <form onSubmit={event => {
       event.preventDefault()
       const values = new FormData(event.currentTarget)
@@ -152,7 +160,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
         ratings: Object.fromEntries(Object.entries(ratingDraft).filter(([, value]) => value.trim() !== '')) })
     }}>
       <TimeInput name="tick" label="Check planned assignments from time" day={inputs.at} />
-      <label><input name="keep_access" type="checkbox" defaultChecked /> Keep ability access</label>
+      {retention?.goal !== 'access_dependents' && <label><input name="keep_access" type="checkbox" defaultChecked /> Keep ability access</label>}
       {ratingTraits.length > 0 && <fieldset disabled={busy || work.busy}><legend>Try specific rating values</legend>
         <p>Leave a value blank to use an admissible example. Each route uses a supplied value when it changes that rating. Update the preview before choosing the repair.</p>
         {ratingTraits.map(id => <label className="field" key={id}>Proposed {entries.find(entry => entry.id === id)?.name ?? 'rating'}
@@ -166,23 +174,27 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
     </form>
     <PreviewProgress work={work.work} busy={work.busy} onContinue={() => work.resume(token)} onRestart={() => setInputs({ ...inputs })} />
     {ratingsChanged && <p role="status">Update the repair preview to check the proposed rating values before applying a correction.</p>}
-    {error ? <p role="alert">{error}</p> : preview ? <>
+    {!compatible ? <p role="alert">This saved repair needs its compatible assessment reader. Reopen the finding before choosing changes.</p>
+      : error ? <p role="alert">{error}</p> : preview ? <>
       <RepairOptions preview={preview} choices={choices} busy={busy || ratingsChanged} entries={entries} worldId={worldId} at={evaluation.learned_at} holderId={holderId}
         onChoose={(issue, option) => setChoices(current => ({ ...current, [issue]: option }))} />
       {edits.length > 0 && <form aria-label={canSave ? 'Apply reviewed repair' : 'Selected repair changes'} onSubmit={event => {
         event.preventDefault()
-        if (canSave && !ratingsChanged && (policy === 'flag' || missing === 0)) onSave({ op: 'apply_repair', version: 1, base_evaluation: preview.base_evaluation, edits, policy,
+        if (canSave && !ratingsChanged && (policy === 'flag' || missing === 0)) onSave({
+          ...(retention ? { op: 'apply_retention_repair' as const, goal: retention.goal } : { op: 'apply_repair' as const }),
+          version: 1, base_evaluation: preview.base_evaluation, edits, policy,
           ...(source ? { source: { id: source, kind: 'source' as const } } : {}) })
       }}>
         <h3>Review selected changes</h3>
-        <p>Exact-time rating corrections change only that tick. Other dates retain their prior values. Earlier findings remain in History.</p>
+        <p>{retention ? 'Rating corrections cover the whole reviewed interval and require evidence for that interval. Neighboring dates and original findings are preserved.'
+          : 'Exact-time rating corrections change only that tick. Other dates retain their prior values. Earlier findings remain in History.'}</p>
         <ul>{edits.map((edit, index) => <li key={index}>
           {edit.field === 'actual_rating' ? entries.find(entry => entry.id === edit.subject.id)?.name : {
             ability_access: 'End ability access', assigned_grant: 'Reassign planned assignment', assignment: 'Cancel planned assignment',
           }[edit.field] ?? 'Reviewed change'}
           {edit.qualifier && <> · Set {entries.find(entry => entry.id === edit.qualifier?.id)?.name}</>}
           {edit.value?.decimal && ` → ${edit.value.decimal}`}
-          {' · '}{edit.effective.terms.map(term => `${term.kind === 'lower' ? 'from' : 'at'} time ${term.tick}`).join(', ')}
+          {' · '}{edit.effective.terms.map(term => `${term.kind === 'lower' ? 'from' : term.kind === 'upper' ? 'until' : 'at'} time ${term.tick}${term.kind === 'upper' && !term.inclusive ? ' exclusive' : ''}`).join(', ')}
         </li>)}</ul>
         {missing > 0 && <p role="status">{missing} {missing === 1 ? 'repair goal or dependent choice remains' : 'repair goals or dependent choices remain'} unresolved.</p>}
         {canSave && <><label className="field">Repair source<select value={source} disabled={busy}

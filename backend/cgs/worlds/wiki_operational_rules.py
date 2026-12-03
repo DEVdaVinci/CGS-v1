@@ -285,12 +285,12 @@ def refresh_operational_checks(wiki, command, account_id, impact=None):
             # Carry the head; the captured authority provider resolves the
             # explicit supersession lineage separately in every placement.
             _save_check(wiki, check.revision.family.revisions.latest("revision"), check.subject, check.tick,
-                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair") else wiki.rule_policy,
+                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair") else wiki.rule_policy,
                 account_id, previous=check, occurrence_id=check.occurrence_id)
             continue
         if check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1:
             _save_check(wiki, check.revision, check.subject, check.tick,
-                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "record_rule_evaluation") else wiki.rule_policy,
+                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair", "record_rule_evaluation") else wiki.rule_policy,
                 account_id, previous=check, occurrence_id=check.occurrence_id,
                 bindings=check.snapshots[0]["bindings"])
             continue
@@ -300,7 +300,7 @@ def refresh_operational_checks(wiki, command, account_id, impact=None):
         # the former association and its evidence rather than deleting history.
         revision = revision or candidates.first()
         _save_check(wiki, revision, check.subject, check.tick,
-                    command["policy"] if command["op"] in ("save_definition_revision", "apply_repair") else wiki.rule_policy,
+                    command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair") else wiki.rule_policy,
                     account_id, previous=check)
 
 

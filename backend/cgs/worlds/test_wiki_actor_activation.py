@@ -29,6 +29,9 @@ class ActorActivationTests(TransactionTestCase):
 
     def setUp(self):
         fixtures.WikiTests.setUp(self)
+        self.setup_activation()
+
+    def setup_activation(self):
         self.setup_audience()
         self.grant = WikiLearnedAbility.objects.get(character_id=self.holder, ability_id=self.ability)
         self.resource = self.entry("Focus", "resource")
@@ -175,6 +178,39 @@ class ActorActivationTests(TransactionTestCase):
             "source_id": str(self.grant.pk), "learned_at": 6, "assessment_tick": 7, "disclosure_digest": preview["digest"]})
         self.assertEqual(response.status_code, 400, response.json())
         self.assertFalse(WikiArtifactObservation.objects.filter(ability_grant=self.grant).exists())
+
+    def test_private_retention_repair_stays_undisclosed_until_a_reviewed_replacement_assessment(self):
+        from .wiki_repair_interval_writes import interval_time
+        from .models import WikiRetentionRepairApplication
+        self.award()
+        trait = self.entry("Private continuing credential", "trait", author_only=True)
+        fact = self.fact(self.holder, "actual_rating", "5", qualifier_id=trait, author_only=True)
+        definition = deepcopy(self.definition)
+        definition.update(family=str(uuid4()), purpose="retention", expression=call("O03.GE", call("O02",
+            subject=role(), field=literal("text", value="actual_rating"), qualifier=ref("trait", trait)), quantity("10", "rating_level")))
+        self.apply({"op": "save_definition_revision", "version": 1, "definition": definition, "supersedes": None, "policy": "flag"})
+        assessment = self.teach_assessment(6)
+        failed = self.preview(self.request(learned_by=6))
+        self.assertEqual(failed["outcome"]["value"], {"kind": "boolean", "value": False})
+        base = self.grant.retention_evaluations.latest("source_edit")
+        edit = {"subject": {"kind": "character", "id": self.holder}, "field": "actual_rating",
+            "qualifier": {"kind": "trait", "id": trait}, "action": "set",
+            "value": {"kind": "quantity", "decimal": "10", "unit": "rating_level"},
+            "effective": interval_time(base.from_tick, base.until_tick)}
+        identity = self.apply({"op": "apply_retention_repair", "version": 1, "base_evaluation": str(base.pk),
+            "source": {"kind": "source", "id": self.private}, "edits": [edit], "policy": "strict"})
+        self.assertEqual(WikiRetentionRepairApplication.objects.get(pk=identity).successor_evaluation.status, "passed")
+        self.assertTrue(WikiAssertion.objects.get(pk=fact).author_only)
+        self.assertEqual(self.preview(self.request(learned_by=6)), failed)
+        self.assertNotIn("retention_repair_history", self.article(self.holder, 6, self.holder))
+        disclosed = self.teach_assessment(7, supersedes=assessment)
+        with patch("cgs.worlds.wiki_grant_knowledge.capture_grant_assessment", side_effect=AssertionError("Canonical qualification read")):
+            ready = self.preview(self.request(learned_by=7))
+        self.assertEqual(ready["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertIn({"kind": "artifact_observation", "id": disclosed}, ready["visible_dependencies"])
+        self.assertEqual(self.preview(self.request(learned_by=6)), failed)
+        for private in (identity, self.private, trait, fact):
+            self.assertNotIn(private, str(ready))
 
     def test_replacement_cannot_disclose_a_private_or_later_learned_predecessor(self):
         previous = self.teach_assessment(6, author_only=True)

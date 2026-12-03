@@ -391,7 +391,9 @@ def _place_context(place, at):
 
 def _learned_abilities(character, at):
     from .wiki_rule_history import HISTORY_PAGE_SIZE
+    from .wiki_retention_repair_history import history_page, repair_schema_available
     base = WikiWorld.objects.get(pk=character.wiki_id).edit_counter
+    retention_repairs_available = repair_schema_available()
     latest_retention = WikiRetentionEvaluation.objects.filter(grant_id=OuterRef("pk"), source_edit__lte=base).order_by("-source_edit").values("source_edit")[:1]
     abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).annotate(
         current_retention_source=Subquery(latest_retention),
@@ -406,6 +408,7 @@ def _learned_abilities(character, at):
         {
             "id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source,
             "ended_at": item.ended_at,
+            "retention_repair_history": history_page(item, base, available=retention_repairs_available),
             "current_retention": {
                 "source_edit": item.current_retention_source,
                 "evaluation_id": next((str(row.pk) for row in item.history_retention if row.source_edit == item.current_retention_source), None),

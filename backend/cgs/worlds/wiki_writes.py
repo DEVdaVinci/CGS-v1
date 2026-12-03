@@ -917,6 +917,9 @@ def apply_candidate(wiki, command, account_id):
         record_id, affected = handler(wiki, command, account_id)
     elif command["op"] == "apply_repair":
         record_id, affected = apply_reviewed_repair(wiki, command, account_id)
+    elif command["op"] == "apply_retention_repair":
+        from .wiki_retention_repair_writes import apply_retention_repair
+        record_id, affected = apply_retention_repair(wiki, command, account_id)
     elif command["op"] == "set_rule_policy":
         wiki.rule_policy = command["policy"]
         wiki.save(update_fields=["rule_policy"])
@@ -941,6 +944,9 @@ def finish_candidate(wiki, command, record_id, affected, prior_findings):
     require_history_runtime(command)
     if command["op"] == "apply_repair":
         finalize_repair(wiki, record_id)
+    elif command["op"] == "apply_retention_repair":
+        from .wiki_retention_repair_writes import finalize_retention_repair
+        finalize_retention_repair(wiki, record_id)
     wiki.edit_counter += 1
     _refresh_findings(affected, wiki.edit_counter)
     refresh_relationship_findings(wiki, affected, wiki.edit_counter)
@@ -1014,9 +1020,9 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},
             )
-            if command["op"] == "apply_repair":
-                from .models import WikiRepairApplication
-                WikiRepairApplication.objects.filter(pk=record_id).update(receipt=receipt)
+            if command["op"] in ("apply_repair", "apply_retention_repair"):
+                from .wiki_repair_writes import attach_repair_receipt
+                attach_repair_receipt(command["op"], record_id, receipt)
             elif command["op"] == "review_rule_candidate":
                 from .models import WikiRuleAssociationReview
                 WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)

@@ -2237,9 +2237,9 @@ class ActorAuthorityTests(TransactionTestCase):
                 self.assertEqual(actual_user, runtime_settings["USER"])
                 self.assertIsNotNone(target_index)
             loader = MigrationExecutor(connection).loader
-            leaf = ("worlds", "0067_authority_target_index")
-            self.assertEqual(loader.graph.leaf_nodes("worlds"), [leaf])
-            self.assertIn(leaf, loader.applied_migrations)
+            leaves = loader.graph.leaf_nodes("worlds")
+            self.assertEqual(len(leaves), 1)
+            self.assertIn(leaves[0], loader.applied_migrations)
             from .models import WikiGrantTemporalProof, WikiResponseTemporalProof
             with connection.cursor() as cursor:
                 for model in (WikiGrantTemporalProof, WikiResponseTemporalProof):

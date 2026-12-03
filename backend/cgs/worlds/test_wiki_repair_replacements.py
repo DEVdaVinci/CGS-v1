@@ -23,7 +23,7 @@ class RepairReplacementTests(TransactionTestCase):
     article = fixtures.WikiTests.article
     _repair_fixture = fixtures.WikiTests._repair_fixture
 
-    def replacement_case(self, status="failed", *, assignments=1):
+    def replacement_case(self, status="failed", *, assignments=1, retention_until=None):
         ability, holder, a, b, source, grant, original, command = self._repair_fixture()
         continuing = self.entry("Continuing credential", "trait")
         self.fact(holder, "actual_rating", "1", qualifier_id=continuing)
@@ -33,6 +33,8 @@ class RepairReplacementTests(TransactionTestCase):
                 field=literal("text", value="actual_rating"), qualifier=literal("ref", ref={"kind": "trait", "id": continuing})),
                 quantity("1", "rating_level")),
             "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]}}
+        if retention_until is not None:
+            definition["effective"]["terms"].append({"kind": "upper", "tick": retention_until, "inclusive": False})
         self.apply({"op": "save_definition_revision", "version": 1, "definition": definition, "supersedes": None, "policy": "flag"})
         replacement = self.entry("Tarin", "person")
         for trait in (a, b):
@@ -42,7 +44,7 @@ class RepairReplacementTests(TransactionTestCase):
         candidate = WikiLearnedAbility.objects.get(pk=self.apply({"op": "record_learned_ability", "character_id": replacement,
             "ability_id": ability, "learned_at": 0, "policy": "flag"}))
         self.assertEqual(candidate.evaluations.latest("source_edit").status, "passed")
-        self.assertEqual(candidate.retention_evaluations.latest("source_edit").status, status)
+        self.assertEqual(candidate.retention_evaluations.filter(from_tick=0).latest("source_edit").status, status)
         uses = [self.apply({"op": "record_ability_assignment", "grant_id": grant, "name": "Required practice " + str(index + 1),
             "tick": 4 + index, "required": True}) for index in range(assignments)]
         return dict(ability=ability, holder=holder, source=source, grant=grant, original=original,
@@ -247,7 +249,8 @@ class RepairReplacementTests(TransactionTestCase):
                 finally:
                     connection.close()
                     connection.settings_dict.update(administrator)
-                    MigrationExecutor(connection).migrate([("worlds", "0067_authority_target_index")])
+                    executor = MigrationExecutor(connection)
+                    executor.migrate(executor.loader.graph.leaf_nodes("worlds"))
                     admin.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(
                         sql.Identifier(runtime["USER"])))
                     admin.execute(sql.SQL("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}").format(
@@ -266,6 +269,8 @@ class RepairReplacementTests(TransactionTestCase):
                 cursor.execute("SELECT to_regclass('wiki_authority_target')")
                 self.assertIsNotNone(cursor.fetchone()[0])
             self.assertIn(("worlds", "0067_authority_target_index"), MigrationExecutor(connection).loader.applied_migrations)
+            loader = MigrationExecutor(connection).loader
+            self.assertTrue(all(leaf in loader.applied_migrations for leaf in loader.graph.leaf_nodes("worlds")))
             choice = self.reassign(case, result)
             self.apply({**case["command"], "edits": choice["edits"]})
             self.assertEqual(work.chunks.get(position=0).outputs, output)

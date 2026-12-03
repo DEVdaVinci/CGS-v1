@@ -514,8 +514,10 @@ class Impact:
                     self.forced_events |= Q(pk__in=_scope_events(wiki, plan.revision.definition))
         if op in ("record_learned_ability", "correct_learned_ability"):
             self.forced_grants.add(str(command.get("learned_ability_id", record_id)))
-        if op == "apply_repair":
-            grant = WikiGrantEvaluation.objects.get(pk=command["base_evaluation"]).grant_id
+        if op in ("apply_repair", "apply_retention_repair"):
+            from .models import WikiRetentionEvaluation
+            model = WikiGrantEvaluation if op == "apply_repair" else WikiRetentionEvaluation
+            grant = model.objects.get(pk=command["base_evaluation"]).grant_id
             self.forced_grants.add(str(grant))
         for grant in WikiLearnedAbility.objects.filter(pk__in=self.forced_grants):
             add("grant:" + str(grant.pk))

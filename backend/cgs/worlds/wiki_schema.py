@@ -521,6 +521,15 @@ class WikiGrantRepairQuery(StrictSerializer):
         return result
 
 
+class WikiRetentionRepairQuery(WikiGrantRepairQuery):
+    goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
+
+
+class WikiRetentionRepairHistoryQuery(StrictSerializer):
+    base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    after = WikiRef(required=False)
+
+
 class WikiSearchQuery(StrictSerializer):
     q = serializers.CharField(max_length=100)
 
@@ -1236,7 +1245,26 @@ class RemoveMapPin(StrictSerializer):
     pin_id = WikiRef()
 
 
+class ApplyRetentionRepair(StrictSerializer):
+    op = serializers.ChoiceField(choices=("apply_retention_repair",))
+    version = serializers.JSONField()
+    base_evaluation = WikiRef()
+    edits = serializers.JSONField()
+    source = serializers.JSONField(required=False)
+    policy = serializers.ChoiceField(choices=("strict", "flag"))
+    goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
+    branch = WikiRef(required=False)
+
+    def validate(self, value):
+        from .wiki_rule_wire import retention_repair_validator, within_rule_shape_limits
+        shape = {"expected_edit": 0, "command": value}
+        if not within_rule_shape_limits(shape) or not retention_repair_validator("RetentionRepairSave").is_valid(shape):
+            raise serializers.ValidationError("Provide a valid version 1 continuing-eligibility repair with typed edits.")
+        return value
+
+
 COMMANDS = {
+    "apply_retention_repair": ApplyRetentionRepair,
     "record_canonical_history": RecordCanonicalHistory,
     "record_event_order": RecordEventOrder,
     "record_history_coverage": RecordHistoryCoverage,

@@ -79,7 +79,7 @@ class RepairTree:
         return option
 
 
-def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None):
+def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition"):
     pinned = {item["revision_id"] for item in evaluation.rules}
     revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
     plans = [
@@ -191,11 +191,15 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                 description = "No admissible value · " + description
             elif blocked == "outside":
                 description = "Proposed value outside admissible region · " + description
-            assumptions = ["Provide evidence supporting the proposed rating at the grant date.",
-                             "An acquisition check still fails after these edits." if not resolved
-                             else "All recorded acquisition rules pass with these proposed values."]
+            assumptions = ["Provide evidence supporting the proposed rating at the grant date." if purpose == "acquisition"
+                             else "Provide evidence supporting each proposed rating throughout the reviewed continuing-eligibility interval.",
+                             ("An acquisition check still fails after these edits." if purpose == "acquisition"
+                              else "A continuing-eligibility check still fails after these edits.") if not resolved
+                             else ("All recorded acquisition rules pass with these proposed values." if purpose == "acquisition"
+                                   else "The recorded continuing-eligibility rules pass with these interval values.")]
             if fixed_conditions:
-                assumptions.append("The listed feasibility conditions are fixed at the grant date; the numeric region is conditional on the other proposed ratings.")
+                assumptions.append("The listed feasibility conditions are fixed at the grant date; the numeric region is conditional on the other proposed ratings." if purpose == "acquisition"
+                    else "The listed feasibility conditions and numeric regions are checked at the interval start; their other dates still need review.")
             if fixed:
                 assumptions.append("Saved ratings permit at most 15 digits before the decimal point and 9 after it. Proposed values still require evidence.")
             option = tree.option(root, description, edits, fixed=[root] if resolved else [], children=children,

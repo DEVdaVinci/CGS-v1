@@ -15,4 +15,5 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ ./
 COPY docs/ed-01/integration-v1.schema.json /workspace/docs/ed-01/
 COPY docs/ed-01/actor-preview-v2.schema.json /workspace/docs/ed-01/
+COPY docs/ed-01/retention-repair-v1.schema.json /workspace/docs/ed-01/
 COPY --from=frontend /build/dist /workspace/frontend/dist

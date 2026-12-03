@@ -365,9 +365,9 @@ def publish_pending_save(work_id, generation, receipt_id):
         receipt.response_status = 200
         receipt.result = {"edit_counter": wiki.edit_counter, "record_id": str(record_id)}
         receipt.save(update_fields=["response_status", "result"])
-        if command["op"] == "apply_repair":
-            from .models import WikiRepairApplication
-            WikiRepairApplication.objects.filter(pk=record_id).update(receipt=receipt)
+        if command["op"] in ("apply_repair", "apply_retention_repair"):
+            from .wiki_repair_writes import attach_repair_receipt
+            attach_repair_receipt(command["op"], record_id, receipt)
         elif command["op"] == "review_rule_candidate":
             from .models import WikiRuleAssociationReview
             WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)

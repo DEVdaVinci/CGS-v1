@@ -362,7 +362,13 @@ def run_claimed_preview(claim):
                                 result = preview_rating_candidate(work.wiki_id, work.principal_id, request,
                                     author_rating_profile=pinned_provider, authority_work_scope=_authority_scope(work))
                 elif work.kind in ("preview_repairs", "preview_repair_ranges"):
-                    result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
+                    if request.get("assessment_kind") == "retention":
+                        from .wiki_retention_repairs import explore_retention_repairs
+                        result = explore_retention_repairs(work.wiki_id, work.principal_id,
+                            **{key: value for key, value in request.items() if key != "assessment_kind"},
+                            fixed_constraints=work.kind == "preview_repair_ranges")
+                    else:
+                        result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
                 else:
                     raise ValueError("Unknown preview kind.")
                 budget.retain(result)

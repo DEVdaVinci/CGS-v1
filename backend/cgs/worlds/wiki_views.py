@@ -349,6 +349,30 @@ class WikiGrantRepairView(CgsView):
                 **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})}, options["base_edit"], _preview_key(request)))
 
 
+class WikiRetentionRepairHistoryView(CgsView):
+    def get(self, request, world_id, grant_id):
+        from .wiki_schema import WikiRetentionRepairHistoryQuery
+        from .wiki_retention_repair_history import read_repair_history
+        query = WikiRetentionRepairHistoryQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(read_repair_history(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(grant_id, "grant_id"), **query.validated_data))
+
+
+class WikiRetentionRepairView(CgsView):
+    def get(self, request, world_id, evaluation_id):
+        from .wiki_schema import WikiRetentionRepairQuery
+        query = WikiRetentionRepairQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        options = query.validated_data
+        goal = options["goal"]
+        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
+            {"assessment_kind": "retention", "goal": goal, "evaluation_id": str(parse_id(evaluation_id, "evaluation_id")),
+                "expected_edit": options["base_edit"], "start": options["from_tick"], "keep_access": options["keep_access"],
+                **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})},
+            options["base_edit"], _preview_key(request)))
+
+
 class WikiResponsePreviewView(CgsView):
     def post(self, request, world_id):
         _author_query(request)

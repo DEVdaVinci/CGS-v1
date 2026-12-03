@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cgs:retention-repair:v1",
+  "$comment": "Separate continuing-assessment repair; derived typed edit and resource shapes preserve the approved acquisition v1 contracts. All needed resource definitions are included so the product does not depend on the owner\u2019s untracked design packet.",
+  "$ref": "#/$defs/RetentionRepairTree",
+  "$defs": {
+    "RetentionConstraint": {
+      "type": "object",
+      "properties": {
+        "clause": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "subject": {
+          "$ref": "integration-v1.schema.json#/$defs/Ref"
+        },
+        "condition": {
+          "$ref": "integration-v1.schema.json#/$defs/Node"
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Ref"
+          }
+        }
+      },
+      "required": [
+        "clause",
+        "subject",
+        "condition",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionCost": {
+      "type": "object",
+      "properties": {
+        "distinct_edits": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "minimum": {
+          "enum": [
+            "proved",
+            "best_found",
+            "incomplete"
+          ]
+        },
+        "assumptions": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "required": [
+        "distinct_edits",
+        "minimum",
+        "assumptions"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionIssue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "reason_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "options": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "reason_ids",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionRepairOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "requirements": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/RetentionConstraint"
+          }
+        },
+        "edits": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Edit"
+          }
+        },
+        "fixed_issue_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "downstream_issue_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "cost": {
+          "$ref": "#/$defs/RetentionCost"
+        },
+        "unexamined": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "requirements",
+        "edits",
+        "fixed_issue_ids",
+        "downstream_issue_ids",
+        "cost",
+        "unexamined"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionRepairTree": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "retention_repair_tree"
+        },
+        "version": {
+          "const": 1
+        },
+        "base_evaluation": {
+          "$ref": "integration-v1.schema.json#/$defs/Id",
+          "description": "The exact saved continuing-eligibility assessment; this is not an acquisition evaluation."
+        },
+        "base_edit": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "root_issue_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/RetentionIssue"
+          }
+        },
+        "options": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/RetentionRepairOption"
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Reason"
+          }
+        },
+        "interval": {
+          "$ref": "integration-v1.schema.json#/$defs/Time"
+        },
+        "goal": {
+          "enum": [
+            "continuing_eligibility",
+            "access_dependents"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "base_evaluation",
+        "base_edit",
+        "root_issue_ids",
+        "issues",
+        "options",
+        "reasons",
+        "interval",
+        "goal"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionRepairSave": {
+      "type": "object",
+      "properties": {
+        "expected_edit": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "command": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "apply_retention_repair"
+            },
+            "version": {
+              "const": 1
+            },
+            "base_evaluation": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "source": {
+              "$ref": "integration-v1.schema.json#/$defs/Ref"
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "integration-v1.schema.json#/$defs/Edit"
+              },
+              "minItems": 1,
+              "maxItems": 512
+            },
+            "policy": {
+              "enum": [
+                "strict",
+                "flag"
+              ]
+            },
+            "branch": {
+              "$ref": "integration-v1.schema.json#/$defs/Id"
+            },
+            "goal": {
+              "enum": [
+                "continuing_eligibility",
+                "access_dependents"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "version",
+            "base_evaluation",
+            "edits",
+            "policy"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "expected_edit",
+        "command"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

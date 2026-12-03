@@ -7,6 +7,7 @@
 !docs/ed-01/
 !docs/ed-01/integration-v1.schema.json
 !docs/ed-01/actor-preview-v2.schema.json
+!docs/ed-01/retention-repair-v1.schema.json
 **/.env
 **/.env.*
 backend/media/

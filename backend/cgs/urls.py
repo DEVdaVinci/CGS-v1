@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import path
 
 from cgs.accounts import views as sessions
+from cgs.worlds.wiki_views import WikiRetentionRepairView, WikiRetentionRepairHistoryView
 from cgs.web import world_library
 from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
@@ -56,6 +57,10 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),
     path("api/v1/worlds/<str:world_id>/wiki/grant-evaluations/<str:evaluation_id>/repairs",
          WikiGrantRepairView.as_view(), name="wiki-grant-repairs"),
+    path("api/v1/worlds/<str:world_id>/wiki/retention-evaluations/<str:evaluation_id>/repairs",
+         WikiRetentionRepairView.as_view(), name="wiki-retention-repairs"),
+    path("api/v1/worlds/<str:world_id>/wiki/grants/<str:grant_id>/retention-repairs",
+         WikiRetentionRepairHistoryView.as_view(), name="wiki-retention-repair-history"),
     path("api/v1/worlds/<str:world_id>/wiki/definitions/revisions/<str:revision_id>",
          WikiRuleRevisionView.as_view(), name="wiki-rule-revision"),
     path("api/v1/worlds/<str:world_id>/wiki/maps/uploads", WikiMapUploadView.as_view(), name="wiki-map-upload"),

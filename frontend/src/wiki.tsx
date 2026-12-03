@@ -4,7 +4,7 @@ import { WorkspaceLink } from './home-masthead'
 import {
   assertionIntervalText, causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
-  type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection,
+  type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection, type WikiRetentionRepairGoal,
   type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView, type WikiAuthorityRevision,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
@@ -14,6 +14,7 @@ import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
 import { ComposedActivationForm } from './wiki-action-composition'
 import { GrantRepairReview } from './wiki-repairs'
+import { RetentionRepairHistory } from './wiki-retention-repair-history'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
 import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
@@ -76,7 +77,8 @@ type RuleEdit =
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
   | { kind: 'activation-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
-  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string }
+  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string;
+      retention?: { from_tick: number; until_tick: number | null; goal: WikiRetentionRepairGoal } }
 type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'authority-preview' | 'shared-preview' | 'grant-repairs' }>
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
@@ -560,23 +562,35 @@ function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acq
   </details>
 }
 
-function GrantHistory({ learned, display, holder, at }: { learned: WikiLearnedAbility; display: Display; holder: string; at: number }) {
+function GrantHistory({ learned, display, holder, at, onReview }: { learned: WikiLearnedAbility; display: Display; holder: string; at: number;
+  onReview?: (evaluation: NonNullable<WikiLearnedAbility['retention_evaluations']>[number], goal: WikiRetentionRepairGoal) => void }) {
   type Retention = NonNullable<WikiLearnedAbility['retention_evaluations']>[number]
   const identity = display.worldId + '.' + learned.id + '.' + at
   const acquisition = useEvaluationHistory(identity + '.acquisition', learned.evaluations, learned.evaluation_history_pages?.acquisition,
     (base, after, signal, focus) => getWikiGrantHistory<WikiGrantEvaluation>(display.worldId, learned.id, 'acquisition', at, base, after, signal, focus), 'wiki-grant-evaluation-')
   const retention = useEvaluationHistory(identity + '.retention', learned.retention_evaluations, learned.evaluation_history_pages?.retention,
     (base, after, signal, focus) => getWikiGrantHistory<Retention>(display.worldId, learned.id, 'retention', at, base, after, signal, focus), 'wiki-grant-evaluation-')
+  function goalFor(evaluation: Retention): WikiRetentionRepairGoal | undefined {
+    const current = learned.current_retention ? learned.current_retention.evaluation_id : learned.retention_evaluations?.[0]?.id
+    if (evaluation.id !== current) return
+    if (evaluation.status === 'failed' || evaluation.status === 'unresolved') return 'continuing_eligibility'
+    if (evaluation.status === 'outside' && learned.ended_at !== null && learned.ended_at !== undefined &&
+      learned.assignments?.some(row => row.tick >= learned.ended_at! && (!row.cancelled || row.required))) return 'access_dependents'
+  }
   return <>
     {acquisition.rows.map((evaluation, index) => <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} holder={holder} archived={index > 0 || evaluation.id !== learned.evaluations?.[0]?.id} />)}
     <OlderChecks label="Load older acquisition checks" history={acquisition} />
     {learned.current_retention?.status === 'unresolved' && !learned.current_retention.evaluation_id &&
       <p role="status">Continuing eligibility is unresolved: the selected assessment generation does not cover this time. Earlier checks remain historical evidence.</p>}
-    {retention.rows.map((evaluation, index) => <div key={evaluation.id}>
+    {retention.rows.map((evaluation, index) => {
+      const goal = goalFor(evaluation)
+      return <div key={evaluation.id}>
       <p className="muted">Retention interval · {times(evaluation.from_tick, evaluation.until_tick)}</p>
       <GrantEvaluation evaluation={{ ...evaluation, learned_at: evaluation.from_tick, source: '' }} purpose="retention" display={display} holder={holder}
         archived={index > 0 || evaluation.id !== (learned.current_retention ? learned.current_retention.evaluation_id : learned.retention_evaluations?.[0]?.id)} />
-    </div>)}
+      {onReview && goal && <button type="button" className="button secondary" onClick={() => onReview(evaluation, goal)}>
+        {goal === 'access_dependents' ? 'Review remaining assignments' : 'Review retention repairs'}</button>}
+    </div>})}
     <OlderChecks label="Load older retention checks" history={retention} />
   </>
 }
@@ -882,7 +896,12 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                         <button type="button" className="wiki-reference" disabled={display.navigationLocked}
                           onClick={() => display.openEntry(learned.ability_id)}>{entryName(view, learned.ability_id)}</button>
                         <p className="muted">Learned at time {learned.learned_at}{learned.source ? ' · ' + learned.source : ''}</p>
-                        <GrantHistory learned={learned} display={display} holder={article.entry.id} at={view.at ?? 0} />
+                        <GrantHistory learned={learned} display={display} holder={article.entry.id} at={view.at ?? 0}
+                          onReview={preview ? (evaluation, goal) => preview({ kind: 'grant-repairs', holder: article.entry.id,
+                            evaluation: { ...evaluation, learned_at: evaluation.from_tick, source: '' },
+                            retention: { from_tick: evaluation.from_tick, until_tick: evaluation.until_tick, goal } }) : undefined} />
+                        {learned.retention_repair_history && <RetentionRepairHistory initial={learned.retention_repair_history}
+                          worldId={display.worldId} grantId={learned.id} holderId={article.entry.id} entries={view.entries} />}
                         {learned.ended_at !== null && learned.ended_at !== undefined && <p>Access ended at time {learned.ended_at}. Acquisition history is preserved.</p>}
                         {learned.repairs?.map(repair => <p key={repair.id}>
                           Reviewed repair saved · revision {repair.source_edit}{' · '}
@@ -1681,7 +1700,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
                         <GrantRepairReview key={worldId + '.' + editing.evaluation.id} {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
-                          token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} holderId={editing.holder} onClose={actions.onCancel} />}
+                          token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} holderId={editing.holder} retention={editing.retention} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
                         && editing.kind !== 'mechanism-definition' && editing.kind !== 'mechanism-preview'

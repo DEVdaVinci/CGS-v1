@@ -162,6 +162,7 @@ export type WikiGrantEvaluation = {
   }[]
 }
 export type WikiLearnedAbility = {
+  retention_repair_history?: WikiRetentionRepairHistory
   current_retention?: { source_edit: number | null; evaluation_id: string | null; status: 'passed' | 'failed' | 'unresolved' | 'outside' }
   evaluation_history_pages?: { acquisition: WikiHistoryPageInfo; retention: WikiHistoryPageInfo }
   ended_at?: number | null
@@ -514,6 +515,8 @@ export type WikiCommand =
   | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
   | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
   | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
+  | { op: 'apply_retention_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
+      goal: WikiRetentionRepairGoal; source?: { id: string; kind: 'source' } }
   | ({ op: 'record_rule_evaluation'; revision_id: string; subject_id: string; policy: 'strict' | 'flag' }
       & ({ tick: number; occurrence_id?: never } | { tick?: never; occurrence_id: string }))
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule | WikiAuthorityDefinition; supersedes: string | null; policy: 'strict' | 'flag' }
@@ -581,6 +584,9 @@ export type WikiRepairEdit = {
   action: 'set' | 'add' | 'end' | 'remove'; value: WikiRuleValue | null; effective: WikiRatingRule['effective']
 }
 export type WikiRepairPreview = {
+  kind?: 'repair_tree' | 'retention_repair_tree'
+  goal?: WikiRetentionRepairGoal
+  interval?: WikiRatingRule['effective']
   base_evaluation: string
   base_edit: number
   root_issue_ids: string[]
@@ -596,6 +602,27 @@ export type WikiRepairPreview = {
 }
 export type WikiRepairCondition = { kind: string; operator?: string; args?: WikiRepairCondition[];
   bindings?: Record<string, WikiRepairCondition>; value?: WikiRuleValue; name?: string }
+
+export type WikiRetentionRepairGoal = 'continuing_eligibility' | 'access_dependents'
+export type WikiRetentionRepairHistory = {
+  state: 'ready' | 'compatible_reader_required'; base_edit: number; next: string | null
+  repairs: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string | null;
+    source_id: string | null; from_tick: number; until_tick: number | null; edits: WikiRepairEdit[];
+    policy: 'strict' | 'flag'; goal: WikiRetentionRepairGoal }[]
+}
+
+export function getWikiRetentionRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean,
+  goal: WikiRetentionRepairGoal, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>) {
+  const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess), goal })
+  if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
+  return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/retention-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
+    { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
+}
+
+export function getWikiRetentionRepairHistory(worldId: string, grant: string, baseEdit: number, after: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ base_edit: String(baseEdit), after })
+  return request<WikiRetentionRepairHistory>(wikiPath(worldId) + '/grants/' + encodeURIComponent(grant) + '/retention-repairs?' + params, { signal })
+}
 
 export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })

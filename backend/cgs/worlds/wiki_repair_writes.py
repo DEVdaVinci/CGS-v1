@@ -8,10 +8,22 @@ from .models import WikiAbilityAssignment, WikiAssertion, WikiGrantEvaluation, W
 from .wiki_repair_candidates import replacement_grants
 from .wiki import at_tick, entry_for, reject, typed_assertion
 from .wiki_schema import MAX_CLOCK
+from .services import digest_json
 
 
 ASSERTION_STATE = ("id", "entry_id", "field", "qualifier_id", "value", "recorded_unit", "unit_source_id",
                    "from_tick", "until_tick", "source", "citation_id", "author_only", "opened_by_id", "closed_by_id")
+
+
+def canonical_repair_time(effective):
+    if effective.get("kind") == "constraints":
+        return {**effective, "terms": sorted(effective["terms"], key=digest_json)}
+    return effective
+
+
+def logical_edit_key(edit):
+    return (edit["subject"]["id"], edit["field"], digest_json(edit["qualifier"]),
+        digest_json(canonical_repair_time(edit["effective"])))
 
 
 def _state(record, fields):
@@ -74,15 +86,64 @@ def _point_rating(wiki, edit, source, before):
     return character.pk, "actual_rating"
 
 
+def apply_access_assignment_edit(wiki, grant, edit, account_id, before):
+    if edit["field"] == "ability_access":
+        terms = edit["effective"].get("terms", [])
+        if (edit["subject"] != {"id": str(grant.pk), "kind": "grant"} or edit["action"] != "end"
+            or edit["qualifier"] is not None or edit["effective"]["kind"] != "constraints"
+            or len(terms) != 1 or terms[0]["kind"] != "lower" or not terms[0]["inclusive"]):
+            reject("INVALID_ACCESS_REPAIR", "End this grant from one explicit inclusive time.")
+        start = terms[0]["tick"]
+        if start < grant.learned_at or grant.ended_at is not None:
+            reject("INVALID_ACCESS_END", "Choose an open grant and a time on or after acquisition.")
+        before.append({"kind": "grant", **_state(grant, ("id", "learned_at", "ended_at", "source"))})
+        grant.ended_at = start
+        grant.save(update_fields=["ended_at"])
+    elif edit["field"] in ("assigned_grant", "assignment"):
+        assignment = WikiAbilityAssignment.objects.filter(pk=edit["subject"]["id"], grant=grant).first()
+        if (assignment is None or edit["subject"]["kind"] != "ability_assignment" or edit["qualifier"] is not None
+            or edit["effective"] != {"kind": "constraints", "terms": [{"kind": "exact", "tick": assignment.tick}]}):
+            reject("INVALID_ASSIGNMENT_REPAIR", "Choose a planned assignment on this grant at its recorded time.")
+        before.append({"kind": "ability_assignment", **_state(assignment, ("id", "grant_id", "tick", "required", "cancelled"))})
+        if edit["field"] == "assignment" and edit["action"] == "remove":
+            assignment.cancelled = True
+        elif edit["field"] == "assigned_grant" and edit["action"] == "set":
+            ref = edit["value"]
+            if ref["kind"] != "ref" or ref["ref"]["kind"] != "grant":
+                reject("INVALID_REPLACEMENT_GRANT", "Choose a typed replacement grant.")
+            replacement = replacement_grants(grant, assignment.tick).filter(pk=ref["ref"]["id"]).first()
+            from .wiki_grant_evaluations import evaluate_grant_rules
+            if (replacement is None or replacement.pk == grant.pk
+                or evaluate_grant_rules(replacement, "acquisition", replacement.learned_at, account_id=account_id)[0] != "passed"):
+                reject("REPLACEMENT_INELIGIBLE", "Choose a different active grant with passing acquisition at the assignment time.")
+            assignment.grant = replacement
+            assignment.cancelled = False
+        else:
+            reject("INVALID_ASSIGNMENT_REPAIR", "Choose reassignment or cancellation.")
+        assignment.save(update_fields=["grant", "cancelled"])
+    else:
+        reject("UNSUPPORTED_REPAIR_EDIT", "Choose a supported rating, access or assignment edit.")
+
+
+def validate_access_assignment_goals(grant, policy, before):
+    if policy == "strict":
+        if grant.ended_at is not None and grant.assignments.filter(cancelled=False, tick__gte=grant.ended_at).exists():
+            reject("DEPENDENT_ASSIGNMENT_UNRESOLVED", "Reassign or cancel every assignment affected by ending access.")
+        cancelled = [item["id"] for item in before if item["kind"] == "ability_assignment"]
+        if WikiAbilityAssignment.objects.filter(pk__in=cancelled, required=True, cancelled=True).exists():
+            reject("REQUIRED_ASSIGNMENT_CANCELLED", "Reassign the required assignment or explicitly save its unresolved commitment with a flag.")
+
+
 def apply_reviewed_repair(wiki, command, account_id=None):
     if command.get("branch", str(wiki.pk)) != str(wiki.pk):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     evaluation = WikiGrantEvaluation.objects.select_related("grant__character", "grant__ability").filter(
-        pk=command["base_evaluation"], grant__character__wiki=wiki, grant__ability__wiki=wiki,
+        pk=command["base_evaluation"], source_edit__lte=wiki.edit_counter, grant__character__wiki=wiki, grant__ability__wiki=wiki,
     ).first()
     if evaluation is None:
         raise resource_unavailable()
-    if evaluation.status not in ("failed", "unresolved") or evaluation.grant.evaluations.order_by("-source_edit").first().pk != evaluation.pk:
+    published = evaluation.grant.evaluations.filter(source_edit__lte=wiki.edit_counter).order_by("-source_edit").first()
+    if evaluation.status not in ("failed", "unresolved") or published.pk != evaluation.pk:
         raise CgsError(409, "STALE_GRANT_FINDING", "Reopen the current unresolved grant finding before applying a repair.")
     source = None
     if "source" in command:
@@ -95,7 +156,7 @@ def apply_reviewed_repair(wiki, command, account_id=None):
     before, affected, seen = [], set(), set()
     grant = evaluation.grant
     for edit in edits:
-        identity = (edit["subject"]["id"], edit["field"], str(edit["qualifier"]), str(edit["effective"]))
+        identity = logical_edit_key(edit)
         if identity in seen:
             reject("DUPLICATE_REPAIR_EDIT", "Choose one final value for each repaired slot and time.")
         seen.add(identity)
@@ -103,48 +164,9 @@ def apply_reviewed_repair(wiki, command, account_id=None):
             if edit["subject"]["id"] != str(grant.character_id):
                 reject("INVALID_REPAIR_SUBJECT", "This repair must correct the finding's holder.")
             affected.add(_point_rating(wiki, edit, source, before))
-        elif edit["field"] == "ability_access":
-            terms = edit["effective"].get("terms", [])
-            if (edit["subject"] != {"id": str(grant.pk), "kind": "grant"} or edit["action"] != "end"
-                or edit["qualifier"] is not None or edit["effective"]["kind"] != "constraints"
-                or len(terms) != 1 or terms[0]["kind"] != "lower" or not terms[0]["inclusive"]):
-                reject("INVALID_ACCESS_REPAIR", "End this grant from one explicit inclusive time.")
-            start = terms[0]["tick"]
-            if start < grant.learned_at or grant.ended_at is not None:
-                reject("INVALID_ACCESS_END", "Choose an open grant and a time on or after acquisition.")
-            before.append({"kind": "grant", **_state(grant, ("id", "learned_at", "ended_at", "source"))})
-            grant.ended_at = start
-            grant.save(update_fields=["ended_at"])
-        elif edit["field"] in ("assigned_grant", "assignment"):
-            assignment = WikiAbilityAssignment.objects.filter(pk=edit["subject"]["id"], grant=grant).first()
-            if (assignment is None or edit["subject"]["kind"] != "ability_assignment" or edit["qualifier"] is not None
-                or edit["effective"] != {"kind": "constraints", "terms": [{"kind": "exact", "tick": assignment.tick}]}):
-                reject("INVALID_ASSIGNMENT_REPAIR", "Choose a planned assignment on this grant at its recorded time.")
-            before.append({"kind": "ability_assignment", **_state(assignment, ("id", "grant_id", "tick", "required", "cancelled"))})
-            if edit["field"] == "assignment" and edit["action"] == "remove":
-                assignment.cancelled = True
-            elif edit["field"] == "assigned_grant" and edit["action"] == "set":
-                ref = edit["value"]
-                if ref["kind"] != "ref" or ref["ref"]["kind"] != "grant":
-                    reject("INVALID_REPLACEMENT_GRANT", "Choose a typed replacement grant.")
-                replacement = replacement_grants(grant, assignment.tick).filter(pk=ref["ref"]["id"]).first()
-                from .wiki_grant_evaluations import evaluate_grant_rules
-                if (replacement is None or replacement.pk == grant.pk
-                    or evaluate_grant_rules(replacement, "acquisition", replacement.learned_at, account_id=account_id)[0] != "passed"):
-                    reject("REPLACEMENT_INELIGIBLE", "Choose a different active grant with passing acquisition at the assignment time.")
-                assignment.grant = replacement
-                assignment.cancelled = False
-            else:
-                reject("INVALID_ASSIGNMENT_REPAIR", "Choose reassignment or cancellation.")
-            assignment.save(update_fields=["grant", "cancelled"])
         else:
-            reject("UNSUPPORTED_REPAIR_EDIT", "Choose a supported rating, access or assignment edit.")
-    if command["policy"] == "strict":
-        if grant.ended_at is not None and grant.assignments.filter(cancelled=False, tick__gte=grant.ended_at).exists():
-            reject("DEPENDENT_ASSIGNMENT_UNRESOLVED", "Reassign or cancel every assignment affected by ending access.")
-        cancelled = [item["id"] for item in before if item["kind"] == "ability_assignment"]
-        if WikiAbilityAssignment.objects.filter(pk__in=cancelled, required=True, cancelled=True).exists():
-            reject("REQUIRED_ASSIGNMENT_CANCELLED", "Reassign the required assignment or explicitly save its unresolved commitment with a flag.")
+            apply_access_assignment_edit(wiki, grant, edit, account_id, before)
+    validate_access_assignment_goals(grant, command["policy"], before)
     application = WikiRepairApplication.objects.create(base_evaluation=evaluation, source=source,
         source_edit=wiki.edit_counter + 1, edits=edits, before_state=before, policy=command["policy"])
     return application.pk, affected
@@ -158,3 +180,9 @@ def finalize_repair(wiki, application_id):
         reject("REPAIR_GOAL_UNRESOLVED", "This plan still leaves the acquisition finding unresolved.")
     application.successor_evaluation = latest
     application.save(update_fields=["successor_evaluation"])
+
+
+def attach_repair_receipt(operation, identity, receipt):
+    from .models import WikiRetentionRepairApplication
+    model = WikiRepairApplication if operation == "apply_repair" else WikiRetentionRepairApplication
+    model.objects.filter(pk=identity).update(receipt=receipt)

@@ -615,6 +615,20 @@ class WikiRepairApplication(CreatedRecord):
     policy = models.CharField(max_length=6)
 
 
+class WikiRetentionRepairApplication(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    base_evaluation = models.ForeignKey("WikiRetentionEvaluation", on_delete=models.RESTRICT, related_name="repairs")
+    successor_evaluation = models.ForeignKey("WikiRetentionEvaluation", on_delete=models.RESTRICT, null=True, related_name="repair_sources")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, null=True, related_name="retention_repair_citations")
+    receipt = models.OneToOneField(MutationReceipt, on_delete=models.RESTRICT, null=True)
+    source_edit = models.PositiveBigIntegerField()
+    from_tick = models.PositiveBigIntegerField()
+    until_tick = models.PositiveBigIntegerField(null=True)
+    edits = models.JSONField()
+    before_state = models.JSONField()
+    policy = models.CharField(max_length=6)
+
+
 class WikiAnalysisContext(PublicationModel):
     objects = CurrentContextManager()
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
