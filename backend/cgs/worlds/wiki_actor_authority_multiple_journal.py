@@ -10,9 +10,14 @@ from .wiki_work_budget import charge_nodes
 
 
 MULTIPLE_JOURNAL_PROFILE = "cgs.taught-multiple-journal.v1"
+TYPED_JOURNAL_PROFILE = "cgs.taught-typed-journal.v1"
 
 
 def derive_multiple_journal(records, lesson_evidence):
+    return derive_typed_journal(records, lesson_evidence, _legacy=True)
+
+
+def derive_typed_journal(records, lesson_evidence, *, _legacy=False):
     lineage = derive_initial_anchors(records, lesson_evidence)
     unresolved = lineage["unresolved_corrections"]
     if not unresolved:
@@ -24,9 +29,27 @@ def derive_multiple_journal(records, lesson_evidence):
         raise InvalidExpression("Retain one same-kind journal before combining missing records.")
     family = next(iter(families))
     rows = [row for row in records if row["definition"]["family"] == family]
-    if any(row["definition"]["purpose"] != "instrument" or row["definition"].get("result_domain") != "waiver"
-            or row["definition"]["expression"].get("operator") != "O14.waiver" for row in rows):
-        raise InvalidExpression("This joint-order reader requires one waiver journal.")
+    if _legacy:
+        if any(row["definition"]["purpose"] != "instrument" or row["definition"].get("result_domain") != "waiver"
+                or row["definition"]["expression"].get("operator") != "O14.waiver" for row in rows):
+            raise InvalidExpression("This joint-order reader requires one waiver journal.")
+        maximum_format = 4
+    else:
+        from .wiki_authority_definitions import MODIFIER_PERMISSIONS
+        domains = {row["definition"].get("result_domain") for row in rows}
+        if len(domains) != 1 or any(row["definition"]["purpose"] != "instrument" for row in rows):
+            raise InvalidExpression("Keep this family's one declared legal-effect kind.")
+        domain = next(iter(domains))
+        operators = {operator for operator in MODIFIER_PERMISSIONS if operator.split(".")[1] == domain}
+        if domain == "issuing_authority":
+            operators = {"O14.root", "O14.delegation"}
+        if not operators or any(row["definition"]["expression"].get("operator") not in operators for row in rows):
+            raise InvalidExpression("Retain this legal-effect family's existing typed authority reader.")
+        maximum_format = 4 if domain != "issuing_authority" else 3
+    # Format 2 belongs to use/mechanism definitions. Older captured profiles
+    # retain their legacy enumeration; new typed authority histories do not.
+    allowed_formats = tuple(range(1, maximum_format + 1)) if _legacy else tuple(
+        version for version in (1, 3, 4) if version <= maximum_format)
     by_id, by_ordinal = {row["id"]: row for row in rows}, {row["revision"]: row for row in rows}
     if (len(by_id) != len(rows) or len(by_ordinal) != len(rows)
             or len({row["definition"]["entry"] for row in rows}) != 1
@@ -36,7 +59,7 @@ def derive_multiple_journal(records, lesson_evidence):
     if last > 512:
         raise AuthorityProfileExceeded("The joint journal exceeds its 512-position profile.")
     holes = sorted(set(range(1, last + 1)) - set(by_ordinal))
-    if len(unresolved) == 1 and len(holes) == 1 and holes[0] > 1:
+    if _legacy and len(unresolved) == 1 and len(holes) == 1 and holes[0] > 1:
         return derive_taught_journal(records, lesson_evidence)
     missing = ({row["supersedes"] for row in rows if row["supersedes"]} | set(corrected)
         | {identity for identity, anchor in lineage["initial_anchors"].items() if anchor["family"] == family}) - set(by_id)
@@ -73,7 +96,7 @@ def derive_multiple_journal(records, lesson_evidence):
 
     def apply(state, identity, ordinal, version, kind, target):
         charge_nodes()
-        if (version not in (1, 2, 3, 4) or state["format"] >= 3 and version < state["format"]
+        if (version not in allowed_formats or state["format"] >= 3 and version < state["format"]
                 or ordinal == 1 and version == 4
                 or kind == "initial" and ordinal != 1
                 or ordinal == 1 and kind not in ("initial", "legacy_revision")):
@@ -107,7 +130,7 @@ def derive_multiple_journal(records, lesson_evidence):
             for state in states:
                 if identity in missing:
                     choices = [(version, "legacy_revision" if version < 3 else "initial" if ordinal == 1 else "amendment", None)
-                        for version in (1, 2, 3, 4)]
+                        for version in allowed_formats]
                     if ordinal > 1:
                         choices.extend((version, "correction", target) for version in (3, 4)
                             for unused, target in sorted(state["representatives"].items()))
@@ -151,6 +174,7 @@ def derive_multiple_journal(records, lesson_evidence):
                 raise AuthorityProfileExceeded("The joint journal exceeds its 64-order-case profile.")
     if not cases:
         raise InvalidExpression("The disclosed joint journal has no valid correction history.")
-    return {"kind": "taught_multiple_journal_order", "version": 1, "profile": MULTIPLE_JOURNAL_PROFILE,
+    return {"kind": "taught_multiple_journal_order" if _legacy else "taught_typed_journal_order", "version": 1,
+        "profile": MULTIPLE_JOURNAL_PROFILE if _legacy else TYPED_JOURNAL_PROFILE,
         "family": family, "holes": [{"id": identity, "ordinal": positions.get(identity), "intent": "unknown", "logical_anchor": "unknown"}
             for identity in sorted(missing)], "lesson_evidence": {identity: sorted(lesson_evidence[identity]) for identity in sorted(by_id)}, "cases": cases}

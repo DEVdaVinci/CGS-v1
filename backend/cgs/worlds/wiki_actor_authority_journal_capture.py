@@ -45,7 +45,7 @@ def evaluate_taught_journal(authority, lineage, journal):
     return _evaluate_journal(authority, lineage, journal, derive_taught_journal)
 
 
-def _evaluate_journal(authority, lineage, journal, derive):
+def _evaluate_journal(authority, lineage, journal, derive, *, context_for_case=None):
     _validate_kernel(authority)
     records = authority["revisions"]
     if (derive_initial_anchors(records, lineage["lesson_evidence"]) != lineage
@@ -56,7 +56,8 @@ def _evaluate_journal(authority, lineage, journal, derive):
     domain = authority["definition"].get("result_domain", authority["definition"]["purpose"])
     for case in journal["cases"]:
         charge_nodes()
-        context = {"orders": {journal["family"]: case["order"]},
+        context = context_for_case(journal, case) if context_for_case else {
+            "orders": {journal["family"]: case["order"]},
             "reference_families": {hole["id"]: journal["family"] for hole in journal.get("holes", [journal.get("hole")])}}
         audit = {}
         try:
