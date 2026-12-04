@@ -859,6 +859,27 @@ class RecordLearnedAbility(StrictSerializer):
     source = TextField(max_length=500, allow_blank=True, default="")
 
 
+class ProposedMeasurement(StrictSerializer):
+    assertion_id = WikiRef()
+    value = TextField(max_length=100)
+
+
+class OperationalRepairPreviewInput(StrictSerializer):
+    expected_edit = ExactClock()
+    edits = ProposedMeasurement(many=True, max_length=8, required=False, default=list)
+    variable = WikiRef(required=False)
+
+
+class ApplyOperationalRepair(StrictSerializer):
+    op = serializers.ChoiceField(choices=("apply_operational_repair",))
+    policy = serializers.ChoiceField(choices=("strict",), default="strict")
+    base_evaluation = WikiRef()
+    source_id = WikiRef()
+    plan = serializers.RegexField(r"\A[0-9a-f]{64}\Z", max_length=64)
+    measurements = ProposedMeasurement(many=True, allow_empty=False, max_length=8)
+    acknowledge_observation_findings = serializers.BooleanField(default=False)
+
+
 class RecordRuleEvaluation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_rule_evaluation",))
     revision_id = WikiRef()
@@ -1374,6 +1395,7 @@ class ApplyRetentionRepair(StrictSerializer):
 
 
 COMMANDS = {
+    "apply_operational_repair": ApplyOperationalRepair,
     "apply_retention_repair": ApplyRetentionRepair,
     "record_canonical_history": RecordCanonicalHistory,
     "record_event_order": RecordEventOrder,

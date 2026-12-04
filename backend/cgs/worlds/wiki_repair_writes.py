@@ -217,6 +217,7 @@ def finalize_repair(wiki, application_id):
 
 
 def attach_repair_receipt(operation, identity, receipt):
-    from .models import WikiRetentionRepairApplication
-    model = WikiRepairApplication if operation == "apply_repair" else WikiRetentionRepairApplication
+    from .models import WikiOperationalRepairApplication, WikiRetentionRepairApplication
+    model = {"apply_repair": WikiRepairApplication, "apply_retention_repair": WikiRetentionRepairApplication,
+        "apply_operational_repair": WikiOperationalRepairApplication}[operation]
     model.objects.filter(pk=identity).update(receipt=receipt)

@@ -915,6 +915,16 @@ class WikiRuleEvaluation(PublishedRecord):
                 | Q(tick__isnull=True, occurrence__isnull=False)), name="wiki_check_one_position")]
 
 
+class WikiOperationalRepairApplication(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    base_evaluation = models.ForeignKey(WikiRuleEvaluation, on_delete=models.RESTRICT, related_name="reviewed_repairs")
+    successor_evaluation = models.ForeignKey(WikiRuleEvaluation, on_delete=models.RESTRICT, null=True, related_name="reviewed_repair_sources")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="operational_repair_citations")
+    receipt = models.OneToOneField(MutationReceipt, on_delete=models.RESTRICT, null=True)
+    source_edit = models.PositiveBigIntegerField()
+    evidence = models.JSONField()
+
+
 class WikiRetentionEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     grant = models.ForeignKey(WikiLearnedAbility, on_delete=models.RESTRICT, related_name="retention_evaluations")

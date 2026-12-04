@@ -421,6 +421,35 @@ class WikiEventDiscoveryView(CgsView):
             parse_id(event_id, "event_id"), **query.validated_data))
 
 
+class WikiOperationalRepairPreviewView(CgsView):
+    def post(self, request, world_id, evaluation_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        _author_query(request)
+        from .wiki_operational_repairs import preview_operational_repair
+        from .wiki_schema import OperationalRepairPreviewInput
+        from .wiki_work_budget import WorkBudgetExceeded
+        form = OperationalRepairPreviewInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            return Response(preview_operational_repair(world_id, request.user.pk,
+                parse_id(evaluation_id, "evaluation_id"), **form.validated_data))
+        except WorkBudgetExceeded as error:
+            raise CgsError(503, "OPERATIONAL_REPAIR_UNFINISHED",
+                "The bounded preview did not finish. Review a smaller set of candidate measurements.") from error
+
+
+class WikiOperationalRepairHistoryView(CgsView):
+    def get(self, request, world_id, evaluation_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        _author_query(request)
+        from .wiki_operational_repairs import read_operational_repair
+        return Response(read_operational_repair(world_id, request.user.pk, parse_id(evaluation_id, "evaluation_id")))
+
+
 class WikiSavedEvaluationView(CgsView):
     def get(self, request, world_id, evaluation_id):
         world_id = parse_id(world_id, "world_id")

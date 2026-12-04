@@ -11,6 +11,7 @@ import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { TemporalEvidence } from './wiki-temporal-evidence'
 import { AuthorityFindingEvidence } from './wiki-authority-finding'
 import { authorityReasonLabels } from './wiki-authority-result'
+import { SavedOperationalRepair } from './wiki-operational-repairs'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
@@ -425,9 +426,10 @@ function SavedRule({ worldId, id, entries, fields }: {
   </>
 }
 
-export function OperationalChecks({ worldId, fields, entryId, checks, historyPage, entries, entryHref, onOccurrence, repairActions }: {
+export function OperationalChecks({ worldId, fields, entryId, checks, historyPage, entries, entryHref, onOccurrence, repairActions, onRepair }: {
   fields: WikiField[]
   repairActions?: (check: WikiOperationalCheck) => React.ReactNode
+  onRepair?: (check: WikiOperationalCheck) => void
   worldId: string; entryId: string; checks: WikiOperationalCheck[]; historyPage?: WikiHistoryPageInfo; entries: WikiEntry[];
   entryHref: (id: string, at: number | null) => string; onOccurrence?: (id: string) => void }) {
   const history = useEvaluationHistory(worldId + '.' + entryId, checks, historyPage,
@@ -452,6 +454,10 @@ export function OperationalChecks({ worldId, fields, entryId, checks, historyPag
         {!check.occurrence_id && !check.snapshots.some(item => item.kind === 'canonical_authority_evidence_ref' || item.kind === 'canonical_temporal_expression_snapshot') &&
           <SavedRule key={check.revision_id} worldId={worldId} id={check.revision_id} entries={entries} fields={fields} />}
         {!archived && check.repair_traits && repairActions?.(check)}
+        {!archived && check.repair_measurements && onRepair && ['failed', 'unresolved'].includes(check.status) &&
+          <button type="button" className="button secondary" onClick={() => onRepair(check)}>Review operational repair</button>}
+        {check.repair_measurements && (archived || check.status === 'passed') &&
+          <SavedOperationalRepair worldId={worldId} finding={check} entries={entries} entryHref={entryHref} />}
         {check.snapshots.filter(fact => fact.kind === 'continuity_assessment').map(capture =>
           <ContinuityRecord key={capture.occurrence} record={capture} entries={entries} />)}
         {check.snapshots.filter(fact => fact.kind === 'canonical_temporal_expression_snapshot').map(capture =>

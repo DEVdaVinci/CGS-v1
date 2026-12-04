@@ -9,6 +9,8 @@ from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
     WikiAssociationReviewView,
     WikiSavedEvaluationView,
+    WikiOperationalRepairPreviewView,
+    WikiOperationalRepairHistoryView,
     WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView, WikiGrantTemporalProofView, WikiWorkingHistoryView, WikiAuthorityEvidenceView, WikiAuthorityCatalogView, WikiResponseTemporalHistoryView, WikiResponsePreviewKeyView,
     WikiEventDiscoveryView, WikiResponsePreviewView, WikiResponseHistoryView, WikiGrantHistoryView, WikiOperationalHistoryView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
@@ -59,6 +61,10 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),
     path("api/v1/worlds/<str:world_id>/wiki/association-reviews/<str:review_id>", WikiAssociationReviewView.as_view(), name="wiki-association-review"),
     path("api/v1/worlds/<str:world_id>/wiki/evaluations/<str:evaluation_id>", WikiSavedEvaluationView.as_view(), name="wiki-saved-evaluation"),
+    path("api/v1/worlds/<str:world_id>/wiki/evaluations/<str:evaluation_id>/repair-preview",
+         WikiOperationalRepairPreviewView.as_view(), name="wiki-operational-repair-preview"),
+    path("api/v1/worlds/<str:world_id>/wiki/evaluations/<str:evaluation_id>/repair-history",
+         WikiOperationalRepairHistoryView.as_view(), name="wiki-operational-repair-history"),
     path("api/v1/worlds/<str:world_id>/wiki/grant-evaluations/<str:evaluation_id>/repairs",
          WikiGrantRepairView.as_view(), name="wiki-grant-repairs"),
     path("api/v1/worlds/<str:world_id>/wiki/retention-evaluations/<str:evaluation_id>/repairs",

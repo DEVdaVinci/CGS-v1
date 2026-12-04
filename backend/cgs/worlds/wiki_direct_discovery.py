@@ -99,7 +99,7 @@ def _revision_ticks(scopes, revisions):
     return ticks
 
 
-def direct_contexts(wiki, command, affected, before, after=None):
+def direct_contexts(wiki, command, affected, before, after=None, *, source_edit=None):
     if not affected and command["op"] not in ("save_definition_revision", "correct_event_date"):
         return
     changed_entries = {str(entry) for entry, _ in affected}
@@ -127,6 +127,8 @@ def direct_contexts(wiki, command, affected, before, after=None):
         entries = WikiEntry.objects.filter(wiki=wiki, kind__in=kinds)
         history = WikiRuleEvaluation.objects.filter(revision__family_id=family_id, subject__wiki=wiki,
             snapshots__contains=[DIRECT_CAPTURE])
+        if source_edit is not None:
+            history = history.filter(source_edit__lte=source_edit)
         local, external = _read_selectors([*predicates, *(row.definition["expression"] for row in revisions)])
         facts = WikiAssertion.objects.filter(entry__wiki=wiki)
         external_query = Q(pk__in=[])

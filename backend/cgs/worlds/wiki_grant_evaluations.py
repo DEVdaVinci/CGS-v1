@@ -165,7 +165,7 @@ def grant_recheck_scope(wiki, command, affected, impact=None):
     elif operation == "record_quest_award":
         grants = grants.filter(ability_id=command["ability_id"], character_id=command["holder_id"])
         policy = wiki.rule_policy
-    elif operation in ("apply_repair", "apply_retention_repair"):
+    elif operation in ("apply_repair", "apply_retention_repair", "apply_operational_repair"):
         policy = command["policy"]
     elif operation in ("record_learned_ability", "correct_learned_ability"):
         grants = grants.filter(pk=command["learned_ability_id"]) if operation == "correct_learned_ability" else grants.filter(

@@ -393,12 +393,30 @@ export type WikiContinuity = {
 }
 export type WikiOperationalCheck = {
   repair_traits?: string[]
+  repair_measurements?: true
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
   status: 'passed' | 'failed' | 'unresolved' | 'outside' | 'classified' | 'calculated' | 'assessed'; result: WikiRuleResult
   snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef | WikiContinuity |
     { kind: 'direct_rule_scope'; version: 1; scope_revisions?: string[]; sources?: string[] })[]
 }
 export type WikiOperationalFactSnapshot = { kind?: 'assertion'; id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }
+export type WikiRepairMeasurementEdit = { assertion_id: string; value: string }
+export type WikiRepairMeasurement = { id: string; entry_id: string; entry: string; label: string; value: string; unit: string;
+  source: string; citation_id: string | null; from_tick: number; until_tick: number | null }
+type PreservedObservation = { id: string; assertion_id: string; learned_at: number }
+export type WikiOperationalRepairPreview = { kind: 'operational_repair_preview'; version: 1; source_edit: number;
+  base_finding: WikiOperationalCheck; measurements: WikiRepairMeasurement[]; plan: string | null;
+  checks: { id: string | null; check_id: string; entry_id: string; subject_id: string; tick: number; status: string; source: { id: string }[];
+    reasons: Pick<WikiRuleResult['reasons'][number], 'id' | 'code' | 'actual' | 'expected'>[]; unchecked?: string; prior_status: string | null }[];
+  more_measurements: boolean; changed_measurements: number;
+  preserved_observations: PreservedObservation[];
+  variable: string | null; step: string | null; unchecked: string[]; range_status: 'not_requested' | 'unsupported' | 'conditional';
+  intervals: { lower: string; upper: string; lower_inclusive: boolean; upper_inclusive: boolean }[] | null }
+export type WikiOperationalRepairApplication = { id: string; version: 1; source_edit: number; source_id: string;
+  receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;
+  measurements: { before: WikiRepairMeasurement; value: string }[];
+  preserved_observations?: PreservedObservation[];
+  checked: { id: string | null; check_id: string; result_id: string; status: string; subject_id: string; entry_id?: string; tick: number }[] }
 export type WikiAuthorityEvidenceRef = { kind: 'canonical_authority_evidence_ref'; version: 1; evaluation_id: string; source_edit: number; profile: string }
 export function getWikiAuthorityFindingEvidence(worldId: string, evaluationId: string, section: WikiAuthorityPreviewEvidence['section'], offset: number, signal: AbortSignal) {
   return request<WikiAuthorityPreviewEvidence>(wikiPath(worldId) + '/operational-findings/' + evaluationId + '/authority-evidence?'
@@ -581,6 +599,8 @@ export type WikiCommand =
   | { op: 'apply_repair'; version: 2; operational_goals?: string[]; replacement_checks?: ReplacementCheck[]; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
   | { op: 'apply_retention_repair'; version: 1 | 2 | 3; replacement_checks?: ReplacementCheck[]; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
       goal: WikiRetentionRepairGoal; source?: { id: string; kind: 'source' } }
+  | { op: 'apply_operational_repair'; base_evaluation: string; source_id: string; plan: string; measurements: WikiRepairMeasurementEdit[];
+      acknowledge_observation_findings?: boolean }
   | ({ op: 'record_rule_evaluation'; revision_id: string; subject_id: string; policy: 'strict' | 'flag'; bindings?: Record<string, { kind: string; id: string }> }
       & ({ tick: number; occurrence_id?: never } | { tick?: never; occurrence_id: string }))
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule | WikiAuthorityDefinition; supersedes: string | null; policy: 'strict' | 'flag' }
@@ -1099,6 +1119,19 @@ export function getWikiGrantHistory<T>(worldId: string, grantId: string, phase: 
 export function getWikiOperationalHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiHistoryPage<WikiOperationalCheck>>(wikiPath(worldId) + '/entries/' + entryId + '/operational-history?'
     + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
+}
+export function previewOperationalRepair(worldId: string, finding: string, token: string, expectedEdit: number,
+  edits: WikiRepairMeasurementEdit[], variable: string, signal: AbortSignal) {
+  return request<WikiOperationalRepairPreview>(wikiPath(worldId) + '/evaluations/' + finding + '/repair-preview', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
+    body: JSON.stringify({ expected_edit: expectedEdit, edits, ...(variable ? { variable } : {}) }),
+  })
+}
+export function getOperationalRepairHistory(worldId: string, finding: string, signal: AbortSignal) {
+  return request<{ kind: 'operational_repair_history'; version: 1; application: WikiOperationalRepairApplication | null }>(
+    wikiPath(worldId) + '/evaluations/' + finding + '/repair-history', {
+      signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
+    })
 }
 export function getWikiResponseHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiResponseHistoryPage>(wikiPath(worldId) + '/entries/' + entryId + '/response-history?'

@@ -427,6 +427,9 @@ def before_change(wiki, command):
     entries = {str(command[key]) for key in ("entry_id", "subject_id") if command.get(key)}
     entries.update(str(change["entry_id"]) for change in command.get("changes", []))
     entries.update(edit["subject"]["id"] for edit in command.get("edits", []) if edit["subject"]["kind"] in WikiEntry.Kind.values)
+    if command["op"] == "apply_operational_repair":
+        entries.update(str(identity) for identity in WikiAssertion.objects.filter(entry__wiki=wiki,
+            pk__in=[row["assertion_id"] for row in command["measurements"]]).values_list("entry_id", flat=True))
     fact = WikiAssertion.objects.filter(entry__wiki=wiki, pk=command.get("assertion_id")).first() if command.get("assertion_id") else None
     if fact:
         entries.add(str(fact.entry_id))

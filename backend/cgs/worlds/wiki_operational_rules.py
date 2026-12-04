@@ -354,6 +354,8 @@ def operational_recheck_scope(wiki, command, impact=None):
 
 def refresh_operational_checks(wiki, command, account_id, impact=None):
     checks = operational_recheck_scope(wiki, command, impact)
+    policy = command.get("policy", wiki.rule_policy)
+    repair = command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair", "apply_operational_repair")
     for check in checks.select_related("revision__family", "subject"):
         from .wiki_continuity import REGISTRY
         if check.revision.definition["registry"] == REGISTRY:
@@ -366,12 +368,12 @@ def refresh_operational_checks(wiki, command, account_id, impact=None):
             # Carry the head; the captured authority provider resolves the
             # explicit supersession lineage separately in every placement.
             _save_check(wiki, check.revision.family.revisions.latest("revision"), check.subject, check.tick,
-                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair") else wiki.rule_policy,
+                policy if repair else wiki.rule_policy,
                 account_id, previous=check, occurrence_id=check.occurrence_id)
             continue
         if check.revision.definition["registry"] == TEMPORAL_REGISTRY_V1:
             _save_check(wiki, check.revision, check.subject, check.tick,
-                command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair", "record_rule_evaluation") else wiki.rule_policy,
+                policy if repair or command["op"] == "record_rule_evaluation" else wiki.rule_policy,
                 account_id, previous=check, occurrence_id=check.occurrence_id,
                 bindings=check.snapshots[0]["bindings"])
             continue
@@ -381,16 +383,19 @@ def refresh_operational_checks(wiki, command, account_id, impact=None):
         # the former association and its evidence rather than deleting history.
         revision = revision or candidates.first()
         _save_check(wiki, revision, check.subject, check.tick,
-                    command["policy"] if command["op"] in ("save_definition_revision", "apply_repair", "apply_retention_repair") else wiki.rule_policy,
+                    policy if repair else wiki.rule_policy,
                     account_id, previous=check)
 
 
 def describe_check(check):
     from .wiki_authority_evidence import describe_operational_snapshots
+    repair_measurements = check.tick is not None and check.revision.definition["purpose"] in ("compliance", "feasibility") and any(
+        field.value_kind in ("decimal", "integer") and read.get("evidence")
+        for read in check.dependencies if (field := FIELDS.get(read.get("field"))) is not None)
     return {"id": str(check.pk), "check_id": str(check.check_id), "revision_id": str(check.revision_id),
             "entry_id": str(check.revision.family.entry_id), "subject_id": str(check.subject_id), "tick": check.tick,
             "source_edit": check.source_edit, "status": check_status(check.result), "result": check.result,
-            "snapshots": describe_operational_snapshots(check),
+            "snapshots": describe_operational_snapshots(check), **({"repair_measurements": True} if repair_measurements else {}),
             **({"occurrence_id": str(check.occurrence_id)} if check.occurrence_id else {})}
 
 

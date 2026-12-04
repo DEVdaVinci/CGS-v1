@@ -17,6 +17,135 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('reviews and applies a sourced operational repair without a grant', async ({ page }, info) => {
+  test.setTimeout(150_000)
+  await openWiki(page, 'Independent lift repair')
+  const api = wikiApi(page)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(api + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  const crate = await write({ op: 'create_entry', kind: 'item', name: 'Crated motor' })
+  const observer = await write({ op: 'create_entry', kind: 'person', name: 'Lift operator' })
+  const original = await write({ op: 'create_entry', kind: 'source', name: 'Original weigh ticket' })
+  const correction = await write({ op: 'create_entry', kind: 'source', name: 'Certified reweigh', author_only: true })
+  const upper = await write({ op: 'create_entry', kind: 'source', name: 'Lift load certificate' })
+  const lower = await write({ op: 'create_entry', kind: 'source', name: 'Counterweight certificate' })
+  const mass = await write({ op: 'record_fact', entry_id: crate, field: 'mass_kg', value: '501', from_tick: 0, citation_id: original })
+  await write({ op: 'set_discovery', entry_id: crate, observer_id: observer, learned_at: 0 })
+  await write({ op: 'record_observation', observer_id: observer, source_kind: 'assertion', source_id: mass, learned_at: 1 })
+  const observerArticle = () => readWiki(page, '/entries/' + crate, { at: 1, view_as: observer })
+  const originalKnowledge = (await observerArticle()).article
+  const c = (value: object) => ({ kind: 'const', value })
+  async function check(name: string, operator: string, threshold: string, source: string) {
+    const entry = await write({ op: 'create_entry', kind: 'requirement', name })
+    const revision = await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+      entry, family: crypto.randomUUID(), purpose: 'feasibility', result_domain: 'feasibility', roles: { subject: 'item' },
+      registry: '00000000-0000-4000-8000-000000000019', source: [{ id: source, kind: 'source' }],
+      effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+      expression: { kind: 'call', operator, clause: crypto.randomUUID(), bindings: {}, args: [
+        { kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+          subject: { kind: 'role', name: 'subject' }, field: c({ kind: 'text', value: 'mass_kg' }),
+        } }, c({ kind: 'quantity', decimal: threshold, unit: 'kg' }),
+      ] },
+    } })
+    return write({ op: 'record_rule_evaluation', revision_id: revision, subject_id: crate, tick: 0, policy: 'flag' })
+  }
+  const base = await check('Lift load ceiling', 'O03.LE', '500', upper)
+  await check('Counterweight floor', 'O03.GE', '480', lower)
+  await page.reload()
+  await page.getByRole('link', { name: 'Items', exact: true }).first().click()
+  await openEntry(page, 'Crated motor', 'Item')
+  const articleUrl = page.url()
+  const findings = page.getByRole('region', { name: 'Operational findings', exact: true })
+  const startRepair = findings.getByRole('button', { name: 'Review operational repair', exact: true })
+  await startRepair.focus()
+  await startRepair.press('Enter')
+  const review = page.getByRole('region', { name: 'Review operational repair', exact: true })
+  await expect(review.getByRole('link', { name: 'Original weigh ticket' })).toBeVisible()
+  const value = review.getByLabel('Proposed Mass (kg) for Crated motor')
+  const trial = review.getByRole('button', { name: 'Preview candidate', exact: true })
+  await review.getByLabel('Calculate a conditional range for').selectOption(mass)
+  for (const [amount, rule] of [['501', 'Lift load ceiling'], ['470', 'Counterweight floor']]) {
+    await value.fill(amount)
+    await trial.focus()
+    await trial.press('Enter')
+    const result = review.getByRole('region', { name: 'Candidate result', exact: true })
+    await expect(result).toContainText('Conditional range [480, 500] kg')
+    await expect(result.getByRole('listitem').filter({ has: page.getByRole('link', { name: rule, exact: true }) }).first()).toContainText('failed')
+    await expect(review.getByRole('button', { name: 'Apply reviewed repair' })).toHaveCount(0)
+  }
+  await value.fill('500')
+  await trial.click()
+  await expect(review.getByRole('region', { name: 'Candidate result', exact: true })).toContainText('Actual 500 kg · Required 500 kg')
+  await review.screenshot({ path: info.outputPath('reviewed-conditional-range.png') })
+  await review.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(review).toHaveCount(0)
+  const unchanged = await readWiki(page, '/entries/' + crate, { overview: 1 })
+  expect(unchanged.edit_counter).toBe(edit)
+  expect(unchanged.article?.rule_evaluations?.find(row => row.id === base)?.status).toBe('failed')
+  await startRepair.click()
+  await value.fill('499')
+  await trial.click()
+  await review.getByRole('button', { name: 'Keep for comparison', exact: true }).click()
+  await value.fill('500')
+  await trial.click()
+  await expect(review).toContainText('Both candidates satisfy the displayed checks')
+  await expect(review).toContainText('The comparison changes 1 measurement.')
+  await review.getByLabel('Evidence for the correction').selectOption(correction)
+  const apply = review.getByRole('button', { name: 'Apply reviewed repair', exact: true })
+  await expect(apply).toBeDisabled()
+  await review.getByText('Earlier observations affected by this correction', { exact: true }).click()
+  await expect(review).toContainText('Learned at time 1')
+  await review.getByRole('checkbox', { name: 'Keep earlier observations and record their differences as findings' }).check()
+  await review.screenshot({ path: info.outputPath('acknowledged-observation-findings.png') })
+  const save = page.waitForResponse(response => response.url() === api + '/changes' && response.request().method() === 'POST')
+  await apply.click()
+  const receipt = await (await save).json()
+  expect(receipt.edit_counter).toBe(edit + 1)
+  await expect(review).toHaveCount(0)
+  await page.goto(articleUrl)
+  const reopened = await readWiki(page, '/entries/' + crate, { overview: 1 })
+  expect((await observerArticle()).article).toEqual(originalKnowledge)
+  const earlier = reopened.article?.rule_evaluations?.find(row => row.id === base)
+  const successor = reopened.article?.rule_evaluations?.find(row => row.check_id === earlier?.check_id && row.status === 'passed')
+  expect(earlier?.snapshots).toEqual(expect.arrayContaining([expect.objectContaining({ id: mass, value: '501' })]))
+  expect(successor?.snapshots).toEqual(expect.arrayContaining([expect.objectContaining({ id: mass, value: '500' })]))
+  const current = page.locator('#wiki-rule-check-' + successor?.id)
+  await current.getByText('Saved repair evidence', { exact: true }).click()
+  await expect(current.getByRole('link', { name: 'Certified reweigh', exact: true })).toBeVisible()
+  await expect(current).toContainText('501 → 500 kg')
+  await current.screenshot({ path: info.outputPath('reopened-operational-repair.png') })
+  const beforeLink = current.getByRole('link', { name: 'Prior finding at time 0', exact: true }).first()
+  await expect(beforeLink).toHaveAttribute('href', new RegExp('#wiki-rule-check-' + base + '$'))
+  await beforeLink.click()
+  const prior = page.locator('#wiki-rule-check-' + base)
+  await expect(prior).toContainText('Earlier check · failed')
+  await prior.getByText('Saved repair evidence', { exact: true }).click()
+  await expect(prior.getByRole('link', { name: 'Certified reweigh', exact: true })).toBeVisible()
+  await expect(prior.getByRole('link', { name: 'Resulting finding · passed', exact: true }).first()).toHaveAttribute('href', new RegExp('#wiki-rule-check-' + successor?.id + '$'))
+  edit = receipt.edit_counter
+  const impossible = await check('Raised counterweight floor', 'O03.GE', '510', lower)
+  await page.goto(articleUrl)
+  await page.locator('#wiki-rule-check-' + impossible).getByRole('button', { name: 'Review operational repair', exact: true }).click()
+  await value.fill('510')
+  await review.getByLabel('Calculate a conditional range for').selectOption(mass)
+  await trial.click()
+  const joint = review.getByRole('region', { name: 'Candidate result', exact: true })
+  await expect(joint.getByText("The checked constraints have no common value in the measurement's range.")).toBeVisible()
+  await expect(joint.getByRole('link', { name: 'Lift load certificate', exact: true })).toBeVisible()
+  await expect(joint.getByRole('link', { name: 'Counterweight certificate', exact: true }).first()).toBeVisible()
+  await expect(review.getByRole('button', { name: 'Apply reviewed repair' })).toHaveCount(0)
+  await expect(trial).toBeEnabled()
+  await review.screenshot({ path: info.outputPath('incompatible-ranges.png') })
+})
+
 test('authors and reopens a quantity formula and a named rank', async ({ page }, info) => {
   test.setTimeout(175_000)
   page.setDefaultTimeout(10_000)

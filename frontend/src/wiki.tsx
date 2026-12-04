@@ -5,7 +5,7 @@ import {
   assertionIntervalText, causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection, type WikiRetentionRepairGoal,
-  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiPropertyModifier, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView, type WikiAuthorityRevision,
+  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiPropertyModifier, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView, type WikiAuthorityRevision, type WikiOperationalCheck,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
@@ -19,6 +19,7 @@ import { SignalHistory } from './wiki-signals'
 import { GrantRepairReview } from './wiki-repairs'
 import { ReplacementHistory, RetentionRepairHistory } from './wiki-retention-repair-history'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
+import { OperationalRepairReview } from './wiki-operational-repairs'
 import { LibraryDefinitionForm, PropertyModifierForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
 import { WikiCheckingIndex } from './wiki-checking-index'
@@ -77,6 +78,7 @@ type RuleEdit =
   | { kind: 'shared-preview'; emission: WikiRuleRevision }
   | { kind: 'operational-rule'; revision?: WikiRuleRevision }
   | { kind: 'operational-preview'; revision: WikiRuleRevision }
+  | { kind: 'operational-repair'; finding: WikiOperationalCheck }
   | { kind: 'authority-definition'; instrument: boolean; revision?: WikiAuthorityRevision }
   | { kind: 'authority-preview'; revision: WikiAuthorityRevision }
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
@@ -84,7 +86,7 @@ type RuleEdit =
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
   | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string; initialGoal?: string;
       retention?: { from_tick: number; until_tick: number | null; goal: WikiRetentionRepairGoal } }
-type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'authority-preview' | 'shared-preview' | 'grant-repairs' }>
+type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'operational-repair' | 'authority-preview' | 'shared-preview' | 'grant-repairs' }>
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
   | { kind: 'create'; fixedTemplate?: WikiEntryTemplate; ownerId?: string; chooser?: { label: string; types: WikiEntryTemplate[] } }
   | { kind: 'calendar' } | { kind: 'world-introduction' }
@@ -709,6 +711,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         onEdit={view.authority_authoring && edit ? (instrument, revision) => edit({ kind: 'authority-definition', instrument, revision }) : undefined}
         onPreview={preview && (revision => preview({ kind: 'authority-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} fields={view.fields} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
+        onRepair={preview && (finding => preview({ kind: 'operational-repair', finding }))}
         repairActions={preview && (check => article.learned_abilities?.map(grant => {
           const evaluation = grant.evaluations?.[0]
           if (!evaluation || grant.learned_at !== check.tick || !['failed', 'unresolved'].includes(evaluation.status)
@@ -1740,6 +1743,9 @@ export function Wiki({ account, worldId, onAuthError }: {
                     canSave={canBuild}
                     revision={editing.revision} entries={view.entries} worldId={worldId} token={account.csrf_token}
                     edit={view.edit_counter} at={view.at} />}
+                  {editing?.kind === 'operational-repair' && view.edit_counter !== undefined && <OperationalRepairReview {...actions}
+                    key={editing.finding.id + ':' + view.edit_counter} canSave={canBuild} finding={editing.finding} entries={view.entries}
+                    worldId={worldId} token={account.csrf_token} edit={view.edit_counter} entryHref={entryHref} />}
                   {editing?.kind === 'discovery-scope' && <DiscoveryScopeForm {...actions} rule={editing.rule} scope={editing.scope} direct={editing.direct}
                     policy={view.rule_policy} entries={view.entries} fields={view.fields} at={view.at} />}
                   {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
@@ -1786,7 +1792,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'
                         && editing.kind !== 'mechanism-definition' && editing.kind !== 'mechanism-preview'
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
-                        && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview'
+                        && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview' && editing.kind !== 'operational-repair'
                         && editing.kind !== 'authority-definition' && editing.kind !== 'authority-preview'
                         && editing.kind !== 'library-definition' && editing.kind !== 'property-value' && editing.kind !== 'property-modifier' && editing.kind !== 'shared-preview'
                         && editing.kind !== 'discovery-scope' && editing.kind !== 'rule-review'

@@ -926,6 +926,9 @@ def apply_candidate(wiki, command, account_id):
     elif command["op"] == "apply_retention_repair":
         from .wiki_retention_repair_writes import apply_retention_repair
         record_id, affected = apply_retention_repair(wiki, command, account_id)
+    elif command["op"] == "apply_operational_repair":
+        from .wiki_operational_repairs import apply_operational_repair
+        record_id, affected = apply_operational_repair(wiki, command)
     elif command["op"] == "set_rule_policy":
         wiki.rule_policy = command["policy"]
         wiki.save(update_fields=["rule_policy"])
@@ -956,9 +959,13 @@ def finish_candidate(wiki, command, record_id, affected, prior_findings):
     wiki.edit_counter += 1
     _refresh_findings(affected, wiki.edit_counter)
     refresh_relationship_findings(wiki, affected, wiki.edit_counter)
+    reviewed_findings = prior_findings
+    if command["op"] == "apply_operational_repair":
+        from .wiki_operational_repairs import finalize_operational_repair
+        reviewed_findings = prior_findings | finalize_operational_repair(wiki, record_id)
     if command.get("policy", wiki.rule_policy) == "strict" and WikiFinding.objects.filter(
         entry__wiki=wiki, resolved_at_edit__isnull=True,
-    ).exclude(pk__in=prior_findings).exists():
+    ).exclude(pk__in=reviewed_findings).exists():
         reject("NEW_CONSISTENCY_CONFLICT", "Resolve the introduced consistency finding or explicitly save with a flag.")
     wiki.save(update_fields=["edit_counter"])
 
@@ -1030,7 +1037,7 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},
             )
-            if command["op"] in ("apply_repair", "apply_retention_repair"):
+            if command["op"] in ("apply_repair", "apply_retention_repair", "apply_operational_repair"):
                 from .wiki_repair_writes import attach_repair_receipt
                 attach_repair_receipt(command["op"], record_id, receipt)
             elif command["op"] == "review_rule_candidate":
