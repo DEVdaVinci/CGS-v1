@@ -819,6 +819,27 @@ class WikiPropertyValue(CreatedRecord):
                                               name="wiki_property_value_interval")]
 
 
+class WikiPropertyModifier(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="property_modifiers")
+    property = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="modifier_records")
+    definition_revision = models.ForeignKey(WikiRuleRevision, on_delete=models.RESTRICT)
+    supersedes = models.OneToOneField("self", on_delete=models.RESTRICT, null=True, related_name="successor")
+    source_edit = models.PositiveBigIntegerField()
+    operation = models.CharField(max_length=8, choices=(("add", "Add"), ("multiply", "Multiply"), ("replace", "Replace")))
+    operand = models.JSONField()
+    position = models.PositiveIntegerField()
+    from_tick = models.PositiveBigIntegerField()
+    until_tick = models.PositiveBigIntegerField(null=True)
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="property_modifier_citations")
+    author_only = models.BooleanField(default=False)
+
+    class Meta:
+        indexes = [models.Index(fields=["subject", "property", "from_tick"], name="wiki_property_modifier_slot")]
+        constraints = [models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
+                                              name="wiki_property_modifier_interval")]
+
+
 class WikiResponseEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     check_id = models.UUIDField(default=uuid4)

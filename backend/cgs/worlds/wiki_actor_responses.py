@@ -21,6 +21,7 @@ from .wiki_work_budget import charge_nodes
 
 
 RESPONSE_PROFILE = "actor-response-v2.4"
+EFFECTIVE_PROPERTY_RESPONSE_PROFILE = "actor-response-v2.5"
 UNKNOWN = {"kind": "unknown", "reason": "Required permitted property knowledge is unresolved."}
 
 
@@ -33,8 +34,9 @@ class PropertyKnowledgeLimit(Exception):
     pass
 
 
-def compatible_law(definition, purpose):
-    if (definition.get("format_version", 1) not in (1, 2)
+def compatible_law(definition, purpose, *, effective_property=False):
+    formats = (1, 2, 5) if effective_property and purpose == "property" else (1, 2)
+    if (definition.get("format_version", 1) not in formats
             or definition.get("registry") != RATING_REGISTRY_V1
             or definition.get("purpose") != purpose or definition.get("result_domain") != purpose
             or definition.get("stages") or definition.get("outputs")
@@ -50,6 +52,7 @@ class PropertyKnowledge:
         self.captured, self.artifacts = captured, artifacts
         self.entries, self.observations, self.beliefs = {str(actor.pk)}, set(), set()
         self.evidence, self.definitions, self.pins = {}, {}, set()
+        self.effective_property = request["_actor_profile"] == EFFECTIVE_PROPERTY_RESPONSE_PROFILE
 
     def use(self, row):
         candidates = {*row.public_refs, *(source["id"] for source in row.snapshot.get("definition", {}).get("source", []))}
@@ -82,13 +85,17 @@ class PropertyKnowledge:
             if len(versions) != 1:
                 raise MissingPropertyKnowledge("PROPERTY_PROFILE_KNOWLEDGE_REQUIRED" if not versions else "PROPERTY_PROFILE_CONFLICT")
             definition = applicable[0].snapshot["definition"]
-            compatible_law(definition, "property")
+            compatible_law(definition, "property", effective_property=self.effective_property)
             expression = definition["expression"]
             if (expression["operator"] != "O01" or expression["args"] or definition["roles"]
-                    or set(expression["bindings"]) != {"kinds", "unit", "unit_label", "inheritance"}
                     or unit(definition) not in ("scalar", identity)
-                    or metadata(definition, "inheritance", "text")["value"] != "none"
                     or not isinstance(metadata(definition, "unit_label", "text")["value"], str)):
+                raise InvalidExpression("This taught property needs its compatible explicit-value reader.")
+            if definition.get("format_version") == 5:
+                from .wiki_property_policies import property_policy
+                property_policy(definition)
+            elif (set(expression["bindings"]) != {"kinds", "unit", "unit_label", "inheritance"}
+                    or metadata(definition, "inheritance", "text")["value"] != "none"):
                 raise InvalidExpression("This taught property needs its compatible explicit-value reader.")
             allowed = kinds(definition)
             if not allowed or len(set(allowed)) != len(allowed) or any(kind not in ENTITY_KINDS for kind in allowed):
@@ -100,16 +107,26 @@ class PropertyKnowledge:
         declared = self.definition(identity)
         if receiver.kind not in kinds(declared.definition):
             return {"state": "unsupported", "value": None, "evidence": [], "property_id": identity}
-        rows = list(self.lessons.filter(format_version=3, property_value__isnull=False,
-            snapshot__kind="property_reading", snapshot__subject__id=str(receiver.pk),
-            snapshot__property=identity, snapshot__about_tick=tick)[:513])
+        readings = self.lessons.filter(snapshot__subject__id=str(receiver.pk), snapshot__property=identity, snapshot__about_tick=tick)
+        effective = declared.definition.get("format_version") == 5
+        if effective:
+            from .wiki_effective_property import ASSESSMENT_PROFILE
+            readings = readings.filter(format_version=6, definition_revision_id=declared.pk,
+                snapshot__kind="effective_property_assessment", snapshot__profile=ASSESSMENT_PROFILE)
+        else:
+            readings = readings.filter(format_version=3, property_value__isnull=False, snapshot__kind="property_reading")
+        rows = list(readings[:513])
         if len(rows) > 512:
             raise PropertyKnowledgeLimit()
-        values, evidence = [], []
+        values, evidence, unresolved = [], [], False
         for row in rows:
             charge_nodes()
             public = self.use(row)
             value = public["value"]
+            if effective and public["state"] != "value":
+                unresolved = True
+                evidence.append({"id": str(row.pk)})
+                continue
             if signature(value) != ("quantity", unit(declared.definition)):
                 raise MissingPropertyKnowledge("PROPERTY_READING_TYPE_UNRESOLVED")
             if value not in values:
@@ -117,8 +134,9 @@ class PropertyKnowledge:
             evidence.append({"id": str(row.pk)})
             self.evidence[str(row.pk)] = {"id": str(row.pk), "kind": "artifact_observation", "value": value,
                 "about_tick": public["about_tick"], "learned_at": public["learned_at"]}
-        return {"state": "value" if len(values) == 1 else "conflict" if values else "unresolved",
-            "value": values[0] if len(values) == 1 else None, "evidence": evidence, "property_id": identity}
+        state = "conflict" if len(values) > 1 else "value" if values and not unresolved else "unresolved"
+        return {"state": state, "value": values[0] if state == "value" else None,
+            "evidence": evidence, "property_id": identity}
 
 
 def diagnostic(code, identity, *, actual=None, evidence=()):
@@ -202,8 +220,9 @@ def evaluate_actor_response(world_id, account_id, request):
                 visible_dependencies=result["visible_dependencies"][:512], outstanding=["The permitted response projection limit was reached."])
         public_request = {key: value for key, value in request.items() if not key.startswith("_")}
         values = sorted(reader.evidence.values(), key=lambda value: value["id"])
-        result["context"]["evidence_version"] = digest_json({"profile": RESPONSE_PROFILE, "request": public_request, "artifacts": captured, "values": values})
+        active_profile = request["_actor_profile"]
+        result["context"]["evidence_version"] = digest_json({"profile": active_profile, "request": public_request, "artifacts": captured, "values": values})
         actor_validator("ActorResult").validate(result)
         authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts), "observations": [], "beliefs": []}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
-        return {"public": result, "authorization": authorization, "capture": {"profile": RESPONSE_PROFILE, "artifacts": captured, "values": values}}
+        return {"public": result, "authorization": authorization, "capture": {"profile": active_profile, "artifacts": captured, "values": values}}

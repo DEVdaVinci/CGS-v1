@@ -28,6 +28,7 @@ from .wiki_rule_revisions import save_rule_revision
 from .wiki_operational_rules import record_operational_check, refresh_operational_checks
 from .wiki_repair_writes import apply_reviewed_repair, finalize_repair
 from .wiki_responses import record_property_value, refresh_response_evidence, save_response_evidence
+from .wiki_property_modifiers import record_property_modifier
 from .wiki_discovery import continue_rule_discovery, refresh_event_discovery, restart_rule_discovery, review_rule_candidate
 from .wiki_analysis_indexes import Impact, before_change
 from .wiki_schema import (
@@ -714,6 +715,7 @@ def _record_ability_assignment(wiki, command):
 
 OPERATIONS = {
     "record_property_value": record_property_value,
+    "record_property_modifier": record_property_modifier,
     "apply_repair": apply_reviewed_repair,
     "save_definition_revision": save_rule_revision,
     "record_quest_award": record_quest_award,
@@ -926,7 +928,7 @@ def apply_candidate(wiki, command, account_id):
         record_id, affected = wiki.pk, set()
     elif command["op"] == "record_artifact_observation":
         from .wiki_artifact_knowledge import record_artifact_observation
-        record_id, affected = record_artifact_observation(wiki, command)
+        record_id, affected = record_artifact_observation(wiki, command, account_id)
     else:
         record_id, affected = OPERATIONS[command["op"]](wiki, command)
     if command["op"] in ("record_event", "edit_event") and "manual_rules" in command:

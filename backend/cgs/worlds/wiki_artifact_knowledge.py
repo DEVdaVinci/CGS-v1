@@ -78,7 +78,7 @@ def definition_references(wiki, definition, *, author_only=False, authority=Fals
     return sorted(refs)
 
 
-def record_artifact_observation(wiki, command):
+def record_artifact_observation(wiki, command, account_id):
     observer = entry_for(wiki, command["observer_id"])
     if observer.kind not in ACTORS:
         reject("INVALID_OBSERVER", "Choose a character or organism who learns this artifact.")
@@ -102,6 +102,10 @@ def record_artifact_observation(wiki, command):
         from .wiki_property_knowledge import prepare_property_lesson
         property_value, snapshot, refs = prepare_property_lesson(wiki, command)
         format_version = 3
+    elif command["source_kind"] == "effective_property_assessment":
+        from .wiki_effective_property import prepare_effective_property_lesson
+        revision, snapshot, refs = prepare_effective_property_lesson(wiki, command, account_id)
+        format_version = 6
     elif command["source_kind"] == "temporal_assessment":
         from .wiki_temporal_knowledge import prepare_temporal_lesson
         temporal_evaluation, snapshot, refs = prepare_temporal_lesson(wiki, observer, command)
@@ -167,12 +171,15 @@ def artifact_visible(row, available):
 
 
 def public_artifact(row, known_ids=()):
-    if (row.format_version not in (1, 2, 3, 4, 5) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
+    if (row.format_version not in (1, 2, 3, 4, 5, 6) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
             or row.format_version == 3 and (not row.property_value_id or row.snapshot.get("kind") != "property_reading")
             or row.format_version == 4 and (not row.temporal_evaluation_id or row.snapshot.get("kind") != "temporal_assessment"
                 or row.snapshot.get("profile") != "cgs.captured-temporal-state-lesson.v1")
             or row.format_version == 5 and (row.snapshot.get("kind") != "definition_revision"
-                or row.snapshot.get("profile") != "cgs.captured-authority-definition-lesson.v1")):
+                or row.snapshot.get("profile") != "cgs.captured-authority-definition-lesson.v1")
+            or row.format_version == 6 and (not row.definition_revision_id
+                or row.snapshot.get("kind") != "effective_property_assessment"
+                or row.snapshot.get("profile") != "cgs.captured-effective-property.v1")):
         return {"id": str(row.pk), "kind": "unsupported_artifact", "learned_at": row.learned_at}
     snapshot = deepcopy(row.snapshot)
     snapshot.pop("_audit", None)
@@ -205,7 +212,7 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
         "snapshot__holder", "snapshot__ability", "snapshot__issuer", "snapshot__effective", "snapshot__grant",
         "snapshot__acquired_at", "snapshot__ended_at", "snapshot__assessment_tick", "snapshot__acquisition",
         "snapshot__retention", "snapshot__status", "snapshot__reason", "snapshot__supersedes",
-        "snapshot__subject", "snapshot__property", "snapshot__value", "snapshot__about_tick",
+        "snapshot__subject", "snapshot__property", "snapshot__value", "snapshot__about_tick", "snapshot__state",
         "snapshot__profile", "snapshot__lineage", "snapshot__assessment", "snapshot__orders", "snapshot__coverages", "snapshot__occurrences",
         "snapshot__definition__expression__bindings__stimulus__value__ref__id")
     if not author:
@@ -221,7 +228,9 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
                 row["format_version"] == 4 and row["temporal_evaluation_id"] and row["snapshot__kind"] == "temporal_assessment"
                 and row["snapshot__profile"] == "cgs.captured-temporal-state-lesson.v1") or (
                 row["format_version"] == 5 and row["snapshot__kind"] == "definition_revision"
-                and row["snapshot__profile"] == "cgs.captured-authority-definition-lesson.v1") else "unsupported_artifact"}
+                and row["snapshot__profile"] == "cgs.captured-authority-definition-lesson.v1") or (
+                row["format_version"] == 6 and row["definition_revision_id"] and row["snapshot__kind"] == "effective_property_assessment"
+                and row["snapshot__profile"] == "cgs.captured-effective-property.v1") else "unsupported_artifact"}
         if data["kind"] == "definition_revision":
             data.update(revision=row["snapshot__revision"], entry=row["snapshot__definition__entry"],
                 purpose=row["snapshot__definition__purpose"], roles=row["snapshot__definition__roles"])
@@ -236,6 +245,8 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
                 "assessment_tick", "acquisition", "retention", "status", "reason", "supersedes")})
         elif data["kind"] == "property_reading":
             data.update({key: row["snapshot__" + key] for key in ("subject", "property", "value", "about_tick")})
+        elif data["kind"] == "effective_property_assessment":
+            data.update({key: row["snapshot__" + key] for key in ("subject", "property", "value", "about_tick", "profile", "state")})
         elif data["kind"] == "temporal_assessment":
             data.update({key: row["snapshot__" + key] for key in ("profile", "assessment", "orders", "coverages", "occurrences", "supersedes")})
         source = str(row["learning_source_id"]) if row["learning_source_id"] else None

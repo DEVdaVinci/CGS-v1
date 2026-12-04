@@ -202,8 +202,8 @@ def evaluate_actor(world_id, account_id, request):
     if request.get("_actor_profile") == ACTOR_TEMPORAL_PROFILE:
         from .wiki_actor_temporal import evaluate_actor_temporal
         return evaluate_actor_temporal(world_id, account_id, request)
-    from .wiki_actor_responses import RESPONSE_PROFILE, evaluate_actor_response
-    if request.get("_actor_profile") == RESPONSE_PROFILE:
+    from .wiki_actor_responses import EFFECTIVE_PROPERTY_RESPONSE_PROFILE, RESPONSE_PROFILE, evaluate_actor_response
+    if request.get("_actor_profile") in (RESPONSE_PROFILE, EFFECTIVE_PROPERTY_RESPONSE_PROFILE):
         return evaluate_actor_response(world_id, account_id, request)
     from .wiki_actor_mechanisms import MECHANISM_PROFILE, evaluate_actor_mechanism
     from .wiki_grant_knowledge import USE_PROFILE

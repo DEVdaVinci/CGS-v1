@@ -3,7 +3,7 @@ import { getArtifactKnowledge, getKnownOccurrences, getWiki, isWikiActor, previe
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ActorInput, emptyActorInput, referenceDomain } from './wiki-actor-inputs'
 import { assessmentExplanation, assessmentStatus, GrantAssessmentFields, type GrantLessonFields } from './wiki-grant-knowledge'
-import { PropertyReadingFields, type PropertyLessonFields } from './wiki-property-knowledge'
+import { EffectivePropertyFields, PropertyReadingFields, type EffectivePropertyLessonFields, type PropertyLessonFields } from './wiki-property-knowledge'
 import { TemporalAssessmentFields, TemporalConclusion, TemporalEvidence, type TemporalLessonFields } from './wiki-temporal-knowledge'
 import { AuthorityLessonPicker, type AuthorityLessonFields } from './wiki-authority-knowledge'
 import { authorityReasonLabels } from './wiki-authority-result'
@@ -26,15 +26,16 @@ function readDraft(key: string, article: WikiArticle): ActorDraft | undefined {
   } catch { return }
 }
 
-export function ActorKnowledge({ worldId, accountId, token, article, entries, fields, at, viewpoint, onSave, busy, authorityEnabled = false, sourceEdit }: {
+export function ActorKnowledge({ worldId, accountId, token, article, entries, fields, at, viewpoint, onSave, busy, authorityEnabled = false, sourceEdit, propertyPolicies }: {
   worldId: string; accountId: string; token: string; article: WikiArticle; entries: WikiEntry[]; fields: WikiField[]; at: number | null;
   viewpoint?: string; onSave?: (command: WikiCommand) => void; busy: boolean
-  authorityEnabled?: boolean; sourceEdit?: number
+  authorityEnabled?: boolean; sourceEdit?: number; propertyPolicies?: WikiRuleRevision[]
 }) {
-  const [teaching, setTeaching] = useState(false), [kind, setKind] = useState<'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment'>('definition_revision')
+  const [teaching, setTeaching] = useState(false), [kind, setKind] = useState<'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment'>('definition_revision')
   const [authorityFields, setAuthorityFields] = useState<AuthorityLessonFields>()
   const [grantFields, setGrantFields] = useState<GrantLessonFields>()
   const [propertyFields, setPropertyFields] = useState<PropertyLessonFields>(), [protectedReading, setProtectedReading] = useState(false)
+  const [effectiveFields, setEffectiveFields] = useState<EffectivePropertyLessonFields>()
   const [temporalFields, setTemporalFields] = useState<TemporalLessonFields>()
   const [owner, setOwner] = useState(''), [revision, setRevision] = useState(''), [award, setAward] = useState('')
   const [rules, setRules] = useState<WikiRuleRevision[]>([]), [loading, setLoading] = useState(false), [error, setError] = useState('')
@@ -198,13 +199,15 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
       <div><strong>{item.kind === 'definition_revision' ? name(item.entry) + ' · ' + item.purpose : item.kind === 'quest_award'
         ? name(item.ability) + ' · Award from ' + name(item.issuer) : item.kind === 'grant_assessment'
           ? name(item.ability) + ' · Grant assessment at time ' + item.assessment_tick : item.kind === 'property_reading'
-            ? name(item.subject?.id) + ' · ' + name(item.property) + ' reading at time ' + item.about_tick : item.kind === 'temporal_assessment'
+            ? name(item.subject?.id) + ' · ' + name(item.property) + ' reading at time ' + item.about_tick : item.kind === 'effective_property_assessment'
+              ? name(item.subject?.id) + ' · Effective ' + name(item.property) + ' at time ' + item.about_tick : item.kind === 'temporal_assessment'
               ? 'Temporal state assessment' : 'Lesson needs a compatible reader'}</strong>
         <p>Learned at time {item.learned_at}{item.author_only ? ' · Author only' : ''}</p>
         {item.learning_note && <p>{item.learning_note}</p>}
         {item.lineage && <p>Captured family revision {item.lineage.revision}{item.lineage.supersedes ? ' · Prior revision reference: ' + item.lineage.supersedes : ' · Initial recorded revision'}</p>}
         {item.learning_source_id && <p>Learning source: {name(item.learning_source_id)}</p>}
         {item.kind === 'property_reading' && <p>Captured {valueText(item.value)}.</p>}
+        {item.kind === 'effective_property_assessment' && <p>{item.state === 'value' ? valueText(item.value) : 'Assessment ' + item.state}</p>}
         {item.kind === 'temporal_assessment' && item.assessment && <>
           <TemporalConclusion assessment={item.assessment} entries={entries} fields={fields} />
           <p>{item.orders?.length ?? 0} ordering records and {item.coverages?.length ?? 0} coverage records disclosed.</p>
@@ -224,7 +227,9 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
     {more && <button type="button" className="button secondary" disabled={paging || busy} onClick={() => void loadMore()}>{paging ? 'Loading lessons…' : 'Load more lessons'}</button>}
     {error && <p role="alert">{error}</p>}
     {onSave && <><button type="button" className="button secondary" disabled={busy} onClick={() => {
-      setGrantFields(undefined); setPropertyFields(undefined); setTemporalFields(undefined); setProtectedReading(false); if (kind === 'property_value') setKind('definition_revision'); setTeaching(!teaching)
+      setGrantFields(undefined); setPropertyFields(undefined); setEffectiveFields(undefined); setTemporalFields(undefined); setProtectedReading(false)
+      if (kind === 'property_value' || kind === 'effective_property_assessment') setKind('definition_revision')
+      setTeaching(!teaching)
     }}>Record rule or award knowledge</button><button type="button" className="button secondary" disabled={busy} onClick={() => {
       setGrantFields(undefined); setPropertyFields(undefined); setTemporalFields(undefined); setProtectedReading(false); setKind('property_value'); setTeaching(true)
     }}>Record property reading</button></>}
@@ -233,14 +238,20 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
       if (kind === 'authority_definition' && !authorityFields) return
       if (kind === 'grant_assessment' && !grantFields) return
       if (kind === 'property_value' && (!propertyFields || protectedReading && !privateLesson)) return
+      if (kind === 'effective_property_assessment' && (!effectiveFields || protectedReading && !privateLesson)) return
       if (kind === 'temporal_assessment' && (!temporalFields || protectedReading && !privateLesson)) return
+      const captured = kind === 'authority_definition' ? authorityFields : kind === 'grant_assessment' ? grantFields
+        : kind === 'property_value' ? propertyFields : kind === 'temporal_assessment' ? temporalFields
+        : kind === 'effective_property_assessment' ? effectiveFields : undefined
       onSave({ op: 'record_artifact_observation', observer_id: article.entry.id, source_kind: kind,
-        source_id: kind === 'authority_definition' ? authorityFields!.source_id : kind === 'definition_revision' ? revision : kind === 'property_value' ? propertyFields!.source_id : kind === 'temporal_assessment' ? temporalFields!.source_id : award, learned_at: Number(learned), learning_note: note,
-        learning_source_id: source || null, author_only: privateLesson, ...(kind === 'authority_definition' ? authorityFields : kind === 'grant_assessment' ? grantFields : kind === 'property_value' ? propertyFields : kind === 'temporal_assessment' ? temporalFields : {}) })
+        source_id: captured?.source_id ?? (kind === 'definition_revision' ? revision : award), learned_at: Number(learned), learning_note: note,
+        learning_source_id: source || null, author_only: privateLesson, ...captured })
       setTeaching(false)
     }}>
-      <label className="field">Lesson type<select value={kind} onChange={event => { setAuthorityFields(undefined); setGrantFields(undefined); setPropertyFields(undefined); setTemporalFields(undefined); setProtectedReading(false); setKind(event.currentTarget.value as typeof kind) }}>
-        <option value="definition_revision">Rule definition</option>{authorityEnabled && <option value="authority_definition">Authority definition</option>}<option value="quest_award">Quest award</option><option value="grant_assessment">Grant and dated assessment</option><option value="property_value">Dated property reading</option><option value="temporal_assessment">Temporal state assessment</option></select></label>
+      <label className="field">Lesson type<select value={kind} onChange={event => { setAuthorityFields(undefined); setGrantFields(undefined); setPropertyFields(undefined); setEffectiveFields(undefined); setTemporalFields(undefined); setProtectedReading(false); setKind(event.currentTarget.value as typeof kind) }}>
+        <option value="definition_revision">Rule definition</option>{authorityEnabled && <option value="authority_definition">Authority definition</option>}<option value="quest_award">Quest award</option><option value="grant_assessment">Grant and dated assessment</option><option value="property_value">Dated property reading</option>
+        {propertyPolicies?.some(row => row.definition.purpose === 'property' && row.definition.format_version === 5) && <option value="effective_property_assessment">Effective property assessment</option>}
+        <option value="temporal_assessment">Temporal state assessment</option></select></label>
       {kind === 'authority_definition' && sourceEdit !== undefined ? <AuthorityLessonPicker worldId={worldId} token={token} sourceEdit={sourceEdit} entries={entries} onChange={setAuthorityFields} /> : kind === 'definition_revision' ? <>
         <label className="field">Definition article<select required value={owner} onChange={event => setOwner(event.currentTarget.value)}>
           <option value="">Choose an article</option>{entries.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -248,11 +259,14 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
           <option value="">{loading ? 'Loading definitions…' : 'Choose a definition'}</option>{rules.map(item => <option key={item.id} value={item.id}>{item.definition.purpose} · revision {item.revision}</option>)}</select></label>
       </> : kind === 'temporal_assessment' ? <TemporalAssessmentFields worldId={worldId} token={token} observer={article.entry.id}
         entries={entries} fields={fields} lessons={lessons} onChange={setTemporalFields} onProtectionChange={setProtectedReading} />
+        : kind === 'effective_property_assessment' && sourceEdit !== undefined ? <EffectivePropertyFields worldId={worldId}
+          token={token} observer={article.entry.id} entries={entries} declarations={propertyPolicies ?? []} at={at ?? 0}
+          sourceEdit={sourceEdit} onChange={setEffectiveFields} onProtectionChange={setProtectedReading} />
         : kind === 'property_value' ? <PropertyReadingFields worldId={worldId} token={token} observer={article.entry.id}
         entries={entries} at={at ?? 0} onChange={setPropertyFields} onProtectionChange={setProtectedReading} /> : kind === 'grant_assessment' ? <GrantAssessmentFields worldId={worldId} token={token} observer={article.entry.id}
         entries={entries} lessons={lessons} at={at ?? 0} onChange={setGrantFields} /> : <label className="field">Award to disclose<select required value={award} onChange={event => setAward(event.currentTarget.value)}>
         <option value="">Choose an award</option>{article.quest_awards?.map(item => <option key={item.id} value={item.id}>{name(item.ability_id)} · {name(item.issuer_id)} · from {item.from_tick}</option>)}</select></label>}
-      <label className="field">Learned at time<input type="number" min={kind === 'grant_assessment' ? grantFields?.assessment_tick ?? 0 : kind === 'property_value' ? propertyFields?.about_tick ?? 0 : 0} max="9007199254740991" required value={learned} onChange={event => setLearned(event.currentTarget.value)} /></label>
+      <label className="field">Learned at time<input type="number" min={kind === 'grant_assessment' ? grantFields?.assessment_tick ?? 0 : kind === 'property_value' ? propertyFields?.about_tick ?? 0 : kind === 'effective_property_assessment' ? effectiveFields?.about_tick ?? 0 : 0} max="9007199254740991" required value={learned} onChange={event => setLearned(event.currentTarget.value)} /></label>
       <label className="field">Learning source<select value={source} onChange={event => setSource(event.currentTarget.value)}><option value="">No source article</option>
         {entries.filter(item => item.kind === 'source').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label className="field">How they learned it<input maxLength={500} value={note} onChange={event => setNote(event.currentTarget.value)} /></label>
@@ -261,6 +275,7 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
       <button type="submit" className="button primary" disabled={busy || loading || kind === 'grant_assessment' && !grantFields
         || kind === 'authority_definition' && !authorityFields
         || kind === 'property_value' && (!propertyFields || protectedReading && !privateLesson)
+        || kind === 'effective_property_assessment' && (!effectiveFields || protectedReading && !privateLesson)
         || kind === 'temporal_assessment' && (!temporalFields || protectedReading && !privateLesson)}>Save knowledge</button>
     </form>}
     {lesson && <form className="wiki-form" aria-label="Check actor knowledge" onSubmit={event => {

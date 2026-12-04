@@ -904,6 +904,20 @@ class RecordPropertyValue(StrictSerializer):
     supersedes = WikiRef(allow_null=True, default=None)
 
 
+class RecordPropertyModifier(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_property_modifier",))
+    subject_id = WikiRef()
+    property_id = WikiRef()
+    operation = serializers.ChoiceField(choices=("add", "multiply", "replace"))
+    operand = serializers.JSONField()
+    position = serializers.IntegerField(min_value=0, max_value=1_000_000)
+    from_tick = ExactClock()
+    until_tick = ExactClock(allow_null=True, default=None)
+    source_id = WikiRef()
+    author_only = serializers.BooleanField(default=False)
+    supersedes = WikiRef(allow_null=True, default=None)
+
+
 class ResponsePreviewInput(StrictSerializer):
     emission_revision = WikiRef()
     targets = serializers.ListField(child=WikiRef(), max_length=128, default=list)
@@ -1015,6 +1029,14 @@ class PropertyDisclosureInput(StrictSerializer):
     tick = ExactClock()
 
 
+class EffectivePropertyDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("effective_property_assessment",))
+    subject_id = WikiRef()
+    property_id = WikiRef()
+    tick = ExactClock()
+    expected_edit = ExactClock()
+
+
 class TemporalDisclosureQuery(StrictSerializer):
     temporal_subject = WikiRef()
     offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
@@ -1032,7 +1054,8 @@ class TemporalDisclosureInput(StrictSerializer):
 class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
-    source_kind = serializers.ChoiceField(choices=("definition_revision", "authority_definition", "quest_award", "grant_assessment", "property_value", "temporal_assessment"))
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "authority_definition", "quest_award", "grant_assessment",
+        "property_value", "temporal_assessment", "effective_property_assessment"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -1041,6 +1064,7 @@ class RecordArtifactObservation(StrictSerializer):
 
     assessment_tick = ExactClock(required=False)
     about_tick = ExactClock(required=False)
+    property_subject_id = WikiRef(required=False)
     disclosure_digest = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     supersedes = WikiRef(required=False, allow_null=True)
     temporal_snapshot_id = WikiRef(required=False)
@@ -1050,6 +1074,15 @@ class RecordArtifactObservation(StrictSerializer):
 
     def validate(self, attrs):
         temporal_fields = ("temporal_snapshot_id", "temporal_question_id", "disclosed_order_ids", "disclosed_coverage_ids")
+        if attrs["source_kind"] == "effective_property_assessment":
+            if (any(key not in attrs for key in ("property_subject_id", "about_tick", "disclosure_digest"))
+                    or any(key in attrs for key in (*temporal_fields, "assessment_tick", "supersedes"))):
+                raise serializers.ValidationError("Review the effective property assessment before disclosing it.")
+            if attrs["about_tick"] > attrs["learned_at"]:
+                raise serializers.ValidationError("An assessment cannot be learned before the time it describes.")
+            return attrs
+        if "property_subject_id" in attrs:
+            raise serializers.ValidationError("A property subject applies only to an effective property assessment.")
         if attrs["source_kind"] == "authority_definition":
             if "disclosure_digest" not in attrs or any(key in attrs for key in (*temporal_fields, "about_tick", "assessment_tick", "supersedes")):
                 raise serializers.ValidationError("Review the exact authority definition and disclosed lineage before teaching it.")
@@ -1316,6 +1349,7 @@ COMMANDS = {
     "record_rule_evaluation": RecordRuleEvaluation,
     "set_rule_policy": SetRulePolicy,
     "record_property_value": RecordPropertyValue,
+    "record_property_modifier": RecordPropertyModifier,
     "record_response_evidence": RecordResponseEvidence,
     "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,

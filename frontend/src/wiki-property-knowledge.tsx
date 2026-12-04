@@ -1,7 +1,71 @@
 import { useEffect, useRef, useState } from 'react'
-import { getDisclosureProperties, previewPropertyReading, type WikiDisclosureProperty, type WikiEntry, type WikiPropertyReadingDisclosure } from './wiki-api'
+import { getDisclosureProperties, previewPropertyReading, previewEffectiveProperty, type EffectivePropertyDisclosure,
+  type WikiDisclosureProperty, type WikiEntry, type WikiPropertyReadingDisclosure, type WikiRuleRevision } from './wiki-api'
 
 export type PropertyLessonFields = { source_kind: 'property_value'; source_id: string; about_tick: number; disclosure_digest: string }
+export type EffectivePropertyLessonFields = { source_kind: 'effective_property_assessment'; source_id: string;
+  property_subject_id: string; about_tick: number; disclosure_digest: string }
+
+export function EffectivePropertyFields({ worldId, token, observer, entries, declarations, at, sourceEdit, onChange, onProtectionChange }: {
+  worldId: string; token: string; observer: string; entries: WikiEntry[]; declarations: WikiRuleRevision[]; at: number; sourceEdit: number;
+  onChange: (fields: EffectivePropertyLessonFields | undefined) => void; onProtectionChange: (value: boolean) => void
+}) {
+  const [subject, setSubject] = useState(observer)
+  const [property, setProperty] = useState('')
+  const [tick, setTick] = useState(String(at))
+  const [review, setReview] = useState<EffectivePropertyDisclosure>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const active = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => active.current?.abort(), [sourceEdit])
+  useEffect(() => {
+    const assessment = review?.source_edit === sourceEdit ? review : undefined
+    onChange(assessment ? { source_kind: 'effective_property_assessment', source_id: property,
+      property_subject_id: subject, about_tick: Number(tick), disclosure_digest: assessment.digest } : undefined)
+    onProtectionChange(Boolean(assessment?.requires_author_only))
+  }, [review, property, subject, tick, sourceEdit, onChange, onProtectionChange])
+  function invalidate() {
+    active.current?.abort()
+    setReview(undefined); setBusy(false); setError('')
+    onChange(undefined); onProtectionChange(false)
+  }
+  async function inspect() {
+    invalidate()
+    const controller = new AbortController()
+    active.current = controller
+    setBusy(true)
+    try {
+      const result = await previewEffectiveProperty(worldId, token, subject, property, Number(tick), sourceEdit, controller.signal)
+      if (!controller.signal.aborted) setReview(result)
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Could not assess the effective property.')
+    } finally {
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+  const name = (id: string) => entries.find(entry => entry.id === id)?.name ?? 'Recorded entry'
+  const selected = review?.source_edit === sourceEdit ? review.assessment : undefined
+  const properties = [...new Set(declarations.filter(row => row.definition.purpose === 'property'
+    && row.definition.format_version === 5).map(row => row.definition.entry))]
+  return <fieldset><legend>Effective property assessment</legend>
+    <label className="field">Assessment subject<select value={subject} onChange={event => { invalidate(); setSubject(event.currentTarget.value) }}>
+      {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+    </select></label>
+    <label className="field">Assessed property<select required value={property} onChange={event => { invalidate(); setProperty(event.currentTarget.value) }}>
+      <option value="">Choose a property</option>{properties.map(id => <option key={id} value={id}>{name(id)}</option>)}
+    </select></label>
+    <label className="field">Assessment time<input type="number" min="0" max={Number.MAX_SAFE_INTEGER} required value={tick}
+      onChange={event => { invalidate(); setTick(event.currentTarget.value) }} /></label>
+    <button type="button" className="button secondary" disabled={!property || busy || tick === '' || !Number.isSafeInteger(Number(tick)) || Number(tick) < 0}
+      onClick={() => void inspect()}>{busy ? 'Assessing…' : 'Review effective property'}</button>
+    {selected && <section aria-label="Reviewed effective property"><h4>Effective property at time {selected.about_tick}</h4>
+      <p>{name(selected.subject.id)} · {name(selected.property)} · {selected.value?.decimal ?? selected.state}</p>
+      <p>The lesson shares this conclusion for the specified time. Its supporting records stay private.</p>
+      {review?.requires_author_only && <p>The subject or property requires an author-only lesson.</p>}
+    </section>}
+    {error && <p role="alert">{error}</p>}
+  </fieldset>
+}
 
 export function PropertyReadingFields({ worldId, token, observer, entries, at, onChange, onProtectionChange }: {
   worldId: string; token: string; observer: string; entries: WikiEntry[]; at: number;

@@ -4,7 +4,7 @@ from uuid import UUID, uuid5
 from django.core.exceptions import ValidationError
 from django.db.models import Exists, OuterRef, Q
 from .models import (WikiAnalysisContext, WikiAnalysisDependency, WikiAssertion, WikiEntry,
-    WikiEvent, WikiEventRulePlan, WikiGrantEvaluation, WikiLearnedAbility, WikiPropertyValue,
+    WikiEvent, WikiEventRulePlan, WikiGrantEvaluation, WikiLearnedAbility, WikiPropertyModifier, WikiPropertyValue,
     WikiResponseEvaluation, WikiRuleEvaluation, WikiRuleRevision)
 from .wiki_rule_revisions import matches_rule_time
 from .wiki_schema import ACTORS, DEFINITIONS, FIELDS
@@ -291,7 +291,13 @@ def _response_dependencies(deps, check):
                 deps.add("property:" + property_id, subject, tick, tick + 1)
     for read in check.result.get("inputs", []):
         deps.add("property:" + read["property_id"], read["subject"]["id"], tick, tick + 1)
+        for identity, fields in read.get("property_source_fields", {}).items():
+            deps.add("property:" + read["property_id"], identity, tick, tick + 1)
+            for field in fields:
+                deps.field(identity, field, tick, tick + 1)
         for evidence in read.get("evidence", []):
+            deps.add("meta:name", evidence["source_id"])
+        for evidence in read.get("modifier_evidence", []):
             deps.add("meta:name", evidence["source_id"])
 
 
@@ -423,7 +429,10 @@ def before_change(wiki, command):
         entries.update(str(identity) for identity in WikiAssertion.objects.filter(Q(opened_by_id=command["event_id"]) |
             Q(closed_by_id=command["event_id"]), entry__wiki=wiki).values_list("entry_id", flat=True))
     previous = WikiRuleRevision.objects.filter(pk=command.get("supersedes"), family__entry__wiki=wiki).first() if command["op"] == "save_definition_revision" and command.get("supersedes") else None
-    property_value = WikiPropertyValue.objects.filter(pk=command.get("supersedes"), subject__wiki=wiki).first() if command["op"] == "record_property_value" and command.get("supersedes") else None
+    property_value = None
+    property_models = {"record_property_value": WikiPropertyValue, "record_property_modifier": WikiPropertyModifier}
+    if command["op"] in property_models and command.get("supersedes"):
+        property_value = property_models[command["op"]].objects.filter(pk=command["supersedes"], subject__wiki=wiki).first()
     temporal_events = set()
     if command["op"] == "record_event_order" and command.get("revision_id"):
         from .models import WikiEventOrderEvidence
@@ -477,7 +486,7 @@ class Impact:
                 add("zone:" + zone, None, *interval)
         if op == "rename_entry":
             add("meta:name", command["entry_id"])
-        if op == "record_property_value":
+        if op in ("record_property_value", "record_property_modifier"):
             old = before["property"]
             start, end = command["from_tick"], command["until_tick"]
             add("property:" + command["property_id"], command["subject_id"], start, end)

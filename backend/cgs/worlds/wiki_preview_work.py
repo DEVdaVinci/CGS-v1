@@ -16,7 +16,7 @@ from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
 from .wiki_preview_profiles import (legacy_rating_cursor_supported, legacy_response_cursor_supported,
     preview_providers, author_preview_provider, authority_preview_request, authority_cursor_supported, AUTHOR_AUTHORITY_PROFILE,
-    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE, PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE, RETAINED_AUTHOR_RETENTION_SOURCE_PROFILE_V3)
+    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, PROPERTY_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE, PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE, RETAINED_AUTHOR_RETENTION_SOURCE_PROFILE_V3)
 
 
 def _authority_scope(work):
@@ -53,7 +53,7 @@ def _work_providers(work):
     if _authority_scope(work):
         return AUTHOR_AUTHORITY_PROFILE, None
     if work.kind == "preview_response":
-        return AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
+        return AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, PROPERTY_RESPONSE_PROFILE
     purpose = work.control_preview_purpose if hasattr(work, "control_preview_purpose") else work.payload.get("request", {}).get("purpose")
     return preview_providers(purpose) if _versioned_work(work) else (None, None)
 
@@ -61,6 +61,8 @@ def _work_providers(work):
 def _current_provider(work):
     if _source_work(work):
         return _provider(work) in _work_providers(work)
+    if work.kind == "preview_response":
+        return _provider(work) in (AUTHOR_RESPONSE_PROFILE, PROPERTY_RESPONSE_PROFILE)
     return not _versioned_work(work) or _provider(work) == _work_providers(work)[0]
 
 
@@ -235,6 +237,13 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
             from .wiki_authority_runtime import require_authority_runtime
             require_authority_runtime(force=True)
         provider = author_preview_provider(kind, request, authority=authority)
+        if kind == "preview_response" and wiki.edit_counter == source_edit:
+            from .models import WikiRuleRevision
+            from .wiki_responses import response_uses_property_policies
+            emission = WikiRuleRevision.objects.select_related("family__entry__wiki").filter(
+                pk=request["emission_revision"], family__entry__wiki=wiki, definition__purpose="emission").first()
+            if emission is not None and response_uses_property_policies(world_id, emission, request["tick"]):
+                provider = PROPERTY_RESPONSE_PROFILE
         generated = f"{account_id}:{kind}:{digest}" + (":" + provider if provider is not None else "")
         key = str(request_key or uuid5(UUID(str(world_id)), generated))
         work = work_summaries(claim=True).select_for_update(of=("self",)).filter(
@@ -276,7 +285,8 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             captured = WikiWorld.objects.filter(pk=world_id).annotate(captured=Now()).values_list("captured", flat=True).get().isoformat()
             from .wiki_actor_mechanisms import MECHANISM_PROFILE
             from .wiki_grant_knowledge import USE_PROFILE
-            from .wiki_actor_responses import RESPONSE_PROFILE
+            from .wiki_actor_responses import EFFECTIVE_PROPERTY_RESPONSE_PROFILE, RESPONSE_PROFILE
+            from django.conf import settings
             from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
             from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
             from .wiki_authority_knowledge import ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE
@@ -285,9 +295,10 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             authority_lesson = lesson_format == 5 and lesson_profile == AUTHORITY_LESSON_PROFILE
             if request.get("query_mode") and purpose != "response":
                 raise CgsError(422, "INVALID_ACTOR_QUERY_MODE", "Choose a taught response for this conditional response query.")
+            response_profile = EFFECTIVE_PROPERTY_RESPONSE_PROFILE if settings.WIKI_PROPERTY_POLICY_WRITES else RESPONSE_PROFILE
             request = {**request, "_captured_at": captured,
                 "_actor_profile": ACTOR_AUTHORITY_PROFILE if authority_lesson else ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
-                    else RESPONSE_PROFILE if purpose == "response" and request.get("query_mode") == "response"
+                    else response_profile if purpose == "response" and request.get("query_mode") == "response"
                     else MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
                 "_belief_capture_version": 2}
             if authority_lesson:
@@ -299,7 +310,7 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
                 raise CgsError(422, "ACTOR_CAPTURE_UNFINISHED", "The permitted belief capture exceeded its bounded profile; no preview was created.") from error
             scope = {key: request[key] for key in ("actor", "definition_observation", "learned_by", "tick", "_captured_at")}
             work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id,
-                kind="preview_actor_response" if request["_actor_profile"] == RESPONSE_PROFILE
+                kind="preview_actor_response" if request["_actor_profile"] == response_profile
                     else "preview_actor_use" if request["_actor_profile"] == USE_PROFILE else "preview_actor",
                 source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter, payload={"request": request, "preview_key": key,
                     "preview_digest": digest_json(request), "actor_digest": digest, "actor_scope": scope,

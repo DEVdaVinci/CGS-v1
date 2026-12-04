@@ -5,7 +5,7 @@ import {
   assertionIntervalText, causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
   type WikiFinding, type WikiGrantEvaluation, type WikiLearnedAbility, type WikiHistoryPanel, type WikiLinkedFact, type WikiLocation, type WikiSection, type WikiRetentionRepairGoal,
-  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView, type WikiAuthorityRevision,
+  type WikiLibraryPurpose, type WikiPropertyRecord, type WikiPropertyModifier, type WikiRuleRevision, type WikiRuleCandidate, type WikiEvent, type WikiValue, type WikiView, type WikiAuthorityRevision,
 } from './wiki-api'
 import { fieldName, formatFieldValue, kindLabel, type ArticleEdit, WikiCalendarForm, WikiEditForm, WikiEntryForm, WikiEventForm, WikiEventReportForm, WikiEvidenceForm } from './wiki-forms'
 import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
@@ -16,7 +16,7 @@ import { ComposedActivationForm } from './wiki-action-composition'
 import { GrantRepairReview } from './wiki-repairs'
 import { RetentionRepairHistory } from './wiki-retention-repair-history'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
-import { LibraryDefinitionForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
+import { LibraryDefinitionForm, PropertyModifierForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
 import { WikiCheckingIndex } from './wiki-checking-index'
 import { ActorKnowledge } from './wiki-actor-knowledge'
@@ -69,6 +69,7 @@ type RuleEdit =
   | { kind: 'rule-review'; event: WikiEvent; candidate?: WikiRuleCandidate }
   | { kind: 'library-definition'; purpose: WikiLibraryPurpose; revision?: WikiRuleRevision }
   | { kind: 'property-value'; record?: WikiPropertyRecord }
+  | { kind: 'property-modifier'; record?: WikiPropertyModifier }
   | { kind: 'shared-preview'; emission: WikiRuleRevision }
   | { kind: 'operational-rule'; revision?: WikiRuleRevision }
   | { kind: 'operational-preview'; revision: WikiRuleRevision }
@@ -709,9 +710,11 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         </div>)}
       </section>}
       {!view.viewpoint && <SharedLibraryPanel worldId={display.worldId} entry={article.entry} library={view.shared_library ?? []}
-        values={article.property_values ?? []} history={article.response_history ?? []} historyPage={article.response_history_page} entries={view.entries} href={display.entryHref}
+        values={article.property_values ?? []} modifiers={article.property_modifiers ?? []}
+        history={article.response_history ?? []} historyPage={article.response_history_page} entries={view.entries} href={display.entryHref}
         onDefine={edit && ((purpose, revision) => edit({ kind: 'library-definition', purpose, revision }))}
         onValue={edit && (record => edit({ kind: 'property-value', record }))}
+        onModifier={view.property_policy_authoring && edit ? record => edit({ kind: 'property-modifier', record }) : undefined}
         onPreview={preview && (emission => preview({ kind: 'shared-preview', emission }))} />}
       {!view.viewpoint && article.activation_rules && (
         <section className="wiki-block" aria-label="Activation rules">
@@ -1674,8 +1677,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
                   {editing?.kind === 'library-definition' && activeArticle && <LibraryDefinitionForm {...actions}
                     entry={activeArticle.entry} purpose={editing.purpose} revision={editing.revision}
-                    entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
+                    entries={view.entries} library={view.shared_library ?? []} at={view.at} propertyPolicies={view.property_policy_authoring} />}
                   {editing?.kind === 'property-value' && activeArticle && <PropertyValueForm {...actions}
+                    entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
+                  {editing?.kind === 'property-modifier' && activeArticle && <PropertyModifierForm {...actions}
                     entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
                   {editing?.kind === 'shared-preview' && view.edit_counter !== undefined && <SharedResponsePreview {...actions}
                     canSave={canBuild}
@@ -1707,7 +1712,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         && editing.kind !== 'activation-preview' && editing.kind !== 'grant-repairs'
                         && editing.kind !== 'operational-rule' && editing.kind !== 'operational-preview'
                         && editing.kind !== 'authority-definition' && editing.kind !== 'authority-preview'
-                        && editing.kind !== 'library-definition' && editing.kind !== 'property-value' && editing.kind !== 'shared-preview'
+                        && editing.kind !== 'library-definition' && editing.kind !== 'property-value' && editing.kind !== 'property-modifier' && editing.kind !== 'shared-preview'
                         && editing.kind !== 'discovery-scope' && editing.kind !== 'rule-review'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
@@ -1726,7 +1731,8 @@ export function Wiki({ account, worldId, onAuthError }: {
                           knowledgePanel={isWikiActor(activeArticle.entry) && (!view.viewpoint || view.viewpoint.id === activeArticle.entry.id) &&
                             <ActorKnowledge key={activeArticle.entry.id + ':' + (view.viewpoint?.id ?? 'author') + ':' + view.at + ':' + JSON.stringify(activeArticle.artifact_knowledge)} worldId={worldId} accountId={account.account_id} token={account.csrf_token}
                               article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} viewpoint={view.viewpoint?.id} onSave={canBuild ? save : undefined} busy={navigationLocked}
-                              authorityEnabled={view.authority_knowledge_authoring} sourceEdit={view.edit_counter} />}
+                              authorityEnabled={view.authority_knowledge_authoring} sourceEdit={view.edit_counter}
+                              propertyPolicies={view.property_policy_authoring ? view.shared_library : undefined} />}
                           breadcrumbs={<nav className="wiki-breadcrumbs" aria-label="Article location">
                             <WorkspaceLink className="wiki-reference" href={sectionHref('overview')} disabled={navigationLocked}
                               onFollow={() => selectSection('overview')}>World overview</WorkspaceLink>

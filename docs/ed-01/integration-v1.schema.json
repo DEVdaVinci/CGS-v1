@@ -534,7 +534,7 @@
       "type": "object",
       "properties": {
         "format_version": {
-          "enum": [2, 3, 4]
+          "enum": [2, 3, 4, 5]
         },
         "enactment": {
           "oneOf": [
@@ -640,7 +640,8 @@
         {"if": {"required": ["revision_intent"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"enum": [3, 4]}}}},
         {"if": {"required": ["format_version"], "properties": {"format_version": {"enum": [3, 4]}}}, "then": {"required": ["revision_intent"]}},
         {"if": {"required": ["enactment"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}},
-        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}, "then": {"required": ["enactment"]}}
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}, "then": {"required": ["enactment"]}},
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 5}}}, "then": {"properties": {"purpose": {"const": "property"}}}}
       ]
     },
     "Selection": {

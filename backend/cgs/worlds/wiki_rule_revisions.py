@@ -81,6 +81,12 @@ def save_rule_revision(wiki, command):
         from .wiki_authority_definitions import AUTHORITY_REGISTRY
         if definition["registry"] != AUTHORITY_REGISTRY or "outputs" in definition or definition.get("stages"):
             reject("UNSUPPORTED_DEFINITION_FORMAT", "Use the registered explicit revision-intent reader.")
+    elif definition.get("format_version") == 5:
+        from django.conf import settings
+        if definition["purpose"] != "property" or "outputs" in definition or definition.get("stages"):
+            reject("UNSUPPORTED_DEFINITION_FORMAT", "Use property policy format only on a property declaration.")
+        if not getattr(settings, "WIKI_PROPERTY_POLICY_WRITES", False):
+            raise CgsError(503, "PROPERTY_POLICY_AUTHORING_UNAVAILABLE", "Property policies require their compatible deployment.")
     elif ("outputs" in definition or "format_version" in definition) and (
             definition.get("format_version") != 2 or definition["purpose"] not in ("use", "mechanism")):
         reject("UNSUPPORTED_DEFINITION_FORMAT", "Named outputs require the registered version 2 mechanism/composition reader.")

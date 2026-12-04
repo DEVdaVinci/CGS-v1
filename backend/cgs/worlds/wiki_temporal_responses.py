@@ -28,10 +28,11 @@ from .wiki_temporal_regions import RegionalValue, evaluate_regions
 from .wiki_temporal_source import temporal_visible_source
 from .wiki_temporal_work import TemporalContinuation, bounded_temporal_profile, temporal_continuation
 from .wiki_work_budget import CandidateInputsPending, charge_nodes, retain_output
-from .wiki_preview_profiles import AUTHOR_RESPONSE_PROFILE
+from .wiki_preview_profiles import AUTHOR_RESPONSE_PROFILE, PROPERTY_RESPONSE_PROFILE
 
 
 RESPONSE_HISTORY_PROFILE = AUTHOR_RESPONSE_PROFILE
+PROPERTY_RESPONSE_HISTORY_PROFILE = PROPERTY_RESPONSE_PROFILE
 MAX_INPUTS = 512
 
 
@@ -145,8 +146,10 @@ def _capture_base(wiki, account_id, emission_id, targets, tick, source_edit):
 
 
 class _CapturedResponse:
-    def __init__(self, snapshot, region, readers, *, positions=True):
+    def __init__(self, snapshot, region, readers, *, positions=True, property_readers=None):
         self.snapshot = snapshot
+        self.region = region
+        self.property_readers = property_readers or {}
         self.wiki = SimpleNamespace(pk=UUID(snapshot["world"]), edit_counter=snapshot["source_edit"])
         self.emission, self.stimulus = _loaded(snapshot["emission"]), _loaded(snapshot["stimulus"])
         self.interceptions = [_loaded(row) for row in snapshot["routes"]]
@@ -177,32 +180,49 @@ class _CapturedResponse:
 
     def property_read(self, world, subject, property_id, tick):
         key = _property_key(str(subject.pk), str(property_id))
+        if key in self.property_readers:
+            return self.property_readers[key](self.region)
         if key not in self.snapshot["properties"]:
             raise _NeedResponseInput("property", (key, str(subject.pk), str(property_id)))
         return deepcopy(self.snapshot["properties"][key])
 
 
 def _prepare(snapshot):
-    if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) != (
-            "canonical_response_question", 1, RESPONSE_HISTORY_PROFILE):
+    if snapshot.get("kind") != "canonical_response_question" or (
+            snapshot.get("version"), snapshot.get("profile")) not in (
+            (1, RESPONSE_HISTORY_PROFILE), (2, PROPERTY_RESPONSE_HISTORY_PROFILE)):
         raise ValueError("Retain the compatible captured exposure reader.")
     if [row["subject"] for row in snapshot["positions"]] != snapshot["subjects"]:
         raise ValueError("The captured exposure position prefix is not complete.")
     points, constraints, readers = set(), {}, []
+
+    def join(graph):
+        points.update(graph.points)
+        for term in graph.constraints:
+            constraints.setdefault((term.left, term.right, term.upper), set()).update(term.evidence)
+
     for row in snapshot["positions"]:
         cap = row["snapshot"]
         if (cap["world"], cap["source_edit"], cap["query"]) != (snapshot["world"], snapshot["source_edit"], {"kind": "tick", "tick": snapshot["tick"]}):
             raise ValueError("A complete exposure question requires one canonical source and position.")
         graph, reader = prepare_captured_temporal_slot(cap)
-        points.update(graph.points)
-        for term in graph.constraints:
-            constraints.setdefault((term.left, term.right, term.upper), set()).update(term.evidence)
+        join(graph)
         readers.append(reader)
-    return SharedPlacement(points, [UpperBound(*key, tuple(sorted(refs))) for key, refs in sorted(constraints.items())]), readers
+    property_readers = {}
+    if snapshot["version"] == 2:
+        from .wiki_property_policy_capture import prepare_property_sources
+        for key, packet in snapshot["property_policies"].items():
+            if key != _property_key(packet["subject"], packet["property"]):
+                raise ValueError("Capture each policy under its exact property address.")
+            graphs, property_readers[key] = prepare_property_sources(packet, world=snapshot["world"],
+                source_edit=snapshot["source_edit"], tick=snapshot["tick"])
+            for graph in graphs:
+                join(graph)
+    return SharedPlacement(points, [UpperBound(*key, tuple(sorted(refs))) for key, refs in sorted(constraints.items())]), readers, property_readers
 
 
-def _case(snapshot, region, readers, pieces=None):
-    captured = _CapturedResponse(snapshot, region, readers)
+def _case(snapshot, region, readers, pieces=None, *, property_readers=None):
+    captured = _CapturedResponse(snapshot, region, readers, property_readers=property_readers)
     if pieces is not None:
         captured.cached = pieces.for_region(region)
     resource = preview_shared_response_numeric(snapshot["world"], None, snapshot["emission"]["id"], snapshot["targets"],
@@ -214,6 +234,11 @@ def _case(snapshot, region, readers, pieces=None):
         resource["result"]["outstanding"].extend("Zone membership needs evidence for " + captured.entry_for(row["subject"]).name + "." for row in missing)
     resource["result"]["visible_dependencies"] = list({row["id"]: row for row in [
         *resource["result"]["visible_dependencies"], *captured.position_refs.values()]}.values())
+    if snapshot["version"] == 2:
+        for row in resource["inputs"]:
+            captured.position_refs.update((ref["id"], ref) for ref in row.get("relationship_evidence", []))
+        resource["result"]["visible_dependencies"] = list({row["id"]: row for row in [
+            *resource["result"]["visible_dependencies"], *captured.position_refs.values()]}.values())[:512]
     resource["position_states"] = captured.positions
     # The source belongs to the question. Per-case packets retain domain facts,
     # permitting unchanged evidence to be recognized across later source edits.
@@ -229,9 +254,10 @@ def _domain(value):
 
 
 def replay_response_question(snapshot, *, progress=None, continuation=None):
-    graph, readers = _prepare(snapshot)
+    graph, readers, property_readers = _prepare(snapshot)
     pieces = _RegionalPieces(continuation, graph)
-    resolution = evaluate_regions(graph, lambda region: _case(snapshot, region, readers, pieces), progress=progress)
+    resolution = evaluate_regions(graph, lambda region: _case(snapshot, region, readers, pieces,
+        property_readers=property_readers), progress=progress)
     packets = [json.loads(row.value.value_json) for row in resolution.alternatives if row.value.state == "value"]
     captured = {key: value for key, value in snapshot.items() if key not in ("id", "graph", "regions")}
     captured.update(graph=graph.snapshot(), regions=[{"conditions": [_term(term) for term in row.conditions],
@@ -276,6 +302,8 @@ def replay_response_question(snapshot, *, progress=None, continuation=None):
                 row = deepcopy(alternatives[0])
                 for field in ("before", "delta", "after", "proposal"):
                     row.pop(field, None)
+                if snapshot["version"] == 2:
+                    row.pop("properties", None)
                 row.update(state="conditional", reason="Exposure or proposal depends on the captured history.")
                 result["receivers"].append(row)
         unit = reference(snapshot["emission"]["definition"], "stimulus", "stimulus")
@@ -305,13 +333,13 @@ def replay_response_question(snapshot, *, progress=None, continuation=None):
     result["position_assessments"] = assessments
     result["result"]["frame"] = {"world": snapshot["world"], "branch": snapshot["world"], "source_edit": snapshot["source_edit"],
         "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": snapshot["tick"]}]}, "perspective": {"kind": "canon"}}
-    result["temporal_history"] = {"kind": "preview_temporal_capture", "id": captured["id"], "profile": RESPONSE_HISTORY_PROFILE,
+    result["temporal_history"] = {"kind": "preview_temporal_capture", "id": captured["id"], "profile": snapshot["profile"],
         "world": snapshot["world"], "cases": len(packets), "conditional": not invariant, "state": resolution.state}
     return result, captured
 
 
 @bounded_temporal_profile
-def compute_response_question(world_id, account_id, emission_id, targets, tick, source_edit, invocation_id):
+def compute_response_question(world_id, account_id, emission_id, targets, tick, source_edit, invocation_id, *, property_policies=False):
     from .wiki_response_work import response_cache
     nested = connection.in_atomic_block
     active, cache = response_cache(), temporal_continuation()
@@ -327,13 +355,16 @@ def compute_response_question(world_id, account_id, emission_id, targets, tick, 
             if wiki.edit_counter != source_edit:
                 raise CgsError(409, "STALE_WIKI", "Reopen the current exposure question.")
             visible = temporal_visible_source(world_id, source_edit, nested=True)
-            descriptor = {"kind": "canonical_response_question", "version": 1, "profile": RESPONSE_HISTORY_PROFILE,
+            version, capture_profile = (2, PROPERTY_RESPONSE_HISTORY_PROFILE) if property_policies else (1, RESPONSE_HISTORY_PROFILE)
+            descriptor = {"kind": "canonical_response_question", "version": version, "profile": capture_profile,
                 "world": str(world_id), "source_edit": visible, "targets": sorted(set(targets)), "tick": tick, "invocation_id": str(invocation_id)}
             if cache is not None:
                 cache.bind({"principal": str(account_id), "emission": str(emission_id), "question": descriptor})
             snapshot = cache.inventory() if cache is not None else None
             if snapshot is None:
                 snapshot = {**descriptor, **_capture_base(wiki, account_id, emission_id, targets, tick, visible)}
+                if property_policies:
+                    snapshot["property_policies"] = {}
                 if cache is not None:
                     cache.capture_inventory(snapshot)
             prefix = [row["subject"] for row in snapshot["positions"]]
@@ -355,17 +386,26 @@ def compute_response_question(world_id, account_id, emission_id, targets, tick, 
                         raise CgsError(409, "STALE_WIKI", "The exposure source changed while it was read.")
                     return result, captured
                 except _NeedResponseInput as need:
-                    if len(snapshot["entries"]) + len(snapshot["properties"]) >= MAX_INPUTS:
+                    if len(snapshot["entries"]) + len(snapshot["properties"]) + len(snapshot.get("property_policies", {})) >= MAX_INPUTS:
                         raise TemporalProfileExceeded("captured response inputs")
+                    changed_graph = False
                     if need.kind == "entry":
                         entry = entry_for(wiki, need.identity)
                         snapshot["entries"][need.identity] = {"id": str(entry.pk), "kind": entry.kind, "name": entry.name}
                     else:
                         key, identity, property_id = need.identity
                         entry = entry_for(wiki, identity)
-                        snapshot["properties"][key] = property_read(world_id, entry, property_id, tick)
+                        if property_policies:
+                            from .wiki_responses import property_definition
+                            declaration = property_definition(world_id, property_id, tick)
+                            if declaration.definition.get("format_version") == 5:
+                                from .wiki_property_policy_capture import capture_property_sources
+                                snapshot["property_policies"][key] = capture_property_sources(wiki, account_id, entry, declaration, tick, visible)
+                                changed_graph = True
+                        if not changed_graph:
+                            snapshot["properties"][key] = property_read(world_id, entry, property_id, tick)
                     if cache is not None:
-                        cache.capture_inventory(snapshot)
+                        cache.capture_inventory(snapshot, reset_response_pieces=changed_graph)
     finally:
         if owned_cache:
             active.state["temporal"] = cache.state
@@ -387,7 +427,7 @@ def attach_response_proof(wiki, evaluation, resource):
     if capture["source_edit"] != evaluation.source_edit or capture["world"] != str(wiki.pk):
         raise ValueError("Persist response history only with its exact canonical evaluation source.")
     proof, created = WikiResponseTemporalProof.objects.get_or_create(evaluation=evaluation,
-        defaults={"source_edit": evaluation.source_edit, "profile": RESPONSE_HISTORY_PROFILE, "snapshot": capture})
+        defaults={"source_edit": evaluation.source_edit, "profile": capture["profile"], "snapshot": capture})
     if not created and proof.snapshot != capture:
         raise ValueError("One response evaluation cannot acquire incompatible captured histories.")
     resource["temporal_history"] = {**resource["temporal_history"], "kind": "response_temporal_proof", "id": str(proof.pk)}
@@ -402,7 +442,7 @@ def require_current_response_generation(work):
     from django.db.models import Q
     if WikiResponseEvaluation.all_objects.filter(publication=work,
             result__contact_basis="dated zone membership").filter(Q(result__provider_profile__isnull=True) |
-                ~Q(result__provider_profile=RESPONSE_HISTORY_PROFILE)).exists():
+                ~Q(result__provider_profile__in=(RESPONSE_HISTORY_PROFILE, PROPERTY_RESPONSE_HISTORY_PROFILE))).exists():
         raise CgsError(409, "RESPONSE_VALIDATOR_UPDATE_REQUIRED",
             "This staged response retains an earlier validator. Its cursor and artifacts are preserved. Retain the compatible validator or start a fresh save before publication.")
 
@@ -419,16 +459,17 @@ def read_response_history_evidence(world_id, account_id, identity, *, published=
         head = WikiWorld.objects.get(pk=world_id).edit_counter
         if published:
             query = WikiResponseTemporalProof.objects.filter(pk=identity, evaluation__emission__family__entry__wiki_id=world_id,
-                source_edit__lte=head, profile=RESPONSE_HISTORY_PROFILE)
+                source_edit__lte=head, profile__in=(RESPONSE_HISTORY_PROFILE, PROPERTY_RESPONSE_HISTORY_PROFILE))
             path = "snapshot"
         else:
             query = WikiRuleWork.objects.filter(wiki_id=world_id, principal_id=account_id, kind="preview_response", state="complete",
-                payload__provider_profile=RESPONSE_HISTORY_PROFILE, cursor__temporal__capture__id=str(identity))
+                payload__provider_profile__in=(RESPONSE_HISTORY_PROFILE, PROPERTY_RESPONSE_HISTORY_PROFILE),
+                cursor__temporal__capture__id=str(identity))
             path = "cursor__temporal__capture"
         row = query.annotate(case_page=RegionPage(F(path + "__regions"), offset=offset, end=offset + limit),
             case_count=Func(F(path + "__regions"), function="jsonb_array_length", output_field=IntegerField()),
             captured_events=CapturedEvents(F(path)), captured_tick=F(path + "__tick")).values(
-                "source_edit", "case_page", "case_count", "captured_events", "captured_tick").order_by("pk").first()
+            "source_edit", "case_page", "case_count", "captured_events", "captured_tick", "profile" if published else "payload__provider_profile").order_by("pk").first()
         if row is None:
             raise resource_unavailable()
         if not published and not historical and row["source_edit"] != head:
@@ -441,7 +482,8 @@ def read_response_history_evidence(world_id, account_id, identity, *, published=
             if resource is not None:
                 resource["result"]["frame"] = frame
             cases.append({"conditions": case["conditions"], "state": case["state"], "resource": resource})
-        return {"kind": "canonical_response_history_evidence", "version": 1, "profile": RESPONSE_HISTORY_PROFILE,
+        return {"kind": "canonical_response_history_evidence", "version": 1,
+            "profile": row["profile" if published else "payload__provider_profile"],
             "id": str(identity), "source_edit": row["source_edit"], "tick": row["captured_tick"], "historical": row["source_edit"] != head,
             "events": sorted(row["captured_events"], key=lambda item: item["id"]), "total_cases": row["case_count"],
             "next_offset": offset + limit if offset + limit < row["case_count"] else None, "cases": cases}

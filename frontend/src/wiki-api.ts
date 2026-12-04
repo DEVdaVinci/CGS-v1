@@ -247,7 +247,7 @@ type EventReportInput = Omit<WikiEventReport, 'id' | 'event_id'> & { event_id: s
 export type WikiWorldHome = { introduction: string; cover_map_id: string | null; featured: WikiEntry[] }
 export type WikiLibraryPurpose = 'property' | 'stimulus' | 'response' | 'emission' | 'interception'
 export type WikiRatingRule = {
-  format_version?: 2
+  format_version?: 2 | 5
   outputs?: Record<string, Expr>
   stages?: WikiStage[]
   family: string
@@ -382,6 +382,7 @@ export type WikiArticle = {
   discovery_scopes?: WikiRuleRevision[]
   library_definitions?: WikiRuleRevision[]
   property_values?: WikiPropertyRecord[]
+  property_modifiers?: WikiPropertyModifier[]
   response_history?: WikiResponseHistory[]
   response_history_page?: Omit<WikiResponseHistoryPage, 'history'>
   operational_rules?: WikiRuleRevision[]
@@ -451,6 +452,7 @@ export type WikiView = {
   mechanisms?: WikiRuleRevision[]
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
+  property_policy_authoring?: boolean
   rule_policy?: 'strict' | 'flag'
   operational_rules?: WikiRuleRevision[]
   world_name: string; at: number | null; viewpoint: WikiEntry | null; entries: WikiEntry[]; fields: WikiField[]
@@ -504,7 +506,7 @@ export type WikiCanonicalCommand = WikiCanonicalBasis & (
       active: boolean; end_relation?: 'same_boundary' })
 export type WikiCommand =
   | WikiCanonicalCommand
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean;
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
@@ -512,6 +514,9 @@ export type WikiCommand =
   | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string }
   | { op: 'continue_rule_discovery'; run_id: string }
   | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
+  | { op: 'record_property_modifier'; subject_id: string; property_id: string; operation: WikiPropertyModifier['operation'];
+      operand: WikiRuleValue; position: number; from_tick: number; until_tick: number | null; source_id: string;
+      author_only: boolean; supersedes: string | null }
   | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
   | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
   | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
@@ -670,13 +675,13 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
   state: 'queued' | 'leased' | 'expired' | 'computed' | 'failed' | 'stale' | 'historical' | 'cancelled'
   continuation_available: boolean; outstanding: string[]
 }
-export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'unsupported_artifact'; learned_at: number;
+export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'effective_property_assessment' | 'unsupported_artifact'; learned_at: number;
   profile?: string; lineage?: { revision: number; supersedes: string | null };
   learning_note?: string; learning_source_id?: string | null; author_only?: boolean; revision?: string; entry?: string;
   purpose?: string; roles?: Record<string, string>; holder?: string; ability?: string; issuer?: string;
   effective?: { from_tick: number; until_tick: number | null }; grant?: string; acquired_at?: number; ended_at?: number | null;
   assessment_tick?: number; acquisition?: string; retention?: string; status?: string; reason?: string; supersedes?: string | null;
-  subject?: { id: string; kind: string }; property?: string; value?: WikiRuleValue; about_tick?: number; stimulus?: string;
+  subject?: { id: string; kind: string }; property?: string; value?: WikiRuleValue; about_tick?: number; stimulus?: string; state?: string;
   assessment?: WikiTemporalAssessment; orders?: WikiDisclosedOrder[]; coverages?: WikiDisclosedCoverage[]; occurrences?: WikiDisclosedOccurrence[] }
 export type WikiDisclosedOccurrence = { id: string; name: string }
 export type WikiTemporalQuestion = { id: string; subject: { id: string; kind: string }; field: string; qualifier_id: string | null;
@@ -743,6 +748,15 @@ export function previewPropertyReading(worldId: string, token: string, propertyV
   return request<WikiPropertyReadingDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token }, signal,
     body: JSON.stringify({ kind: 'property_reading', property_value: propertyValue, tick }) })
+}
+export type EffectivePropertyDisclosure = {
+  source_edit: number; digest: string; requires_author_only: boolean;
+  assessment: { subject: { id: string; kind: string }; property: string; about_tick: number; state: string; value: WikiRuleValue | null }
+}
+export function previewEffectiveProperty(worldId: string, token: string, subject: string, property: string, tick: number, sourceEdit: number, signal: AbortSignal) {
+  return request<EffectivePropertyDisclosure>(wikiPath(worldId) + '/artifact-disclosures', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+    body: JSON.stringify({ kind: 'effective_property_assessment', subject_id: subject, property_id: property, tick, expected_edit: sourceEdit }) })
 }
 export type WikiGrantDisclosure = { kind: 'grant_assessment_disclosure'; version: 1; source_edit: number; digest: string;
   disclosure: { kind: 'grant_assessment'; grant: string; holder: string; ability: string; acquired_at: number; ended_at: number | null;
@@ -952,7 +966,15 @@ export function getWikiEventRules(worldId: string, eventId: string, offset = 0, 
 }
 export type WikiPropertyRecord = { id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null;
   source_id: string; author_only: boolean; supersedes: string | null; replaced: boolean }
-export type WikiPropertyRead = { property_id: string; property_name: string; unit_label: string; state: string; value: WikiRuleValue | null;
+type PropertyModifierEvidence = { id: string; property_id: string; from_tick: number; until_tick: number | null;
+  operation: 'add' | 'multiply' | 'replace'; operand: WikiRuleValue; position: number; source_id: string; source_name: string }
+export type WikiPropertyModifier = PropertyModifierEvidence & { author_only: boolean; replaced: boolean }
+type PropertyReading = { state: string; value: WikiRuleValue | null }
+export type WikiPropertyRead = PropertyReading & { property_id: string; property_name: string; unit_label: string;
+  property_sources?: { subject: string; raw: PropertyReading; baseline: PropertyReading; effective: PropertyReading; parents: string[] }[];
+  modifier_evidence?: PropertyModifierEvidence[];
+  property_issue?: string;
+  relationship_evidence?: { id: string; kind: string }[];
   evidence: { id: string; source_id: string; source_name: string; value: WikiRuleValue }[] }
 export type WikiResponseResource = {
   invocation_id: string; emission_revision: string; ability_id: string; ability_name?: string; stimulus_id?: string; unit_label?: string

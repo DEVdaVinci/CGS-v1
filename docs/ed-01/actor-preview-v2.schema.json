@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CGS actor knowledge previews v2",
-  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }, { "$ref": "#/$defs/TemporalAssessmentDisclosure" }, { "$ref": "#/$defs/AuthorityDefinitionDisclosure" }],
+  "oneOf": [{ "$ref": "#/$defs/ActorRequest" }, { "$ref": "#/$defs/ActorResult" }, { "$ref": "#/$defs/ActorWork" }, { "$ref": "#/$defs/GrantAssessmentDisclosure" }, { "$ref": "#/$defs/PropertyReadingDisclosure" }, { "$ref": "#/$defs/EffectivePropertyDisclosure" }, { "$ref": "#/$defs/TemporalAssessmentDisclosure" }, { "$ref": "#/$defs/AuthorityDefinitionDisclosure" }],
   "$defs": {
     "AuthorityDefinitionDisclosure": {
       "type": "object",
@@ -237,6 +237,34 @@
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "disclosure": { "$ref": "#/$defs/PropertyReading" }
       }, "required": ["kind", "version", "source_edit", "digest", "disclosure", "requires_author_only"], "additionalProperties": false
+    },
+    "EffectivePropertyAssessment": {
+      "type": "object", "properties": {
+        "kind": { "const": "effective_property_assessment" },
+        "profile": { "const": "cgs.captured-effective-property.v1" },
+        "subject": { "$ref": "integration-v1.schema.json#/$defs/Ref" },
+        "property": { "$ref": "integration-v1.schema.json#/$defs/Id" },
+        "about_tick": { "$ref": "integration-v1.schema.json#/$defs/Tick" },
+        "state": { "enum": ["value", "missing", "undetermined", "conflict"] },
+        "value": { "type": ["object", "null"] }
+      },
+      "required": ["kind", "profile", "subject", "property", "about_tick", "state", "value"],
+      "additionalProperties": false,
+      "if": { "properties": { "state": { "const": "value" } } },
+      "then": { "properties": { "value": { "allOf": [
+        { "$ref": "integration-v1.schema.json#/$defs/Value" },
+        { "type": "object", "properties": { "kind": { "const": "quantity" } } }
+      ] } } },
+      "else": { "properties": { "value": { "type": "null" } } }
+    },
+    "EffectivePropertyDisclosure": {
+      "type": "object", "properties": {
+        "kind": { "const": "effective_property_disclosure" }, "version": { "const": 1 },
+        "requires_author_only": { "type": "boolean" },
+        "source_edit": { "type": "integer", "minimum": 0 },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "assessment": { "$ref": "#/$defs/EffectivePropertyAssessment" }
+      }, "required": ["kind", "version", "source_edit", "digest", "assessment", "requires_author_only"], "additionalProperties": false
     },
     "ActorWork": {
       "type": "object",

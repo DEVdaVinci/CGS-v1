@@ -4,7 +4,8 @@ import { Actions, kindLabel, type FormActions } from './wiki-forms'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { getWikiResponseHistory, previewWikiResponse, type WikiEntry, type WikiLibraryPurpose, type WikiPropertyRecord, type WikiResponseHistory, type WikiResponseHistoryPage,
-  type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork, getWikiResponseTemporalHistory, type WikiResponseTemporalHistory, getWikiResponsePreviewByKey } from './wiki-api'
+  type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork, type WikiPropertyModifier,
+  getWikiResponseTemporalHistory, type WikiResponseTemporalHistory, getWikiResponsePreviewByKey } from './wiki-api'
 import { ApiError } from './api'
 
 type Atom = { kind?: string; value?: string | boolean; decimal?: string; unit?: string; ref?: { id: string; kind: string }; members?: Atom[] }
@@ -20,6 +21,13 @@ export function libraryMeta(revision: WikiRuleRevision | undefined, key: string)
 }
 const profile = (library: WikiRuleRevision[], entry: string) => library.find(row => row.definition.entry === entry)
 const choices = (event: React.ChangeEvent<HTMLSelectElement>) => [...event.currentTarget.selectedOptions].map(option => option.value)
+const propertyLinks = {
+  species: 'Species',
+  character_class: 'Class',
+  extra_class: 'Additional classes',
+  inherits_from: 'Parent definitions',
+}
+const modifierLabels = { add: 'Add', multiply: 'Multiply by', replace: 'Replace with' }
 function isLinearFormula(node: Node | undefined) {
   const conversion = node?.args?.[0], scale = node?.args?.[1], read = scale?.args?.[0], factor = scale?.args?.[1]
   return node?.operator === 'O11' && conversion?.operator === 'O08' && conversion.args?.[0]?.name === 'delivered'
@@ -28,14 +36,19 @@ function isLinearFormula(node: Node | undefined) {
     && factor?.kind === 'const' && factor.value?.kind === 'quantity' && factor.value.unit === 'scalar'
 }
 
-export function LibraryDefinitionForm({ entry, purpose, revision, library, entries, at, ...actions }: FormActions & {
+export function LibraryDefinitionForm({ entry, purpose, revision, library, entries, at, propertyPolicies, ...actions }: FormActions & {
   entry: WikiEntry; purpose: WikiLibraryPurpose; revision?: WikiRuleRevision; library: WikiRuleRevision[]; entries: WikiEntry[]; at: number | null
+  propertyPolicies?: boolean
 }) {
   const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
   const [rootClause] = useState(() => revision?.definition.expression.clause ?? crypto.randomUUID())
   const [stage] = useState(() => libraryMeta(revision, 'stage').ref?.id ?? crypto.randomUUID())
   const [scalar, setScalar] = useState(libraryMeta(revision, 'unit').value === 'scalar')
   const [subjectKinds, setSubjectKinds] = useState(() => libraryMeta(revision, 'kinds').members?.map(member => String(member.value)) ?? ['item', 'organism', 'person'])
+  const [inheritance, setInheritance] = useState(String(libraryMeta(revision, 'inheritance').value ?? 'none'))
+  const [inheritanceFields, setInheritanceFields] = useState(() => libraryMeta(revision, 'inheritance_fields').members?.map(member => String(member.value)) ?? [])
+  const [modifiers, setModifiers] = useState(String(libraryMeta(revision, 'modifiers').value ?? 'none'))
+  const propertyPolicy = purpose === 'property' && (inheritance !== 'none' || modifiers !== 'none' || revision?.definition.format_version === 5)
   const [stimulus, setStimulus] = useState(libraryMeta(revision, 'stimulus').ref?.id ?? '')
   const [response, setResponse] = useState(libraryMeta(revision, 'response').ref?.id ?? '')
   const [distribution, setDistribution] = useState(String(libraryMeta(revision, 'distribution').value ?? 'contacts'))
@@ -60,7 +73,11 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
     const string = (key: string) => String(values.get(key) ?? '')
     let node: ReturnType<typeof call>
     if (purpose === 'property') node = call('O01', [], { unit: text(scalar ? 'scalar' : entry.id), unit_label: text(string('unit_label')),
-      inheritance: text('none'), kinds: lit('collection', { members: subjectKinds.map(value => ({ kind: 'text', value })) }) }, rootClause)
+      inheritance: text(inheritance), kinds: lit('collection', { members: subjectKinds.map(value => ({ kind: 'text', value })) }),
+      ...(propertyPolicy ? {
+        inheritance_fields: lit('collection', { members: (inheritance === 'none' ? [] : inheritanceFields).map(value => ({ kind: 'text', value })) }),
+        source_precedence: text('own_then_peers'), modifiers: text(modifiers),
+      } : {}) }, rootClause)
     else if (purpose === 'stimulus') node = call('O01', [], { unit: text(entry.id), unit_label: text(string('unit_label')), allocation: text('per_contact') }, rootClause)
     else if (purpose === 'response') {
       const old = revision?.definition.expression as Node | undefined
@@ -82,6 +99,7 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
     actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
       policy: string('policy') as 'strict' | 'flag', definition: {
         family, entry: entry.id, purpose, result_domain: purpose, expression: node,
+        ...(propertyPolicy ? { format_version: 5 as const } : {}),
         roles: purpose === 'response' ? { receiver: 'entity', delivered: 'quantity' } : {},
         registry: '00000000-0000-4000-8000-000000000019', source: sources,
         effective: revision ? { ...revision.definition.effective, terms: revision.definition.effective.terms.map(term => term.kind === 'lower' ? { ...term, tick: start } : term) }
@@ -98,7 +116,22 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
           <option value="counter">World-defined counter</option><option value="scalar">Dimensionless scalar</option></select></label>
         <label className="field">Compatible subject types<select multiple required value={subjectKinds} onChange={event => setSubjectKinds(choices(event))}>
           {Object.entries(kindLabel).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
-        </select></label><p>Values are explicit. Species or material averages are not inherited by this property.</p>
+        </select></label>
+        {propertyPolicies ? <>
+          <label className="field">Property value sources<select value={inheritance} onChange={event => setInheritance(event.currentTarget.value)}>
+            <option value="none">Explicit values only</option>
+            <option value="linked_sources_v1">Use linked values when no direct value is recorded</option>
+          </select></label>
+          {inheritance !== 'none' && <>
+            <label className="field">Linked sources<select multiple required value={inheritanceFields} onChange={event => setInheritanceFields(choices(event))}>
+              {Object.entries(propertyLinks).map(([field, label]) => <option key={field} value={field}>{label}</option>)}
+            </select></label>
+            <p>Direct values take precedence. Selected linked sources must agree and have evidence.</p>
+          </>}
+          <label className="field">Property modifiers<select value={modifiers} onChange={event => setModifiers(event.currentTarget.value)}>
+            <option value="none">No modifiers</option><option value="ordered_v1">Apply in authored order</option>
+          </select></label>
+        </> : <p>Property values are recorded explicitly.</p>}
       </>}
       {['response', 'emission', 'interception'].includes(purpose) && entrySelect('Stimulus', stimulus, setStimulus, entries.filter(item => item.kind === 'stimulus'))}
       {purpose === 'response' && <>
@@ -210,6 +243,19 @@ export function ResponseTrace({ resource, entries, href }: { resource: WikiRespo
       {row.state === 'ready' ? <p>Proposed increment +{row.delta?.decimal} {row.output_label} · {row.before?.decimal} → {row.after?.decimal}</p> : <p>{row.reason}</p>}
       <ul>{row.properties?.map(read => <li key={read.property_id}>
         {read.property_name ?? name(read.property_id)} · {read.state === 'value' ? `${read.value?.decimal} ${read.unit_label}` : read.state}
+        {read.property_sources && <details><summary>Property sources and effective values</summary>
+          <ul>{read.property_sources.map(source => <li key={source.subject}>
+            <a href={href(source.subject, null)}>{name(source.subject)}</a>
+            {' · Raw '}{source.raw.value?.decimal ?? source.raw.state}
+            {' · Effective '}{source.effective.value?.decimal ?? source.effective.state}
+            {source.parents.length > 0 && <> · Linked sources {source.parents.map((id, index) =>
+              <span key={id}>{index > 0 && ', '}<a href={href(id, null)}>{name(id)}</a></span>)}</>}
+          </li>)}</ul>
+        </details>}
+        {read.property_issue === 'PROPERTY_MODIFIER_ORDER_CONFLICT' && <p>Active modifiers share a position in the authored order.</p>}
+        {read.modifier_evidence && read.modifier_evidence.length > 0 && <ul>{read.modifier_evidence.map(modifier =>
+          <li key={modifier.id}>{modifier.position}. {modifierLabels[modifier.operation]} {modifier.operand.decimal}
+            {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a></li>)}</ul>}
         <ul>{read.evidence.map(evidence => <li key={evidence.id}>Captured {evidence.value.decimal}{' · '}
           <a href={href(evidence.source_id, null)}>{evidence.source_name ?? name(evidence.source_id)}</a></li>)}</ul>
       </li>)}</ul>
@@ -334,11 +380,57 @@ function SharedResponseHistory({ worldId, entryId, history, page, entries, href 
   </section>
 }
 
-export function SharedLibraryPanel({ worldId, entry, library, values, history, historyPage, entries, href, onDefine, onValue, onPreview }: {
+const allowsModifiers = (library: WikiRuleRevision[], kind: string) => library.filter(row =>
+  row.definition.purpose === 'property' && libraryMeta(row, 'modifiers').value === 'ordered_v1'
+    && libraryMeta(row, 'kinds').members?.some(member => member.value === kind))
+
+export function PropertyModifierForm({ entry, record, library, entries, at, ...actions }: FormActions & {
+  entry: WikiEntry; record?: WikiPropertyModifier; library: WikiRuleRevision[]; entries: WikiEntry[]; at: number | null
+}) {
+  const title = record ? 'Correct property modifier' : 'Record property modifier'
+  const [property, setProperty] = useState(record?.property_id ?? '')
+  const [operation, setOperation] = useState<WikiPropertyModifier['operation']>(record?.operation ?? 'add')
+  const declaration = profile(library, property)
+  return <form className="wiki-form" aria-label={title} onSubmit={event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const until = String(data.get('until') ?? '')
+    actions.onSave({ op: 'record_property_modifier', subject_id: entry.id, property_id: property, operation,
+      operand: { kind: 'quantity', decimal: String(data.get('operand')), unit: operation === 'multiply' ? 'scalar' : String(libraryMeta(declaration, 'unit').value) },
+      position: Number(data.get('position')), from_tick: Number(data.get('from')), until_tick: until ? Number(until) : null,
+      source_id: String(data.get('source')), author_only: data.has('private'), supersedes: record?.id ?? null })
+  }}>
+    <h2>{title}</h2><p>{entry.name}</p>
+    <fieldset disabled={actions.busy}><legend>Modifier</legend>
+      <label className="field">Property<select value={property} required disabled={!!record} onChange={event => setProperty(event.currentTarget.value)}>
+        <option value="">Choose a property</option>
+        {allowsModifiers(library, entry.kind).map(row => <option key={row.id} value={row.definition.entry}>
+          {entries.find(item => item.id === row.definition.entry)?.name}</option>)}
+      </select></label>
+      <label className="field">Operation<select value={operation} onChange={event => setOperation(event.currentTarget.value as typeof operation)}>
+        {Object.entries(modifierLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select></label>
+      <label className="field">Operand<input name="operand" required inputMode="decimal" defaultValue={record?.operand.decimal ?? ''} /></label>
+      <label className="field">Position in order<input type="number" name="position" min="0" max="1000000" required defaultValue={record?.position ?? ''} /></label>
+      <p>Lower positions apply first. Active modifiers at the same position conflict.</p>
+      <label className="field">Effective from<input name="from" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required defaultValue={record?.from_tick ?? at ?? ''} /></label>
+      <label className="field">Effective until (exclusive)<input name="until" type="number" min="0" max={Number.MAX_SAFE_INTEGER} defaultValue={record?.until_tick ?? ''} /></label>
+      <label className="field">Modifier source<select name="source" required defaultValue={record?.source_id ?? ''}>
+        <option value="">Choose evidence</option>
+        {entries.filter(item => item.kind === 'source').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      <label><input type="checkbox" name="private" defaultChecked={record?.author_only} /> Author-only modifier</label>
+    </fieldset>
+    <Actions {...actions} submit="Save property modifier" />
+  </form>
+}
+
+export function SharedLibraryPanel({ worldId, entry, library, values, modifiers, history, historyPage, entries, href, onDefine, onValue, onModifier, onPreview }: {
   worldId: string; historyPage?: Omit<WikiResponseHistoryPage, 'history'>;
   entry: WikiEntry; library: WikiRuleRevision[]; values: WikiPropertyRecord[]; history: WikiResponseHistory[]; entries: WikiEntry[];
   href: (id: string, at: number | null) => string; onDefine?: (purpose: WikiLibraryPurpose, revision?: WikiRuleRevision) => void;
-  onValue?: (record?: WikiPropertyRecord) => void; onPreview?: (emission: WikiRuleRevision) => void
+  modifiers: WikiPropertyModifier[]; onValue?: (record?: WikiPropertyRecord) => void;
+  onModifier?: (record?: WikiPropertyModifier) => void; onPreview?: (emission: WikiRuleRevision) => void
 }) {
   const own = library.filter(row => row.definition.entry === entry.id)
   const native = ['property', 'stimulus', 'response'].includes(entry.kind) ? entry.kind as WikiLibraryPurpose : undefined
@@ -353,13 +445,26 @@ export function SharedLibraryPanel({ worldId, entry, library, values, history, h
         {purpose === 'emission' && <p>Stimulus: {name(libraryMeta(current, 'stimulus').ref?.id ?? '')}{' · '}
           <a href={href(libraryMeta(current, 'response').ref?.id ?? '', null)}>{name(libraryMeta(current, 'response').ref?.id ?? '')}</a>
           {' · Latest response revision '}{profile(library, libraryMeta(current, 'response').ref?.id ?? '')?.revision}</p>}
-        {purpose === 'property' && <p>Unit: {String(libraryMeta(current, 'unit_label').value)} · Explicit values</p>}
+        {purpose === 'property' && <p>{String(libraryMeta(current, 'unit_label').value)} · {libraryMeta(current, 'inheritance').value === 'linked_sources_v1'
+          ? libraryMeta(current, 'inheritance_fields').members?.map(member => propertyLinks[member.value as keyof typeof propertyLinks]).join(', ')
+          : 'Explicit values only'}{libraryMeta(current, 'modifiers').value === 'ordered_v1' && ' · Ordered modifiers'}</p>}
         {purpose === 'stimulus' && <p>{String(libraryMeta(current, 'unit_label').value)} per eligible contact</p>}
         {purpose === 'response' && <p>Accepts {name(libraryMeta(current, 'stimulus').ref?.id ?? '')} and proposes {name(libraryMeta(current, 'output').ref?.id ?? '')} changes.</p>}
       </> : <p>No declaration recorded.</p>}
       {onDefine && <button className="button secondary" type="button" onClick={() => onDefine(purpose, current)}>{current ? 'Edit' : 'New'} {purpose === 'response' ? 'shared response' : purpose === 'emission' ? 'emission' : purpose + ' declaration'}</button>}
       {purpose === 'emission' && current && onPreview && <button className="button secondary" type="button" onClick={() => onPreview(current)}>Preview shared response</button>}
     </section>}
+    {(modifiers.length > 0 || !!onModifier && allowsModifiers(library, entry.kind).length > 0) &&
+      <section className="wiki-block" aria-label="Property modifiers"><div className="wiki-card-heading"><h2>Property modifiers</h2>
+        {onModifier && <button className="button secondary" type="button" onClick={() => onModifier()}>Record property modifier</button>}</div>
+        {modifiers.map(modifier => <div key={modifier.id} id={'wiki-property-modifier-' + modifier.id}>
+          <p>{name(modifier.property_id)} · {modifier.position}. {modifierLabels[modifier.operation]} {modifier.operand.decimal}
+            {' · From time '}{modifier.from_tick}{modifier.until_tick !== null ? ` until ${modifier.until_tick} (exclusive)` : ''}
+            {modifier.replaced ? ' · Superseded' : ''}{modifier.author_only ? ' · Author only' : ''}
+            {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a></p>
+          {!modifier.replaced && onModifier && <button className="button secondary" type="button" onClick={() => onModifier(modifier)}>Correct property modifier</button>}
+        </div>)}
+      </section>}
     {canHaveValues && <section className="wiki-block" aria-label="World properties"><div className="wiki-card-heading"><h2>World properties</h2>
       {onValue && <button type="button" className="button secondary" onClick={() => onValue()}>Record property value</button>}</div>
       {values.length === 0 && <p>No property values recorded.</p>}{values.map(value => <div key={value.id} id={'wiki-property-value-' + value.id}>

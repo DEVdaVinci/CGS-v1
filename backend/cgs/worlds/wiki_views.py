@@ -253,6 +253,14 @@ class WikiGrantDisclosureView(CgsView):
             data = form.validated_data
             return Response(preview_temporal_disclosure(parse_id(world_id, "world_id"), request.user.pk,
                 data["evaluation"], data["snapshot"], data["question"], order_ids=data["order_ids"], coverage_ids=data["coverage_ids"]))
+        if request.data.get("kind") == "effective_property_assessment":
+            from .wiki_schema import EffectivePropertyDisclosureInput
+            from .wiki_effective_property import preview_effective_property_disclosure
+            form = EffectivePropertyDisclosureInput(data=request.data)
+            form.is_valid(raise_exception=True)
+            data = form.validated_data
+            return Response(preview_effective_property_disclosure(parse_id(world_id, "world_id"), request.user.pk,
+                data["subject_id"], data["property_id"], data["tick"], data["expected_edit"]))
         if request.data.get("kind") == "property_reading":
             from .wiki_schema import PropertyDisclosureInput
             from .wiki_property_knowledge import preview_property_reading

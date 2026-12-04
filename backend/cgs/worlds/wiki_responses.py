@@ -113,13 +113,17 @@ def validate_library_definition(wiki, definition):
             raise InvalidExpression("Choose a supported library declaration.")
         bindings = expression["bindings"]
         if purpose == "property":
-            if expression["operator"] != "O01" or expression["args"] or definition["roles"] or set(bindings) != {"kinds", "unit", "unit_label", "inheritance"}:
+            from .wiki_property_policies import property_policy
+            policy_version = definition.get("format_version", 1)
+            if expression["operator"] != "O01" or expression["args"] or definition["roles"] or (
+                    policy_version == 1 and set(bindings) != {"kinds", "unit", "unit_label", "inheritance"}):
                 raise InvalidExpression("Declare compatible kinds, unit and explicit inheritance policy.")
             allowed = kinds(definition)
             if not allowed or any(kind not in ENTITY_KINDS for kind in allowed) or len(allowed) != len(set(allowed)):
                 raise InvalidExpression("Choose distinct compatible subject types.")
-            if unit(definition) not in ("scalar", str(entry.pk)) or metadata(definition, "inheritance", "text")["value"] != "none":
+            if unit(definition) not in ("scalar", str(entry.pk)):
                 raise InvalidExpression("Use a scalar or this property's counter unit with explicit values.")
+            property_policy(definition)
             metadata(definition, "unit_label", "text")
             previous = WikiRuleRevision.objects.filter(family__entry=entry, definition__purpose="property").order_by("-source_edit").first()
             if previous and WikiPropertyValue.objects.filter(property=entry).exists():
@@ -401,21 +405,38 @@ def preview_shared_response_numeric(world_id, account_id, emission_id, targets, 
         return resource
 
 
+def response_uses_property_policies(world_id, emission, tick):
+    candidates = heads(world_id, "property", tick)
+    policies = {str(row.family.entry_id) for row in candidates if row.definition.get("format_version") == 5}
+    if not policies:
+        return False
+    stimulus = reference(emission.definition, "stimulus", "stimulus")
+    for response in heads(world_id, "response", tick):
+        if reference(response.definition, "stimulus", "stimulus") != stimulus:
+            continue
+        _, output, required, _ = response_profile(emission.family.entry.wiki, response.definition)
+        if policies & (required | {output}):
+            return True
+    return False
+
+
 def preview_shared_response(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id, *, provider_profile=None):
-    from .wiki_preview_profiles import AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE
+    from .wiki_preview_profiles import AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, PROPERTY_RESPONSE_PROFILE
     if provider_profile == LEGACY_AUTHOR_RESPONSE_PROFILE:
         return preview_shared_response_numeric(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id)
     wiki_access(world_id, account_id)
-    emission = WikiRuleRevision.objects.filter(pk=emission_id, family__entry__wiki_id=world_id, definition__purpose="emission").first()
+    emission = WikiRuleRevision.objects.select_related("family__entry__wiki").filter(pk=emission_id, family__entry__wiki_id=world_id, definition__purpose="emission").first()
     if emission is None:
         raise resource_unavailable()
     from .wiki_temporal_responses import CapturedResponseResource, compute_response_question, zone_needs_shared_history
-    if metadata(emission.definition, "distribution", "text")["value"] != "zone" or not zone_needs_shared_history(world_id, emission, tick):
+    policies = provider_profile == PROPERTY_RESPONSE_PROFILE or (
+        provider_profile is None and response_uses_property_policies(world_id, emission, tick))
+    if not policies and (metadata(emission.definition, "distribution", "text")["value"] != "zone" or not zone_needs_shared_history(world_id, emission, tick)):
         resource = preview_shared_response_numeric(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id)
         resource["provider_profile"] = AUTHOR_RESPONSE_PROFILE
         return resource
-    resource, capture = compute_response_question(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id)
-    resource["provider_profile"] = AUTHOR_RESPONSE_PROFILE
+    resource, capture = compute_response_question(world_id, account_id, emission_id, targets, tick, expected_edit, invocation_id, property_policies=policies)
+    resource["provider_profile"] = PROPERTY_RESPONSE_PROFILE if policies else AUTHOR_RESPONSE_PROFILE
     return CapturedResponseResource(resource, capture)
 
 
@@ -441,7 +462,7 @@ def response_recheck_scope(wiki, command, impact=None):
         if preparing_responses():
             return WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki, source_edit=wiki.edit_counter + 1,
                 emission_id=command["emission_revision"], invocation_id=command["invocation_id"])
-    if command["op"] not in ("save_definition_revision", "record_property_value", "record_fact", "correct_fact", "record_event", "edit_event", "correct_event_date", "rename_entry",
+    if command["op"] not in ("save_definition_revision", "record_property_value", "record_property_modifier", "record_fact", "correct_fact", "record_event", "edit_event", "correct_event_date", "rename_entry",
             "record_canonical_history", "record_event_order", "record_history_coverage", "correct_event_boundary", "record_change"):
         return WikiResponseEvaluation.objects.none()
     checks = WikiResponseEvaluation.objects.filter(emission__family__entry__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
