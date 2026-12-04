@@ -336,8 +336,10 @@ print('W2_SCHEMA='+json.dumps([name for app,name in leaves]))
               "domain_records": after["domain_records"], "domain_digest": after["domain_digest"],
               "media_files": after["media_files"], "media_digest": after["media_digest"],
               "authority_format_audit": format_audit, "unreleased_reader_audit": reader_audit,
-              "previous_binary_exclusion": "retired-login-rejected" if old_binary_probe else "previously-retired",
-              "previous_connection_probe": "verified-before-retirement" if old_connected_before_retirement else "already-retired",
+              "previous_binary_exclusion": ("compatible-runtime-retained" if base["CGS_DB_USER"] == runtime["CGS_DB_USER"]
+                  else "retired-login-rejected" if old_binary_probe else "previously-retired"),
+              "previous_connection_probe": ("not-required-compatible-runtime" if base["CGS_DB_USER"] == runtime["CGS_DB_USER"]
+                  else "verified-before-retirement" if old_connected_before_retirement else "already-retired"),
               "elapsed_seconds": round(time.monotonic() - execution_started, 3),
               "database_container_preserved": True, "media_volume_preserved": True, "installed_image_unchanged": installed}
     output = Path(__file__).resolve().parents[1] / "frontend/test-results/history-runtime-cutover.json"

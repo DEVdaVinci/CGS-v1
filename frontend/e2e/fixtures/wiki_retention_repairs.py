@@ -8,11 +8,12 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from cgs.worlds.models import (MutationReceipt, WikiAbilityAssignment, WikiAssertion, WikiEvent, WikiLearnedAbility,
     WikiRetentionRepairApplication, WikiRuleWork, WikiWorld, World, WikiAssertionEventBoundary,
-    WikiAppliedTransitionEnd, WikiGrantTemporalProof)
+    WikiAppliedTransitionEnd, WikiGrantTemporalProof, WikiRuleEvaluation)
 from cgs.worlds.services import create_world
 from cgs.worlds.test_wiki_retention_repairs import RetentionRepairTests
 from cgs.worlds.test_wiki_retention_source_repairs import RetentionSourceRepairTests
 from cgs.worlds.test_wiki_inherited_source_repairs import InheritedSourceRepairTests
+from cgs.worlds.test_wiki_coupled_source_repairs import CoupledSourceRepairTests
 from cgs.worlds.test_wiki_actor_activation import ActorActivationTests
 from cgs.worlds.test_wiki_action_composition import role, ref
 from cgs.worlds.test_wiki_expressions import call, literal, quantity
@@ -51,6 +52,7 @@ def audit(data):
             'proofs': list(WikiGrantTemporalProof.objects.filter(grant=peer).order_by('pk').values()),
             'applications': list(WikiRetentionRepairApplication.objects.filter(base_evaluation__grant=peer).order_by('source_edit').values())},
         'assignments': list(WikiAbilityAssignment.objects.filter(pk__in=data.get('assignments', [])).order_by('pk').values()),
+        'operational': list(WikiRuleEvaluation.objects.filter(subject__wiki_id=world.pk).order_by('pk').values()),
         'events': list(WikiEvent.objects.filter(wiki_id=world.pk).order_by('pk').values(
             'id', 'name', 'tick', 'date_precision', 'start_tick', 'end_tick', 'ability_id', 'performed_by_id')),
         'applications': list(WikiRetentionRepairApplication.objects.filter(base_evaluation__grant=grant).order_by('source_edit').values()),
@@ -65,10 +67,10 @@ if mode == 'audit':
     data = json.loads(os.environ['CGS_E2E_RETENTION_DATA'])
     print('CGS_RETENTION_REPAIR=' + json.dumps(audit(data), default=str), flush=True)
 else:
-    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor')
+    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled')
     title = 'Continuing repairs ' + mode + ' ' + uuid4().hex[:8]
     unused, created = create_world(owner.pk, uuid4(), title)
-    fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else InheritedSourceRepairTests() if mode.startswith('inherited-') else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
+    fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else CoupledSourceRepairTests() if mode == 'inherited-coupled' else InheritedSourceRepairTests() if mode.startswith('inherited-') else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
     fixture.owner, fixture.world, fixture.edit = owner, created['world']['id'], 0
     fixture.path = f'/api/v1/worlds/{fixture.world}/wiki'
     fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST='localhost', headers={'X-CGS-Wiki-Read-Version': '10'})
@@ -112,6 +114,10 @@ else:
     elif mode.startswith('inherited-'):
         record_owner, fact, grants, peer_holder = fixture.class_case()
         grant = grants[0]
+        if mode == 'inherited-coupled':
+            fixture.constraint(fixture.holder, fixture.trait, call('O03.LE', fixture.rating(fixture.trait), quantity('15', 'rating_level')), fixture.source, tick=0)
+            for tick in (1, 2):
+                fixture.constraint(peer_holder, fixture.trait, call('O03.LE', fixture.rating(fixture.trait), quantity('25', 'rating_level')), fixture.source, tick=tick)
         data.update(holder=fixture.holder, holder_name='Mira', source=fixture.source, trait=fixture.trait, fact=fact,
             record_owner=record_owner, record_owner_name='Training class', peer_holder=peer_holder,
             peer_grant=str(grants[1].pk), peer_fact=str(WikiAssertion.objects.get(entry_id=peer_holder, field='actual_rating').pk), threshold='10')

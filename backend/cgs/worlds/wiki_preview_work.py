@@ -16,7 +16,7 @@ from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
 from .wiki_preview_profiles import (legacy_rating_cursor_supported, legacy_response_cursor_supported,
     preview_providers, author_preview_provider, authority_preview_request, authority_cursor_supported, AUTHOR_AUTHORITY_PROFILE,
-    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE)
+    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE, PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE)
 
 
 def _authority_scope(work):
@@ -49,7 +49,7 @@ def _provider(work):
 
 def _work_providers(work):
     if _source_work(work):
-        return AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE
+        return AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE, PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE
     if _authority_scope(work):
         return AUTHOR_AUTHORITY_PROFILE, None
     if work.kind == "preview_response":

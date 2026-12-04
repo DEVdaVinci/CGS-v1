@@ -36,11 +36,13 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
         supported = (not evaluation.temporal_proof_id and not grant_needs_history(evaluation.grant, "retention")
             and len(revisions) == len(pinned) and all(row.definition["registry"] == RATING_REGISTRY_V1 for row in revisions))
         adapter = SimpleNamespace(grant=evaluation.grant, learned_at=evaluation.from_tick, rules=evaluation.rules)
-        from .wiki_preview_profiles import LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE
+        from .wiki_preview_profiles import LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE, PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE
         if source_provider == LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE:
             from .wiki_retention_source_options import add_source_options
-        else:
+        elif source_provider == PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE:
             from .wiki_retention_source_options_v2 import add_source_options
+        else:
+            from .wiki_retention_source_options_v3 import add_source_options
         if supported and goal == "continuing_eligibility":
             # Numeric retention publication coalesces only identical complete
             # rule/evidence records. These legacy predicates read all declared
