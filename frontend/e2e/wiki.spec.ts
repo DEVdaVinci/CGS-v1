@@ -107,9 +107,16 @@ test('reviews and applies a sourced operational repair without a grant', async (
   await review.screenshot({ path: info.outputPath('acknowledged-observation-findings.png') })
   const save = page.waitForResponse(response => response.url() === api + '/changes' && response.request().method() === 'POST')
   await apply.click()
-  const receipt = await (await save).json()
+  const saved = await save
+  const receipt = await saved.json()
   expect(receipt.edit_counter).toBe(edit + 1)
   await expect(review).toHaveCount(0)
+  const retry = await page.request.post(api + '/changes', { data: saved.request().postDataJSON(), headers: {
+    'X-CSRFToken': session.csrf_token,
+    'Idempotency-Key': saved.request().headers()['idempotency-key'],
+  } })
+  expect(retry.status()).toBe(200)
+  expect(await retry.json()).toEqual(receipt)
   await page.goto(articleUrl)
   const reopened = await readWiki(page, '/entries/' + crate, { overview: 1 })
   expect((await observerArticle()).article).toEqual(originalKnowledge)
