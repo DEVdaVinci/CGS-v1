@@ -1,0 +1,217 @@
+"""Source owners and bounded linked continuing goals; v1 execution stays intact."""
+from contextlib import contextmanager
+from copy import deepcopy
+from itertools import combinations, islice, product
+from types import SimpleNamespace
+
+from cgs.api import CgsError
+from .models import WikiAssertion, WikiLearnedAbility
+from .services import digest_json
+from .wiki_analysis_indexes import Impact
+from .wiki_preview_profiles import AUTHOR_RETENTION_SOURCE_PROFILE
+from .wiki_repairs import RepairTree, _rating_repairs, _ref
+from .wiki_retention_source_options import _intervals, _passed
+from .wiki_retention_source_writes import source_record_scope
+from .wiki_schema import ACTORS
+from .wiki_temporal import TemporalProfileExceeded
+from .wiki_temporal_grants import capture_grant_question
+from .wiki_temporal_work import TemporalContinuation, temporal_continuation
+from .wiki_work_budget import candidate_scope, remaining_checks
+
+
+MAX_GOALS = 32
+MAX_DEPTH = 8
+
+
+def declarations(snapshot):
+    return {row['id']: row for read in snapshot['reads']
+        for capture in read['snapshot']['captures'] for row in capture.get('declarations', [])
+        if row['field'] == 'actual_rating'}
+
+
+class SourceGoals:
+    def __init__(self, tree, wiki, account_id, fixed_constraints, proposed_ratings):
+        self.tree, self.wiki, self.account_id = tree, wiki, account_id
+        self.fixed_constraints, self.proposed_ratings = fixed_constraints, proposed_ratings
+        self.parent = temporal_continuation()
+        self.scopes, self.facts, self.issues = {}, {}, {}
+
+    def unfinished(self, code, message, subject=None):
+        return self.tree.issue(code, message, *([subject] if subject else []))
+
+    @contextmanager
+    def question(self, grant):
+        identity = str(grant.pk)
+        state = self.parent.state.get('goals', {}).get(identity) if self.parent else None
+        if self.parent and state is None and len(self.parent.state.get('goals', {})) >= MAX_GOALS:
+            raise TemporalProfileExceeded('source repair captured goals')
+        cache = TemporalContinuation(state, self.parent.budget) if self.parent else None
+        if cache:
+            cache.bind({'kind': AUTHOR_RETENTION_SOURCE_PROFILE, 'world': str(self.wiki.pk),
+                'principal': str(self.account_id), 'source': self.wiki.edit_counter, 'grant': identity})
+        try:
+            snapshot = cache.inventory() if cache else None
+            if snapshot is None:
+                snapshot = capture_grant_question(grant, 'retention', self.account_id, self.wiki.edit_counter, _cache=cache)
+                if cache:
+                    cache.capture_inventory(snapshot)
+            yield snapshot, cache
+        finally:
+            if cache:
+                self.parent.store('goals', {**self.parent.state.get('goals', {}), identity: cache.state})
+
+    def templates(self, evaluation, *, child=False):
+        temporary = RepairTree(evaluation, self.wiki.edit_counter)
+        root = temporary.issue('SOURCE_CONDITIONS', 'Check the proposed original-record values.')
+        adapter = SimpleNamespace(grant=evaluation.grant, learned_at=evaluation.from_tick, rules=evaluation.rules)
+        proposed = self.proposed_ratings
+        if child and proposed:
+            needed = {check['trait_id'] for rule in evaluation.rules for check in rule.get('checks', []) if check['status'] != 'passed'}
+            proposed = {key: value for key, value in proposed.items() if key in needed}
+        _rating_repairs(temporary, root, adapter, self.fixed_constraints, self.account_id, proposed, purpose='retention')
+        self.tree.data['issues'].extend(row for row in temporary.data['issues'] if row['id'] != root['id'])
+        self.tree.data['reasons'].extend(row for row in temporary.data['reasons'] if row['id'] not in root['reason_ids'])
+        if temporary.limit_issue is not None:
+            self.tree.limit_issue = temporary.limit_issue
+        return [row for row in temporary.data['options'] if root['id'] in row['fixed_issue_ids']]
+
+    def other_goals(self, evaluation, overrides, visited):
+        affected = {(str(self.facts[identity].entry_id), 'actual_rating') for identity in overrides if identity in self.facts}
+        impact = Impact(self.wiki, {'op': 'correct_fact'}, affected, None, {'fact': None, 'locations': set()})
+        query = WikiLearnedAbility.objects.filter(character__wiki=self.wiki, ability__wiki=self.wiki).exclude(pk__in=visited)
+        selected = impact.identities('retention')
+        if selected is not None:
+            query = query.filter(pk__in=selected)
+        grants = list(query.select_related('character', 'ability').order_by('pk')[:MAX_GOALS + 1])
+        children = []
+        if len(grants) > MAX_GOALS:
+            children.append(self.unfinished('SOURCE_DEPENDENT_SCOPE_UNFINISHED', 'Additional affected continuing goals remain outside this bounded preview.'))
+        for grant in grants[:MAX_GOALS]:
+            with self.question(grant) as (snapshot, cache):
+                if snapshot['version'] != 1:
+                    children.append(self.unfinished('SOURCE_DEPENDENT_PROFILE_UNEXAMINED',
+                        f'{grant.character.name} needs its compatible continuing-history analysis.', _ref(grant.pk, 'grant')))
+                    continue
+                relevant = {key: value for key, value in overrides.items() if key in declarations(snapshot)}
+                if not relevant:
+                    continue
+                with candidate_scope():
+                    rows = _intervals(snapshot, relevant, cache)
+            newest = grant.retention_evaluations.order_by('-source_edit').first()
+            if newest is None:
+                continue
+            findings = list(grant.retention_evaluations.filter(source_edit=newest.source_edit).order_by('from_tick')[:65])
+            if len(findings) > 64:
+                children.append(self.unfinished('SOURCE_DEPENDENT_INTERVALS_UNFINISHED',
+                    f'{grant.character.name} has additional continuing intervals to review.', _ref(grant.pk, 'grant')))
+            for finding in findings[:64]:
+                if finding.status == 'outside' or _passed(rows, finding.from_tick, finding.until_tick):
+                    continue
+                key = (str(finding.pk), digest_json(overrides))
+                if key not in self.issues:
+                    end = 'onward' if finding.until_tick is None else f'until time {finding.until_tick} exclusive'
+                    issue = self.unfinished('AFFECTED_RETENTION_SOURCE_GOAL',
+                        f'{grant.character.name} continuing eligibility from time {finding.from_tick} {end} still needs resolution with this source proposal.',
+                        _ref(finding.pk, 'retention_evaluation'))
+                    self.issues[key] = issue
+                    if len(visited) < MAX_DEPTH:
+                        self.options(issue, finding, overrides, visited + (str(grant.pk),))
+                children.append(self.issues[key])
+        return children
+
+    def options(self, root, evaluation, inherited, visited, templates=None):
+        with self.question(evaluation.grant) as (snapshot, cache):
+            if snapshot['version'] != 1:
+                child = self.unfinished('RETENTION_SOURCE_PROFILE_UNEXAMINED', 'This source history needs its compatible repair analysis.')
+                self.tree.option(root, 'Further source analysis required', [], children=[child])
+                return
+            captured = declarations(snapshot)
+            templates = self.templates(evaluation, child=bool(inherited)) if templates is None else templates
+            relevant = {}
+            for rule in evaluation.rules:
+                for check in rule.get('checks', []):
+                    relevant.setdefault(check['trait_id'], set()).update(row['id'] for row in check.get('evidence', []))
+            ids = set().union(*relevant.values()) if relevant else set()
+            facts = {str(row.pk): row for row in WikiAssertion.objects.filter(pk__in=ids & set(captured),
+                entry__wiki=self.wiki, field='actual_rating').select_related('entry', 'opened_by', 'closed_by')}
+            self.facts.update(facts)
+            first, seen = len(self.tree.data['options']), set()
+            for template in templates:
+                groups, all_sources = [], []
+                for edit in template['edits']:
+                    trait, value = edit['qualifier']['id'], edit['value']['decimal']
+                    candidates = sorted(identity for identity in relevant.get(trait, ()) if identity in facts and facts[identity].value != value)
+                    if not candidates:
+                        groups = []
+                        break
+                    entire = tuple((identity, value) for identity in candidates)
+                    all_sources.extend(entire)
+                    choices = [tuple((identity, value) for identity in subset) for size in range(1, min(len(candidates), 6) + 1)
+                        for subset in islice(combinations(candidates, size), 64)]
+                    groups.append(choices[:64])
+                if not groups:
+                    continue
+                plans = [tuple(all_sources)]
+                plans.extend(tuple(item for group in parts for item in group) for parts in islice(product(*groups), 64))
+                for plan in plans:
+                    own = dict(plan)
+                    if any(identity in inherited and inherited[identity] != value for identity, value in own.items()):
+                        continue
+                    overrides = inherited | own
+                    key = digest_json(overrides)
+                    if key in seen or len(overrides) > 128:
+                        continue
+                    if len(seen) >= 64 or not remaining_checks():
+                        child = self.unfinished('RETENTION_SOURCE_SEARCH_UNFINISHED', 'Additional original-record combinations remain unexamined.')
+                        self.tree.option(root, 'Further source combinations need review', [], children=[child])
+                        return
+                    seen.add(key)
+                    edits = []
+                    try:
+                        for identity, value in sorted(own.items()):
+                            if identity in inherited:
+                                continue
+                            fact = facts[identity]
+                            if identity not in self.scopes:
+                                self.scopes[identity] = source_record_scope(fact)
+                            edits.append({'subject': _ref(fact.entry_id, 'character' if fact.entry.kind in ACTORS else fact.entry.kind),
+                                'field': 'actual_rating', 'qualifier': _ref(fact.qualifier_id, 'trait'), 'action': 'correct_source',
+                                'value': {'kind': 'quantity', 'decimal': value, 'unit': 'rating_level'}, 'effective': self.scopes[identity]})
+                        with candidate_scope():
+                            rows = _intervals(snapshot, {identity: value for identity, value in overrides.items() if identity in captured}, cache)
+                        children = [next(row for row in self.tree.data['issues'] if row['id'] == identity) for identity in template['downstream_issue_ids']]
+                        children.extend(self.other_goals(evaluation, overrides, visited))
+                    except (CgsError, TemporalProfileExceeded):
+                        child = self.unfinished('RETENTION_SOURCE_SCOPE_UNEXAMINED', 'This source proposal needs additional compatible history or dependent analysis.')
+                        self.tree.option(root, 'Source scope needs further review', [], children=[child])
+                        continue
+                    for row in rows:
+                        if row['conclusions'] in (['passed'], ['outside']) and not row['conflict']:
+                            continue
+                        if (evaluation.until_tick is None or row['from_tick'] < evaluation.until_tick) and (row['until_tick'] is None or row['until_tick'] > evaluation.from_tick):
+                            continue
+                        end = 'onward' if row['until_tick'] is None else f"until time {row['until_tick']} exclusive"
+                        children.append(self.unfinished('RETENTION_SOURCE_OTHER_INTERVAL',
+                            f"With this proposal, {evaluation.grant.character.name} continuing eligibility from time {row['from_tick']} {end} still needs resolution before strict saving.",
+                            _ref(evaluation.grant_id, 'grant')))
+                    requirements = deepcopy(template['requirements'])
+                    for requirement in requirements:
+                        requirement['evidence'].append(_ref(evaluation.pk, 'retention_evaluation'))
+                    option = self.tree.option(root, 'Correct original records · ' + template['description'], edits,
+                        fixed=[root] if _passed(rows, evaluation.from_tick, evaluation.until_tick) else [], children=children,
+                        requirements=requirements, assumptions=['Review evidence for each actual record owner throughout its full existing scope.',
+                            'Complete captured continuing histories, including uncertain occurrence placements, were checked for the reported source proposals.'])
+                    option['unexamined'].extend(template['unexamined'])
+                    option['unexamined'].append('Other affected operational rules, acquisition, availability and authorization remain for the save policy to check; no minimum is claimed.')
+            if len(self.tree.data['options']) == first:
+                child = self.unfinished('RETENTION_SOURCE_EVIDENCE_REQUIRED', 'Review this original producer, earlier source choices or missing history evidence before selecting a correction.')
+                self.tree.option(root, 'Source history needs further review', [], children=[child])
+
+
+def add_source_options(tree, root, wiki, evaluation, account_id, fixed_constraints, proposed_ratings, *, templates=None):
+    parent = temporal_continuation()
+    if parent:
+        parent.bind({'kind': AUTHOR_RETENTION_SOURCE_PROFILE, 'world': str(wiki.pk), 'principal': str(account_id),
+            'source': wiki.edit_counter, 'base_evaluation': str(evaluation.pk)})
+    SourceGoals(tree, wiki, account_id, fixed_constraints, proposed_ratings).options(
+        root, evaluation, {}, (str(evaluation.grant_id),), templates)

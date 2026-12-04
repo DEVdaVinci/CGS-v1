@@ -185,12 +185,18 @@ class ActorActivationTests(TransactionTestCase):
     def test_private_source_record_repair_stays_undisclosed_until_a_reviewed_replacement_assessment(self):
         self.assert_private_retention_repair_disclosure(source_record=True)
 
-    def assert_private_retention_repair_disclosure(self, *, source_record):
+    def test_private_inherited_source_repair_stays_undisclosed_until_a_reviewed_replacement_assessment(self):
+        self.assert_private_retention_repair_disclosure(source_record=True, source_owner='class')
+
+    def assert_private_retention_repair_disclosure(self, *, source_record, source_owner='holder'):
         from .wiki_repair_interval_writes import interval_time
         from .models import WikiRetentionRepairApplication
         self.award()
         trait = self.entry("Private continuing credential", "trait", author_only=True)
-        fact = self.fact(self.holder, "actual_rating", "5", qualifier_id=trait, author_only=True)
+        owner = self.entry('Private training class', 'class', author_only=True) if source_owner == 'class' else self.holder
+        if source_owner == 'class':
+            self.fact(self.holder, 'character_class', owner, author_only=True)
+        fact = self.fact(owner, "actual_rating", "5", qualifier_id=trait, author_only=True)
         definition = deepcopy(self.definition)
         definition.update(family=str(uuid4()), purpose="retention", expression=call("O03.GE", call("O02",
             subject=role(), field=literal("text", value="actual_rating"), qualifier=ref("trait", trait)), quantity("10", "rating_level")))
@@ -206,6 +212,8 @@ class ActorActivationTests(TransactionTestCase):
         if source_record:
             from .wiki_retention_source_writes import source_record_scope
             edit.update(action="correct_source", effective=source_record_scope(WikiAssertion.objects.get(pk=fact)))
+            if source_owner == 'class':
+                edit['subject'] = {'kind': 'class', 'id': owner}
         identity = self.apply({"op": "apply_retention_repair", "version": 2 if source_record else 1, "base_evaluation": str(base.pk),
             "source": {"kind": "source", "id": self.private}, "edits": [edit], "policy": "strict"})
         self.assertEqual(WikiRetentionRepairApplication.objects.get(pk=identity).successor_evaluation.status, "passed")
@@ -220,6 +228,8 @@ class ActorActivationTests(TransactionTestCase):
         self.assertEqual(self.preview(self.request(learned_by=6)), failed)
         for private in (identity, self.private, trait, fact):
             self.assertNotIn(private, str(ready))
+        if source_owner == 'class':
+            self.assertNotIn(owner, str(ready))
 
     def test_replacement_cannot_disclose_a_private_or_later_learned_predecessor(self):
         previous = self.teach_assessment(6, author_only=True)

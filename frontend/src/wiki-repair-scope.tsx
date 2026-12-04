@@ -5,11 +5,12 @@ function occurrence(event: WikiSourceEventScope) {
     : event.date_precision === 'bounded' ? ` between times ${event.start_tick} and ${event.end_tick}` : ' with an unknown date')
 }
 
-export function RepairEditScope({ edit, worldId, at }: { edit: WikiRepairEdit; worldId: string; at: number }) {
+export function RepairEditScope({ edit, worldId, at, ownerName }: { edit: WikiRepairEdit; worldId: string; at: number; ownerName?: string }) {
   const scope = edit.effective
   if (scope.kind !== 'source_record') return <>{scope.terms.map(term =>
     `${term.kind === 'lower' ? 'from' : term.kind === 'upper' ? 'until' : 'at'} time ${term.tick}${term.kind === 'upper' && !term.inclusive ? ' exclusive' : ''}`).join(', ')}</>
   return <div aria-label="Original record scope">
+    <p>Original record owner: {ownerName ?? edit.subject.kind}.</p>
     <p>Correct the named original record throughout its existing scope. Dates and occurrence boundaries are retained.
       This can affect history outside the selected continuing interval.</p>
     <p>Recorded value {scope.value}{edit.value?.decimal !== undefined && <> → proposed {edit.value.decimal}</>}</p>

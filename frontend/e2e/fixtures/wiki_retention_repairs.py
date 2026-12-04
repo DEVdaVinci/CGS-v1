@@ -12,6 +12,7 @@ from cgs.worlds.models import (MutationReceipt, WikiAbilityAssignment, WikiAsser
 from cgs.worlds.services import create_world
 from cgs.worlds.test_wiki_retention_repairs import RetentionRepairTests
 from cgs.worlds.test_wiki_retention_source_repairs import RetentionSourceRepairTests
+from cgs.worlds.test_wiki_inherited_source_repairs import InheritedSourceRepairTests
 from cgs.worlds.test_wiki_actor_activation import ActorActivationTests
 from cgs.worlds.test_wiki_action_composition import role, ref
 from cgs.worlds.test_wiki_expressions import call, literal, quantity
@@ -19,7 +20,7 @@ from cgs.worlds.wiki_authority_knowledge import require_authority_knowledge
 from cgs.worlds.wiki_preview_profiles import PREVIEW_RUNTIME_EPOCH
 
 assert os.environ.get('CGS_E2E_ALLOW_FIXTURES') == '1'
-assert PREVIEW_RUNTIME_EPOCH == 'author-knowledge-v15'
+assert PREVIEW_RUNTIME_EPOCH == 'author-knowledge-v16'
 assert ('worlds', '0068_retention_repair_applications') in MigrationExecutor(connection).loader.applied_migrations
 require_authority_knowledge()
 username, password = os.environ['CGS_E2E_USERNAME'], os.environ['CGS_E2E_PASSWORD']
@@ -29,12 +30,13 @@ assert owner.check_password(password)
 with connection.cursor() as cursor:
     cursor.execute('SELECT current_user,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user')
     identity = cursor.fetchone()
-    assert identity[0].endswith('_runtime_knowledge_v15') and not any(identity[1:])
+    assert identity[0].endswith('_runtime_knowledge_v16') and not any(identity[1:])
 
 def audit(data):
     world = World.objects.get(pk=data['world'], owner=owner)
     assert world.title.startswith('Continuing repairs ')
     grant = WikiLearnedAbility.objects.get(pk=data['grant'], character__wiki_id=world.pk)
+    peer = WikiLearnedAbility.objects.get(pk=data['peer_grant'], character__wiki_id=world.pk) if data.get('peer_grant') else None
     return {'head': WikiWorld.objects.get(pk=world.pk).edit_counter,
         'receipts': MutationReceipt.objects.filter(world=world).count(),
         'grant': WikiLearnedAbility.objects.filter(pk=grant.pk).values().get(),
@@ -44,6 +46,10 @@ def audit(data):
         'boundaries': list(WikiAssertionEventBoundary.objects.filter(assertion__entry__wiki_id=world.pk).order_by('pk').values()),
         'applied_ends': list(WikiAppliedTransitionEnd.objects.filter(assertion__entry__wiki_id=world.pk).order_by('pk').values()),
         'proofs': list(WikiGrantTemporalProof.objects.filter(grant=grant).order_by('pk').values()),
+        'peer': None if peer is None else {'grant': WikiLearnedAbility.objects.filter(pk=peer.pk).values().get(),
+            'acquisition': list(peer.evaluations.order_by('pk').values()), 'retention': list(peer.retention_evaluations.order_by('pk').values()),
+            'proofs': list(WikiGrantTemporalProof.objects.filter(grant=peer).order_by('pk').values()),
+            'applications': list(WikiRetentionRepairApplication.objects.filter(base_evaluation__grant=peer).order_by('source_edit').values())},
         'assignments': list(WikiAbilityAssignment.objects.filter(pk__in=data.get('assignments', [])).order_by('pk').values()),
         'events': list(WikiEvent.objects.filter(wiki_id=world.pk).order_by('pk').values(
             'id', 'name', 'tick', 'date_precision', 'start_tick', 'end_tick', 'ability_id', 'performed_by_id')),
@@ -59,32 +65,40 @@ if mode == 'audit':
     data = json.loads(os.environ['CGS_E2E_RETENTION_DATA'])
     print('CGS_RETENTION_REPAIR=' + json.dumps(audit(data), default=str), flush=True)
 else:
-    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor')
+    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor')
     title = 'Continuing repairs ' + mode + ' ' + uuid4().hex[:8]
     unused, created = create_world(owner.pk, uuid4(), title)
-    fixture = ActorActivationTests() if mode in ('actor', 'source-actor') else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
+    fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else InheritedSourceRepairTests() if mode.startswith('inherited-') else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
     fixture.owner, fixture.world, fixture.edit = owner, created['world']['id'], 0
     fixture.path = f'/api/v1/worlds/{fixture.world}/wiki'
     fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST='localhost', headers={'X-CGS-Wiki-Read-Version': '10'})
     fixture.browser.force_login(owner)
     fixture.token = fixture.browser.get('/api/v1/session').json()['csrf_token']
     data = {'mode': mode, 'title': title, 'world': fixture.world, 'assignments': []}
-    if mode in ('actor', 'source-actor'):
+    if mode in ('actor', 'source-actor', 'inherited-actor'):
         fixture.setup_activation()
         fixture.award()
         trait = fixture.entry('Private continuing credential', 'trait', author_only=True)
-        fact = fixture.fact(fixture.holder, 'actual_rating', '5', qualifier_id=trait, author_only=True)
+        record_owner = fixture.entry('Private training class', 'class', author_only=True) if mode == 'inherited-actor' else fixture.holder
+        if mode == 'inherited-actor':
+            fixture.fact(fixture.holder, 'character_class', record_owner, author_only=True)
+            for field, selection in [('actual_rating', 'slot'), ('character_class', 'slot'), ('species', 'slot'), ('extra_class', 'collection')]:
+                fixture.apply({'op': 'record_history_coverage', 'basis': 'world_authored_canon', 'source_id': fixture.private,
+                    'entry_id': fixture.holder, 'field': field, **({'qualifier_id': trait} if field == 'actual_rating' else {}),
+                    'selection': selection, 'scope': 'all_producers', 'initial_state_complete': True,
+                    'from': {'kind': 'tick', 'tick': 0}, 'through': {'kind': 'tick', 'tick': 10}})
+        fact = fixture.fact(record_owner, 'actual_rating', '5', qualifier_id=trait, author_only=True)
         definition = deepcopy(fixture.definition)
         definition.update(family=str(uuid4()), purpose='retention', expression=call('O03.GE', call('O02',
             subject=role(), field=literal('text', value='actual_rating'), qualifier=ref('trait', trait)), quantity('10', 'rating_level')))
-        if mode == 'source-actor':
+        if mode in ('source-actor', 'inherited-actor'):
             opening = fixture.apply({'op': 'record_event', 'name': 'Private training completion', 'date_precision': 'bounded',
                 'tick': None, 'start_tick': 4, 'end_tick': 8})
             basis = {'basis': 'world_authored_canon', 'source_id': fixture.private}
             fixture.apply({**basis, 'op': 'record_canonical_history', 'intent': 'canonical_history', 'event_id': opening,
-                'entry_id': fixture.holder, 'field': 'actual_rating', 'qualifier_id': trait, 'value': '10',
+                'entry_id': record_owner, 'field': 'actual_rating', 'qualifier_id': trait, 'value': '10',
                 'declaration': 'value', 'persistence': 'standing', 'end_assertion_id': fact})
-            fixture.apply({**basis, 'op': 'record_history_coverage', 'entry_id': fixture.holder, 'field': 'actual_rating',
+            fixture.apply({**basis, 'op': 'record_history_coverage', 'entry_id': record_owner, 'field': 'actual_rating',
                 'qualifier_id': trait, 'selection': 'slot', 'scope': 'all_producers', 'initial_state_complete': False,
                 'from': {'kind': 'event', 'event_id': opening}, 'through': {'kind': 'tick', 'tick': 10}})
             definition['effective']['terms'].append({'kind': 'upper', 'tick': 11, 'inclusive': False})
@@ -93,6 +107,14 @@ else:
         grant = fixture.grant
         data.update(holder=fixture.holder, holder_name='Mira', source=fixture.private, trait=trait, fact=fact,
             assessment=assessment, use_lesson=fixture.lesson, private=fixture.private, resource=fixture.resource, threshold='10')
+        if mode == 'inherited-actor':
+            data.update(record_owner=record_owner, record_owner_name='Private training class')
+    elif mode.startswith('inherited-'):
+        record_owner, fact, grants, peer_holder = fixture.class_case()
+        grant = grants[0]
+        data.update(holder=fixture.holder, holder_name='Mira', source=fixture.source, trait=fixture.trait, fact=fact,
+            record_owner=record_owner, record_owner_name='Training class', peer_holder=peer_holder,
+            peer_grant=str(grants[1].pk), peer_fact=str(WikiAssertion.objects.get(entry_id=peer_holder, field='actual_rating').pk), threshold='10')
     elif mode == 'followup':
         grant, base, source, replacement, assignment = fixture.ending_case()
         event = fixture.apply({'op': 'record_event', 'name': 'Earlier witnessed Ward Step', 'tick': 2,
@@ -110,7 +132,7 @@ else:
         data.update(holder=str(grant.character_id), holder_name='Tarin', source=source,
             trait=edit['qualifier']['id'], fact=str(fact.pk) if fact else None, threshold='1')
     base = (grant.retention_evaluations.filter(from_tick=4 if mode == 'source-pair' else 0).latest('source_edit')
-        if mode.startswith('source-') else grant.retention_evaluations.filter(status__in=('failed', 'unresolved')).latest('source_edit'))
+        if mode.startswith(('source-', 'inherited-')) else grant.retention_evaluations.filter(status__in=('failed', 'unresolved')).latest('source_edit'))
     data.update(grant=str(grant.pk), ability=str(grant.ability_id), base=str(base.pk), from_tick=base.from_tick,
         until_tick=base.until_tick, status=base.status)
     data['before'] = audit(data)

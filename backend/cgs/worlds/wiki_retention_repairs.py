@@ -13,7 +13,7 @@ from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_temporal_grants import grant_needs_history
 
 
-def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=True, proposed_ratings=None, goal="continuing_eligibility", repair_version=1):
+def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=True, proposed_ratings=None, goal="continuing_eligibility", repair_version=1, source_provider=None):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -36,6 +36,11 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
         supported = (not evaluation.temporal_proof_id and not grant_needs_history(evaluation.grant, "retention")
             and len(revisions) == len(pinned) and all(row.definition["registry"] == RATING_REGISTRY_V1 for row in revisions))
         adapter = SimpleNamespace(grant=evaluation.grant, learned_at=evaluation.from_tick, rules=evaluation.rules)
+        from .wiki_preview_profiles import LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE
+        if source_provider == LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE:
+            from .wiki_retention_source_options import add_source_options
+        else:
+            from .wiki_retention_source_options_v2 import add_source_options
         if supported and goal == "continuing_eligibility":
             # Numeric retention publication coalesces only identical complete
             # rule/evidence records. These legacy predicates read all declared
@@ -69,10 +74,8 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
                     option["unexamined"].append("Review the linked history or inventory limit before choosing an applicable interval correction.")
                 option["unexamined"].append("Dependent conditions at other times and any existing unresolved intervals remain to be checked by the save policy.")
             if repair_version == 2 and any(value is not None for value in inventories.values()):
-                from .wiki_retention_source_options import add_source_options
                 add_source_options(tree, root, wiki, evaluation, account_id, fixed_constraints, proposed_ratings, templates=templates)
         elif repair_version == 2 and goal == "continuing_eligibility" and revisions and all(row.definition["registry"] == RATING_REGISTRY_V1 for row in revisions):
-            from .wiki_retention_source_options import add_source_options
             add_source_options(tree, root, wiki, evaluation, account_id, fixed_constraints, proposed_ratings)
         elif goal == "continuing_eligibility":
             issue = tree.issue("RETENTION_REPAIR_HISTORY_UNEXAMINED",

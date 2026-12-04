@@ -56,14 +56,16 @@ def apply_retention_repair(wiki, command, account_id=None):
             reject("DUPLICATE_REPAIR_EDIT", "Choose one final value for each rating over the reviewed interval.")
         seen.add(identity)
         if edit["field"] == "actual_rating":
-            if goal != "continuing_eligibility" or edit["subject"] != {"kind": "character", "id": str(evaluation.grant.character_id)}:
-                reject("INVALID_REPAIR_SUBJECT", "Correct the continuing finding's own holder for the eligibility goal.")
             if source_edit:
+                if goal != "continuing_eligibility":
+                    reject("INVALID_REPAIR_SUBJECT", "Review original-record corrections for a continuing-eligibility goal.")
                 if command["version"] != 2:
                     reject("RETENTION_SOURCE_READER_REQUIRED", "Use the source-record repair contract before correcting an original record.")
                 from .wiki_retention_source_writes import write_source_rating
                 affected.update(write_source_rating(wiki, edit, source, before))
             else:
+                if goal != "continuing_eligibility" or edit["subject"] != {"kind": "character", "id": str(evaluation.grant.character_id)}:
+                    reject("INVALID_REPAIR_SUBJECT", "Correct the continuing finding's own holder for the eligibility goal.")
                 affected.add(write_rating_interval(wiki, edit, source, before, evaluation.from_tick, evaluation.until_tick))
         else:
             apply_access_assignment_edit(wiki, evaluation.grant, edit, account_id, before)

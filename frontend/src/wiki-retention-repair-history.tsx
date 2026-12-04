@@ -49,7 +49,7 @@ export function RetentionRepairHistory({ initial, worldId, grantId, holderId, en
       <details><summary>Saved continuing repair changes</summary><ul>{repair.edits.map((edit, index) => <li key={index}>
         {edit.field === 'actual_rating' ? `Set ${entries.find(entry => entry.id === edit.qualifier?.id)?.name ?? 'rating'} to ${edit.value?.decimal ?? 'the reviewed value'}`
           : { ability_access: 'End ability access', assigned_grant: 'Reassign planned assignment', assignment: 'Cancel planned assignment' }[edit.field] ?? 'Reviewed change'}
-        {' · '}<RepairEditScope edit={edit} worldId={worldId} at={repair.from_tick} />
+        {' · '}<RepairEditScope edit={edit} worldId={worldId} at={repair.from_tick} ownerName={entries.find(entry => entry.id === edit.subject.id)?.name} />
       </li>)}</ul></details>
     </div>)}
     {page.next && <button className="button secondary" type="button" disabled={busy} onClick={() => void older()}>{busy ? 'Loading continuing repairs…' : 'Load older continuing repairs'}</button>}

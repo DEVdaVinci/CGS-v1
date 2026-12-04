@@ -3,6 +3,7 @@ from .models import WikiAssertion, WikiAssertionEventBoundary
 from .services import digest_json
 from .wiki import reject
 from .wiki_repair_writes import ASSERTION_STATE, _state
+from .wiki_schema import ACTORS
 
 
 def _event(event):
@@ -42,10 +43,10 @@ def write_source_rating(wiki, edit, source, before):
         pk=scope["record"]["id"], entry__wiki=wiki).first()
     if (fact is None or scope["record"]["kind"] != "assertion" or fact.field != "actual_rating"
         or edit["action"] != "correct_source" or edit["field"] != "actual_rating"
-        or edit["subject"] != {"kind": "character", "id": str(fact.entry_id)}
+        or edit["subject"] != {"kind": "character" if fact.entry.kind in ACTORS else fact.entry.kind, "id": str(fact.entry_id)}
         or edit["qualifier"] != {"kind": "trait", "id": str(fact.qualifier_id)}
         or value["kind"] != "quantity" or value["unit"] != "rating_level"):
-        reject("INVALID_RETENTION_SOURCE_REPAIR", "Correct the exact original rating record, holder and trait.")
+        reject("INVALID_RETENTION_SOURCE_REPAIR", "Correct the exact original rating record, owner and trait.")
     if digest_json(scope) != digest_json(source_record_scope(fact)):
         reject("RETENTION_SOURCE_SCOPE_CHANGED", "The reviewed source value or its boundary history changed. Reopen the finding.")
     before.append({"kind": "assertion", **_state(fact, ASSERTION_STATE), "source_scope": scope})

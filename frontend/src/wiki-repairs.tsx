@@ -55,15 +55,20 @@ function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at,
             onChange={() => onChoose(id, optionId)} /> Choose this option</label>
           <p className="muted">Conditions to verify</p>
           {option.edits.filter(edit => edit.effective.kind === 'source_record').map((edit, index) =>
-            <RepairEditScope key={index} edit={edit} worldId={worldId} at={at} />)}
+            <RepairEditScope key={index} edit={edit} worldId={worldId} at={at} ownerName={entries.find(entry => entry.id === edit.subject.id)?.name} />)}
           <ul aria-label="Repair conditions">{option.requirements.map((requirement, index) => <li key={requirement.clause + '.' + index}>
             <p>{conditionText(requirement.condition, entries)}</p>
-            {requirement.evidence.filter(evidence => ['operational_evaluation', 'assertion', 'source'].includes(evidence.kind)).map(evidence =>
-              <p key={evidence.id}><a href={wikiHref(worldId, { entryId: evidence.kind === 'source' ? evidence.id : requirement.subject.id,
-                at, history: evidence.kind !== 'source' }, evidence.kind === 'source' ? ''
-                  : '#' + (evidence.kind === 'assertion' ? 'wiki-record-' : 'wiki-rule-check-') + evidence.id)}>
+            {requirement.evidence.filter(evidence => ['operational_evaluation', 'assertion', 'source'].includes(evidence.kind)).map(evidence => {
+              const sourceEdit = option.edits.find(edit => edit.effective.kind === 'source_record' && edit.effective.record.id === evidence.id)
+              const assessment = requirement.evidence.find(item => item.kind === 'retention_evaluation')
+              const finding = evidence.kind === 'assertion' && !sourceEdit && assessment
+              const sourceOption = option.edits.some(edit => edit.effective.kind === 'source_record')
+              return <p key={evidence.id}><a href={wikiHref(worldId, { entryId: evidence.kind === 'source' ? evidence.id : sourceEdit?.subject.id ?? requirement.subject.id,
+                at, history: evidence.kind !== 'source' }, evidence.kind === 'source' ? '' : finding ? '#wiki-grant-evaluation-' + finding.id
+                  : '#' + (evidence.kind === 'assertion' ? 'wiki-record-' : 'wiki-rule-check-') + evidence.id)} target={sourceOption ? '_blank' : undefined} rel={sourceOption ? 'noreferrer' : undefined}>
                 {evidence.kind === 'source' ? entries.find(entry => entry.id === evidence.id)?.name ?? 'Source'
-                  : evidence.kind === 'assertion' ? 'Captured rating evidence' : 'Saved feasibility finding'}</a></p>)}</li>)}</ul>
+                  : finding ? 'Captured condition evidence' : evidence.kind === 'assertion' ? 'Captured rating evidence' : 'Saved feasibility finding'}</a></p>
+            })}</li>)}</ul>
           {option.cost.assumptions.map(assumption => <p key={assumption}>{assumption}</p>)}
           {qualification.map(reason => {
             const holder = reason.evidence?.find(item => item.kind === 'character')
@@ -202,7 +207,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           }[edit.field] ?? 'Reviewed change'}
           {edit.qualifier && <> · Set {entries.find(entry => entry.id === edit.qualifier?.id)?.name}</>}
           {edit.value?.decimal && ` → ${edit.value.decimal}`}
-          {' · '}<RepairEditScope edit={edit} worldId={worldId} at={evaluation.learned_at} />
+          {' · '}<RepairEditScope edit={edit} worldId={worldId} at={evaluation.learned_at} ownerName={entries.find(entry => entry.id === edit.subject.id)?.name} />
         </li>)}</ul>
         {missing > 0 && <p role="status">{missing} {missing === 1 ? 'repair goal or dependent choice remains' : 'repair goals or dependent choices remain'} unresolved.</p>}
         {canSave && <><label className="field">Repair source<select value={source} disabled={busy}

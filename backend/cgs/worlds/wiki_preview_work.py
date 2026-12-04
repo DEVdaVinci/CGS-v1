@@ -16,7 +16,7 @@ from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
 from .wiki_preview_profiles import (legacy_rating_cursor_supported, legacy_response_cursor_supported,
     preview_providers, author_preview_provider, authority_preview_request, authority_cursor_supported, AUTHOR_AUTHORITY_PROFILE,
-    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE)
+    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE)
 
 
 def _authority_scope(work):
@@ -49,7 +49,7 @@ def _provider(work):
 
 def _work_providers(work):
     if _source_work(work):
-        return AUTHOR_RETENTION_SOURCE_PROFILE, None
+        return AUTHOR_RETENTION_SOURCE_PROFILE, LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE
     if _authority_scope(work):
         return AUTHOR_AUTHORITY_PROFILE, None
     if work.kind == "preview_response":
@@ -59,6 +59,8 @@ def _work_providers(work):
 
 
 def _current_provider(work):
+    if _source_work(work):
+        return _provider(work) in _work_providers(work)
     return not _versioned_work(work) or _provider(work) == _work_providers(work)[0]
 
 
@@ -68,6 +70,11 @@ def _provider_unavailable():
 
 
 def _legacy_cursor(work):
+    if _source_work(work):
+        return (_provider(work) == LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE
+            and isinstance(work.cursor, dict) and not set(work.cursor) - {"checks", "temporal"}
+            and isinstance(work.cursor.get("temporal", {}), dict)
+            and work.cursor.get("temporal", {}).get("version", 1) == 1)
     if work.kind == "preview_response":
         return work.control_legacy_response_cursor if hasattr(work, "control_legacy_response_cursor") else legacy_response_cursor_supported(work.cursor)
     return work.control_legacy_rating_cursor if hasattr(work, "control_legacy_rating_cursor") else legacy_rating_cursor_supported(work.cursor)
@@ -78,7 +85,7 @@ def _execution_provider(work, *, adopt=False):
         return None
     provider = _provider(work)
     if _source_work(work):
-        if provider != AUTHOR_RETENTION_SOURCE_PROFILE:
+        if provider not in _work_providers(work):
             raise _provider_unavailable()
         return provider
     if _authority_scope(work):
@@ -388,6 +395,7 @@ def run_claimed_preview(claim):
                         from .wiki_retention_repairs import explore_retention_repairs
                         result = explore_retention_repairs(work.wiki_id, work.principal_id,
                             **{key: value for key, value in request.items() if key != "assessment_kind"},
+                            source_provider=pinned_provider,
                             fixed_constraints=work.kind == "preview_repair_ranges")
                     else:
                         result = explore_grant_repairs(work.wiki_id, work.principal_id, **request, fixed_constraints=work.kind == "preview_repair_ranges")
