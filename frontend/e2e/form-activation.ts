@@ -10,8 +10,22 @@ export const journeyInput = inputOverride === 'pointer' || inputOverride === 'ke
 export const activationDiagnostic = depth > 0
 
 export async function activate(button: Locator, input: Input) {
-  if (input === 'pointer') await button.click()
-  else await button.press('Enter')
+  if (input === 'keyboard') {
+    await button.press('Enter')
+    return
+  }
+  // Scrolling can move the button after the driver's initial location sample.
+  await button.scrollIntoViewIfNeeded()
+  await expect.poll(() => button.evaluate(async element => {
+    const before = element.getBoundingClientRect()
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    const bounds = element.getBoundingClientRect()
+    const target = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+    return bounds.x === before.x && bounds.y === before.y && bounds.width === before.width
+      && bounds.height === before.height && target !== null && element.contains(target)
+  }), { timeout: 1000 }).toBe(true)
+  await button.click()
 }
 
 export async function submitEditor(page: Page, wiki: string, form: Locator, button: Locator, input: Input) {
@@ -56,19 +70,27 @@ export async function inspectActivation(page: Page, info: TestInfo, wiki: string
           await expect(probe.form).toHaveCount(0)
           const attempt = `${mode}-${input}-${index}`
           const readTrace = await probe.trigger.evaluateHandle((trigger, names) => {
-            const recorded: { type: string; target: string; intended: boolean; trusted: boolean; timestamp: number }[] = []
+            function geometry() {
+              const { x, y, width, height } = trigger.getBoundingClientRect()
+              return { x, y, width, height, scrollX, scrollY, connected: trigger.isConnected }
+            }
+            const start = geometry()
+            const recorded: { type: string; target: string; intended: boolean; trusted: boolean; timestamp: number
+              point: { x: number; y: number } | null; hit: string; trigger: ReturnType<typeof geometry> }[] = []
             let activation: number | null = null
             function trace(event: Event) {
               const target = event.target instanceof Element ? event.target : null
               const intended = !!target && trigger.contains(target)
               if (intended && event.isTrusted && (event.type === 'click' || event.type === 'keydown')) activation ??= performance.now()
+              const point = event instanceof MouseEvent ? { x: event.clientX, y: event.clientY } : null
               recorded.push({ type: event.type, target: target?.closest('button')?.textContent?.trim() ?? target?.tagName ?? '',
-                intended, trusted: event.isTrusted, timestamp: performance.timeOrigin + performance.now() })
+                intended, trusted: event.isTrusted, timestamp: performance.timeOrigin + performance.now(), point,
+                hit: target?.getAttribute('class') ?? '', trigger: geometry() })
             }
             for (const name of names) document.addEventListener(name, trace, true)
             return { finish() {
               for (const name of names) document.removeEventListener(name, trace, true)
-              return { events: recorded, millisecondsFromActivation: activation === null ? null : performance.now() - activation,
+              return { events: recorded, geometry: { start, finish: geometry() }, millisecondsFromActivation: activation === null ? null : performance.now() - activation,
                 focus: document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName ?? '' }
             } }
           }, events)
