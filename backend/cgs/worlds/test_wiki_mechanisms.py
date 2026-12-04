@@ -189,6 +189,27 @@ class MechanismTests(TransactionTestCase):
         invoke["bindings"]["holder"] = role()
         with self.assertRaisesRegex(InvalidExpression, "Invoke effects"): self.compile(definition)
 
+    @override_settings(WIKI_MODIFIER_SUPPORT_WRITES=True)
+    def test_parallel_stages_preserve_separate_sources_for_one_status(self):
+        other = self.entry("Ward clasp", "item")
+        apply_status = call("O22", subject=role("recipient"), status=ref("status_def", self.status),
+            contributor=role("item"), combination=text("any_active"), duration=quantity("3", "tick"))
+        revision, _ = self.mechanism(roles={"recipient": "character", "item": "item"},
+            expression=call("O23", apply_status))
+        with self.settings(WIKI_MODIFIER_SUPPORT_WRITES=False):
+            from .models import WikiRuleRevision
+            definition = WikiRuleRevision.objects.get(pk=revision).definition
+            rejected = self.post({"op": "save_definition_revision", "version": 1, "supersedes": revision,
+                "policy": "strict", "definition": definition}, expected=self.edit, key=uuid4())
+            self.assertEqual(rejected.status_code, 503, rejected.json())
+        stages = [self.stage(revision, {"recipient": role(), "item": ref("item", item)}, outputs=False)
+                  for item in (self.item, other)]
+        before = self.canon()
+        result = self.evaluate(self.composed(stages))
+        self.assertEqual(result[:2], (True, "ACTIVATION_READY"))
+        self.assertCountEqual([row["arguments"]["contributor"]["ref"]["id"] for row in result[3]], [self.item, other])
+        self.assertEqual(self.canon(), before)
+
     def test_concurrent_costs_need_authored_order_and_sequential_costs_share_balance(self):
         debit = self.cost(); debit["bindings"]["payer"] = role("payer")
         revision, _ = self.mechanism(roles={"payer": "character"}, expression=call("O23", debit))

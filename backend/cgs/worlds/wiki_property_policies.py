@@ -153,6 +153,19 @@ def apply_property_modifiers(baseline, modifiers):
     result = deepcopy(baseline)
     ordered = sorted(modifiers, key=lambda item: (item["position"], item["id"]))
     result["modifiers"] = deepcopy(ordered)
+    if any("support" in row for row in ordered):
+        groups = {}
+        for row in ordered:
+            if row.get("support_state") == "inactive":
+                continue
+            key = (row["position"], row["id"])
+            if row.get("support", {}).get("combination") == "any_active":
+                key = (row["position"], row["operation"], row["operand"]["unit"], Decimal(row["operand"]["decimal"]))
+            if key not in groups or row["support_state"] == "active":
+                groups[key] = row
+        ordered = list(groups.values())
+        if any(row.get("support_state") == "unknown" for row in ordered):
+            return {**result, "state": "undetermined", "value": None, "code": "PROPERTY_SUPPORT_UNRESOLVED"}
     if len({row["position"] for row in ordered}) != len(ordered):
         return {**result, "state": "conflict", "value": None, "code": "PROPERTY_MODIFIER_ORDER_CONFLICT"}
     if result["state"] != "value":

@@ -285,7 +285,7 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             captured = WikiWorld.objects.filter(pk=world_id).annotate(captured=Now()).values_list("captured", flat=True).get().isoformat()
             from .wiki_actor_mechanisms import MECHANISM_PROFILE
             from .wiki_grant_knowledge import USE_PROFILE
-            from .wiki_actor_responses import EFFECTIVE_PROPERTY_RESPONSE_PROFILE, RESPONSE_PROFILE
+            from .wiki_actor_responses import EFFECTIVE_PROPERTY_RESPONSE_PROFILE, MODEL_RESPONSE_PROFILE, RESPONSE_PROFILE
             from django.conf import settings
             from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
             from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
@@ -297,7 +297,8 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             authority_profile = ACTOR_WORLD_LAW_PROFILE if definition_format == 6 else ACTOR_AUTHORITY_PROFILE
             if request.get("query_mode") and purpose != "response":
                 raise CgsError(422, "INVALID_ACTOR_QUERY_MODE", "Choose a taught response for this conditional response query.")
-            response_profile = EFFECTIVE_PROPERTY_RESPONSE_PROFILE if settings.WIKI_PROPERTY_POLICY_WRITES else RESPONSE_PROFILE
+            response_profile = MODEL_RESPONSE_PROFILE if definition_format == 7 else (
+                EFFECTIVE_PROPERTY_RESPONSE_PROFILE if settings.WIKI_PROPERTY_POLICY_WRITES else RESPONSE_PROFILE)
             request = {**request, "_captured_at": captured,
                 "_actor_profile": authority_profile if authority_lesson else ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
                     else response_profile if purpose == "response" and request.get("query_mode") == "response"

@@ -840,6 +840,14 @@ class WikiPropertyModifier(CreatedRecord):
                                               name="wiki_property_modifier_interval")]
 
 
+class WikiModifierSupport(models.Model):
+    modifier = models.OneToOneField(WikiPropertyModifier, primary_key=True, on_delete=models.CASCADE, related_name="support")
+    item = models.ForeignKey(WikiEntry, null=True, on_delete=models.RESTRICT, related_name="supported_modifiers")
+    relationship = models.CharField(max_length=16, blank=True)
+    status = models.ForeignKey(WikiEntry, null=True, on_delete=models.RESTRICT, related_name="maintained_modifiers")
+    combination = models.CharField(max_length=16)
+
+
 class WikiResponseEvaluation(PublishedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     check_id = models.UUIDField(default=uuid4)

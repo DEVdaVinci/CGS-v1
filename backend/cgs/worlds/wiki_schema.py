@@ -507,6 +507,7 @@ class WikiGrantRepairQuery(StrictSerializer):
     from_tick = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
     keep_access = serializers.BooleanField()
     proposed_ratings = serializers.JSONField(required=False, binary=True)
+    route_page = serializers.IntegerField(required=False, min_value=1, max_value=MAX_CLOCK)
 
     def validate_proposed_ratings(self, value):
         from .wiki import EXACT_DECIMAL
@@ -904,11 +905,19 @@ class RecordPropertyValue(StrictSerializer):
     supersedes = WikiRef(allow_null=True, default=None)
 
 
+class ModifierSupport(StrictSerializer):
+    item = WikiRef(required=False)
+    relationship = serializers.ChoiceField(choices=("equipped_by", "worn_by", "carried_by"), required=False)
+    status = WikiRef(required=False)
+    combination = serializers.ChoiceField(choices=("independent", "any_active"))
+
+
 class RecordPropertyModifier(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_property_modifier",))
     subject_id = WikiRef()
     property_id = WikiRef()
     operation = serializers.ChoiceField(choices=("add", "multiply", "replace"))
+    support = ModifierSupport(required=False)
     operand = serializers.JSONField()
     position = serializers.IntegerField(min_value=0, max_value=1_000_000)
     from_tick = ExactClock()

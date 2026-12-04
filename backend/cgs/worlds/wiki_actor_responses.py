@@ -22,6 +22,7 @@ from .wiki_work_budget import charge_nodes
 
 RESPONSE_PROFILE = "actor-response-v2.4"
 EFFECTIVE_PROPERTY_RESPONSE_PROFILE = "actor-response-v2.5"
+MODEL_RESPONSE_PROFILE = "actor-response-v2.6"
 UNKNOWN = {"kind": "unknown", "reason": "Required permitted property knowledge is unresolved."}
 
 
@@ -34,8 +35,8 @@ class PropertyKnowledgeLimit(Exception):
     pass
 
 
-def compatible_law(definition, purpose, *, effective_property=False):
-    formats = (1, 2, 5) if effective_property and purpose == "property" else (1, 2)
+def compatible_law(definition, purpose, *, effective_property=False, model=False):
+    formats = (7,) if model else (1, 2, 5) if effective_property and purpose == "property" else (1, 2)
     if (definition.get("format_version", 1) not in formats
             or definition.get("registry") != RATING_REGISTRY_V1
             or definition.get("purpose") != purpose or definition.get("result_domain") != purpose
@@ -52,7 +53,7 @@ class PropertyKnowledge:
         self.captured, self.artifacts = captured, artifacts
         self.entries, self.observations, self.beliefs = {str(actor.pk)}, set(), set()
         self.evidence, self.definitions, self.pins = {}, {}, set()
-        self.effective_property = request["_actor_profile"] == EFFECTIVE_PROPERTY_RESPONSE_PROFILE
+        self.effective_property = request["_actor_profile"] in (EFFECTIVE_PROPERTY_RESPONSE_PROFILE, MODEL_RESPONSE_PROFILE)
 
     def use(self, row):
         candidates = {*row.public_refs, *(source["id"] for source in row.snapshot.get("definition", {}).get("source", []))}
@@ -172,10 +173,20 @@ def evaluate_actor_response(world_id, account_id, request):
             "coverage": "complete", "outstanding": [], "visible_dependencies": []}
         question = str(uuid5(NAMESPACE_URL, digest_json({key: value for key, value in request.items() if not key.startswith("_")})))
         try:
-            compatible_law(definition, "response")
+            # An actor asks for this taught formula's conditional prediction.
+            # No other model or canonical reconciliation is consulted.
+            model = request["_actor_profile"] == MODEL_RESPONSE_PROFILE
+            compatible_law(definition, "response", model=model)
+            expected = {"stimulus", "output"}
+            if model:
+                from .wiki_response_models import POLICIES
+                expected.update(("baseline", "reconciliation"))
+                if (reference(definition, "baseline", "response") == definition["entry"]
+                        or metadata(definition, "reconciliation", "text")["value"] not in POLICIES):
+                    raise InvalidExpression("Retain the disclosed baseline and reconciliation policy.")
             if (definition.get("roles") != {"receiver": "entity", "delivered": "quantity"}
                     or definition["expression"].get("operator") != "O18" or len(definition["expression"]["args"]) != 1
-                    or set(definition["expression"]["bindings"]) != {"stimulus", "output"}):
+                    or set(definition["expression"]["bindings"]) != expected):
                 raise InvalidExpression("This taught response needs its compatible conditional reader.")
             stimulus = reference(definition, "stimulus", "stimulus")
             revision = UUID(selected.snapshot["revision"])

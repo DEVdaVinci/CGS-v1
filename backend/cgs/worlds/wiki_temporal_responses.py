@@ -300,7 +300,7 @@ def replay_response_question(snapshot, *, progress=None, continuation=None):
                 result["receivers"].append(deepcopy(alternatives[0]))
             else:
                 row = deepcopy(alternatives[0])
-                for field in ("before", "delta", "after", "proposal"):
+                for field in ("before", "delta", "after", "proposal", "model"):
                     row.pop(field, None)
                 if snapshot["version"] == 2:
                     row.pop("properties", None)

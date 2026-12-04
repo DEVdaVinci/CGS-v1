@@ -13,7 +13,7 @@ from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_temporal_grants import grant_needs_history
 
 
-def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=True, proposed_ratings=None, goal="continuing_eligibility", repair_version=1, source_provider=None):
+def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=True, proposed_ratings=None, goal="continuing_eligibility", repair_version=1, source_provider=None, route_page=None):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -45,11 +45,13 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
             from .wiki_retention_source_options_v3 import add_source_options
         else:
             from .wiki_retention_source_options_v4 import add_source_options
+        if (route_page or 1) > 1 and (not supported or goal != "continuing_eligibility"):
+            raise CgsError(422, "REPAIR_PAGE_EXHAUSTED", "There are no further joint rating routes.")
         if supported and goal == "continuing_eligibility":
             # Numeric retention publication coalesces only identical complete
             # rule/evidence records. These legacy predicates read all declared
             # ratings; fixed interval values cover this saved segment.
-            _rating_repairs(tree, root, adapter, fixed_constraints, account_id, proposed_ratings, purpose="retention")
+            _rating_repairs(tree, root, adapter, fixed_constraints, account_id, proposed_ratings, purpose="retention", route_page=route_page)
             templates = deepcopy(tree.data["options"])
             inventories = {}
             for option in tree.data["options"]:

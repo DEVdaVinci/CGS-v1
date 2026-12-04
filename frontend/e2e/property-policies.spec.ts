@@ -38,14 +38,19 @@ async function openArticle(page: Page, section: string, title: string) {
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
 }
 
-test('authors a private modifier and teaches only the reviewed effective value', async ({ page }, info) => {
+for (const equipment of [false, true]) test(equipment
+  ? 'reopens private equipment support and teaches only the reviewed effective value'
+  : 'authors a private modifier and teaches only the reviewed effective value', async ({ page }, info) => {
   test.setTimeout(360_000)
   page.setDefaultTimeout(30_000)
-  let data = fixture('seed')
+  let data = fixture(equipment ? 'seed_support' : 'seed')
   await openWiki(page, data.title)
   const article = (section: string, title: string) => openArticle(page, section, title)
   await article('Definitions', 'Sensitivity')
-  await page.getByRole('button', { name: 'Edit property declaration', exact: true }).click()
+  const editProperty = page.getByRole('button', { name: 'Edit property declaration', exact: true })
+  await editProperty.scrollIntoViewIfNeeded()
+  await expect(editProperty).toBeInViewport()
+  await editProperty.click()
   const policy = page.getByRole('form', { name: 'Edit property declaration', exact: true })
   await policy.getByRole('combobox', { name: 'Property modifiers', exact: true }).selectOption('ordered_v1')
   await policy.getByRole('button', { name: 'Save declaration', exact: true }).click()
@@ -77,7 +82,10 @@ test('authors a private modifier and teaches only the reviewed effective value',
   await preview('5', 'Unknown from permitted knowledge')
   const before = fixture('audit', data)
   await article('Organisms & species', 'Living moss')
-  await page.getByRole('button', { name: 'Record property modifier', exact: true }).click()
+  const addModifier = page.getByRole('button', { name: 'Record property modifier', exact: true })
+  await addModifier.scrollIntoViewIfNeeded()
+  await expect(addModifier).toBeInViewport()
+  await addModifier.click()
   const modifier = page.getByRole('form', { name: 'Record property modifier', exact: true })
   await modifier.getByRole('combobox', { name: 'Property', exact: true }).selectOption(data.property)
   await modifier.getByRole('combobox', { name: 'Operation', exact: true }).selectOption('multiply')
@@ -86,10 +94,23 @@ test('authors a private modifier and teaches only the reviewed effective value',
   await modifier.getByLabel('Effective from', { exact: true }).fill('0')
   await modifier.getByRole('combobox', { name: 'Modifier source', exact: true }).selectOption(data.source)
   await modifier.getByLabel('Author-only modifier', { exact: true }).check()
+  if (equipment) {
+    await modifier.getByLabel('Require an item or status').check()
+    await modifier.getByRole('combobox', { name: 'Supporting item', exact: true }).selectOption(data.item)
+    await modifier.getByRole('combobox', { name: 'Required relationship to Living moss', exact: true }).selectOption('equipped_by')
+    await modifier.getByRole('combobox', { name: 'Required status on the item', exact: true }).selectOption(data.status)
+    await modifier.getByRole('combobox', { name: 'Combine contributors', exact: true }).selectOption('any_active')
+  }
   await modifier.getByRole('button', { name: 'Save property modifier', exact: true }).click()
   await expect(modifier).toHaveCount(0)
   const modifiers = page.getByRole('region', { name: 'Property modifiers', exact: true })
   await expect(modifiers).toContainText('Multiply by 4')
+  if (equipment) {
+    await page.reload()
+    await expect(modifiers).toContainText('Hidden mantle')
+    await expect(modifiers).toContainText('Requires Private charge')
+    await expect(modifiers).toContainText('Any active contributor')
+  }
   await modifiers.screenshot({ path: info.outputPath('saved-private-modifier.png') })
   await article('Definitions', 'Fireball')
   await page.getByRole('button', { name: 'Preview shared response', exact: true }).click()
@@ -101,6 +122,11 @@ test('authors a private modifier and teaches only the reviewed effective value',
   const sourceTrace = receiver.locator('li').filter({ hasText: 'Sensitivity · 2.0 sensitivity' })
   await sourceTrace.getByText('Property sources and effective values', { exact: true }).click()
   await expect(sourceTrace).toContainText('Raw 0.5 · Effective 2.0')
+  if (equipment) {
+    await expect(sourceTrace).toContainText('Any active contributor · Supported')
+    await expect(sourceTrace).toContainText('Equipped by Living moss')
+    await expect(sourceTrace).toContainText('Has status Private charge')
+  }
   await expect(sourceTrace.getByRole('link', { name: 'Property ledger', exact: true }).last()).toBeVisible()
   await receiver.screenshot({ path: info.outputPath('effective-property-response.png') })
   await responsePreview.getByRole('button', { name: 'Close preview', exact: true }).click()
@@ -109,6 +135,8 @@ test('authors a private modifier and teaches only the reviewed effective value',
   const hidden = fixture('audit', data)
   expect(hidden.queries.at(-1).public).toEqual(before.queries.at(-1).public)
   expect(hidden.modifiers).toHaveLength(1)
+  if (equipment) expect(hidden.support).toEqual([{ modifier_id: hidden.modifiers[0].id, item_id: data.item,
+    relationship: 'equipped_by', status_id: data.status, combination: 'any_active' }])
   await panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true }).click()
   const teaching = panel.getByRole('form', { name: 'Record artifact knowledge', exact: true })
   await teaching.getByRole('combobox', { name: 'Lesson type', exact: true }).selectOption('effective_property_assessment')
@@ -130,6 +158,10 @@ test('authors a private modifier and teaches only the reviewed effective value',
   expect(permitted.assessments[0].learned_at).toBe(6)
   expect(permitted.assessments[0].snapshot._audit.inputs.entries[data.receiver].modifiers[0].id).toBe(hidden.modifiers[0].id)
   expect(JSON.stringify(permitted.queries.at(-1).public)).not.toContain(hidden.modifiers[0].id)
+  if (equipment) for (const secret of [data.item, data.status, 'Hidden mantle', 'Private charge']) {
+    expect(JSON.stringify(permitted.queries.at(-1).public)).not.toContain(secret)
+    expect(JSON.stringify(hidden.queries.at(-1).public)).not.toContain(secret)
+  }
   expect(permitted.queries.at(-1).public.visible_dependencies).toContainEqual({ id: permitted.assessments[0].id, kind: 'artifact_observation' })
   await page.reload()
   await form.getByRole('button', { name: 'Run knowledge check', exact: true }).click()
@@ -141,6 +173,123 @@ test('authors a private modifier and teaches only the reviewed effective value',
   await expect(panel).toContainText('Effective Sensitivity at time 0')
   await expect(panel).toContainText('Learned at time 6')
   writeFileSync(info.outputPath('property-policy-audit.json'), JSON.stringify({ before, hidden, after }, null, 2))
+})
+
+test('reopens two supplying items and inspects one shared status through expiry', async ({ page }, info) => {
+  test.setTimeout(240_000)
+  page.setDefaultTimeout(30_000)
+  const data = fixture('seed_ward')
+  await openWiki(page, data.title)
+  await openArticle(page, 'Definitions', 'Shared ward')
+  const activation = page.getByRole('region', { name: 'Activation rules' })
+  await activation.getByRole('button', { name: 'New activation rule' }).click()
+  await page.getByRole('button', { name: 'Compose custom effects' }).click()
+  const form = page.getByRole('form', { name: 'Compose activation rule' })
+  const root = form.locator('fieldset.wiki-effect-row').first()
+  for (const [index, start, end] of [[0, 1, 4], [1, 3, 6]]) {
+    await root.getByRole('button', { name: 'Add effect', exact: true }).click()
+    const row = root.locator(':scope > ol > li').nth(index)
+    await row.getByRole('combobox', { name: 'Operation', exact: true }).selectOption('O22')
+    await row.getByLabel('Show one status while any supplying item is active').check()
+    await row.getByRole('button', { name: 'Use explicit status interval' }).click()
+    const group = (name: string) => row.getByRole('group', { name, exact: true })
+    await group('Status definition').getByRole('combobox', { name: 'Referenced entry', exact: true }).selectOption(data.ward)
+    await group('Supplying item').getByRole('combobox', { name: 'Referenced entry', exact: true }).selectOption(data.suppliers[index])
+    await group('Status start').getByLabel('Amount', { exact: true }).fill(String(start))
+    await group('Status end').getByLabel('Amount', { exact: true }).fill(String(end))
+  }
+  await form.getByRole('button', { name: 'Save activation rule' }).click()
+  await expect(form).toHaveCount(0)
+  await page.reload()
+  const saved = fixture('audit', data)
+  expect(saved.activations).toHaveLength(1)
+  const steps = saved.activations[0].definition.expression.args
+  expect(steps.map((step: { bindings: { contributor: { value: { ref: { id: string } } } } }) =>
+    step.bindings.contributor.value.ref.id)).toEqual(data.suppliers)
+  await activation.getByRole('button', { name: 'Preview activation' }).click()
+  const preview = page.getByRole('form', { name: 'Preview activation' })
+  await preview.getByRole('combobox', { name: 'Holder', exact: true }).selectOption(data.holder)
+  await preview.getByLabel('Use at time').fill('1')
+  await preview.getByRole('button', { name: 'Run preview' }).click()
+  const projected = preview.getByRole('region', { name: 'Projected statuses' })
+  for (const [time, outcome] of [['3', 'Active from Ward clasp, Ward ring'], ['4', 'Active from Ward ring'], ['6', 'No active contribution']]) {
+    await projected.getByLabel('Inspect status at time').fill(time)
+    await expect(projected.getByRole('listitem')).toHaveText(['Mira · Sheltered · ' + outcome])
+    await projected.screenshot({ path: info.outputPath('ward-' + time + '.png') })
+  }
+  expect(fixture('audit', data)).toEqual(saved)
+  writeFileSync(info.outputPath('ward-storage.json'), JSON.stringify(saved, null, 2))
+})
+
+test('compares two models once for both abilities and reopens earlier predictions', async ({ page }, info) => {
+  test.setTimeout(360_000)
+  page.setDefaultTimeout(30_000)
+  const data = fixture('seed_models')
+  await openWiki(page, data.title)
+  const abilities = [['Fireball', 4], ['Beam', 6]] as const
+  for (const [ability, amount] of abilities) {
+    await openArticle(page, 'Definitions', ability)
+    await page.getByRole('button', { name: 'Preview shared response', exact: true }).click()
+    const preview = page.getByRole('form', { name: 'Preview shared response', exact: true })
+    await preview.getByRole('listbox', { name: 'Intended targets', exact: true }).selectOption([data.tile])
+    await preview.getByLabel('Preview at time', { exact: true }).fill('0')
+    await preview.getByRole('button', { name: 'Run response preview' }).click()
+    await expect(preview.getByRole('region', { name: 'Response for Ceramic tile' })).toContainText('Proposed increment +' + amount)
+    await preview.getByRole('button', { name: 'Save preview evidence', exact: true }).click()
+    await expect(preview).toHaveCount(0)
+  }
+  const originals = fixture('audit', data).responses
+  expect(originals).toHaveLength(2)
+  await openArticle(page, 'Definitions', 'Detailed warming')
+  await page.getByRole('button', { name: 'New shared response', exact: true }).click()
+  const form = page.getByRole('form', { name: 'New shared response', exact: true })
+  await form.getByRole('combobox', { name: 'Stimulus', exact: true }).selectOption(data.stimulus)
+  await form.getByRole('combobox', { name: 'Output property', exact: true }).selectOption(data.warmth)
+  await form.getByRole('combobox', { name: 'Sensitivity property', exact: true }).selectOption(data.property)
+  await form.getByLabel('Output marks per exposure mark at sensitivity 1').fill('2')
+  await form.getByRole('combobox', { name: 'Definition source', exact: true }).selectOption(data.source)
+  await form.getByLabel('Use this formula as a detailed model').check()
+  await form.getByRole('combobox', { name: 'Baseline response', exact: true }).selectOption(data.response)
+  await form.getByRole('combobox', { name: 'Reconciliation policy', exact: true }).selectOption('prefer_detailed')
+  await form.screenshot({ path: info.outputPath('model-selection.png') })
+  await form.getByRole('button', { name: 'Save declaration', exact: true }).click()
+  await expect(form).toHaveCount(0)
+  const history = page.getByRole('region', { name: 'Shared response history', exact: true })
+  for (const [ability, amount] of abilities) {
+    await openArticle(page, 'Definitions', ability)
+    await page.reload()
+    const rows = history.getByRole('region', { name: 'Response for Ceramic tile', exact: true })
+    await expect(rows).toHaveCount(2)
+    await expect(rows.filter({ hasText: 'Baseline model' })).toContainText('Comparison only')
+    await expect(rows.filter({ hasText: 'Detailed model' })).toContainText('Proposed increment +' + (amount * 2))
+    await history.getByText(/^Earlier preview/).click()
+    await expect(rows).toHaveCount(3)
+    await expect(rows.filter({ hasNotText: /Baseline model|Detailed model/ })).toContainText('Proposed increment +' + amount)
+    await history.screenshot({ path: info.outputPath(ability + '-models.png') })
+  }
+  await openArticle(page, 'Items', 'Ceramic tile')
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
+  await page.reload()
+  const comparisons = history.getByRole('region', { name: 'Response for Ceramic tile', exact: true })
+  await expect(comparisons.filter({ hasText: 'Detailed model' })).toHaveCount(2)
+  const saved = fixture('audit', data)
+  expect(saved.responses).toHaveLength(4)
+  expect(saved.responses.slice(0, 2)).toEqual(originals)
+  for (const current of saved.responses.slice(2)) {
+    const earlier = originals.find((original: { check: string }) => original.check === current.check)
+    expect(current.emission).toBe(earlier.emission)
+    expect(current.edit).toBeGreaterThan(earlier.edit)
+    expect(earlier.resource.result.revisions).toContain(data.baseline)
+    const rows = current.resource.receivers.filter((row: { subject: { id: string } }) => row.subject.id === data.tile)
+    expect(rows).toHaveLength(2)
+    expect(current.resource.result.revisions).toEqual(expect.arrayContaining(
+      rows.map((row: { response_revision: string }) => row.response_revision)))
+    expect(rows.filter((row: { proposal?: object }) => row.proposal)).toEqual([
+      expect.objectContaining({ response_id: data.detailed, model: expect.objectContaining({ baseline_revision: data.baseline,
+        selected_revision: expect.any(String), agreement: false }) }),
+    ])
+  }
+  writeFileSync(info.outputPath('model-storage.json'), JSON.stringify(saved, null, 2))
 })
 
 test('authors linked property sources and reopens the saved response from a receiver', async ({ page }, info) => {

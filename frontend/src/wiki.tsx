@@ -12,7 +12,7 @@ import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
-import { ComposedActivationForm } from './wiki-action-composition'
+import { ComposedActivationForm, StatusSupportEnabled } from './wiki-action-composition'
 import { GrantRepairReview } from './wiki-repairs'
 import { RetentionRepairHistory } from './wiki-retention-repair-history'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
@@ -1680,11 +1680,13 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
                   {editing?.kind === 'library-definition' && activeArticle && <LibraryDefinitionForm {...actions}
                     entry={activeArticle.entry} purpose={editing.purpose} revision={editing.revision}
-                    entries={view.entries} library={view.shared_library ?? []} at={view.at} propertyPolicies={view.property_policy_authoring} />}
+                    entries={view.entries} library={view.shared_library ?? []} at={view.at} propertyPolicies={view.property_policy_authoring}
+                    responseModels={view.response_model_authoring} />}
                   {editing?.kind === 'property-value' && activeArticle && <PropertyValueForm {...actions}
                     entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
                   {editing?.kind === 'property-modifier' && activeArticle && <PropertyModifierForm {...actions}
-                    entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at} />}
+                    entry={activeArticle.entry} record={editing.record} entries={view.entries} library={view.shared_library ?? []} at={view.at}
+                    supportEnabled={view.modifier_support_authoring} />}
                   {editing?.kind === 'shared-preview' && view.edit_counter !== undefined && <SharedResponsePreview {...actions}
                     canSave={canBuild}
                     emission={editing.emission} worldId={worldId} accountId={account.account_id} token={account.csrf_token} edit={view.edit_counter}
@@ -1696,10 +1698,12 @@ export function Wiki({ account, worldId, onAuthError }: {
                       {editing?.kind === 'acquisition-rule' && activeArticle &&
                         <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
                           at={view.at} revision={editing.revision} purpose={editing.purpose} />}
+                      <StatusSupportEnabled.Provider value={Boolean(view.modifier_support_authoring)}>
                       {editing?.kind === 'activation-rule' && activeArticle &&
                         <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
                       {editing?.kind === 'mechanism-definition' && activeArticle &&
                         <ComposedActivationForm {...actions} purpose="mechanism" ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
+                      </StatusSupportEnabled.Provider>
                       {editing?.kind === 'mechanism-preview' && view.edit_counter !== undefined &&
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}

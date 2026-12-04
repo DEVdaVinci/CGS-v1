@@ -186,6 +186,29 @@ class ActionCompositionTests(TransactionTestCase):
         self.assertEqual(WikiRuleRevision.objects.get(pk=first).definition, action)
         self.assertEqual(self.article(self.ability)["activation_rules"][0]["definition"], changed)
 
+    def test_any_active_status_preserves_sources_and_requires_unanimous_policy(self):
+        other = self.entry("Second ward source", "item")
+        def application(item, start, end):
+            return call("O22", status=ref("status_def", self.status), contributor=ref("item", item),
+                combination=text("any_active"), start=quantity(str(start), "tick"), end=quantity(str(end), "tick"))
+        before = self.canon()
+        for first_end, expected in ((4, [[self.item, other], [other], []]), (3, [[other], [other], []])):
+            first, second = application(self.item, 1, first_end), application(other, 3, 6)
+            result = self.evaluate(self.definition(first, second), tick=1)
+            self.assertEqual(result[:2], (True, "ACTIVATION_READY"))
+            self.assertEqual([row["source_clause"] for row in result[3]], [first["clause"], second["clause"]])
+            values = [effect["arguments"] for effect in result[3]]
+            self.assertTrue(all(row["combination"]["value"] == "any_active" for row in values))
+            self.assertEqual([[row["contributor"]["ref"]["id"] for row in values
+                if int(row["start"]["decimal"]) <= tick < int(row["end"]["decimal"])]
+                for tick in (3, 4, 6)], expected)
+        legacy = call("O22", status=ref("status_def", self.status), duration=quantity("4", "tick"))
+        for pair in ((legacy, second), (second, legacy)):
+            mixed = self.evaluate(self.definition(*pair), tick=1)
+            self.assertEqual(mixed[:2], (None, "STATUS_STACKING_POLICY_REQUIRED"))
+            self.assertEqual(mixed[3], [])
+        self.assertEqual(self.canon(), before)
+
     def test_resource_bounds_and_status_stacking_require_world_policy(self):
         action = self.definition(call("O18", subject=role(), field=text("resource_amount"),
             qualifier=ref("resource", self.resource), delta=quantity("-13", self.resource)))

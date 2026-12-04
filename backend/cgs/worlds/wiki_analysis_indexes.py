@@ -302,6 +302,8 @@ def _response_dependencies(deps, check):
             deps.add("meta:name", evidence["source_id"])
         for evidence in read.get("modifier_evidence", []):
             deps.add("meta:name", evidence["source_id"])
+            for condition in evidence.get("conditions", []):
+                deps.field(condition["subject"], condition["field"], tick, tick + 1)
 
 
 def _event_dependencies(deps, event):

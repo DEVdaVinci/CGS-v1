@@ -96,12 +96,42 @@ const previewStatus: Record<string, string> = {
   AMBIGUOUS_PARALLEL_WRITE: 'Concurrent stages write the same slot. Declare their order or combination.',
 }
 
+function StatusProjection({ effects, name, initial }: {
+  effects: WikiActivationPreview['effects']; name: (id: string) => string; initial: string
+}) {
+  const [time, setTime] = useState(initial)
+  const tick = Number(time)
+  const valid = time !== '' && Number.isSafeInteger(tick) && tick >= 0
+  const groups = new Map<string, { subject: string; status: string; items: string[] }>()
+  for (const { operator, arguments: args } of effects) {
+    const { subject, status, contributor, combination, start, end } = args
+    if (operator !== 'O22' || combination?.kind !== 'text' || combination.value !== 'any_active'
+      || subject.kind !== 'ref' || status.kind !== 'ref' || contributor.kind !== 'ref'
+      || start.kind !== 'quantity' || end.kind !== 'quantity') continue
+    const key = subject.ref.id + '/' + status.ref.id
+    const group = groups.get(key) ?? { subject: subject.ref.id, status: status.ref.id, items: [] as string[] }
+    if (Number(start.decimal) <= tick && tick < Number(end.decimal)) group.items.push(contributor.ref.id)
+    groups.set(key, group)
+  }
+  if (!groups.size) return null
+  return <section aria-label="Projected statuses">
+    <h4>Projected statuses</h4>
+    <label className="field">Inspect status at time<input type="number" min="0" step="1" value={time}
+      onChange={event => setTime(event.currentTarget.value)} /></label>
+    {valid ? <ul>{Array.from(groups, ([key, group]) => <li key={key}>
+      {name(group.subject)} · {name(group.status)} · {group.items.length
+        ? 'Active from ' + group.items.map(name).join(', ') : 'No active contribution'}
+    </li>)}</ul> : <p>Enter a whole, nonnegative time.</p>}
+  </section>
+}
+
 export function ActivationPreview({ revision, worldId, token, edit, entries, fields, at, onCancel }: {
   revision: WikiRuleRevision; worldId: string; token: string; edit: number
   entries: WikiEntry[]; at: number | null; onCancel: () => void
   fields: WikiField[]
 }) {
   const preview = usePreviewWork<WikiActivationPreview>(worldId)
+  const [useTime, setUseTime] = useState('0')
   const [collections, setCollections] = useState<Record<string, WikiRuleValue>>({})
   const [unresolved, setUnresolved] = useState<Record<string, boolean>>({})
   const mechanism = revision.definition.purpose === 'mechanism'
@@ -116,7 +146,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     : value.kind === 'ref' ? name(value.ref?.id ?? '') : value.kind === 'collection' ? `[${(value.members ?? []).map(displayValue).join(', ')}]`
       : value.kind === 'unknown' ? 'Unresolved' : String(value.value ?? '')
   const pairs = (value?: WikiRuleValue) => Object.fromEntries((value?.members ?? []).flatMap((atom, index, members) => index % 2 ? [] : [[String(atom.value), members[index + 1]]])) as Record<string, WikiRuleValue>
-  return <form className="wiki-form" aria-label={mechanism ? 'Preview mechanism' : 'Preview activation'} onChange={preview.reset} onSubmit={async event => {
+  return <form className="wiki-form" aria-label={mechanism ? 'Preview mechanism' : 'Preview activation'} onSubmit={async event => {
     event.preventDefault()
     const input = new FormData(event.currentTarget)
     const bindings: Record<string, { kind: string; id: string }> = {}
@@ -129,12 +159,13 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
       else if (domain.startsWith('many:')) inputs[name] = collections[name] ?? { kind: 'collection', members: [] }
       else bindings[name] = { kind: domain.replace(/^ref:/, ''), id: String(input.get(name)) }
     }
+    setUseTime(String(input.get('tick')))
     await preview.run((key, signal) => mechanism ? previewWikiMechanism(worldId, token, edit, revision,
       { id: revision.definition.entry, kind: entries.find(entry => entry.id === revision.definition.entry)?.kind ?? 'process' }, bindings, inputs, Number(input.get('tick')), { key, signal })
       : previewWikiActivation(worldId, token, edit, revision.id, bindings, Number(input.get('tick')), { key, signal }, inputs))
   }}>
     <h2>{mechanism ? 'Preview mechanism' : 'Preview activation'}</h2>
-    <fieldset disabled={busy}>
+    <fieldset disabled={busy} onChange={preview.reset}>
       <legend>Activation inputs</legend>
       {Object.entries(revision.definition.roles).map(([role, domain]) => {
         const label = role.charAt(0).toUpperCase() + role.slice(1)
@@ -166,14 +197,16 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
         {result.effects.map(({ operator, source_clause, arguments: args }, index) => {
           const refName = (key: string) => args[key]?.kind === 'ref' ? name(args[key].ref.id) : ''
           const amount = (key: string) => args[key]?.kind === 'quantity' ? args[key].decimal : ''
-          const key = source_clause ?? index
+          const key = (source_clause ?? '') + '/' + index
           const display = (key: string) => args[key]?.kind === 'unknown' ? 'Unresolved' : args[key]?.kind === 'ref' ? refName(key) : args[key]?.kind === 'quantity' ? amount(key) : String(args[key]?.value ?? '')
           if (operator === 'O17' || operator === 'O18') return <li key={key}>{refName('resource') || fields.find(field => field.key === display('field'))?.label || display('field')}: {display('before')} → {display('after')}</li>
           if (operator === 'O19' || operator === 'O20') return <li key={key}>{operator === 'O19' ? 'Add' : 'End'} {display('relation')}: {refName('source')} → {refName('target')}</li>
           if (operator === 'O21') return <li key={key}>Move from {display('origin')} to {refName('destination')}</li>
-          return <li key={key}>Apply {refName('status')} from time {amount('start')} until time {amount('end')} (exclusive)</li>
+          return <li key={key}>Apply {refName('status')} from time {amount('start')} until time {amount('end')} (exclusive)
+            {args.contributor && <> · Supplied by {refName('contributor')}</>}</li>
         })}
       </ol>}
+      <StatusProjection key={useTime} effects={result.effects} name={name} initial={useTime} />
       {result.reasons.some(reason => reason.code === 'CONDITIONAL_PROPOSAL_BUNDLES') && <p>Eligibility is known, but the complete proposed operations depend on the history. No unconditional effects bundle is available.</p>}
       {result.reasons.filter(reason => reason.code === 'CAPTURED_WORKING_HISTORIES').map(reason => {
         const value = reason.actual as WikiRuleValue | null

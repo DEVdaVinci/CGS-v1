@@ -85,6 +85,12 @@ def save_rule_revision(wiki, command):
             from django.conf import settings
             if not settings.WIKI_WORLD_LAW_WRITES:
                 raise CgsError(503, "WORLD_LAW_AUTHORING_UNAVAILABLE", "World law requires its compatible deployment and reader.")
+    elif definition.get("format_version") == 7:
+        from django.conf import settings
+        if definition["purpose"] != "response" or "outputs" in definition or definition.get("stages"):
+            reject("UNSUPPORTED_DEFINITION_FORMAT", "Use model reconciliation only on a shared response.")
+        if not getattr(settings, "WIKI_RESPONSE_MODEL_WRITES", False):
+            raise CgsError(503, "RESPONSE_MODEL_AUTHORING_UNAVAILABLE", "Model selection requires a compatible runtime.")
     elif definition.get("format_version") == 5:
         from django.conf import settings
         if definition["purpose"] != "property" or "outputs" in definition or definition.get("stages"):
@@ -129,6 +135,19 @@ def save_rule_revision(wiki, command):
         if entry.kind != WikiEntry.Kind.ABILITY:
             reject("INVALID_ABILITY", "Choose an Ability for acquisition, retention and use rules.")
         _validate_rating_definition(wiki, definition)
+
+    if definition["purpose"] in ("use", "mechanism"):
+        from django.conf import settings
+        if not getattr(settings, "WIKI_MODIFIER_SUPPORT_WRITES", False):
+            pending = [definition]
+            while pending:
+                value = pending.pop()
+                if isinstance(value, dict):
+                    if value.get("operator") == "O22" and "combination" in value.get("bindings", {}):
+                        raise CgsError(503, "STATUS_SUPPORT_UNAVAILABLE", "Shared status support needs a compatible runtime.")
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
 
     family_id = definition["family"]
     previous_id = command["supersedes"]

@@ -599,7 +599,7 @@ def _author_article_body(entry, at, identity, account_id):
         from .wiki_property_modifiers import describe_modifier
         article["property_modifiers"] = [{**describe_modifier(row), "author_only": row.author_only,
             "replaced": hasattr(row, "successor")} for row in WikiPropertyModifier.objects.filter(subject=entry)
-            .select_related("source", "successor").order_by("from_tick", "position", "id")[:101]]
+            .select_related("source", "successor", "support").order_by("from_tick", "position", "id")[:101]]
     from .wiki_rule_history import operational_article_history
     article["rule_evaluations"], article["rule_evaluations_page"] = operational_article_history(entry, history["base_edit"])
     if entry.kind == WikiEntry.Kind.GROUP:
@@ -735,6 +735,8 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 authority_enactment_authoring=bool(settings.WIKI_AUTHORITY_ENACTMENT_WRITES),
                 authority_knowledge_authoring=bool(getattr(settings, "WIKI_AUTHORITY_KNOWLEDGE_WRITES", False)),
                 property_policy_authoring=bool(settings.WIKI_PROPERTY_POLICY_WRITES),
+                response_model_authoring=bool(getattr(settings, "WIKI_RESPONSE_MODEL_WRITES", False)),
+                modifier_support_authoring=bool(getattr(settings, "WIKI_MODIFIER_SUPPORT_WRITES", False)),
                 world_law_authoring=bool(settings.WIKI_WORLD_LAW_WRITES),
                 continuity_authoring=bool(getattr(settings, "WIKI_CONTINUITY_WRITES", False)),
                 rule_policy=wiki.rule_policy if wiki else "flag",

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { expect, test, type Page, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
-function fixture(mode: 'finite' | 'missing' | 'followup' | 'actor' | 'audit', data: object = {}) {
+function fixture(mode: 'routes' | 'finite' | 'missing' | 'followup' | 'actor' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   if (mode === 'finite' && process.env.CGS_E2E_RETENTION_WORLD) {
@@ -69,6 +69,34 @@ async function apply(page: Page, review: Locator, source: string, policy: 'stric
   expect(reply.status(), await reply.text()).toBe(200)
   await expect(review).toHaveCount(0)
 }
+test('continues a joint repair beyond 32 combinations and returns to the same pinned choices', async ({ page }, info) => {
+  test.setTimeout(360_000)
+  const data = fixture('routes')
+  await openWorld(page, data)
+  await time(page, 2)
+  await page.locator('#wiki-grant-' + data.grant).getByRole('button', { name: 'Review repairs', exact: true }).click()
+  const review = page.getByRole('region', { name: 'Review repairs', exact: true })
+  const nav = review.getByRole('navigation', { name: 'Joint rating routes' })
+  const rows = review.getByRole('list', { name: 'Repair options' }).locator('summary')
+  await expect(nav).toContainText('1–32 of 64', { timeout: 90_000 })
+  await expect(rows).toHaveCount(32)
+  const first = await rows.allTextContents()
+  await nav.getByRole('button', { name: 'Next combinations' }).click()
+  await expect(nav).toContainText('33–64 of 64', { timeout: 90_000 })
+  await expect(nav.getByRole('button', { name: 'Next combinations' })).toBeDisabled()
+  await expect(rows).toHaveCount(32)
+  const second = await rows.allTextContents()
+  expect(new Set([...first, ...second]).size).toBe(64)
+  await nav.screenshot({ path: info.outputPath('joint-routes.png') })
+  await nav.getByRole('button', { name: 'Previous combinations' }).click()
+  await expect(nav).toContainText('1–32 of 64', { timeout: 90_000 })
+  expect(await rows.allTextContents()).toEqual(first)
+  const after = fixture('audit', data)
+  for (const key of ['head', 'receipts', 'grant', 'acquisition', 'facts', 'assignments', 'events'])
+    expect(after[key]).toEqual(data.before[key])
+  writeFileSync(info.outputPath('route-choices.json'), JSON.stringify({ world: data.world, first, second, after }, null, 2))
+})
+
 for (const mode of ['finite', 'missing', 'followup'] as const) {
   test('saves and reopens the ' + mode + ' continuing repair through normal history', async ({ page }, info) => {
     test.setTimeout(300_000)
@@ -121,6 +149,9 @@ for (const mode of ['finite', 'missing', 'followup'] as const) {
       await choose(review, /^Review assignments after access ended at time 3 ·/)
       await choose(review, /^Cancel assignment ·/)
       await choose(review, /^Keep the assignment and reassign to Sora ·/)
+      const finalPlan = review.getByRole('form', { name: 'Apply reviewed repair', exact: true })
+      await expect(finalPlan).toContainText('1 distinct change in the selected plan.')
+      await expect(finalPlan).not.toContainText('Cancel planned assignment')
       await apply(page, review, data.source)
       const final = fixture('audit', data)
       expect(final.head).toBe(after.head + 1); expect(final.receipts).toBe(after.receipts + 1)
@@ -129,6 +160,7 @@ for (const mode of ['finite', 'missing', 'followup'] as const) {
       expect(final.assignments[0]).toMatchObject({ grant_id: data.replacement, cancelled: false, required: true, tick: 4 })
       expect(final.applications).toHaveLength(2)
       expect(final.applications[1].before_state[0].goal).toBe('access_dependents')
+      expect(final.applications[1].edits).toEqual([expect.objectContaining({ field: 'assigned_grant' })])
       after = final
       await page.reload()
       await expect(grant.getByRole('region', { name: 'Continuing repair history' })).toContainText('Assignment follow-up saved')

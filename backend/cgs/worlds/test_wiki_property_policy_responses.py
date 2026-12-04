@@ -137,7 +137,7 @@ class PropertyPolicyResponseTests(TransactionTestCase):
                 row["resource"]["result"]["frame"]["source_edit"] = proof.source_edit
             self.assertEqual(history.json()["cases"], expected)
 
-    def test_dated_modifier_order_and_collision_do_not_rewrite_raw_values(self):
+    def ordered_sensitivity(self):
         self.setup_response()
         previous = WikiRuleRevision.objects.get(family__entry_id=self.sensitivity)
         declaration = deepcopy(previous.definition)
@@ -147,6 +147,58 @@ class PropertyPolicyResponseTests(TransactionTestCase):
             source_precedence=literal("text", value="own_then_peers"), modifiers=literal("text", value="ordered_v1"))
         self.apply({"op": "save_definition_revision", "version": 1, "definition": declaration,
             "supersedes": str(previous.pk), "policy": "strict"})
+
+    @override_settings(WIKI_MODIFIER_SUPPORT_WRITES=True)
+    def test_overlapping_equipment_maintains_one_effect_with_separate_endings(self):
+        self.ordered_sensitivity()
+        status = self.entry("Charged", "status_def")
+        first, second = [self.entry(name, "item") for name in ("First insulator", "Second insulator")]
+        def support(item, start, end):
+            self.fact(item, "equipped_by", self.tile, start=start, until_tick=end)
+            self.fact(item, "assigned_status", status, start=start, until_tick=end)
+            return self.apply({"op": "record_property_modifier", "subject_id": self.tile,
+                "property_id": self.sensitivity, "operation": "multiply",
+                "operand": {"kind": "quantity", "decimal": "0.5", "unit": "scalar"},
+                "source_id": self.source, "position": 1, "from_tick": start, "until_tick": end,
+                "author_only": True, "support": {"item": item, "relationship": "equipped_by",
+                    "status": status, "combination": "any_active"}})
+        a, b = support(first, 1, 4), support(second, 3, 6)
+        for tick, expected, contributors in [(0, "1", set()), (3, "0.5", {a, b}), (4, "0.5", {b}), (6, "1", set())]:
+            review, capture = assess_effective_property(self.world, self.owner.pk, self.tile, self.sensitivity, tick, self.edit)
+            self.assertEqual(review["assessment"]["value"]["decimal"], expected)
+            self.assertNotIn(first, json.dumps(review))
+            self.assertNotIn(status, json.dumps(review))
+            with self.assertNumQueries(0):
+                replayed = replay_effective_property(json.loads(json.dumps(capture)))
+            self.assertEqual({row["id"] for row in capture["inputs"]["entries"][self.tile]["modifiers"]}, contributors)
+            self.assertEqual(replayed, {"state": "value", "value": review["assessment"]["value"]})
+
+    @override_settings(WIKI_MODIFIER_SUPPORT_WRITES=True)
+    def test_equipment_status_wakes_saved_response_without_changing_earlier_proof(self):
+        self.ordered_sensitivity()
+        item = self.entry("Insulating cover", "item")
+        status = self.entry("Powered", "status_def")
+        self.fact(item, "equipped_by", self.tile, until_tick=10)
+        self.apply({"op": "record_property_modifier", "subject_id": self.tile, "property_id": self.sensitivity,
+            "operation": "multiply", "operand": {"kind": "quantity", "decimal": "0.5", "unit": "scalar"},
+            "position": 1, "from_tick": 0, "source_id": self.source, "author_only": True,
+            "support": {"item": item, "relationship": "equipped_by", "status": status, "combination": "independent"}})
+        original = WikiResponseEvaluation.objects.get(pk=self.apply({"op": "record_response_evidence", **self.response_request()}))
+        def tile(result):
+            return next(row for row in result["receivers"] if row["subject"]["id"] == self.tile)
+        self.assertEqual(tile(original.result)["state"], "unresolved")
+        proof = deepcopy(original.temporal_proofs.get().snapshot)
+        self.fact(item, "assigned_status", status, start=3, until_tick=9)
+        current = WikiResponseEvaluation.objects.filter(check_id=original.check_id).latest("source_edit")
+        self.assertNotEqual(current.pk, original.pk)
+        self.assertEqual(tile(current.result)["delta"]["decimal"], "2.0")
+        self.assertEqual(original.temporal_proofs.get().snapshot, proof)
+        with self.assertNumQueries(0):
+            earlier, unused = replay_response_question(proof)
+        self.assertEqual(tile(earlier)["state"], "unresolved")
+
+    def test_dated_modifier_order_and_collision_do_not_rewrite_raw_values(self):
+        self.ordered_sensitivity()
 
         def modifier(operation, value, position, *, until=None, private=False):
             return self.apply({"op": "record_property_modifier", "subject_id": self.tile, "property_id": self.sensitivity,
@@ -183,6 +235,14 @@ class PropertyPolicyResponseTests(TransactionTestCase):
         self.assertEqual(WikiPropertyModifier.objects.filter(subject_id=self.tile).count(), 3)
 
     def test_populated_modifier_archive_restores_under_intended_roles(self):
+        self.assert_modifier_restore(conditional=False)
+
+    @override_settings(WIKI_MODIFIER_SUPPORT_WRITES=True)
+    def test_populated_equipment_support_restores_after_modifier_rollback(self):
+        self.assert_modifier_restore(conditional=True)
+
+    def assert_modifier_restore(self, *, conditional):
+        from .models import WikiModifierSupport
         from django.db.migrations.executor import MigrationExecutor
         from psycopg import sql
 
@@ -201,9 +261,15 @@ class PropertyPolicyResponseTests(TransactionTestCase):
             command = {"op": "record_property_modifier", "subject_id": self.tile, "property_id": self.sensitivity,
                 "operation": "multiply", "operand": {"kind": "quantity", "decimal": "2", "unit": "scalar"},
                 "position": 0, "from_tick": 0, "source_id": self.source, "author_only": True}
+            if conditional:
+                item = self.entry("Insulator", "item")
+                self.fact(item, "equipped_by", self.tile, until_tick=20)
+                command["support"] = {"item": item, "relationship": "equipped_by", "combination": "independent"}
             identity = self.apply(command)
             self.apply({**command, "supersedes": identity, "operand": {**command["operand"], "decimal": "3"}, "author_only": False})
             original_rows = list(WikiPropertyModifier.objects.order_by("source_edit").values())
+            original_support = list(WikiModifierSupport.objects.order_by("modifier_id").values())
+            self.assertEqual(len(original_support), 2 if conditional else 0)
             self.assertTrue(all(row["author_only"] for row in original_rows))
             evaluation = WikiResponseEvaluation.objects.get(pk=self.apply({"op": "record_response_evidence", **self.response_request()}))
             saved = deepcopy(evaluation.temporal_proofs.get().snapshot)
@@ -218,6 +284,9 @@ class PropertyPolicyResponseTests(TransactionTestCase):
                     live, archive = cursor.fetchone()
                     self.assertIsNone(live)
                     self.assertIsNotNone(archive)
+                    support_table = WikiModifierSupport._meta.db_table
+                    cursor.execute("SELECT to_regclass(%s), to_regclass(%s)", [support_table, support_table + "_archive_v1"])
+                    self.assertEqual(cursor.fetchone(), (None, support_table + "_archive_v1"))
                     cursor.execute("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")
                     self.assertEqual(cursor.fetchone(), (schema_settings["USER"], True))
                 self.assertEqual(evaluation.temporal_proofs.get().snapshot, saved)
@@ -237,9 +306,20 @@ class PropertyPolicyResponseTests(TransactionTestCase):
                 self.assertIsNotNone(index)
                 self.assertIsNone(archive)
             self.assertEqual(list(WikiPropertyModifier.objects.order_by("source_edit").values()), original_rows)
+            self.assertEqual(list(WikiModifierSupport.objects.order_by("modifier_id").values()), original_support)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT to_regclass(%s), to_regclass(%s)", [support_table, support_table + "_archive_v1"])
+                self.assertEqual(cursor.fetchone(), (support_table, None))
             self.assertEqual(evaluation.temporal_proofs.get().snapshot, saved)
 
     def test_actor_learns_exact_reviewed_effective_value_without_its_private_support(self):
+        self.assert_effective_lesson(conditional=False)
+
+    @override_settings(WIKI_MODIFIER_SUPPORT_WRITES=True)
+    def test_actor_learns_effective_value_without_private_equipment_or_status(self):
+        self.assert_effective_lesson(conditional=True)
+
+    def assert_effective_lesson(self, *, conditional):
         self.setup_response()
         self.holder = self.entry("Mira", "person")
         self.discover(self.moss, self.holder, 5)
@@ -262,6 +342,13 @@ class PropertyPolicyResponseTests(TransactionTestCase):
         command = {"op": "record_property_modifier", "subject_id": self.moss, "property_id": self.sensitivity,
             "operation": "multiply", "operand": {"kind": "quantity", "decimal": "4", "unit": "scalar"},
             "position": 0, "from_tick": 0, "source_id": self.source, "author_only": True}
+        if conditional:
+            item = self.entry("Unseen support", "item")
+            status = self.entry("Unseen power", "status_def")
+            self.fact(item, "equipped_by", self.moss, until_tick=10, author_only=True)
+            self.fact(item, "assigned_status", status, until_tick=8, author_only=True)
+            command["support"] = {"item": item, "relationship": "equipped_by", "status": status,
+                "combination": "independent"}
         private = self.apply(command)
         self.assertEqual(self.query(), missing)
         response = self.browser.post(self.path + "/artifact-disclosures", {"kind": "effective_property_assessment",
@@ -285,6 +372,9 @@ class PropertyPolicyResponseTests(TransactionTestCase):
             ready = self.query(6)
         self.assertEqual(before, self.canonical())
         self.assertEqual(ready["outcome"]["value"]["decimal"], "24.0")
+        if conditional:
+            for hidden in (item, status, private):
+                self.assertNotIn(hidden, json.dumps([review, ready]))
         self.assertIn({"id": lesson, "kind": "artifact_observation"}, ready["visible_dependencies"])
         for identity in (private, self.source, str(raw.pk), "_audit", "source_edit"):
             self.assertNotIn(identity, json.dumps(ready))

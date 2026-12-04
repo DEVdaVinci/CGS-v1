@@ -138,11 +138,16 @@ def compile_action(definition, *, input_types=None, special_type=None, effect_ca
             if pure(bindings["destination"]) != ("ref", "place"):
                 raise InvalidExpression("Movement requires a place destination; point movement needs its position contract.")
             return
-        if op == "O22" and {"subject", "status"} <= bindings.keys() and set(bindings) in (
+        if op == "O22" and bindings.keys() - {"contributor", "combination"} in (
                 {"subject", "status", "duration"}, {"subject", "status", "start", "end"}):
             subject(bindings["subject"])
+            if "contributor" in bindings or "combination" in bindings:
+                if (not {"combination", "contributor"} <= bindings.keys()
+                        or text_operand(bindings["combination"]) != "any_active"
+                        or pure(bindings["contributor"]) != ("ref", "item")):
+                    raise InvalidExpression("Choose a supplying item and the any-active status policy together.")
             if pure(bindings["status"]) != ("ref", "status_def") or any(
-                    pure(bindings[key]) != ("quantity", "tick") for key in bindings.keys() - {"subject", "status"}):
+                    pure(bindings[key]) != ("quantity", "tick") for key in ("start", "end", "duration") if key in bindings):
                 raise InvalidExpression("A bounded status requires a status reference and tick quantities.")
             if "duration" in bindings and bindings["duration"]["kind"] == "const":
                 amount = Decimal(bindings["duration"]["value"]["decimal"])
@@ -187,6 +192,14 @@ def validate_action(wiki, definition):
                 raise InvalidExpression("Choose a reference of its declared type in this Wiki.")
         if node["kind"] == "call":
             pending.extend((*node["args"], *node["bindings"].values()))
+
+
+def add_status_interval(existing, interval, clause):
+    start, end, policy = interval
+    for old_start, old_end, old_policy in existing:
+        if start < old_end and old_start < end and not (policy == old_policy == "any_active"):
+            raise IncompleteProposal("STATUS_STACKING_POLICY_REQUIRED", clause, True)
+    existing.append(interval)
 
 
 class IncompleteProposal(Exception):
@@ -421,11 +434,12 @@ class WorkingFrame:
             if any(value != value.to_integral_value() for value in (start, end)) or not 0 <= start < end <= MAX_CLOCK:
                 raise IncompleteProposal("STATUS_END_OUT_OF_RANGE", clause)
             status_key = (refs("subject")["id"], refs("status")["id"])
-            if any(start < previous_end and previous_start < end for previous_start, previous_end in self.status_intervals.get(status_key, [])):
-                raise IncompleteProposal("STATUS_STACKING_POLICY_REQUIRED", clause, True)
-            self.status_intervals.setdefault(status_key, []).append((start, end))
+            policy = values.get("combination", {}).get("value")
+            add_status_interval(self.status_intervals.setdefault(status_key, []), (start, end, policy), clause)
             arguments = {"subject": values["subject"], "status": values["status"],
                          "start": quantity(start, "tick"), "end": quantity(end, "tick")}
+            if policy:
+                arguments.update(contributor=values["contributor"], combination=values["combination"])
         self.effects.append({"operator": output_operator, "source_clause": clause, "stage": stage, "arguments": arguments})
         self.reasons.append({"id": str(uuid5(NAMESPACE_URL, clause + "proposed")), "code": "OPERATION_PROPOSED",
             "clause": clause, "actual": self.actual, "expected": self.expected, "evidence": self.evidence, "parents": []})

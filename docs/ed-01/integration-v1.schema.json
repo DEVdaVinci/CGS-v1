@@ -534,7 +534,7 @@
       "type": "object",
       "properties": {
         "format_version": {
-          "enum": [2, 3, 4, 5, 6]
+          "enum": [2, 3, 4, 5, 6, 7]
         },
         "enactment": {
           "oneOf": [
@@ -642,7 +642,8 @@
         {"if": {"required": ["enactment"]}, "then": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}},
         {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 4}}}, "then": {"required": ["enactment"]}},
         {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 5}}}, "then": {"properties": {"purpose": {"const": "property"}}}},
-        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 6}}}, "then": {"properties": {"purpose": {"enum": ["compliance", "feasibility", "acquisition", "retention"]}}}}
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 6}}}, "then": {"properties": {"purpose": {"enum": ["compliance", "feasibility", "acquisition", "retention"]}}}},
+        {"if": {"required": ["format_version"], "properties": {"format_version": {"const": 7}}}, "then": {"properties": {"purpose": {"const": "response"}}}}
       ]
     },
     "Selection": {

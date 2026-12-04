@@ -136,10 +136,21 @@ def validate_library_definition(wiki, definition):
                 raise InvalidExpression("Choose the authored per-contact counter profile.")
             metadata(definition, "unit_label", "text")
         elif purpose == "response":
-            if expression["operator"] != "O18" or len(expression["args"]) != 1 or set(bindings) != {"stimulus", "output"} or definition["roles"] != {"receiver": "entity", "delivered": "quantity"}:
+            paired = definition.get("format_version") == 7
+            expected = {"stimulus", "output"} | ({"baseline", "reconciliation"} if paired else set())
+            if expression["operator"] != "O18" or len(expression["args"]) != 1 or set(bindings) != expected or definition["roles"] != {"receiver": "entity", "delivered": "quantity"}:
                 raise InvalidExpression("Bind one stimulus, one output property and a typed response formula.")
-            stimulus, _, _, _ = response_profile(wiki, definition)
+            stimulus, output, _, _ = response_profile(wiki, definition)
             selected(wiki.pk, stimulus, "stimulus")
+            if paired:
+                from .wiki_response_models import POLICIES
+                baseline = reference(definition, "baseline", "response")
+                if baseline == str(entry.pk) or metadata(definition, "reconciliation", "text")["value"] not in POLICIES:
+                    raise InvalidExpression("Choose a distinct baseline response and an explicit reconciliation policy.")
+                other = selected(wiki.pk, baseline, "response").definition
+                if (other.get("format_version") == 7 or reference(other, "stimulus", "stimulus") != stimulus
+                        or reference(other, "output", "property") != output):
+                    raise InvalidExpression("Choose an independent baseline with the same stimulus and output property.")
         elif purpose == "emission":
             required = {"stimulus", "response", "amount", "distribution", "contacts", "coverage", "stage"}
             if expression["operator"] != "O24" or expression["args"] or definition["roles"] or not required <= set(bindings) or set(bindings) - required - {"zone"}:
@@ -364,19 +375,29 @@ def preview_shared_response_numeric(world_id, account_id, emission_id, targets, 
                 failures = True
                 resource["receivers"].append(row)
                 continue
+            from .wiki_response_models import model_pairs, reconcile
+            pairs = model_pairs(candidates, applicable, profiles)
+            pieces = []
             for candidate in applicable:
                 attempted += 1
                 if attempted > 256:
                     outstanding("Additional response invocations remain beyond this batch.")
                     break
                 profile = profiles[str(candidate.pk)]
-                competing = any(other.pk != candidate.pk and profiles[str(other.pk)]["output"] == profile["output"] for other in applicable)
+                competing = profile["output"] not in pairs and any(other.pk != candidate.pk
+                    and profiles[str(other.pk)]["output"] == profile["output"] for other in applicable)
                 piece = capture("invocations", identity + ":" + str(candidate.pk), lambda: response_piece(wiki, candidate,
                     profile, identity, receiver_kind, delivered, contacts, competing, targets, stimulus_id, stage_id, invocation_id, tick,
                     property_reader=_captured.property_read if _captured is not None else None, entry_resolver=resolver))
-                row = piece["row"]
+                pieces.append(piece)
                 pins.add(str(candidate.pk))
-                failures |= row["state"] != "ready"
+            for output, pair in pairs.items():
+                indexes = [index for index, piece in enumerate(pieces) if piece["row"]["output_id"] == output]
+                for index, resolved in zip(indexes, reconcile([pieces[i] for i in indexes], pair)):
+                    pieces[index] = resolved
+            for piece in pieces:
+                row = piece["row"]
+                failures |= row["state"] not in ("ready", "comparison")
                 if piece["operation"] is not None:
                     operations.append(piece["operation"])
                 for read in row["properties"]:

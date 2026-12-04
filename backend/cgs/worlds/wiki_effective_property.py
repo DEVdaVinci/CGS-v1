@@ -73,7 +73,9 @@ def assess_effective_property(world_id, account_id, subject_id, property_id, tic
             declaration = property_definition(wiki.pk, prop.pk, tick)
             if declaration.definition.get("format_version") != 5 or subject.kind not in kinds(declaration.definition):
                 raise CgsError(422, "UNSUPPORTED_PROPERTY_ASSESSMENT", "Choose a subject and its compatible authored property policy.")
-            inputs = capture_property_sources(wiki, account_id, subject, declaration, tick, expected_edit)
+            from .wiki_temporal_source import temporal_visible_source
+            visible = temporal_visible_source(world_id, expected_edit, nested=nested)
+            inputs = capture_property_sources(wiki, account_id, subject, declaration, tick, visible)
             capture = {"profile": ASSESSMENT_PROFILE, "inputs": inputs, "definition_revision": str(declaration.pk)}
             assessment = {"kind": "effective_property_assessment", "profile": ASSESSMENT_PROFILE,
                 "subject": {"kind": subject.kind, "id": str(subject.pk)}, "property": str(prop.pk), "about_tick": tick,

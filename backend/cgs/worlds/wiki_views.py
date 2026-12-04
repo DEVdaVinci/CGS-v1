@@ -356,6 +356,7 @@ class WikiGrantRepairView(CgsView):
         return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
             {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
                 "start": options["from_tick"], "keep_access": options["keep_access"],
+                **({"route_page": options["route_page"]} if "route_page" in options else {}),
                 **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})}, options["base_edit"], _preview_key(request)))
 
 
@@ -380,6 +381,7 @@ class WikiRetentionRepairView(CgsView):
             {"assessment_kind": "retention", "goal": goal, "evaluation_id": str(parse_id(evaluation_id, "evaluation_id")),
                 "expected_edit": options["base_edit"], "start": options["from_tick"], "keep_access": options["keep_access"],
                 **({"repair_version": 2} if options["repair_version"] == 2 else {}),
+                **({"route_page": options["route_page"]} if "route_page" in options else {}),
                 **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})},
             options["base_edit"], _preview_key(request)))
 

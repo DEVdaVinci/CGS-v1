@@ -26,6 +26,23 @@ class ActorResponseTests(TransactionTestCase):
     value = shared.SharedResponseTests.value
     setup_response = shared.SharedResponseTests.setup_response
 
+    @override_settings(WIKI_RESPONSE_MODEL_WRITES=True, WIKI_PROPERTY_POLICY_WRITES=True)
+    def test_private_detailed_model_does_not_rewrite_a_taught_prediction(self):
+        self.setup_known()
+        before = self.query()
+        self.assertEqual(before["outcome"]["value"]["decimal"], "6.0")
+        detailed = shared.SharedResponseTests.model_pair(self)
+        self.assertEqual(self.query(), before)
+        self.assertNotIn(detailed, str(before))
+        lesson = self.teach(detailed, learned=6)
+        after = self.query(learned=6, definition_observation=lesson)
+        self.assertEqual(after["computation"], "complete", after["outstanding"])
+        self.assertEqual(after["outcome"]["value"]["decimal"], "12.0")
+        self.assertIn(detailed, after["revisions"])
+        self.assertNotIn(self.response_revision, after["revisions"])
+        self.assertNotIn("source_edit", str(after))
+        self.assertEqual(self.query(), before)
+
     def teach(self, revision, learned=5):
         return self.apply({"op": "record_artifact_observation", "observer_id": self.holder,
             "source_kind": "definition_revision", "source_id": str(revision), "learned_at": learned})

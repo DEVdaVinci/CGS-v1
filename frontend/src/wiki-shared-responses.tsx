@@ -36,9 +36,16 @@ function isLinearFormula(node: Node | undefined) {
     && factor?.kind === 'const' && factor.value?.kind === 'quantity' && factor.value.unit === 'scalar'
 }
 
-export function LibraryDefinitionForm({ entry, purpose, revision, library, entries, at, propertyPolicies, ...actions }: FormActions & {
+const modelPolicies = {
+  prefer_baseline: 'Use the baseline prediction',
+  prefer_detailed: 'Use the detailed prediction',
+  require_agreement: 'Require both predictions to agree',
+}
+
+export function LibraryDefinitionForm({ entry, purpose, revision, library, entries, at, propertyPolicies, responseModels, ...actions }: FormActions & {
   entry: WikiEntry; purpose: WikiLibraryPurpose; revision?: WikiRuleRevision; library: WikiRuleRevision[]; entries: WikiEntry[]; at: number | null
   propertyPolicies?: boolean
+  responseModels?: boolean
 }) {
   const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
   const [rootClause] = useState(() => revision?.definition.expression.clause ?? crypto.randomUUID())
@@ -57,6 +64,11 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
   const formula = expression?.args?.[0]
   const [coefficient, setCoefficient] = useState(formula?.args?.[1]?.args?.[0]?.bindings?.qualifier?.value?.ref?.id ?? '')
   const [output, setOutput] = useState(libraryMeta(revision, 'output').ref?.id ?? '')
+  const [paired, setPaired] = useState(revision?.definition.format_version === 7)
+  const [baseline, setBaseline] = useState(libraryMeta(revision, 'baseline').ref?.id ?? '')
+  const baselines = library.filter(row => row.definition.purpose === 'response' && row.definition.entry !== entry.id
+    && row.definition.format_version !== 7 && libraryMeta(row, 'stimulus').ref?.id === stimulus
+    && libraryMeta(row, 'output').ref?.id === output)
   const [factor, setFactor] = useState(formula?.args?.[1]?.args?.[1]?.value?.decimal ?? '1')
   const [customFormula, setCustomFormula] = useState<Expr | null>(() => formula && !isLinearFormula(formula) ? formula as unknown as Expr : null)
   const title = `${revision ? 'Edit' : 'New'} ${{ property: 'property declaration', stimulus: 'stimulus declaration', response: 'shared response', emission: 'emission', interception: 'interception' }[purpose]}`
@@ -84,7 +96,10 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
       const conversion = call('O08', [{ kind: 'role', name: 'delivered' }], { unit: text(String(libraryMeta(profile(library, output), 'unit').value)) }, old?.args?.[0]?.args?.[0]?.clause)
       const read = call('O02', [], { subject: { kind: 'role', name: 'receiver' }, field: text('property'), qualifier: ref(coefficient, 'property') }, old?.args?.[0]?.args?.[1]?.args?.[0]?.clause)
       const scale = call('O11', [read, qty(factor, 'scalar')], {}, old?.args?.[0]?.args?.[1]?.clause)
-      node = call('O18', [customFormula as Node ?? call('O11', [conversion, scale], {}, old?.args?.[0]?.clause)], { stimulus: ref(stimulus, 'stimulus'), output: ref(output, 'property') }, rootClause)
+      node = call('O18', [customFormula as Node ?? call('O11', [conversion, scale], {}, old?.args?.[0]?.clause)], {
+        stimulus: ref(stimulus, 'stimulus'), output: ref(output, 'property'),
+        ...(paired ? { baseline: ref(baseline, 'response'), reconciliation: text(string('reconciliation')) } : {}),
+      }, rootClause)
     } else if (purpose === 'emission') node = call('O24', [], {
       stimulus: ref(stimulus, 'stimulus'), response: ref(response, 'response'), amount: qty(string('amount'), stimulus), distribution: text(distribution),
       contacts: lit('collection', { members: contacts.map(id => ({ kind: 'ref', ref: { id, kind: entries.find(item => item.id === id)!.kind } })) }),
@@ -100,6 +115,7 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
       policy: string('policy') as 'strict' | 'flag', definition: {
         family, entry: entry.id, purpose, result_domain: purpose, expression: node,
         ...(propertyPolicy ? { format_version: 5 as const } : {}),
+        ...(paired ? { format_version: 7 as const } : {}),
         roles: purpose === 'response' ? { receiver: 'entity', delivered: 'quantity' } : {},
         registry: '00000000-0000-4000-8000-000000000019', source: sources,
         effective: revision ? { ...revision.definition.effective, terms: revision.definition.effective.terms.map(term => term.kind === 'lower' ? { ...term, tick: start } : term) }
@@ -136,6 +152,21 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
       {['response', 'emission', 'interception'].includes(purpose) && entrySelect('Stimulus', stimulus, setStimulus, entries.filter(item => item.kind === 'stimulus'))}
       {purpose === 'response' && <>
         {entrySelect('Output property', output, setOutput, entries.filter(item => properties.some(row => row.definition.entry === item.id)))}
+        {(responseModels || paired) && <fieldset><legend>Model comparison</legend>
+          <label><input type="checkbox" checked={paired} disabled={actions.busy || revision?.definition.format_version === 7}
+            onChange={event => setPaired(event.currentTarget.checked)} /> Use this formula as a detailed model</label>
+          {paired && <>
+            <p>Both formulas use the same exposure and output property. Each receiver gets at most one proposed change.</p>
+            {entrySelect('Baseline response', baselines.some(row => row.definition.entry === baseline) ? baseline : '', setBaseline,
+              entries.filter(item => baselines.some(row => row.definition.entry === item.id)))}
+            {!baselines.length && <p>Choose a stimulus and output with an existing independent response.</p>}
+            <label className="field">Reconciliation policy<select required name="reconciliation"
+              defaultValue={String(libraryMeta(revision, 'reconciliation').value ?? '')}>
+              <option value="">Choose how to reconcile the predictions</option>
+              {Object.entries(modelPolicies).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select></label>
+          </>}
+        </fieldset>}
         {customFormula ? <ExpressionEditor node={customFormula} onChange={setCustomFormula} entries={entries} subjectKind="entity"
           label="Response formula" roles={[{ name: 'receiver', label: 'Exposed receiver' }, { name: 'delivered', label: 'Delivered exposure' }]}
           fields={[{ key: 'property', label: 'World property', kinds: [], value_kind: 'decimal', target_kind: null, choices: [],
@@ -239,7 +270,10 @@ export function ResponseTrace({ resource, entries, href }: { resource: WikiRespo
     </ul></section>}
     <h4>Response proposals</h4>{resource.receivers.map((row, index) => <div key={index} role="region" aria-label={'Response for ' + name(row.subject.id)}>
       <p><strong>{name(row.subject.id)}</strong>{row.response_id && <> · <a href={href(row.response_id, null)}>{row.response_name ?? name(row.response_id)}</a> · Response revision {row.response_version}</>}
-        {' · '}{row.state === 'ready' ? 'Ready' : row.state === 'conditional' ? 'Conditional response' : row.state === 'conflict' ? 'Conflicting evidence or responses' : row.state === 'unresolved' ? 'Needs evidence' : 'Unsupported response'}</p>
+        {' · '}{row.state === 'ready' ? 'Ready' : row.state === 'comparison' ? 'Comparison only' : row.state === 'conditional' ? 'Conditional response' : row.state === 'conflict' ? 'Conflicting evidence or responses' : row.state === 'unresolved' ? 'Needs evidence' : 'Unsupported response'}</p>
+      {row.model && <p>{row.model.role === 'baseline' ? 'Baseline model' : 'Detailed model'} · {modelPolicies[row.model.policy]}
+        {row.model.agreement !== null && <> · {row.model.agreement ? 'Predictions agree' : 'Predictions differ'}</>}
+        {row.state !== 'ready' && row.delta && <> · Predicted increment {row.delta.decimal} {row.output_label}</>}</p>}
       {row.state === 'ready' ? <p>Proposed increment +{row.delta?.decimal} {row.output_label} · {row.before?.decimal} → {row.after?.decimal}</p> : <p>{row.reason}</p>}
       <ul>{row.properties?.map(read => <li key={read.property_id}>
         {read.property_name ?? name(read.property_id)} · {read.state === 'value' ? `${read.value?.decimal} ${read.unit_label}` : read.state}
@@ -255,7 +289,14 @@ export function ResponseTrace({ resource, entries, href }: { resource: WikiRespo
         {read.property_issue === 'PROPERTY_MODIFIER_ORDER_CONFLICT' && <p>Active modifiers share a position in the authored order.</p>}
         {read.modifier_evidence && read.modifier_evidence.length > 0 && <ul>{read.modifier_evidence.map(modifier =>
           <li key={modifier.id}>{modifier.position}. {modifierLabels[modifier.operation]} {modifier.operand.decimal}
-            {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a></li>)}</ul>}
+            {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a>
+            {modifier.support && <><p>{modifier.support.combination === 'any_active' ? 'Any active contributor' : 'Independent contribution'}
+              {' · '}{modifier.support_state === 'active' ? 'Supported' : modifier.support_state === 'inactive' ? 'Inactive' : 'Support needs evidence'}</p>
+              <ul>{modifier.conditions?.map(check => <li key={check.field}>
+                <a href={href(check.subject, null)}>{name(check.subject)}</a> · {supportLabels[check.field]}{' '}
+                <a href={href(check.target, null)}>{name(check.target)}</a> · {check.state}
+              </li>)}</ul></>}
+          </li>)}</ul>}
         <ul>{read.evidence.map(evidence => <li key={evidence.id}>Captured {evidence.value.decimal}{' · '}
           <a href={href(evidence.source_id, null)}>{evidence.source_name ?? name(evidence.source_id)}</a></li>)}</ul>
       </li>)}</ul>
@@ -384,18 +425,27 @@ const allowsModifiers = (library: WikiRuleRevision[], kind: string) => library.f
   row.definition.purpose === 'property' && libraryMeta(row, 'modifiers').value === 'ordered_v1'
     && libraryMeta(row, 'kinds').members?.some(member => member.value === kind))
 
-export function PropertyModifierForm({ entry, record, library, entries, at, ...actions }: FormActions & {
+const supportLabels: Record<string, string> = { equipped_by: 'Equipped by', worn_by: 'Worn by', carried_by: 'Carried by', assigned_status: 'Has status' }
+
+export function PropertyModifierForm({ entry, record, library, entries, at, supportEnabled, ...actions }: FormActions & {
   entry: WikiEntry; record?: WikiPropertyModifier; library: WikiRuleRevision[]; entries: WikiEntry[]; at: number | null
+  supportEnabled?: boolean
 }) {
   const title = record ? 'Correct property modifier' : 'Record property modifier'
   const [property, setProperty] = useState(record?.property_id ?? '')
   const [operation, setOperation] = useState<WikiPropertyModifier['operation']>(record?.operation ?? 'add')
+  const [item, setItem] = useState(record?.support?.item ?? '')
+  const [status, setStatus] = useState(record?.support?.status ?? '')
+  const [conditional, setConditional] = useState(Boolean(record?.support))
+  type Support = NonNullable<WikiPropertyModifier['support']>
   const declaration = profile(library, property)
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     const until = String(data.get('until') ?? '')
     actions.onSave({ op: 'record_property_modifier', subject_id: entry.id, property_id: property, operation,
+      ...(conditional ? { support: { ...(item ? { item, relationship: String(data.get('relationship')) as Support['relationship'] } : {}),
+        ...(status ? { status } : {}), combination: String(data.get('combination')) as Support['combination'] } } : {}),
       operand: { kind: 'quantity', decimal: String(data.get('operand')), unit: operation === 'multiply' ? 'scalar' : String(libraryMeta(declaration, 'unit').value) },
       position: Number(data.get('position')), from_tick: Number(data.get('from')), until_tick: until ? Number(until) : null,
       source_id: String(data.get('source')), author_only: data.has('private'), supersedes: record?.id ?? null })
@@ -412,7 +462,7 @@ export function PropertyModifierForm({ entry, record, library, entries, at, ...a
       </select></label>
       <label className="field">Operand<input name="operand" required inputMode="decimal" defaultValue={record?.operand.decimal ?? ''} /></label>
       <label className="field">Position in order<input type="number" name="position" min="0" max="1000000" required defaultValue={record?.position ?? ''} /></label>
-      <p>Lower positions apply first. Active modifiers at the same position conflict.</p>
+      <p>Lower positions apply first. A shared position requires identical contributions with the any-active policy.</p>
       <label className="field">Effective from<input name="from" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required defaultValue={record?.from_tick ?? at ?? ''} /></label>
       <label className="field">Effective until (exclusive)<input name="until" type="number" min="0" max={Number.MAX_SAFE_INTEGER} defaultValue={record?.until_tick ?? ''} /></label>
       <label className="field">Modifier source<select name="source" required defaultValue={record?.source_id ?? ''}>
@@ -421,6 +471,29 @@ export function PropertyModifierForm({ entry, record, library, entries, at, ...a
       </select></label>
       <label><input type="checkbox" name="private" defaultChecked={record?.author_only} /> Author-only modifier</label>
     </fieldset>
+    {(supportEnabled || record?.support) && <fieldset disabled={actions.busy}><legend>Ongoing support</legend>
+      <label><input type="checkbox" checked={conditional} onChange={event => setConditional(event.currentTarget.checked)} /> Require an item or status</label>
+      {conditional && <>
+        <label className="field">Supporting item<select value={item} onChange={event => setItem(event.currentTarget.value)}>
+          <option value="">Use a status on {entry.name}</option>
+          {entries.filter(row => row.kind === 'item' && row.id !== entry.id).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+        </select></label>
+        {item && <label className="field">Required relationship to {entry.name}<select required name="relationship" defaultValue={record?.support?.relationship ?? ''}>
+          <option value="">Choose a relationship</option>
+          {['equipped_by', 'worn_by', 'carried_by'].filter(field => entry.kind !== 'item' || field !== 'worn_by')
+            .map(field => <option key={field} value={field}>{supportLabels[field]}</option>)}
+        </select></label>}
+        <label className="field">Required status on {item ? 'the item' : entry.name}<select required={!item} value={status} onChange={event => setStatus(event.currentTarget.value)}>
+          <option value="">{item ? 'No additional status' : 'Choose a status'}</option>
+          {entries.filter(row => row.kind === 'status_def').map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+        </select></label>
+        <label className="field">Combine contributors<select required name="combination" defaultValue={record?.support?.combination ?? ''}>
+          <option value="">Choose a policy</option><option value="independent">Apply independently in order</option>
+          <option value="any_active">Apply once while any contributor is active</option>
+        </select></label>
+        <p>To share one effect, use the same position, operation and amount. Each contributor keeps its own dates and conditions.</p>
+      </>}
+    </fieldset>}
     <Actions {...actions} submit="Save property modifier" />
   </form>
 }
@@ -462,6 +535,10 @@ export function SharedLibraryPanel({ worldId, entry, library, values, modifiers,
             {' · From time '}{modifier.from_tick}{modifier.until_tick !== null ? ` until ${modifier.until_tick} (exclusive)` : ''}
             {modifier.replaced ? ' · Superseded' : ''}{modifier.author_only ? ' · Author only' : ''}
             {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a></p>
+          {modifier.support && <p>{modifier.support.item && modifier.support.relationship && <><a href={href(modifier.support.item, null)}>{name(modifier.support.item)}</a>
+            {' · '}{supportLabels[modifier.support.relationship]} {entry.name} · </>}
+            {modifier.support.status && <>Requires <a href={href(modifier.support.status, null)}>{name(modifier.support.status)}</a> · </>}
+            {modifier.support.combination === 'any_active' ? 'Any active contributor' : 'Independent contribution'}</p>}
           {!modifier.replaced && onModifier && <button className="button secondary" type="button" onClick={() => onModifier(modifier)}>Correct property modifier</button>}
         </div>)}
       </section>}

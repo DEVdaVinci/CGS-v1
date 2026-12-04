@@ -247,7 +247,7 @@ type EventReportInput = Omit<WikiEventReport, 'id' | 'event_id'> & { event_id: s
 export type WikiWorldHome = { introduction: string; cover_map_id: string | null; featured: WikiEntry[] }
 export type WikiLibraryPurpose = 'property' | 'stimulus' | 'response' | 'emission' | 'interception'
 export type WikiRatingRule = {
-  format_version?: 2 | 5
+  format_version?: 2 | 5 | 7
   outputs?: Record<string, Expr>
   stages?: WikiStage[]
   family: string
@@ -470,6 +470,8 @@ export type WikiView = {
   analysis_indexes?: WikiAnalysisIndexes
   shared_library?: WikiRuleRevision[]
   property_policy_authoring?: boolean
+  response_model_authoring?: boolean
+  modifier_support_authoring?: boolean
   rule_policy?: 'strict' | 'flag'
   operational_rules?: WikiRuleRevision[]
   world_name: string; at: number | null; viewpoint: WikiEntry | null; entries: WikiEntry[]; fields: WikiField[]
@@ -532,6 +534,7 @@ export type WikiCommand =
   | { op: 'continue_rule_discovery'; run_id: string }
   | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
   | { op: 'record_property_modifier'; subject_id: string; property_id: string; operation: WikiPropertyModifier['operation'];
+      support?: ModifierSupport;
       operand: WikiRuleValue; position: number; from_tick: number; until_tick: number | null; source_id: string;
       author_only: boolean; supersedes: string | null }
   | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
@@ -647,8 +650,9 @@ export type WikiRetentionRepairHistory = {
 }
 
 export function getWikiRetentionRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean,
-  goal: WikiRetentionRepairGoal, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>) {
+  goal: WikiRetentionRepairGoal, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>, routePage?: number) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess), goal, repair_version: '2' })
+  if (routePage) params.set('route_page', String(routePage))
   if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
   return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/retention-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
     { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
@@ -660,8 +664,9 @@ export function getWikiRetentionRepairHistory(worldId: string, grant: string, ba
   return request<WikiRetentionRepairHistory>(wikiPath(worldId) + '/grants/' + encodeURIComponent(grant) + '/retention-repairs?' + params, { signal })
 }
 
-export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>) {
+export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>, routePage?: number) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })
+  if (routePage) params.set('route_page', String(routePage))
   if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
   return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
     { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
@@ -983,7 +988,11 @@ export function getWikiEventRules(worldId: string, eventId: string, offset = 0, 
 }
 export type WikiPropertyRecord = { id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null;
   source_id: string; author_only: boolean; supersedes: string | null; replaced: boolean }
+type ModifierSupport = { item?: string; status?: string; relationship?: 'equipped_by' | 'worn_by' | 'carried_by';
+  combination: 'independent' | 'any_active' }
 type PropertyModifierEvidence = { id: string; property_id: string; from_tick: number; until_tick: number | null;
+  support?: ModifierSupport; support_state?: 'active' | 'inactive' | 'unknown'
+  conditions?: { subject: string; field: string; target: string; state: string; evidence: string[] }[]
   operation: 'add' | 'multiply' | 'replace'; operand: WikiRuleValue; position: number; source_id: string; source_name: string }
 export type WikiPropertyModifier = PropertyModifierEvidence & { author_only: boolean; replaced: boolean }
 type PropertyReading = { state: string; value: WikiRuleValue | null }
@@ -1002,6 +1011,8 @@ export type WikiResponseResource = {
   contacts: { id: string; receiver: { id: string; kind: string }; incoming: WikiRuleValue; delivered: WikiRuleValue | null;
     kind: string; parent: string | null; intended: boolean; routes: { interceptor: { id: string }; amount: WikiRuleValue }[] }[]
   receivers: { subject: { id: string }; response_id?: string; response_name?: string; response_revision?: string; response_version?: number;
+    model?: { role: 'baseline' | 'detailed'; policy: 'prefer_baseline' | 'prefer_detailed' | 'require_agreement';
+      baseline_revision: string; detailed_revision: string; selected_revision: string | null; agreement: boolean | null };
     output_label?: string; state: string; reason?: string; intended?: boolean; delivered: WikiRuleValue;
     before?: WikiRuleValue; delta?: WikiRuleValue; after?: WikiRuleValue; properties?: WikiPropertyRead[] }[]
 }

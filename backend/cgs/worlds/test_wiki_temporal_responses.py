@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 from copy import deepcopy
@@ -122,6 +123,24 @@ class TemporalResponseTests(TransactionTestCase):
             self.assertEqual(resource["result"]["effects"], [])
             self.assertEqual(len(captured["regions"]), 2)
             self.assertEqual({row["contact"]["receiver"]["id"] for row in resource["possible_contacts"]}, {self.tile})
+            with self.assertNumQueries(0):
+                self.assertEqual(replay_response_question(captured), (resource, captured))
+
+    @override_settings(WIKI_RESPONSE_MODEL_WRITES=True)
+    def test_model_choice_stays_with_the_history_where_contact_occurs(self):
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            self.departure(exact=False)
+            detailed = fixtures.SharedResponseTests.model_pair(self)
+            resource, captured = self.compute()
+            possible = [row for row in resource["receivers"] if row["subject"]["id"] == self.tile]
+            self.assertEqual(len(possible), 2)
+            self.assertTrue(all(row["state"] == "conditional" and "model" not in row for row in possible))
+            self.assertEqual(resource["result"]["effects"], [])
+            cases = [[row for row in json.loads(region["value_json"])["receivers"]
+                      if row["subject"]["id"] == self.tile] for region in captured["regions"]]
+            self.assertEqual(sorted(map(len, cases)), [0, 2])
+            self.assertEqual({row["model"]["selected_revision"] for case in cases for row in case}, {detailed})
             with self.assertNumQueries(0):
                 self.assertEqual(replay_response_question(captured), (resource, captured))
 

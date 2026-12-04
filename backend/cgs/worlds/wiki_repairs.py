@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 from decimal import Decimal
-from itertools import chain, islice, product
+from itertools import chain
 from math import prod
 
 from django.db import transaction
@@ -79,9 +79,21 @@ class RepairTree:
         return option
 
 
-def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None):
+def _joint_routes(groups, start, stop):
+    """Index the Cartesian product directly so later pages never scan earlier ones."""
+    for ordinal in range(start, stop):
+        parts = []
+        for group in reversed(groups):
+            ordinal, index = divmod(ordinal, len(group))
+            parts.append(group[index])
+        yield tuple(chain.from_iterable(reversed(parts)))
+
+
+def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None, route_page=None):
     pinned = {item["revision_id"] for item in evaluation.rules}
     revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
+    if route_page is not None:
+        revisions = revisions.order_by("family_id", "pk")
     plans = [
         (plan, read_quest_evidence(plan, evaluation.grant.ability_id, evaluation.grant.character, evaluation.learned_at))
         for plan in (compile_rating_requirements(revision.definition["expression"]) for revision in revisions)
@@ -110,9 +122,19 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
         raise CgsError(422, "INVALID_REPAIR_RATINGS", "Provide proposed values only for the unmet rating conditions in this review.")
     proposed_ratings = {key: Decimal(value) for key, value in (proposed_ratings or {}).items()}
     proposed = set()
+    start = ((route_page or 1) - 1) * 32
     if fixed_constraints and groups:
-        routes = (tuple(chain.from_iterable(parts)) for parts in islice(product(*groups), 32))
-        batches = [(routes, prod(map(len, groups)) > 32)]
+        total = prod(map(len, groups))
+        if start and start >= total:
+            raise CgsError(422, "REPAIR_PAGE_EXHAUSTED", "There are no further joint rating routes.")
+        stop = min(total, start + 32)
+        if route_page is not None and total > 32:
+            tree.data["reasons"].append({"id": str(uuid4()), "code": "MORE_RATING_ROUTES" if stop < total else "LAST_RATING_ROUTES",
+                "actual": {"kind": "text", "value": f"Joint rating combinations {start + 1}–{stop} of {total}. Equivalent proposals may coincide."},
+                "clause": None, "expected": None, "evidence": [], "parents": []})
+        batches = [(_joint_routes(groups, start, stop), bool(start) or total > stop)]
+    elif start:
+        raise CgsError(422, "REPAIR_PAGE_EXHAUSTED", "There are no further joint rating routes.")
     else:
         batches = [(group, False) for group in groups]
     for routes, truncated in batches:
@@ -216,7 +238,8 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                 option["unexamined"].append("No exact supported example was selected. Supply a concrete admissible value before applying a correction.")
         if truncated:
             for option in tree.data["options"][first_option:]:
-                option["unexamined"].append("Additional joint rating combinations remain outside the first 32 explored combinations.")
+                option["unexamined"].append("Other joint combinations are outside this page." if start else
+                    "Additional joint rating combinations remain outside the first 32 explored combinations.")
 
 
 def _replacement_grants(grant, tick):
@@ -273,7 +296,7 @@ def _end_access(tree, root, evaluation, start):
     annotate_replacements(tree, contexts)
 
 
-def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None):
+def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None, route_page=None):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -297,7 +320,7 @@ def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, st
             _ref(evaluation.grant_id, "grant"),
         )
         tree.data["root_issue_ids"].append(root["id"])
-        _rating_repairs(tree, root, evaluation, fixed_constraints, account_id, proposed_ratings)
+        _rating_repairs(tree, root, evaluation, fixed_constraints, account_id, proposed_ratings, route_page=route_page)
         if not keep_access:
             _end_access(tree, root, evaluation, max(start, evaluation.grant.learned_at))
         return tree.data

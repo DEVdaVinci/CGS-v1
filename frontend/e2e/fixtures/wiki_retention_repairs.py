@@ -22,7 +22,7 @@ from cgs.worlds.wiki_authority_knowledge import require_authority_knowledge
 from cgs.worlds.wiki_preview_profiles import PREVIEW_RUNTIME_EPOCH
 
 assert os.environ.get('CGS_E2E_ALLOW_FIXTURES') == '1'
-assert PREVIEW_RUNTIME_EPOCH == 'author-knowledge-v16'
+assert PREVIEW_RUNTIME_EPOCH in ('author-knowledge-v16', 'author-knowledge-v22')
 assert ('worlds', '0068_retention_repair_applications') in MigrationExecutor(connection).loader.applied_migrations
 require_authority_knowledge()
 username, password = os.environ['CGS_E2E_USERNAME'], os.environ['CGS_E2E_PASSWORD']
@@ -32,7 +32,7 @@ assert owner.check_password(password)
 with connection.cursor() as cursor:
     cursor.execute('SELECT current_user,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user')
     identity = cursor.fetchone()
-    assert identity[0].endswith('_runtime_knowledge_v16') and not any(identity[1:])
+    assert identity[0].endswith('_runtime_knowledge_' + PREVIEW_RUNTIME_EPOCH.split('-')[-1]) and not any(identity[1:])
 
 def audit(data):
     world = World.objects.get(pk=data['world'], owner=owner)
@@ -68,7 +68,7 @@ if mode == 'audit':
     data = json.loads(os.environ['CGS_E2E_RETENTION_DATA'])
     print('CGS_RETENTION_REPAIR=' + json.dumps(audit(data), default=str), flush=True)
 else:
-    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled', 'source-root', 'source-root-preserve')
+    assert mode in ('routes', 'finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled', 'source-root', 'source-root-preserve')
     title = 'Continuing repairs ' + mode + ' ' + uuid4().hex[:8]
     unused, created = create_world(owner.pk, uuid4(), title)
     fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else CoupledSourceRepairTests() if mode == 'inherited-coupled' else InheritedSourceRepairTests() if mode.startswith('inherited-') else RootSourceRepairTests() if mode == 'source-root-preserve' else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
@@ -78,6 +78,35 @@ else:
     fixture.browser.force_login(owner)
     fixture.token = fixture.browser.get('/api/v1/session').json()['csrf_token']
     data = {'mode': mode, 'title': title, 'world': fixture.world, 'assignments': []}
+    if mode == 'routes':
+        from cgs.worlds.models import WikiRuleRevision
+        from types import MethodType
+        def settle(self, command):
+            key = uuid4()
+            for _ in range(64):
+                response = self.post(command, expected=self.edit, key=key)
+                self.assertIn(response.status_code, (200, 202), response.json())
+                if response.status_code == 200:
+                    self.edit = response.json()['edit_counter']
+                    return response.json()['record_id']
+            raise AssertionError('Route fixture did not settle')
+        fixture.apply = MethodType(settle, fixture)
+        ability, holder, _, _, source, grant_id, _, _ = fixture._repair_fixture()
+        original = WikiRuleRevision.objects.get(family__entry_id=ability, definition__purpose='acquisition')
+        for group in range(6):
+            definition = deepcopy(original.definition)
+            definition['family'] = str(uuid4())
+            definition['expression']['operator'] = 'O05'
+            for index, node in enumerate(definition['expression']['args']):
+                trait = fixture.entry(f'Route {group + 1} choice {index + 1}', 'trait')
+                fixture.fact(holder, 'actual_rating', '5', qualifier_id=trait)
+                node['args'][0]['bindings']['qualifier']['value']['ref']['id'] = trait
+                node['args'][1]['value']['decimal'] = '10'
+            fixture.apply({'op': 'save_definition_revision', 'version': 1, 'definition': definition, 'supersedes': None, 'policy': 'flag'})
+        data.update(holder=holder, holder_name='Mira', source=source, grant=grant_id, ability=ability)
+        data['before'] = audit(data)
+        print('CGS_RETENTION_REPAIR=' + json.dumps(data, default=str), flush=True)
+        raise SystemExit(0)
     if mode in ('actor', 'source-actor', 'inherited-actor'):
         fixture.setup_activation()
         fixture.award()

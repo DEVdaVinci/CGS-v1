@@ -95,6 +95,67 @@ class SharedResponseTests(TransactionTestCase):
     def increments(self, resource):
         return {row["subject"]["id"]: row["delta"]["decimal"] for row in resource["receivers"] if row["state"] == "ready"}
 
+    def model_pair(self, *, policy="prefer_detailed", previous=None, save_policy="strict", factor="2", coefficient=None):
+        if previous is None:
+            self.detailed = self.entry("Detailed warming", "response")
+            self.model_family = str(uuid4())
+        definition = deepcopy(self.response_definition)
+        definition.update(entry=self.detailed, family=self.model_family, format_version=7,
+            source=[{"kind": "source", "id": self.source}])
+        definition["expression"]["bindings"].update(baseline=self.ref(self.response, "response"),
+            reconciliation=literal("text", value=policy))
+        sensitivity = definition["expression"]["args"][0]["args"][1]["args"]
+        sensitivity[1]["value"]["decimal"] = factor
+        if coefficient:
+            sensitivity[0]["bindings"]["qualifier"] = self.ref(coefficient, "property")
+        return self.apply({"op": "save_definition_revision", "version": 1, "supersedes": previous,
+            "definition": definition, "policy": save_policy})
+
+    @override_settings(WIKI_RESPONSE_MODEL_WRITES=True)
+    def test_two_emitters_reconcile_one_pair_and_preserve_prior_predictions(self):
+        self.setup_response()
+        originals = [WikiResponseEvaluation.objects.get(pk=self.save_analysis(ability))
+            for ability in (self.fireball, self.beam)]
+        detailed = self.model_pair()
+        for original, low, high in zip(originals, ("4", "6"), ("8", "12")):
+            self.assertEqual(WikiResponseEvaluation.objects.get(pk=original.pk).result, original.result)
+            self.assertEqual(self.increments(original.result)[self.tile], low)
+            current = WikiResponseEvaluation.objects.filter(check_id=original.check_id).latest("source_edit")
+            self.assertEqual(self.increments(current.result)[self.tile], high)
+            rows = [row for row in current.result["receivers"] if row["subject"]["id"] == self.tile]
+            self.assertEqual({row["response_revision"]: row["delta"]["decimal"] for row in rows},
+                {self.response_revision: low, detailed: high})
+            self.assertEqual([row["response_revision"] for row in rows if row.get("proposal")], [detailed])
+            self.assertEqual(len(current.result["result"]["effects"]), len(self.increments(current.result)))
+        compared = self.model_pair(policy="require_agreement", previous=detailed, save_policy="flag")
+        conflict = self.preview(self.beam)
+        self.assertEqual(conflict["result"]["effects"], [])
+        self.assertTrue(all(row["state"] == "conflict" and row.get("delta") for row in conflict["receivers"]))
+        self.model_pair(policy="prefer_baseline", previous=compared)
+        self.assertEqual(self.increments(self.preview(self.beam))[self.tile], "6")
+
+    @override_settings(WIKI_RESPONSE_MODEL_WRITES=True)
+    def test_reconciliation_requires_evidence_and_an_unambiguous_pair(self):
+        self.setup_response()
+        coefficient = self.property("Detailed coefficient", scalar=True)
+        self.model_pair(policy="require_agreement", factor="1.0", coefficient=coefficient)
+        missing = self.preview(self.beam)
+        self.assertFalse(missing["result"]["effects"])
+        self.assertTrue(all(row["model"]["selected_revision"] is None for row in missing["receivers"]))
+        for subject, amount in ((self.tile, "1"), (self.moss, "0.5")):
+            self.apply({"op": "record_property_value", "subject_id": subject, "property_id": coefficient,
+                "value": {"kind": "quantity", "decimal": amount, "unit": "scalar"},
+                "from_tick": 0, "source_id": self.source})
+        agreed = self.preview(self.beam)
+        self.assertEqual(len(agreed["result"]["effects"]), 2)
+        self.assertTrue(all(row["model"]["agreement"] for row in agreed["receivers"]))
+        third = self.entry("Independent warming", "response")
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict",
+            "definition": {**self.response_definition, "family": str(uuid4()), "entry": third}})
+        ambiguous = self.preview(self.beam)
+        self.assertFalse(ambiguous["result"]["effects"])
+        self.assertTrue(all(row["state"] == "conflict" for row in ambiguous["receivers"]))
+
     def test_shared_response_edit_rechecks_both_abilities_and_preserves_pins(self):
         self.setup_response()
         before = self.edit

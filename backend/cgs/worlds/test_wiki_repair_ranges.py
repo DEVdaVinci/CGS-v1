@@ -35,8 +35,10 @@ class RepairRangeTests(TransactionTestCase):
         return call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="actual_rating"),
             qualifier=literal("ref", ref={"id": trait, "kind": "trait"}))
 
-    def preview(self, original, proposed=None, *, keep_access=True):
+    def preview(self, original, proposed=None, *, keep_access=True, route_page=None):
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": keep_access}
+        if route_page is not None:
+            params["route_page"] = route_page
         if proposed is not None:
             params["proposed_ratings"] = json.dumps(proposed)
         response = self.browser.get(self.path + "/grant-evaluations/" + original["id"] + "/repairs",
@@ -131,6 +133,19 @@ class RepairRangeTests(TransactionTestCase):
             self.assertEqual(option["cost"]["minimum"], "incomplete")
             self.assertIn(tree["root_issue_ids"][0], option["fixed_issue_ids"])
             self.assertTrue(any("first 32 explored combinations" in scope for scope in option["unexamined"]))
+        first = self.preview(original, route_page=1)
+        second = self.preview(original, route_page=2)
+        def signatures(page):
+            return {tuple(sorted(edit["qualifier"]["id"] for edit in option["edits"])) for option in page["options"]}
+        self.assertEqual(len(signatures(first) | signatures(second)), 64)
+        self.assertIn("MORE_RATING_ROUTES", {row["code"] for row in first["reasons"]})
+        self.assertNotIn("MORE_RATING_ROUTES", {row["code"] for row in second["reasons"]})
+        self.assertTrue(all(option["cost"]["minimum"] == "incomplete" for option in second["options"]))
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "route_page": 3}
+        self.assertEqual(self.browser.get(path, params).status_code, 422)
+        self.entry("Later change", "source")
+        self.assertEqual(self.browser.get(path, {**params, "route_page": 2}).status_code, 409)
 
     def test_strict_bounds_choose_a_writer_representable_value_and_retain_the_open_region(self):
         _, holder, _, trait, source, _, original, _ = self._repair_fixture()

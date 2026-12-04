@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { Actions, TimeInput, type FormActions } from './wiki-forms'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import type { WikiEntry, WikiField, WikiRuleRevision, WikiStage } from './wiki-api'
@@ -33,10 +33,13 @@ function fresh(operator: string): Expr {
     ...(operator === 'O18' ? { delta: quantity(), qualifier: reference('item') } : { value: text('') }) })
 }
 
+export const StatusSupportEnabled = createContext(false)
+
 export function EffectEditor({ node, onChange, entries, fields, roles, depth = 0, stages, mechanisms }: {
   node: Expr; onChange: (next: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; roles: Record<string, string>; depth?: number
   stages?: WikiStage[]; mechanisms?: WikiRuleRevision[]
 }) {
+  const supportEnabled = useContext(StatusSupportEnabled)
   if (node.kind !== 'call') return <p role="alert">This effect needs an operation.</p>
   const context = { entries, fields, roles, stages, mechanisms, depth: depth + 1 }
   const bindings = { ...(['O16', 'O21', 'O22'].includes(node.operator)
@@ -100,11 +103,18 @@ export function EffectEditor({ node, onChange, entries, fields, roles, depth = 0
           )).map(field => <option key={field.key} value={field.key}>{field.label}</option>)}</select>
         </label>
       </>}
-      {Object.keys(bindings).filter(key => !['field', 'relation'].includes(key)).map(key => expression(key,
+      {node.operator === 'O22' && (supportEnabled || bindings.combination) && <label>
+        <input type="checkbox" checked={Boolean(bindings.combination)} disabled={!supportEnabled} onChange={event => {
+          const { combination: _combination, contributor: _item, ...remaining } = bindings
+          onChange({ ...node, bindings: event.currentTarget.checked
+            ? { ...remaining, combination: text('any_active'), contributor: reference('item') } : remaining })
+        }} /> Show one status while any supplying item is active
+      </label>}
+      {Object.keys(bindings).filter(key => !['field', 'relation', 'combination'].includes(key)).map(key => expression(key,
         ({ payer: 'Payer', subject: 'Effect subject', resource: 'Cost resource', amount: 'Cost formula', value: 'Proposed value',
           delta: 'Signed delta', source: 'Relationship source', target: 'Relationship target', qualifier: 'Slot qualifier',
           coverage: 'Complete relationship history', destination: 'Move destination', status: 'Status definition',
-          duration: 'Status duration', start: 'Status start', end: 'Status end' } as Record<string, string>)[key] ?? key))}
+          contributor: 'Supplying item', duration: 'Status duration', start: 'Status start', end: 'Status end' } as Record<string, string>)[key] ?? key))}
       {node.operator === 'O16' && <p>Choose the same resource for the cost and its quantity unit. Payment authority is checked separately from balance.</p>}
       {node.operator === 'O22' && <button type="button" className="button secondary" onClick={() => {
         const { duration, start: _start, end: _end, ...remaining } = bindings

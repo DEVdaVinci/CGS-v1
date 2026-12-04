@@ -10,7 +10,7 @@ from cgs.api import CgsError
 from .models import WikiRuleRevision
 from .services import digest_json
 from .wiki import entry_for
-from .wiki_action_composition import IncompleteProposal, compile_action, slot_type
+from .wiki_action_composition import IncompleteProposal, add_status_interval, compile_action, slot_type
 from .wiki_expressions import InvalidExpression, compatible, evaluate_expression, signature, validate_expression
 from .wiki_operational_rules import entry_kinds, field_type
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
@@ -588,9 +588,8 @@ class MechanismRuntime:
                     raise IncompleteProposal("STALE_WORKING_PROPOSAL", current[0], True)
             for key, intervals in proposal["statuses"].items():
                 existing = frame.status_intervals.setdefault(key, [])
-                if any(start < old_end and old_start < end for start, end in intervals for old_start, old_end in existing):
-                    raise IncompleteProposal("STATUS_STACKING_POLICY_REQUIRED", current[0], True)
-                existing.extend(intervals)
+                for interval in intervals:
+                    add_status_interval(existing, interval, current[0])
             for key in proposal["keys"]:
                 frame.cache[key] = proposal["cache"][key]
                 frame.writes[key] = proposal["writes"][key]
