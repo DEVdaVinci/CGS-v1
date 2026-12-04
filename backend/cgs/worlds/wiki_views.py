@@ -130,13 +130,15 @@ class WikiPreviewResultView(CgsView):
         query = PreviewResultQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         return _preview_reply(preview_result(parse_id(world_id, "world_id"), request.user.pk,
-            parse_id(work_id, "work_id"), **query.validated_data))
+            parse_id(work_id, "work_id"), **query.validated_data,
+            repair_reader_version=2 if request.headers.get("X-CGS-Retention-Repair-Version") == "2" else 1))
 
     def post(self, request, world_id, work_id):
         _author_query(request)
         if len(request._request.body) > 256 * 1024 or request.data not in ({}, None):
             raise CgsError(422, "VALIDATION_FAILED", "Continue the captured preview without new inputs.")
-        return _preview_reply(resume_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id")))
+        return _preview_reply(resume_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id"),
+            repair_reader_version=2 if request.headers.get("X-CGS-Retention-Repair-Version") == "2" else 1))
 
 
 class WikiWorkingHistoryView(CgsView):
@@ -369,6 +371,7 @@ class WikiRetentionRepairView(CgsView):
         return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
             {"assessment_kind": "retention", "goal": goal, "evaluation_id": str(parse_id(evaluation_id, "evaluation_id")),
                 "expected_edit": options["base_edit"], "start": options["from_tick"], "keep_access": options["keep_access"],
+                **({"repair_version": 2} if options["repair_version"] == 2 else {}),
                 **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})},
             options["base_edit"], _preview_key(request)))
 

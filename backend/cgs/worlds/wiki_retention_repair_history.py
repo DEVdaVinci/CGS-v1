@@ -21,7 +21,7 @@ def require_repair_schema():
         raise CgsError(426, "RETENTION_REPAIR_READER_REQUIRED", "Retain the continuing-repair archive and upgrade its compatible schema before reviewing or saving repairs.")
 
 
-def history_page(grant, base_edit, after=None, *, available=None):
+def history_page(grant, base_edit, after=None, *, available=None, reader_version=1):
     available = repair_schema_available() if available is None else available
     if not available:
         return {"state": "compatible_reader_required", "base_edit": base_edit, "repairs": [], "next": None}
@@ -33,20 +33,26 @@ def history_page(grant, base_edit, after=None, *, available=None):
             raise resource_unavailable()
         query = query.filter(Q(source_edit__lt=bookmark["source_edit"]) |
             Q(source_edit=bookmark["source_edit"], pk__lt=bookmark["pk"]))
-    rows = list(query.order_by("-source_edit", "-pk").annotate(goal=F("before_state__0__goal")).values(
+    rows = list(query.order_by("-source_edit", "-pk").annotate(goal=F("before_state__0__goal"),
+        wire_version=F("before_state__0__version")).values(
         "id", "source_edit", "receipt_id", "base_evaluation_id", "successor_evaluation_id", "source_id",
-        "from_tick", "until_tick", "edits", "policy", "goal")[:PAGE_SIZE + 1])
+        "from_tick", "until_tick", "edits", "policy", "goal", "wire_version")[:PAGE_SIZE + 1])
+    if any((row["wire_version"] or 1) not in (1, 2) or (row["wire_version"] or 1) > reader_version for row in rows):
+        return {"state": "compatible_reader_required", "base_edit": base_edit, "repairs": [], "next": None}
     page = rows[:PAGE_SIZE]
     records = []
     for row in page:
+        version = row.pop("wire_version") or 1
         records.append({key: str(value) if key in ("id", "receipt_id", "base_evaluation_id", "successor_evaluation_id", "source_id") and value is not None
             else value for key, value in row.items()})
         records[-1]["goal"] = records[-1]["goal"] or "continuing_eligibility"
+        if reader_version >= 2:
+            records[-1]["version"] = version
     return {"state": "ready", "base_edit": base_edit, "repairs": records,
         "next": str(page[-1]["id"]) if len(rows) > PAGE_SIZE else None}
 
 
-def read_repair_history(world_id, account_id, grant_id, base_edit, after=None):
+def read_repair_history(world_id, account_id, grant_id, base_edit, after=None, reader_version=1):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -56,4 +62,4 @@ def read_repair_history(world_id, account_id, grant_id, base_edit, after=None):
         grant = WikiLearnedAbility.objects.filter(pk=grant_id, character__wiki_id=world_id, ability__wiki_id=world_id).first()
         if grant is None:
             raise resource_unavailable()
-        return history_page(grant, head, after)
+        return history_page(grant, head, after, reader_version=reader_version)

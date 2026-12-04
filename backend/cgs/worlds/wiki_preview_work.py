@@ -16,7 +16,7 @@ from .wiki_work_queue import _claim, process_profile
 from .drafts import _scoped_read
 from .wiki_preview_profiles import (legacy_rating_cursor_supported, legacy_response_cursor_supported,
     preview_providers, author_preview_provider, authority_preview_request, authority_cursor_supported, AUTHOR_AUTHORITY_PROFILE,
-    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE)
+    AUTHOR_RESPONSE_PROFILE, LEGACY_AUTHOR_RESPONSE_PROFILE, AUTHOR_RETENTION_SOURCE_PROFILE)
 
 
 def _authority_scope(work):
@@ -28,7 +28,13 @@ def _authority_cursor(work):
     return work.control_authority_cursor if hasattr(work, "control_authority_cursor") else authority_cursor_supported(work.cursor)
 
 
+def _source_work(work):
+    return work.kind == "preview_repair_ranges" and work.payload.get("request", {}).get("assessment_kind") == "retention" and work.payload.get("request", {}).get("repair_version") == 2
+
+
 def _versioned_work(work):
+    if _source_work(work):
+        return True
     if _authority_scope(work):
         return True
     if work.kind == "preview_response":
@@ -42,6 +48,8 @@ def _provider(work):
 
 
 def _work_providers(work):
+    if _source_work(work):
+        return AUTHOR_RETENTION_SOURCE_PROFILE, None
     if _authority_scope(work):
         return AUTHOR_AUTHORITY_PROFILE, None
     if work.kind == "preview_response":
@@ -69,6 +77,10 @@ def _execution_provider(work, *, adopt=False):
     if not _versioned_work(work):
         return None
     provider = _provider(work)
+    if _source_work(work):
+        if provider != AUTHOR_RETENTION_SOURCE_PROFILE:
+            raise _provider_unavailable()
+        return provider
     if _authority_scope(work):
         if provider != AUTHOR_AUTHORITY_PROFILE or not _authority_cursor(work):
             raise _provider_unavailable()
@@ -172,10 +184,19 @@ def response_preview_by_key(world_id, account_id, request_key):
     return preview_result(world_id, account_id, identity, historical=True)
 
 
-def preview_result(world_id, account_id, work_id, *, historical=False, replay_provider=False):
+def _repair_reader(work, version):
+    if version is None or work.kind != "preview_repair_ranges":
+        return
+    request = work.payload.get("request", {})
+    if request.get("assessment_kind") == "retention" and request.get("repair_version", 1) not in range(1, version + 1):
+        raise CgsError(426, "RETENTION_REPAIR_READER_REQUIRED", "Retain this source-repair artifact and use its compatible reader.")
+
+
+def preview_result(world_id, account_id, work_id, *, historical=False, replay_provider=False, repair_reader_version=None):
     with transaction.atomic():
         _scoped_read()
         work = _owned(world_id, account_id, work_id)
+        _repair_reader(work, repair_reader_version)
         if not work.control_actor_scope and work.source_edit != work.control_source_edit and not (historical and work.state == "complete"):
             raise _stale()
         if not work.control_actor_scope and work.state == "complete" and not _current_provider(work) and not (historical or replay_provider):
@@ -279,7 +300,7 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
     return resume_preview(world_id, account_id, work.pk)
 
 
-def resume_preview(world_id, account_id, work_id):
+def resume_preview(world_id, account_id, work_id, *, repair_reader_version=None):
     from .wiki_work_process import resume_isolated_preview
     with transaction.atomic():
         if World.objects.select_for_update().filter(pk=world_id).first() is None:
@@ -294,6 +315,7 @@ def resume_preview(world_id, account_id, work_id):
             actor_scope(world_id, account_id, work.control_actor_scope)
         elif work.source_edit != work.control_source_edit:
             raise _stale()
+        _repair_reader(work, repair_reader_version)
         if _versioned_work(work) and work.state != "complete":
             if _authority_scope(work) and (_provider(work) != AUTHOR_AUTHORITY_PROFILE or not _authority_cursor(work)):
                 raise _provider_unavailable()
@@ -332,7 +354,7 @@ def run_claimed_preview(claim):
     work = WikiRuleWork.objects.select_related("wiki").get(pk=claim.work_id)
     budget = WorkBudget(work.payload["profile"])
     cache = ResponseContinuation(work.pk, work.pk, work.cursor.get("cache"), budget) if work.kind == "preview_response" else None
-    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if work.kind in ("preview_rule", "preview_response") and not work.payload.get("actor_scope") and not _authority_scope(work) else None
+    temporal = TemporalContinuation(work.cursor.get("temporal"), budget) if _source_work(work) or work.kind in ("preview_rule", "preview_response") and not work.payload.get("actor_scope") and not _authority_scope(work) else None
     result, outstanding = None, None
     before = digest_json(work.cursor)
     try:

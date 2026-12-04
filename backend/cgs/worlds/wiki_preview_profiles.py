@@ -7,7 +7,8 @@ LEGACY_AUTHOR_FRAME_PROFILE = "cgs.author-working-frame-numeric.v1"
 AUTHOR_RESPONSE_PROFILE = "cgs.author-response-shared-history.v1"
 LEGACY_AUTHOR_RESPONSE_PROFILE = "cgs.author-response-numeric.v1"
 AUTHOR_AUTHORITY_PROFILE = "cgs.author-scoped-authority.v1"
-PREVIEW_RUNTIME_EPOCH = "author-knowledge-v14"
+AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v1"
+PREVIEW_RUNTIME_EPOCH = "author-knowledge-v15"
 
 
 def author_rating_request(kind, request):
@@ -42,6 +43,8 @@ def author_preview_provider(kind, request, *, authority=False):
         return AUTHOR_AUTHORITY_PROFILE
     if kind == "preview_response":
         return AUTHOR_RESPONSE_PROFILE
+    if kind == "preview_repair_ranges" and request.get("assessment_kind") == "retention" and request.get("repair_version") == 2:
+        return AUTHOR_RETENTION_SOURCE_PROFILE
     return preview_providers(request.get("purpose"))[0] if kind == "preview_rule" else None
 
 

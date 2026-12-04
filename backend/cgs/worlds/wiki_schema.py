@@ -523,11 +523,13 @@ class WikiGrantRepairQuery(StrictSerializer):
 
 class WikiRetentionRepairQuery(WikiGrantRepairQuery):
     goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
+    repair_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
 
 
 class WikiRetentionRepairHistoryQuery(StrictSerializer):
     base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
     after = WikiRef(required=False)
+    reader_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
 
 
 class WikiSearchQuery(StrictSerializer):
@@ -1258,8 +1260,10 @@ class ApplyRetentionRepair(StrictSerializer):
     def validate(self, value):
         from .wiki_rule_wire import retention_repair_validator, within_rule_shape_limits
         shape = {"expected_edit": 0, "command": value}
-        if not within_rule_shape_limits(shape) or not retention_repair_validator("RetentionRepairSave").is_valid(shape):
-            raise serializers.ValidationError("Provide a valid version 1 continuing-eligibility repair with typed edits.")
+        version = value["version"]
+        message = "RetentionRepairSaveV2" if version == 2 else "RetentionRepairSave"
+        if version not in (1, 2) or not within_rule_shape_limits(shape) or not retention_repair_validator(message, version).is_valid(shape):
+            raise serializers.ValidationError("Provide a supported versioned continuing-eligibility repair with typed edits.")
         return value
 
 

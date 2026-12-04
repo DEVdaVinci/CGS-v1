@@ -16,7 +16,7 @@ def _status(values):
     return next((state for state in ("failed", "unresolved", "passed") if state in values), "outside")
 
 
-def prepare_rating_question(world, source_edit, query, reads, questions, awards, *, lifetime=None):
+def prepare_rating_question(world, source_edit, query, reads, questions, awards, *, lifetime=None, slot_reader=None):
     if query["kind"] not in ("tick", "range"):
         raise ValueError("Choose the captured exact or complete free-query scope.")
     plans = [(row, compile_rating_requirements(row["expression"])) for row in questions]
@@ -29,7 +29,7 @@ def prepare_rating_question(world, source_edit, query, reads, questions, awards,
         if (captured["world"], captured["source_edit"], captured["query"]) != (
                 world, source_edit, query):
             raise ValueError("A grant proof must retain one source and query across all fields.")
-        graph, reader = prepare_captured_temporal_slot(captured)
+        graph, reader = (slot_reader or prepare_captured_temporal_slot)(captured)
         points.update(graph.points)
         for term in graph.constraints:
             constraints.setdefault((term.left, term.right, term.upper), set()).update(term.evidence)

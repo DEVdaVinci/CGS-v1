@@ -515,7 +515,7 @@ export type WikiCommand =
   | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
   | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
   | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
-  | { op: 'apply_retention_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
+  | { op: 'apply_retention_repair'; version: 1 | 2; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
       goal: WikiRetentionRepairGoal; source?: { id: string; kind: 'source' } }
   | ({ op: 'record_rule_evaluation'; revision_id: string; subject_id: string; policy: 'strict' | 'flag' }
       & ({ tick: number; occurrence_id?: never } | { tick?: never; occurrence_id: string }))
@@ -579,11 +579,24 @@ export type WikiAttempt = { key: string; edit: number; command: WikiCommand; loc
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'
 
+export type WikiSourceEventScope = { id: string; kind: 'event'; name: string; date_precision: 'exact' | 'bounded' | 'unknown';
+  tick: number | null; start_tick: number | null; end_tick: number | null }
+export type WikiSourceRecordScope = {
+  kind: 'source_record'; record: { id: string; kind: 'assertion' }; value: string
+  from_tick: number | null; until_tick: number | null; opened_by: WikiSourceEventScope | null; closed_by: WikiSourceEventScope | null
+  canonical_anchor: { source_id: string; basis: 'world_authored_canon'; persistence: 'standing'; source_edit: number } | null
+  boundaries: { id: string; event: WikiSourceEventScope; source_id: string; basis: 'world_authored_canon';
+    source_edit: number; active: boolean; supersedes_id: string | null }[]
+  applied_end: { id: string; applied_event: WikiSourceEventScope; next_producer_id: string;
+    boundary_event: WikiSourceEventScope | null; source_edit: number; profile: string; capture_digest: string } | null
+}
 export type WikiRepairEdit = {
   subject: { id: string; kind: string }; field: string; qualifier: { id: string; kind: string } | null
-  action: 'set' | 'add' | 'end' | 'remove'; value: WikiRuleValue | null; effective: WikiRatingRule['effective']
+  action: 'set' | 'add' | 'end' | 'remove' | 'correct_source'; value: WikiRuleValue | null
+  effective: WikiRatingRule['effective'] | WikiSourceRecordScope
 }
 export type WikiRepairPreview = {
+  version?: 1 | 2
   kind?: 'repair_tree' | 'retention_repair_tree'
   goal?: WikiRetentionRepairGoal
   interval?: WikiRatingRule['effective']
@@ -606,21 +619,22 @@ export type WikiRepairCondition = { kind: string; operator?: string; args?: Wiki
 export type WikiRetentionRepairGoal = 'continuing_eligibility' | 'access_dependents'
 export type WikiRetentionRepairHistory = {
   state: 'ready' | 'compatible_reader_required'; base_edit: number; next: string | null
-  repairs: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string | null;
+  repairs: { id: string; version?: 1 | 2; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string | null;
     source_id: string | null; from_tick: number; until_tick: number | null; edits: WikiRepairEdit[];
     policy: 'strict' | 'flag'; goal: WikiRetentionRepairGoal }[]
 }
 
 export function getWikiRetentionRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean,
   goal: WikiRetentionRepairGoal, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>) {
-  const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess), goal })
+  const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess), goal, repair_version: '2' })
   if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
   return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/retention-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
     { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
 }
 
-export function getWikiRetentionRepairHistory(worldId: string, grant: string, baseEdit: number, after: string, signal: AbortSignal) {
-  const params = new URLSearchParams({ base_edit: String(baseEdit), after })
+export function getWikiRetentionRepairHistory(worldId: string, grant: string, baseEdit: number, after: string | undefined, signal: AbortSignal) {
+  const params = new URLSearchParams({ base_edit: String(baseEdit), reader_version: '2' })
+  if (after) params.set('after', after)
   return request<WikiRetentionRepairHistory>(wikiPath(worldId) + '/grants/' + encodeURIComponent(grant) + '/retention-repairs?' + params, { signal })
 }
 
@@ -780,7 +794,8 @@ function previewHeaders(token: string, options: PreviewOptions) {
   return { 'Content-Type': 'application/json', 'X-CSRFToken': token, ...(options.key ? { 'Idempotency-Key': options.key } : {}) }
 }
 export function getWikiPreview<T>(worldId: string, workId: string, signal: AbortSignal, historical = false) {
-  return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview' + (historical ? '?historical=true' : ''), { signal })
+  return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview' + (historical ? '?historical=true' : ''),
+    { signal, headers: { 'X-CGS-Retention-Repair-Version': '2' } })
 }
 export type WikiWorkingHistory = {
   kind: 'canonical_working_history_evidence'; version: 1; id: string; source_edit: number; tick: number
@@ -801,7 +816,7 @@ export function getWikiWorkingHistory(worldId: string, captureId: string, histor
 }
 export function continueWikiPreview<T>(worldId: string, workId: string, token: string, signal: AbortSignal) {
   return request<PreviewReply<T>>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', {
-    method: 'POST', headers: previewHeaders(token, {}), body: '{}', signal,
+    method: 'POST', headers: { ...previewHeaders(token, {}), 'X-CGS-Retention-Repair-Version': '2' }, body: '{}', signal,
   })
 }
 

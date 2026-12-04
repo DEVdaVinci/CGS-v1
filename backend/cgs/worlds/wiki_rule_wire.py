@@ -40,13 +40,17 @@ def within_rule_shape_limits(request):
 
 
 @cache
-def retention_repair_validator(message):
+def retention_repair_validator(message, version=1):
     directory = Path(__file__).resolve().parents[3] / "docs/ed-01"
     definitions = json.loads((directory / "integration-v1.schema.json").read_text(encoding="utf-8"))["$defs"]
     retained = json.loads((directory / "retention-repair-v1.schema.json").read_text(encoding="utf-8"))["$defs"]
+    if version == 2:
+        retained = {**retained, **json.loads((directory / "retention-repair-v2.schema.json").read_text(encoding="utf-8"))["$defs"]}
+    elif version != 1:
+        raise ValueError("Use a supported retention repair version.")
     def local(value):
         if isinstance(value, dict):
-            return {key: item.replace("integration-v1.schema.json#/$defs/", "#/$defs/") if key == "$ref" else local(item)
+            return {key: item.replace("integration-v1.schema.json#/$defs/", "#/$defs/").replace("retention-repair-v1.schema.json#/$defs/", "#/$defs/") if key == "$ref" else local(item)
                 for key, item in value.items()}
         return [local(item) for item in value] if isinstance(value, list) else value
     return Draft202012Validator({"$ref": f"#/$defs/{message}", "$defs": {**definitions, **local(retained)}})

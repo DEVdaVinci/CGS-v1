@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError } from './api'
 import { getWikiRetentionRepairHistory, wikiHref, type WikiEntry, type WikiRetentionRepairHistory } from './wiki-api'
+import { RepairEditScope } from './wiki-repair-scope'
 
 export function RetentionRepairHistory({ initial, worldId, grantId, holderId, entries }: {
   initial: WikiRetentionRepairHistory; worldId: string; grantId: string; holderId: string; entries: WikiEntry[]
@@ -10,6 +11,14 @@ export function RetentionRepairHistory({ initial, worldId, grantId, holderId, en
   useEffect(() => {
     active.current?.abort(); active.current = undefined
     setPage(initial); setError(''); setBusy(false)
+    if (initial.state === 'compatible_reader_required') {
+      const controller = new AbortController()
+      active.current = controller; setBusy(true)
+      void getWikiRetentionRepairHistory(worldId, grantId, initial.base_edit, undefined, controller.signal).then(next => {
+        if (!controller.signal.aborted) setPage(next)
+      }).catch(() => { if (!controller.signal.aborted) setError('Could not load the compatible continuing-repair history.') })
+        .finally(() => { if (!controller.signal.aborted) { active.current = undefined; setBusy(false) } })
+    }
     return () => active.current?.abort()
   }, [initial, worldId, grantId])
   async function older() {
@@ -27,7 +36,8 @@ export function RetentionRepairHistory({ initial, worldId, grantId, holderId, en
         ? 'The Wiki changed. Reopen this ability before loading more repairs.' : 'Could not load the saved continuing repairs.')
     } finally { if (!controller.signal.aborted) { active.current = undefined; setBusy(false) } }
   }
-  if (page.state === 'compatible_reader_required') return <p role="status">Retained continuing repairs need their compatible upgraded reader. An empty list here does not mean there were no repairs.</p>
+  if (page.state === 'compatible_reader_required') return <p role="status">{busy ? 'Loading the compatible continuing-repair history…'
+    : error || 'Retained continuing repairs need their compatible upgraded reader. An empty list here does not mean there were no repairs.'}</p>
   if (!page.repairs.length) return null
   return <section aria-label="Continuing repair history">
     {page.repairs.map(repair => <div key={repair.id} id={'wiki-retention-repair-' + repair.id}>
@@ -39,7 +49,7 @@ export function RetentionRepairHistory({ initial, worldId, grantId, holderId, en
       <details><summary>Saved continuing repair changes</summary><ul>{repair.edits.map((edit, index) => <li key={index}>
         {edit.field === 'actual_rating' ? `Set ${entries.find(entry => entry.id === edit.qualifier?.id)?.name ?? 'rating'} to ${edit.value?.decimal ?? 'the reviewed value'}`
           : { ability_access: 'End ability access', assigned_grant: 'Reassign planned assignment', assignment: 'Cancel planned assignment' }[edit.field] ?? 'Reviewed change'}
-        {' · '}{edit.effective.terms.map(term => `${term.kind === 'lower' ? 'from' : term.kind === 'upper' ? 'until' : 'at'} time ${term.tick}${term.kind === 'upper' && !term.inclusive ? ' exclusive' : ''}`).join(', ')}
+        {' · '}<RepairEditScope edit={edit} worldId={worldId} at={repair.from_tick} />
       </li>)}</ul></details>
     </div>)}
     {page.next && <button className="button secondary" type="button" disabled={busy} onClick={() => void older()}>{busy ? 'Loading continuing repairs…' : 'Load older continuing repairs'}</button>}

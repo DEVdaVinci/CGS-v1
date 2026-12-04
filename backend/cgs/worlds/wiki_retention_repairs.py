@@ -1,5 +1,6 @@
 """Read-only proposals addressed to an actual continuing-assessment interval."""
 from types import SimpleNamespace
+from copy import deepcopy
 from django.db import transaction
 from cgs.api import CgsError
 from .drafts import _scoped_read
@@ -12,7 +13,7 @@ from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_temporal_grants import grant_needs_history
 
 
-def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=True, proposed_ratings=None, goal="continuing_eligibility"):
+def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=True, proposed_ratings=None, goal="continuing_eligibility", repair_version=1):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -23,7 +24,7 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
             raise CgsError(409, "STALE_WIKI", "Reopen the continuing finding before reviewing repairs.", conflict_revision=wiki.edit_counter)
         evaluation = current_retention(wiki, evaluation_id, goal)
         tree = RepairTree(evaluation, wiki.edit_counter)
-        tree.data.update(kind="retention_repair_tree", goal=goal, interval=interval_time(evaluation.from_tick, evaluation.until_tick))
+        tree.data.update(kind="retention_repair_tree", version=repair_version, goal=goal, interval=interval_time(evaluation.from_tick, evaluation.until_tick))
         end = "onward" if evaluation.until_tick is None else f"until time {evaluation.until_tick} exclusive"
         root = tree.issue("RETENTION_REQUIREMENT_UNMET" if goal == "continuing_eligibility" else "ACCESS_DEPENDENTS_UNRESOLVED",
             (f"{evaluation.grant.ability.name} continuing eligibility is {evaluation.status} from time {evaluation.from_tick} {end}." if goal == "continuing_eligibility"
@@ -40,6 +41,7 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
             # rule/evidence records. These legacy predicates read all declared
             # ratings; fixed interval values cover this saved segment.
             _rating_repairs(tree, root, adapter, fixed_constraints, account_id, proposed_ratings, purpose="retention")
+            templates = deepcopy(tree.data["options"])
             inventories = {}
             for option in tree.data["options"]:
                 unavailable = False
@@ -66,6 +68,12 @@ def explore_retention_repairs(world_id, account_id, evaluation_id, expected_edit
                     option["description"] = "Interval change unavailable · " + option["description"]
                     option["unexamined"].append("Review the linked history or inventory limit before choosing an applicable interval correction.")
                 option["unexamined"].append("Dependent conditions at other times and any existing unresolved intervals remain to be checked by the save policy.")
+            if repair_version == 2 and any(value is not None for value in inventories.values()):
+                from .wiki_retention_source_options import add_source_options
+                add_source_options(tree, root, wiki, evaluation, account_id, fixed_constraints, proposed_ratings, templates=templates)
+        elif repair_version == 2 and goal == "continuing_eligibility" and revisions and all(row.definition["registry"] == RATING_REGISTRY_V1 for row in revisions):
+            from .wiki_retention_source_options import add_source_options
+            add_source_options(tree, root, wiki, evaluation, account_id, fixed_constraints, proposed_ratings)
         elif goal == "continuing_eligibility":
             issue = tree.issue("RETENTION_REPAIR_HISTORY_UNEXAMINED",
                 "This history-linked or non-rating interval needs its compatible repair analysis; no sampled rating is presented as a whole-interval fix.")

@@ -45,16 +45,26 @@ def apply_retention_repair(wiki, command, account_id=None):
         source = entry_for(wiki, command["source"]["id"], "source")
     if len(command["edits"]) > 128:
         reject("REPAIR_EDIT_LIMIT", "Apply no more than 128 explicit edits together.")
-    before, affected, seen = [{"kind": "retention_repair_goal", "goal": goal}], set(), set()
+    metadata = {"kind": "retention_repair_goal", "goal": goal}
+    if command["version"] == 2:
+        metadata["version"] = 2
+    before, affected, seen = [metadata], set(), set()
     for edit in command["edits"]:
-        identity = logical_edit_key(edit)
+        source_edit = edit["effective"].get("kind") == "source_record"
+        identity = ("source_record", edit["effective"]["record"]["id"]) if source_edit else logical_edit_key(edit)
         if identity in seen:
             reject("DUPLICATE_REPAIR_EDIT", "Choose one final value for each rating over the reviewed interval.")
         seen.add(identity)
         if edit["field"] == "actual_rating":
             if goal != "continuing_eligibility" or edit["subject"] != {"kind": "character", "id": str(evaluation.grant.character_id)}:
                 reject("INVALID_REPAIR_SUBJECT", "Correct the continuing finding's own holder for the eligibility goal.")
-            affected.add(write_rating_interval(wiki, edit, source, before, evaluation.from_tick, evaluation.until_tick))
+            if source_edit:
+                if command["version"] != 2:
+                    reject("RETENTION_SOURCE_READER_REQUIRED", "Use the source-record repair contract before correcting an original record.")
+                from .wiki_retention_source_writes import write_source_rating
+                affected.update(write_source_rating(wiki, edit, source, before))
+            else:
+                affected.add(write_rating_interval(wiki, edit, source, before, evaluation.from_tick, evaluation.until_tick))
         else:
             apply_access_assignment_edit(wiki, evaluation.grant, edit, account_id, before)
     validate_access_assignment_goals(evaluation.grant, command["policy"], before)

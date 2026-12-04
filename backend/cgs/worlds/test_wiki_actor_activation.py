@@ -180,6 +180,12 @@ class ActorActivationTests(TransactionTestCase):
         self.assertFalse(WikiArtifactObservation.objects.filter(ability_grant=self.grant).exists())
 
     def test_private_retention_repair_stays_undisclosed_until_a_reviewed_replacement_assessment(self):
+        self.assert_private_retention_repair_disclosure(source_record=False)
+
+    def test_private_source_record_repair_stays_undisclosed_until_a_reviewed_replacement_assessment(self):
+        self.assert_private_retention_repair_disclosure(source_record=True)
+
+    def assert_private_retention_repair_disclosure(self, *, source_record):
         from .wiki_repair_interval_writes import interval_time
         from .models import WikiRetentionRepairApplication
         self.award()
@@ -197,7 +203,10 @@ class ActorActivationTests(TransactionTestCase):
             "qualifier": {"kind": "trait", "id": trait}, "action": "set",
             "value": {"kind": "quantity", "decimal": "10", "unit": "rating_level"},
             "effective": interval_time(base.from_tick, base.until_tick)}
-        identity = self.apply({"op": "apply_retention_repair", "version": 1, "base_evaluation": str(base.pk),
+        if source_record:
+            from .wiki_retention_source_writes import source_record_scope
+            edit.update(action="correct_source", effective=source_record_scope(WikiAssertion.objects.get(pk=fact)))
+        identity = self.apply({"op": "apply_retention_repair", "version": 2 if source_record else 1, "base_evaluation": str(base.pk),
             "source": {"kind": "source", "id": self.private}, "edits": [edit], "policy": "strict"})
         self.assertEqual(WikiRetentionRepairApplication.objects.get(pk=identity).successor_evaluation.status, "passed")
         self.assertTrue(WikiAssertion.objects.get(pk=fact).author_only)

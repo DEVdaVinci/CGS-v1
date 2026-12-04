@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { getWikiGrantRepairs, getWikiRetentionRepairs, wikiHref, type WikiEntry, type WikiGrantEvaluation, type WikiRepairCondition, type WikiRepairPreview, type WikiRetentionRepairGoal } from './wiki-api'
 import { TimeInput, type FormActions } from './wiki-forms'
+import { RepairEditScope } from './wiki-repair-scope'
 
 function conditionText(node: WikiRepairCondition, entries: WikiEntry[]): string {
   const name = (id?: string) => entries.find(entry => entry.id === id)?.name ?? 'Record'
@@ -42,7 +43,8 @@ function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at,
         const unavailable = !count && !option.fixed_issue_ids.length && !option.downstream_issue_ids.length
         const reassignment = option.edits.find(edit => edit.field === 'assigned_grant' && edit.value?.kind === 'ref')
         const replacement = reassignment?.value?.kind === 'ref' ? reassignment.value.ref : undefined
-        const replacementTime = reassignment?.effective.terms.find(term => term.kind === 'exact')
+        const replacementTime = reassignment?.effective.kind === 'constraints'
+          ? reassignment.effective.terms.find(term => term.kind === 'exact') : undefined
         const qualification = preview.reasons.filter(reason => reason.code === 'REPLACEMENT_CONTINUING_CONTEXT'
           && reason.evidence?.some(item => item.kind === 'grant' && item.id === replacement?.id)
           && reason.evidence?.some(item => item.kind === 'ability_assignment' && item.id === reassignment?.subject.id))
@@ -52,6 +54,8 @@ function RepairOptions({ preview, choices, onChoose, busy, entries, worldId, at,
           <label><input type="radio" name={'repair-' + id} checked={choices[id] === optionId} disabled={busy || unavailable}
             onChange={() => onChoose(id, optionId)} /> Choose this option</label>
           <p className="muted">Conditions to verify</p>
+          {option.edits.filter(edit => edit.effective.kind === 'source_record').map((edit, index) =>
+            <RepairEditScope key={index} edit={edit} worldId={worldId} at={at} />)}
           <ul aria-label="Repair conditions">{option.requirements.map((requirement, index) => <li key={requirement.clause + '.' + index}>
             <p>{conditionText(requirement.condition, entries)}</p>
             {requirement.evidence.filter(evidence => ['operational_evaluation', 'assertion', 'source'].includes(evidence.kind)).map(evidence =>
@@ -180,13 +184,17 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
         onChoose={(issue, option) => setChoices(current => ({ ...current, [issue]: option }))} />
       {edits.length > 0 && <form aria-label={canSave ? 'Apply reviewed repair' : 'Selected repair changes'} onSubmit={event => {
         event.preventDefault()
-        if (canSave && !ratingsChanged && (policy === 'flag' || missing === 0)) onSave({
-          ...(retention ? { op: 'apply_retention_repair' as const, goal: retention.goal } : { op: 'apply_repair' as const }),
-          version: 1, base_evaluation: preview.base_evaluation, edits, policy,
-          ...(source ? { source: { id: source, kind: 'source' as const } } : {}) })
+        if (canSave && !ratingsChanged && (policy === 'flag' || missing === 0)) {
+          const selected = { base_evaluation: preview.base_evaluation, edits, policy,
+            ...(source ? { source: { id: source, kind: 'source' as const } } : {}) }
+          onSave(retention ? { ...selected, op: 'apply_retention_repair', goal: retention.goal,
+            version: preview.version === 2 ? 2 : 1 } : { ...selected, op: 'apply_repair', version: 1 })
+        }
       }}>
         <h3>Review selected changes</h3>
-        <p>{retention ? 'Rating corrections cover the whole reviewed interval and require evidence for that interval. Neighboring dates and original findings are preserved.'
+        <p>{edits.some(edit => edit.effective.kind === 'source_record')
+          ? 'Original-record corrections use each named record’s existing scope. Review any history affected beyond the selected continuing interval and choose supporting evidence.'
+          : retention ? 'Rating corrections cover the whole reviewed interval and require evidence for that interval. Neighboring dates and original findings are preserved.'
           : 'Exact-time rating corrections change only that tick. Other dates retain their prior values. Earlier findings remain in History.'}</p>
         <ul>{edits.map((edit, index) => <li key={index}>
           {edit.field === 'actual_rating' ? entries.find(entry => entry.id === edit.subject.id)?.name : {
@@ -194,7 +202,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           }[edit.field] ?? 'Reviewed change'}
           {edit.qualifier && <> · Set {entries.find(entry => entry.id === edit.qualifier?.id)?.name}</>}
           {edit.value?.decimal && ` → ${edit.value.decimal}`}
-          {' · '}{edit.effective.terms.map(term => `${term.kind === 'lower' ? 'from' : term.kind === 'upper' ? 'until' : 'at'} time ${term.tick}${term.kind === 'upper' && !term.inclusive ? ' exclusive' : ''}`).join(', ')}
+          {' · '}<RepairEditScope edit={edit} worldId={worldId} at={evaluation.learned_at} />
         </li>)}</ul>
         {missing > 0 && <p role="status">{missing} {missing === 1 ? 'repair goal or dependent choice remains' : 'repair goals or dependent choices remain'} unresolved.</p>}
         {canSave && <><label className="field">Repair source<select value={source} disabled={busy}
