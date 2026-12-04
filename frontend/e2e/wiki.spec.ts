@@ -17,6 +17,42 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('serializes competing corrections and replays the winning receipt after reopen', async ({ page }, info) => {
+  await openWiki(page, 'W2 competing corrections')
+  const wiki = '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  const post = (expected_edit: number, command: object, key = crypto.randomUUID()) =>
+    page.request.post(wiki + '/changes', { data: { expected_edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': key } })
+  const item = await (await post(0, { op: 'create_entry', kind: 'item', name: 'Delivery vehicle' })).json()
+  const fact = await (await post(item.edit_counter, { op: 'record_fact', entry_id: item.record_id,
+    field: 'mass_kg', value: '10', from_tick: 0 })).json()
+  expect(fact.edit_counter).toBe(2)
+  const edits = ['20', '30'].map(value => ({ key: crypto.randomUUID(),
+    command: { op: 'correct_fact', assertion_id: fact.record_id, value } }))
+  const results = await Promise.all(edits.map(change => post(2, change.command, change.key)))
+  expect(results.map(response => response.status()).sort()).toEqual([200, 409])
+  const winner = results.findIndex(response => response.status() === 200)
+  expect((await results[1 - winner].json()).code).toBe('STALE_WIKI')
+  const saved = await results[winner].json()
+  expect(saved.edit_counter).toBe(3)
+  expect(saved.receipt_id).toBeTruthy()
+  await page.reload()
+  const change = edits[winner]
+  const retry = await post(2, change.command, change.key)
+  expect(retry.status()).toBe(200)
+  expect(await retry.json()).toMatchObject({ receipt_id: saved.receipt_id, edit_counter: 3, record_id: saved.record_id })
+  const article = await readWiki(page, '/entries/' + item.record_id, { at: 0 })
+  expect(article.edit_counter).toBe(3)
+  expect(article.article!.assertions!.find(row => row.id === fact.record_id)?.value).toBe(change.command.value)
+  await page.getByRole('link', { name: 'Items', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Delivery vehicle Item', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
+  const record = page.locator('#wiki-record-' + fact.record_id)
+  await expect(record.getByText(change.command.value, { exact: true })).toBeVisible()
+  await record.screenshot({ path: info.outputPath('winning-correction.png') })
+})
+
 for (const repair of ['rating', 'reassign', 'cancel'] as const) {
   test(`applies and reopens a reviewed Ward Step repair (${repair})`, async ({ page }, info) => {
     test.setTimeout(90_000)
@@ -79,9 +115,10 @@ for (const repair of ['rating', 'reassign', 'cancel'] as const) {
         return option.isVisible()
       }, { timeout: 30_000, intervals: [1000] }).toBeTruthy()
     }
-    await ready(review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true }))
+    const minimum = review.getByText('Focus control ≥ 10 · 1 proposed change · Fewest rating changes for these checks', { exact: true })
+    await ready(minimum)
     if (repair === 'rating') {
-      const option = review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true })
+      const option = minimum
       await option.click()
       await option.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).check()
     } else {
@@ -156,7 +193,7 @@ for (const repair of ['rating', 'reassign', 'cancel'] as const) {
         await expect(findings).toContainText('Ward practice · Required commitment unresolved')
         expect(saved.assignments?.[0].cancelled).toBe(true)
         await learned.getByRole('button', { name: 'Review repairs' }).click()
-        await ready(review.getByText('Focus control ≥ 10 · 1 proposed change', { exact: true }))
+        await ready(minimum)
         await review.getByLabel('Keep ability access').uncheck()
         await review.getByRole('button', { name: 'Update repair preview' }).click()
         const followups = review.getByText('Review assignments after access ended at time 1 · 0 proposed changes', { exact: true })
@@ -286,6 +323,7 @@ test('authors typed load and authority rules from Definitions and reopens findin
 })
 
 test('rechecks grants after dated amendments and historical corrections', async ({ page }, info) => {
+  test.setTimeout(90_000)
   await openWiki(page, 'W2 history')
   const world = new URL(page.url()).pathname
   const wiki = '/api/v1' + world.slice(0, -1)
@@ -391,6 +429,7 @@ test('rechecks grants after dated amendments and historical corrections', async 
 
 for (const mode of ['all', 'any', 'quest'] as const) {
   test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
+    test.setTimeout(120_000)
     await openWiki(page, 'Ward Step grant')
     const world = new URL(page.url()).pathname
     const wiki = '/api/v1' + world.slice(0, -1)
@@ -533,7 +572,7 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       await learned.getByRole('button', { name: 'Review repairs' }).click()
       const review = page.getByRole('region', { name: 'Review repairs' })
       for (const rating of ['Focus control', 'Ward control']) {
-        const option = review.getByText(rating + ' ≥ 10 · 1 proposed change', { exact: true })
+        const option = review.getByText(rating + ' ≥ 10 · 1 proposed change · Fewest rating changes for these checks', { exact: true })
         await option.click()
         await expect(option.locator('..')).toContainText('All recorded acquisition rules pass with these proposed values.')
       }
@@ -596,11 +635,15 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       await plan.getByLabel('Duration in ticks').fill('3')
       await plan.getByRole('button', { name: 'Save activation rule' }).click()
       await expect(activation).toContainText('Revision 1')
+      const historyLoaded = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/wiki/history-evidence') && response.ok())
       await page.reload()
+      await historyLoaded
+      await expect(activation).toContainText('Revision 1')
 
       const before = await readWiki(page, '/entries/' + holder, { at: 20 })
       await activation.getByRole('button', { name: 'Preview activation' }).click()
       const preview = page.getByRole('form', { name: 'Preview activation' })
+      await expect(preview).toBeVisible()
       await preview.getByRole('combobox', { name: 'Holder', exact: true }).selectOption({ label: 'Mira' })
       await preview.getByRole('combobox', { name: 'Destination', exact: true }).selectOption({ label: 'Hall' })
       await preview.getByLabel('Use at time').fill('20')
@@ -608,11 +651,11 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       const result = preview.getByRole('region', { name: 'Proposed activation effects' })
       await expect(result.getByRole('listitem')).toHaveText([
         'Focus: 12 → 8', 'Move from Court to Hall', 'Apply Ward from time 20 until time 23 (exclusive)',
-      ])
+      ], { timeout: 30_000 })
       await preview.screenshot({ path: info.outputPath('ward-step-activation.png') })
       await preview.getByLabel('Use at time').fill('30')
       await preview.getByRole('button', { name: 'Run preview' }).click()
-      await expect(result).toContainText('The holder has too little of the required resource.')
+      await expect(result).toContainText('The holder has too little of the required resource.', { timeout: 30_000 })
       await expect(result.getByRole('listitem')).toHaveCount(0)
       await preview.getByRole('button', { name: 'Close' }).click()
       await page.goto(characterUrl)

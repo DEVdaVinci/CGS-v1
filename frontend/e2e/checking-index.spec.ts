@@ -7,7 +7,7 @@ test('rebuilds checking indexes with durable progress, retry and stale-source re
   test.setTimeout(360_000)
   page.setDefaultTimeout(15_000)
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const title = 'Checking index ' + crypto.randomUUID().slice(0, 8)
@@ -75,7 +75,15 @@ test('rebuilds checking indexes with durable progress, retry and stale-source re
   await expect(panel).toContainText('Setup stale')
   await panel.getByRole('button', { name: 'Restart index rebuild', exact: true }).click()
   await expect(panel).toContainText('Setup pending', { timeout: 60_000 })
-  if (process.env.CGS_E2E_QUEUE_CONTAINER) {
+  if (process.env.CGS_E2E_WATCH_WORKER === '1') {
+    const replacement = (await read()).analysis_indexes!.work!
+    expect(replacement.id).not.toBe(initial.analysis_indexes!.work!.id)
+    console.log('W2_REPLACEMENT_INDEX', replacement.id)
+    await expect.poll(async () => (await read()).analysis_indexes?.ready, {
+      intervals: [1000, 2000], timeout: 180_000,
+    }).toBe(true)
+    await page.reload()
+  } else if (process.env.CGS_E2E_QUEUE_CONTAINER) {
     expect(process.env.CGS_E2E_QUEUE_CONTAINER).toMatch(/^cgs-w2-/)
     expect(new URL(page.url()).port).toBe('8076')
     const work = (await read()).analysis_indexes!.work!

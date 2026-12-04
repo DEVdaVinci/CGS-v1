@@ -1,11 +1,11 @@
-import { expect as baseExpect, test, type Locator } from '@playwright/test'
+import { expect as baseExpect, test, type Locator, type Page } from '@playwright/test'
 
 const expect = baseExpect.configure({ timeout: 30_000 })
-test('authors named mechanisms and a typed survey join, preserves pins and previews independent stage states', async ({ page }, info) => {
+async function openSurvey(page: Page) {
   test.setTimeout(360_000)
   page.setDefaultTimeout(30_000)
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const name = 'W2 typed survey ' + crypto.randomUUID().slice(0, 8)
@@ -44,6 +44,82 @@ test('authors named mechanisms and a typed survey join, preserves pins and previ
   } })
   await write({ op: 'record_learned_ability', character_id: holder, ability_id: ability, learned_at: 0 })
   const open = async (id: string) => { await page.goto(`${worldUrl}?entry=${id}&section=definitions`) }
+  return { api, worldId, processEntry, ability, holder, write, open }
+}
+
+test('distinguishes a missing declaration entry from delayed same-tick work in a saved survey', async ({ page }, info) => {
+  const { api, worldId, processEntry, ability, holder, write, open } = await openSurvey(page)
+  const yes = { kind: 'const', value: { kind: 'boolean', value: true } }
+  const role = (name: string) => ({ kind: 'role', name })
+  const both = (...args: object[]) => ({ kind: 'call', operator: 'O04', clause: crypto.randomUUID(), args, bindings: {} })
+  const done = (stage: { id: string }) => ({ kind: 'stage_milestone', stage: stage.id, milestone: 'completed' })
+  const save = (definition: object) => write({ op: 'save_definition_revision', version: 1, supersedes: null,
+    policy: 'strict', definition: { format_version: 2, family: crypto.randomUUID(), result_domain: 'proposed_effects',
+      registry: '00000000-0000-4000-8000-000000000019', source: [], outputs: {},
+      effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] }, ...definition } })
+  const mechanism = await save({ entry: processEntry, purpose: 'mechanism', roles: {}, expression: yes })
+  const stage = (name: string, entry: object = yes, completion: object = yes) => ({
+    name, id: crypto.randomUUID(), mechanism_revision: mechanism, inputs: {}, outputs: [],
+    entry, completion, support: [], interrupt_effects: [],
+  })
+  const anchor = stage('Independent anchor')
+  const boundary = stage('Controller final declaration', yes, role('declared'))
+  const report = stage('Controller entry 1', yes, role('received'))
+  const child = stage('Generated control change', done(report), role('finished'))
+  const frame = stage('Tick inputs complete', both(done(boundary), done(child)))
+  const marker = stage('Place marker', both(done(frame), role('placement_first')))
+  const composition = await save({ entry: ability, purpose: 'use', expression: done(marker),
+    roles: { holder: 'character', declared: 'boolean', received: 'boolean', finished: 'boolean', placement_first: 'boolean' },
+    stages: [anchor, boundary, report, child, frame, marker] })
+  await open(ability)
+  await page.reload()
+  const read = async () => (await (await page.request.get(api + '/entries/' + holder, { params: { at: 12 } })).json())
+  const before = await read()
+  await page.getByRole('button', { name: 'Preview activation', exact: true }).click()
+  const form = page.getByRole('form', { name: 'Preview activation', exact: true })
+  await form.getByRole('combobox', { name: 'Holder', exact: true }).selectOption({ label: 'Mira' })
+  await form.getByLabel('Use at time').fill('12')
+  const stages = form.getByRole('region', { name: 'Stage results', exact: true })
+  async function preview(declared: boolean, received: boolean, finished: boolean, placement: boolean) {
+    for (const [name, value] of Object.entries({ Declared: declared, Received: received, Finished: finished, Placement_first: placement })) {
+      await form.getByRole('combobox', { name, exact: true }).selectOption(String(value))
+    }
+    await form.getByRole('button', { name: 'Run preview', exact: true }).click()
+    await expect(stages).toContainText('Independent anchor · completed')
+    return stages.innerText()
+  }
+  await preview(true, false, false, true)
+  await expect(stages).toContainText('Controller entry 1 · pending')
+  await expect(stages).toContainText('Generated control change · waiting')
+  await stages.screenshot({ path: info.outputPath('missing-report.png') })
+  await preview(true, true, false, true)
+  await expect(stages).toContainText('Generated control change · pending')
+  await expect(stages).toContainText('Tick inputs complete · waiting')
+  await stages.screenshot({ path: info.outputPath('pending-child.png') })
+  const first = await preview(true, true, true, true)
+  await expect(stages).toContainText('Place marker · completed')
+  await preview(false, true, true, true)
+  await expect(stages).toContainText('Controller final declaration · pending')
+  expect(await preview(true, true, true, true)).toBe(first)
+  await preview(true, true, true, false)
+  await expect(stages).toContainText('Place marker · skipped')
+  await form.getByRole('checkbox', { name: 'Placement_first unresolved', exact: true }).check()
+  await form.getByRole('button', { name: 'Run preview', exact: true }).click()
+  await expect(stages).toContainText('Tick inputs complete · completed')
+  await expect(stages).toContainText('Place marker · unresolved')
+  await stages.screenshot({ path: info.outputPath('timing-unresolved.png') })
+  await page.reload()
+  const after = await read()
+  expect(after.edit_counter).toBe(before.edit_counter)
+  expect(after.article.assertions).toEqual(before.article.assertions)
+  const saved = (await (await page.request.get(api + '/entries/' + ability)).json()).article.activation_rules[0]
+  expect(saved.id).toBe(composition)
+  expect(saved.definition.stages.map((s: { id: string }) => s.id)).toEqual([anchor, boundary, report, child, frame, marker].map(s => s.id))
+  await info.attach('frame-identities', { body: JSON.stringify({ worldId, ability, mechanism, composition }), contentType: 'application/json' })
+})
+
+test('authors named mechanisms and a typed survey join, preserves pins and previews independent stage states', async ({ page }, info) => {
+  const { api, worldId, processEntry, ability, holder, open } = await openSurvey(page)
   await page.reload()
   await page.getByRole('link', { name: /^Definitions/ }).first().click()
   await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Survey reading Mental process', exact: true }).click()

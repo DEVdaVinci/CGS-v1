@@ -7,7 +7,7 @@ test('authors one shared response for two abilities, preserves history and trace
   test.setTimeout(180_000)
   page.setDefaultTimeout(10_000)
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const worldName = 'Shared responses ' + crypto.randomUUID().slice(0, 8)
@@ -78,7 +78,7 @@ test('authors one shared response for two abilities, preserves history and trace
   for (const [name, kind, destination, coefficient] of subjects) {
     await open(name, kind, destination)
     for (const [property, amount] of [['Sensitivity', coefficient], ['Warmth', '0']]) {
-      await page.getByRole('button', { name: 'Record property value', exact: true }).click()
+      await page.getByRole('button', { name: 'Record property value', exact: true }).press('Enter')
       const form = page.getByRole('form', { name: 'Record property value' })
       await form.getByRole('combobox', { name: 'Property', exact: true }).selectOption({ label: property })
       await form.getByLabel('Value', { exact: true }).fill(amount)
@@ -133,9 +133,18 @@ test('authors one shared response for two abilities, preserves history and trace
   await interception.getByLabel('Effective from', { exact: true }).fill('1')
   await finish(interception)
   await preview('Fireball', 1, 4, 1)
-  await open('Warming', 'Shared response')
-  await page.getByRole('button', { name: 'Edit shared response' }).click()
-  const editResponse = page.getByRole('form', { name: 'Edit shared response' })
+  async function editWarming(revision: number) {
+    await open('Warming', 'Shared response')
+    const library = page.getByRole('region', { name: 'Shared library definition' })
+    await expect(library).toContainText(`Declaration revision ${revision}`)
+    await expect(page.getByRole('region', { name: 'Shared response history' })).toContainText('Beam preview')
+    const edit = library.getByRole('button', { name: 'Edit shared response' })
+    await edit.press('Enter')
+    const form = page.getByRole('form', { name: 'Edit shared response' })
+    await expect(form).toBeVisible()
+    return form
+  }
+  const editResponse = await editWarming(1)
   await editResponse.getByLabel('Output marks per exposure mark at sensitivity 1').fill('2')
   await finish(editResponse)
   await preview('Fireball', 0, 8, 4)
@@ -159,9 +168,7 @@ test('authors one shared response for two abilities, preserves history and trace
     expect(saved.article!.property_values!.find(row => row.property_id === ids.Warmth)?.value.decimal).toBe('0')
   }
   // A custom formula survives editing and readback, including branch selection.
-  await open('Warming', 'Shared response')
-  await page.getByRole('button', { name: 'Edit shared response' }).click()
-  const custom = page.getByRole('form', { name: 'Edit shared response' })
+  const custom = await editWarming(2)
   await custom.getByRole('button', { name: 'Edit formula', exact: true }).click()
   let formula = custom.getByRole('group', { name: 'Response formula', exact: true })
   await formula.getByRole('combobox', { name: 'Expression', exact: true }).first().selectOption('O15')
@@ -172,8 +179,7 @@ test('authors one shared response for two abilities, preserves history and trace
   }
   await finish(custom)
   await preview('Beam', 0, 0, 0)
-  await open('Warming', 'Shared response')
-  await page.getByRole('button', { name: 'Edit shared response' }).click()
+  await editWarming(3)
   formula = custom.getByRole('group', { name: 'Response formula', exact: true })
   await expect(formula.getByRole('combobox', { name: 'Expression', exact: true }).first()).toHaveValue('O15')
   await expect(formula.getByRole('group', { name: 'Otherwise', exact: true }).getByLabel('Amount', { exact: true })).toHaveValue('7')
