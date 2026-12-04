@@ -10,7 +10,7 @@ import { invokeNode } from './wiki-mechanism-types'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { TemporalEvidence } from './wiki-temporal-evidence'
 import { AuthorityFindingEvidence } from './wiki-authority-finding'
-import { authorityReasonLabels } from './wiki-authority-result'
+import { authorityReasonLabels, reasonOperands } from './wiki-authority-result'
 import { SavedOperationalRepair } from './wiki-operational-repairs'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
@@ -315,10 +315,12 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
       <button type="button" className="button secondary" disabled={end === result.reasons.length}
         onClick={() => setPage({ result, start: end })}>Next reasons</button>
     </div>}
-    <ul aria-label="Evaluation reasons">{result.reasons.slice(start, end).map(reason => <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
-      {reason.actual?.kind === 'boolean' && reason.expected?.kind === 'boolean'
-        ? <> · Inputs {showValue(reason.actual, entries)}, {showValue(reason.expected, entries)}</>
-        : (reason.actual || reason.expected) && <> · Actual {showValue(reason.actual, entries)} · Required {showValue(reason.expected, entries)}</>}</li>)}</ul>
+    <ul aria-label="Evaluation reasons">{result.reasons.slice(start, end).map(reason => {
+      const operands = reasonOperands(reason, value => showValue(value, entries))
+      return <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
+        {operands && ' · ' + operands}
+      </li>
+    })}</ul>
   </div>
 }
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { effectiveIntervalText, type WikiEntry, type WikiRuleValue, type WikiTemporalEnd, type WikiTemporalEvidence, type WikiTemporalPoint } from './wiki-api'
+import { reasonOperands } from './wiki-authority-result'
 
 export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: {
   capture: WikiTemporalEvidence; entries: WikiEntry[]; entryHref: (id: string, at: number | null) => string
@@ -75,7 +76,7 @@ export function TemporalEvidence({ capture, entries, entryHref, onOccurrence }: 
           <h4>Captured case {index + 1}</h4>
           <ul>{row.reasons.filter(reason => reason.actual || reason.expected).map(reason => <li key={reason.id}>
             {reason.code === 'CONDITION_MET' ? 'Condition met' : reason.code === 'CONDITION_UNMET' ? 'Condition not met' : 'Needs evidence'}
-            {' · Actual '}{valueText(reason.actual)}{' · Required '}{valueText(reason.expected)}
+            {' · '}{reasonOperands(reason, valueText)}
           </li>)}</ul>
           {!!row.lookups?.length && <ul aria-label="Captured lookup scope">{row.lookups.map((lookup, position) => <li key={position}>
             {name(lookup.subject.id)} · {lookup.field.replaceAll('_', ' ')} · Target {valueText(lookup.target)} · time {lookup.query.tick}

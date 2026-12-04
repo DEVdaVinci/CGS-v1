@@ -251,10 +251,8 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
                       "O11": lambda: x * y, "O12": lambda: x / y}[op]()
             value = {"kind": "quantity", "decimal": format(amount, "f"), "unit": unit}
             signature(value)
-        if op in ("O04", "O05", "O06"):
-            # Logical operands are not an actual/required pair.
-            reason(node, value, evidence=evidence)
-        elif value["kind"] in ("boolean", "unknown"):
+        # Captured evaluations replay these operands exactly. Readers label Boolean inputs.
+        if value["kind"] in ("boolean", "unknown"):
             reason(node, value, values[0] if values else None, values[1] if len(values) > 1 else None, evidence)
         return value, evidence
 

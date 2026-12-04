@@ -4,6 +4,7 @@ import { getOperationalRepairHistory, previewOperationalRepair, type WikiEntry, 
   type WikiOperationalRepairApplication, type WikiOperationalRepairPreview, type WikiRepairMeasurementEdit,
   type WikiRuleValue } from './wiki-api'
 import type { FormActions } from './wiki-forms'
+import { reasonOperands } from './wiki-authority-result'
 
 type EntryHref = (id: string, tick: number | null) => string
 
@@ -27,7 +28,7 @@ function CandidateChecks({ candidate, entries, entryHref }: { candidate: WikiOpe
       {entries.find(row => row.id === source.id)?.name ?? 'Rule source'}
     </a></span>)}
     {check.reasons.some(reason => reason.actual || reason.expected) && <ul>{check.reasons.filter(reason => reason.actual || reason.expected).map(reason =>
-      <li key={reason.id}>Actual {valueText(reason.actual, entries)} · Required {valueText(reason.expected, entries)}</li>)}</ul>}
+      <li key={reason.id}>{reasonOperands(reason, value => valueText(value, entries))}</li>)}</ul>}
   </li>)}</ul>
 }
 

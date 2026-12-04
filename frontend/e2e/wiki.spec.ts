@@ -448,7 +448,7 @@ test('keeps a decisive reason on the second page after reopening a finding', asy
     await result.getByRole('button', { name: 'Next reasons' }).click()
     await expect(reasons).toHaveCount(11)
     await expect(result).toContainText('Actual 1 kg · Required 2 kg')
-    await expect(reasons.last()).toHaveText('Condition unmet')
+    await expect(reasons.last()).toHaveText('Condition unmet · Inputs true, true')
     await expect(result).toContainText('Failed')
     await expect(result.getByRole('button', { name: 'Next reasons' })).toBeDisabled()
   }

@@ -952,6 +952,8 @@ class DiscoveryTests(TransactionTestCase):
         self.assertEqual(WikiRuleCandidate.objects.get(pk=previous.pk).action, "unresolved")
 
     def test_bounded_work_continues_once_and_rejects_changed_sources(self):
+        from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+
         def save_with_validation(command):
             key, before = uuid4(), self.edit
             response = self.post(command, key=key)
@@ -966,7 +968,14 @@ class DiscoveryTests(TransactionTestCase):
             self.edit = response.json()["edit_counter"]
             return response.json()["record_id"]
 
-        rule = self.rule("Broad author check")
+        entry = self.entry("Broad author check", "requirement")
+        definition = {"family": str(uuid4()), "entry": entry, "purpose": "compliance",
+            "result_domain": "compliance", "roles": {"subject": "character", "site": "place"},
+            "registry": TEMPORAL_REGISTRY_V1, "source": [], "expression": literal("boolean", value=True),
+            "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]}}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "definition": definition,
+            "supersedes": None, "policy": "flag"})
+        rule = revision, definition
         self.scope(rule, [], roles={"subject": ("character", "performer"), "site": ("place", "place")})
         people = WikiEntry.objects.bulk_create([WikiEntry(wiki_id=self.world, name=f"Person {i}", kind="person") for i in range(17)])
         places = WikiEntry.objects.bulk_create([WikiEntry(wiki_id=self.world, name=f"Place {i}", kind="place") for i in range(17)])
@@ -984,6 +993,9 @@ class DiscoveryTests(TransactionTestCase):
         page3 = self.browser.get(self.path + f"/events/{event}/rules", {"offset": 200}).json()
         self.assertEqual([len(page["candidates"]) for page in (page1, page2, page3)], [100, 100, 89])
         self.assertEqual(len({row["id"] for page in (page1, page2, page3) for row in page["candidates"]}), 289)
+        self.assertEqual({(row["bindings"]["subject"]["id"], row["bindings"]["site"]["id"])
+            for page in (page1, page2, page3) for row in page["candidates"]},
+            {(str(person.pk), str(place.pk)) for person in people for place in places})
         self.assertFalse(page3["run"]["more_candidates"])
         self.assertEqual(self.browser.get(self.path + f"/events/{event}/rules", {"view_as": str(people[0].pk)}).status_code, 400)
         self.assertEqual(self.post({"op": "continue_rule_discovery", "run_id": str(run.pk)}).status_code, 422)

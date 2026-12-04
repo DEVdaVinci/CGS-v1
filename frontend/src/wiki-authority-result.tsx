@@ -1,5 +1,15 @@
 import type { WikiEntry, WikiGrantAuthorityConclusion, WikiRuleValue } from './wiki-api'
 
+export function reasonOperands({ actual, expected }: { actual: WikiRuleValue | null; expected: WikiRuleValue | null },
+  display: (value: WikiRuleValue | null) => string) {
+  const inputs = [actual, expected].filter(value => value !== null)
+  if (!inputs.length) return ''
+  if (inputs.every(value => value.kind === 'boolean' || value.kind === 'unknown')) {
+    return 'Inputs ' + inputs.map(display).join(', ')
+  }
+  return `Actual ${display(actual)} · Required ${display(expected)}`
+}
+
 export const authorityReasonLabels: Record<string, string> = {
   RAW_CONDITION_MET: 'Raw criterion met', RAW_CONDITION_UNMET: 'Raw criterion not met', RAW_INPUT_UNRESOLVED: 'Raw criterion needs evidence',
   CONDITION_MET: 'Criterion met', CONDITION_UNMET: 'Criterion not met', INPUT_UNRESOLVED: 'Input needs evidence',
@@ -40,9 +50,12 @@ export function AuthorityConclusion({ conclusion, entries, status }: { conclusio
   return <section aria-label="Captured authority conclusion">
     {'raw_value' in conclusion.precedence && <p>Combined raw criterion: {conclusion.precedence.raw_value === true ? 'satisfied' : conclusion.precedence.raw_value === false ? 'not satisfied' : 'unresolved'}.</p>}
     <p>Effective authority disposition: <strong>{disposition}</strong>.</p>
-    <ul>{conclusion.reasons.map(reason => <li key={reason.id}>{authorityReasonLabels[reason.code] ?? reason.code.replaceAll('_', ' ').toLowerCase()}
-      {(reason.actual || reason.expected) && <> · Actual {value(reason.actual)} · Required {value(reason.expected)}</>}
-    </li>)}</ul>
+    <ul>{conclusion.reasons.map(reason => {
+      const operands = reasonOperands(reason, value)
+      return <li key={reason.id}>{authorityReasonLabels[reason.code] ?? reason.code.replaceAll('_', ' ').toLowerCase()}
+        {operands && ' · ' + operands}
+      </li>
+    })}</ul>
     <details><summary>Captured issuing and precedence evidence</summary>
       {conclusion.precedence.governing_revision && <p>Applicable governing revision {conclusion.precedence.governing_revision.id}</p>}
       {conclusion.precedence.enactments && <section aria-label="Captured enactment scope">

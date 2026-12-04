@@ -746,8 +746,12 @@ class WikiTests(TransactionTestCase):
                     self.assertEqual(check["status"], "passed" if passed else "failed")
                     self.assertEqual(result["computation"], "complete")
                     self.assertEqual(len(result["reasons"]), count)
-                    self.assertIsNone(result["reasons"][-1]["actual"])
-                    self.assertIsNone(result["reasons"][-1]["expected"])
+                    for operand in ("actual", "expected"):
+                        self.assertEqual(result["reasons"][-1][operand], {"kind": "boolean", "value": True})
+                    if not passed:
+                        decisive = next(reason for reason in result["reasons"] if reason["clause"] == leaves[-1]["clause"])
+                        self.assertEqual(decisive["actual"], {"kind": "quantity", "decimal": "1", "unit": "kg"})
+                        self.assertEqual(decisive["expected"], {"kind": "quantity", "decimal": "2", "unit": "kg"})
                     self.assertEqual(len({reason["id"] for reason in result["reasons"]}), count)
                     self.assertTrue(rule_validator("Result").is_valid(result))
 
