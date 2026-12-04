@@ -395,7 +395,8 @@ export type WikiOperationalCheck = {
   repair_traits?: string[]
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
   status: 'passed' | 'failed' | 'unresolved' | 'outside'; result: WikiRuleResult
-  snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef | WikiContinuity)[]
+  snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef | WikiContinuity |
+    { kind: 'direct_rule_scope'; version: 1; scope_revisions?: string[]; sources?: string[] })[]
 }
 export type WikiOperationalFactSnapshot = { kind?: 'assertion'; id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }
 export type WikiAuthorityEvidenceRef = { kind: 'canonical_authority_evidence_ref'; version: 1; evaluation_id: string; source_edit: number; profile: string }

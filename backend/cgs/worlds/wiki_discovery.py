@@ -26,6 +26,7 @@ EVENT_ROLES = (*WikiEventLink.Role.values, "used_ability", "ability_actor")
 ROLE_KINDS = {role: set(kinds) for _, role, kinds in EVENT_LINKS} | {"used_ability": {"ability"}, "ability_actor": set(ACTORS)}
 BATCH = 256
 DISCOVERY_PHASES = ("compliance", "feasibility", "acquisition", "retention", "use")
+DIRECT_SCOPE_KINDS = ["entry"]
 
 
 def primary_input(definition):
@@ -71,19 +72,25 @@ def validate_discovery_definition(wiki, definition):
         primary = primary_input(rule.definition)
         target_types = {name: domain_type(kind) for name, kind in rule.definition["roles"].items()}
         expressions = input_expressions(definition)
+        direct = kinds == DIRECT_SCOPE_KINDS
+        allowed_roles = {"subject": set(ENTITY_KINDS) | {"character"}} if direct else ROLE_KINDS
+        if direct and (roles != {"subject": "subject"} or matches or
+                set(target_types) != {"subject"} or target_types["subject"][0] != "ref" or
+                rule.definition["purpose"] not in ("compliance", "feasibility") or rule.definition["registry"] != RATING_REGISTRY_V1):
+            raise InvalidExpression("A direct-entry scope needs one typed subject and a compatible operational rule.")
         if (not roles or len(roles) > 8 or ("ref", definition["roles"].get(primary)) != target_types[primary]
-            or any(role not in EVENT_ROLES for role in roles.values())
+            or any(role not in allowed_roles for role in roles.values())
             or any(kind not in (*ENTITY_KINDS, "character") for kind in definition["roles"].values())):
-            raise InvalidExpression("Map the rule's primary input and at most eight typed inputs to event roles.")
+            raise InvalidExpression("Map the rule's primary input and context inputs to supported roles.")
         reference_types = {name: kind[1] for name, kind in target_types.items() if kind[0] == "ref"}
         if (any(definition["roles"].get(name) != kind for name, kind in reference_types.items())
                 or set(expressions) != target_types.keys() - reference_types.keys()):
             raise InvalidExpression("Map every reference input to an event role and author every typed value input.")
-        if any(not set(entry_kinds(definition["roles"][name])) & ROLE_KINDS[role] for name, role in roles.items()):
+        if any(not set(entry_kinds(definition["roles"][name])) & allowed_roles[role] for name, role in roles.items()):
             raise InvalidExpression("Input types must be compatible with their event roles.")
         expected = {"rule_family", "node_kinds", *("role_" + name for name in roles), *("match_" + role for role in matches),
             *("input_" + name for name in expressions)}
-        if set(expression["bindings"]) != expected or not kinds or set(kinds) - {"action", "occurrence"}:
+        if set(expression["bindings"]) != expected or not kinds or (not direct and set(kinds) - {"action", "occurrence"}):
             raise InvalidExpression("Choose occurrence/action kinds and supported event selectors.")
         if sum(map(len, matches.values())) > 32:
             raise InvalidExpression("Use at most 32 explicit scope facets.")
@@ -121,8 +128,8 @@ def validate_discovery_definition(wiki, definition):
                             raise InvalidExpression("Scope references must match this world's entries.")
             if node["kind"] == "call":
                 pending.extend(node["args"]); pending.extend(node["bindings"].values())
-        if validate_expression(expression["args"][0], field_type, definition["roles"], typed_read=slot_type) != ("boolean", None):
-            raise InvalidExpression("The event scope must return a predicate.")
+        if validate_expression(expression["args"][0], field_type, definition["roles"], typed_read=None if direct else slot_type) != ("boolean", None):
+            raise InvalidExpression("The scope must return a Boolean predicate.")
         for name, value in expressions.items():
             actual = validate_expression(value, field_type, definition["roles"], typed_read=slot_type)
             if actual != target_types[name] and not (actual == ("collection", None) and target_types[name][0] == "collection"):
@@ -132,7 +139,9 @@ def validate_discovery_definition(wiki, definition):
 
 
 def compile_event_plan(wiki, revision):
-    family, _, matches, _ = scope_metadata(revision.definition)
+    family, _, matches, kinds = scope_metadata(revision.definition)
+    if kinds == DIRECT_SCOPE_KINDS:
+        return
     plan = WikiEventRulePlan.objects.create(revision=revision, wiki=wiki, rule_family_id=family)
     WikiEventRuleSelector.objects.bulk_create([WikiEventRuleSelector(plan=plan, role=role, entry_id=item["ref"]["id"])
         for role, members in matches.items() for item in members])

@@ -1012,11 +1012,15 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 record_id, affected = apply_candidate(wiki, command, account_id)
                 impact = Impact(wiki, command, affected, record_id, before)
                 from .wiki_pending_saves import require_interactive_scope
-                require_interactive_scope(wiki, command, affected, record_id, impact)
+                from .wiki_direct_discovery import direct_contexts, evaluate_direct
+                direct = require_interactive_scope(wiki, command, affected, record_id, impact,
+                    direct_contexts(wiki, command, affected, before))
                 refresh_grant_evaluations(wiki, command, affected, impact, account_id=account_id)
                 refresh_operational_checks(wiki, command, account_id, impact)
                 refresh_response_evidence(wiki, command, account_id, impact)
                 refresh_event_discovery(wiki, command, record_id, account_id, impact)
+                for context in direct:
+                    evaluate_direct(wiki, command, context, account_id)
                 from .wiki_pending_saves import capture_outputs
                 from .wiki_work_budget import retain_output
                 from .wiki_pending_saves import output_queries

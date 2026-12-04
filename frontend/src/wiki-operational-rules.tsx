@@ -388,6 +388,12 @@ export function OperationalChecks({ worldId, fields, entryId, checks, historyPag
       const archived = seen.has(check.check_id); seen.add(check.check_id)
       return <details key={check.id} id={'wiki-rule-check-' + check.id} open={!archived}>
         <summary>{archived ? 'Earlier check · ' : ''}{check.status} · {check.occurrence_id ? 'Occurrence assessment' : 'time ' + check.tick} · review revision {check.source_edit}</summary>
+        {check.snapshots.filter(snapshot => snapshot.kind === 'direct_rule_scope').map(snapshot => <p key={check.check_id}>
+          Checked by a direct-entry scope.
+          {snapshot.sources?.map(source => <span key={source}> · <a href={entryHref(source, null)}>
+            {entries.find(entry => entry.id === source)?.name ?? 'Scope source'}
+          </a></span>)}
+        </p>)}
         {check.occurrence_id && onOccurrence && <button type="button" className="wiki-reference" onClick={() => onOccurrence(check.occurrence_id!)}>View assessment occurrence</button>}
         <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
           {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>

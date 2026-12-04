@@ -133,7 +133,7 @@ def prepare_publication_batch(work_id, generation, hold_if_complete=False):
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
         wiki = WikiWorld.objects.get(pk=work.wiki_id)
         _guard(work, wiki, generation)
-        if work.cursor.get("phase") != 4 or work.cursor.get("inner"):
+        if work.cursor.get("phase") != 4 or work.cursor.get("inner") or work.cursor.get("direct_pending"):
             raise ValueError("Candidate validation is unfinished.")
         header = work.payload["publication_header"]
         if digest_json(header) != work.payload["publication_header_digest"]:

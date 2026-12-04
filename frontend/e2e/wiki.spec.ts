@@ -17,6 +17,101 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('authors a direct-entry scope and enforces the first matching fact', async ({ page }, info) => {
+  test.setTimeout(130_000)
+  page.setDefaultTimeout(10_000)
+  await openWiki(page, 'Direct entry discovery')
+  const api = wikiApi(page)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(api + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  const charter = await write({ op: 'create_entry', kind: 'requirement', name: 'Lift charter' })
+  const lift = await write({ op: 'create_entry', kind: 'item', name: 'Cargo lift' })
+  const crate = await write({ op: 'create_entry', kind: 'item', name: 'Cargo crate' })
+  const source = await write({ op: 'create_entry', kind: 'source', name: 'Lift inspection' })
+  const family = crypto.randomUUID()
+  const constant = (value: object) => ({ kind: 'const', value })
+  const revision = await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+    entry: charter, family, purpose: 'compliance', result_domain: 'compliance', roles: { subject: 'item' },
+    registry: '00000000-0000-4000-8000-000000000019', source: [{ id: source, kind: 'source' }],
+    effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+    expression: { kind: 'call', operator: 'O03.LE', clause: crypto.randomUUID(), args: [
+      { kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+        subject: { kind: 'role', name: 'subject' }, field: constant({ kind: 'text', value: 'mass_kg' }),
+      } }, constant({ kind: 'quantity', decimal: '0.5', unit: 'tonne' }),
+    ], bindings: {} },
+  } })
+  await write({ op: 'record_fact', entry_id: crate, field: 'mass_kg', value: '501', from_tick: 0, citation_id: source })
+  await write({ op: 'set_rule_policy', policy: 'strict' })
+  await page.reload()
+  await page.getByRole('link', { name: 'Definitions', exact: true }).first().click()
+  await openEntry(page, 'Lift charter', 'Requirement')
+  await page.getByRole('button', { name: 'New direct-entry scope', exact: true }).click()
+  const scope = page.getByRole('form', { name: 'New direct-entry scope', exact: true })
+  await scope.getByRole('group', { name: 'Applies when', exact: true }).getByRole('combobox', { name: 'Expression', exact: true }).first().selectOption('O07')
+  const coverage = scope.getByRole('group', { name: 'Lookup coverage', exact: true })
+  await coverage.locator(':scope > label').getByRole('combobox', { name: 'Expression', exact: true }).selectOption('boolean')
+  await coverage.getByRole('combobox', { name: 'Boolean value', exact: true }).selectOption('true')
+  await scope.getByRole('combobox', { name: 'Field', exact: true }).selectOption('item_container')
+  await scope.getByRole('combobox', { name: 'Required related entry', exact: true }).selectOption(lift)
+  await scope.getByRole('combobox', { name: 'Scope source', exact: true }).selectOption(source)
+  await expect(scope.getByRole('combobox', { name: 'Save policy', exact: true })).toHaveValue('strict')
+  await scope.getByRole('button', { name: 'Save direct-entry scope', exact: true }).click()
+  await expect(scope).toHaveCount(0)
+  await page.getByRole('button', { name: 'Edit direct-entry scope', exact: true }).click()
+  const reopened = page.getByRole('form', { name: 'Edit direct-entry scope', exact: true })
+  await expect(reopened.getByRole('combobox', { name: 'Required related entry', exact: true })).toHaveValue(lift)
+  await expect(reopened.getByRole('combobox', { name: 'Scope source', exact: true })).toHaveValue(source)
+  await reopened.screenshot({ path: info.outputPath('direct-scope-reopened.png') })
+  await reopened.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  const openCrate = async () => {
+    await page.getByRole('link', { name: 'Items', exact: true }).first().click()
+    await openEntry(page, 'Cargo crate', 'Item')
+  }
+  const assign = async () => {
+    await page.getByRole('button', { name: 'Record fact', exact: true }).click()
+    const form = page.getByRole('form', { name: 'Record fact', exact: true })
+    await form.getByRole('combobox', { name: 'Field', exact: true }).selectOption('item_container')
+    await form.getByRole('combobox', { name: 'Value', exact: true }).selectOption(lift)
+    await form.getByLabel('Effective from', { exact: true }).fill('0')
+    return form
+  }
+  await openCrate()
+  const strict = await assign()
+  const rejected = page.waitForResponse(response => response.url().endsWith('/changes') && response.request().method() === 'POST')
+  await strict.getByRole('button', { name: 'Save fact', exact: true }).click()
+  expect((await rejected).status()).toBe(422)
+  await expect(strict.getByRole('combobox', { name: 'Value', exact: true })).toHaveValue(lift)
+  await strict.getByRole('button', { name: 'Cancel', exact: true }).click()
+  edit = (await (await page.request.get(api)).json()).edit_counter
+  await write({ op: 'set_rule_policy', policy: 'flag' })
+  await page.reload()
+  await openCrate()
+  const flag = await assign()
+  await flag.getByRole('button', { name: 'Save fact', exact: true }).click()
+  await expect(flag).toHaveCount(0)
+  await page.reload()
+  const findings = page.getByRole('region', { name: 'Operational findings', exact: true })
+  await expect(findings).toContainText('Checked by a direct-entry scope.')
+  const result = findings.getByRole('region', { name: 'Rule result', exact: true })
+  await expect(result).toContainText('Failed')
+  await expect(result).toContainText('501 kg')
+  await expect(page.locator('summary').filter({ hasText: /^failed/ })).toHaveCount(1)
+  await result.screenshot({ path: info.outputPath('direct-first-match-reopened.png') })
+  const view = await readWiki(page, '/entries/' + crate, { overview: 1 })
+  expect(view.article?.rule_evaluations?.map(check => [check.revision_id, check.status])).toEqual([[revision, 'failed']])
+  await findings.getByRole('link', { name: 'Lift inspection', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Lift inspection', exact: true })).toBeVisible()
+})
+
 test('keeps a decisive reason on the second page after reopening a finding', async ({ page }, info) => {
   test.setTimeout(90_000)
   await openWiki(page, 'W2 reason pages')

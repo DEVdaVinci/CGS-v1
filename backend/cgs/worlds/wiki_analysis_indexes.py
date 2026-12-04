@@ -445,14 +445,17 @@ def before_change(wiki, command):
         if previous_order is not None:
             temporal_events.update((str(previous_order.before_id), str(previous_order.after_id)))
     locations = set(WikiAssertion.objects.filter(entry__wiki=wiki, entry_id__in=entries, field="located_in").values_list("value", flat=True))
-    return {"fact": (fact.from_tick, fact.until_tick) if fact else None, "previous_definition": previous.definition if previous else None,
+    return {"entries": entries, "fact": (fact.from_tick, fact.until_tick) if fact else None,
+        "previous_definition": previous.definition if previous else None,
         "property": (property_value.from_tick, property_value.until_tick) if property_value else None, "locations": locations,
         "temporal_events": temporal_events}
 
 
 def _scope_events(wiki, definition):
-    from .wiki_discovery import scope_metadata
+    from .wiki_discovery import DIRECT_SCOPE_KINDS, scope_metadata
     family, _, matches, kinds = scope_metadata(definition)
+    if kinds == DIRECT_SCOPE_KINDS:
+        return WikiEvent.objects.none().values("pk")
     events = WikiEvent.objects.filter(wiki=wiki, node_kind__in=kinds)
     for role, members in matches.items():
         for member in members:

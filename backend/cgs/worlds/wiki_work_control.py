@@ -49,6 +49,7 @@ def work_summaries(query=None, *, claim=False):
     query = WikiRuleWork.objects.all() if query is None else query
     fields = {
         "control_phase": F("cursor__phase"), "control_checks": F("cursor__checks"),
+        "control_direct_pending": F("cursor__direct_pending"),
         "control_publication": F("cursor__publication"),
         "control_request_key": F("payload__request_key"),
         "control_outstanding": F("result__outstanding"), "control_source_edit": F("wiki__edit_counter"),

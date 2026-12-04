@@ -289,13 +289,15 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
 
 
 def operational_recheck_scope(wiki, command, impact=None):
+    from .wiki_direct_discovery import DIRECT_CAPTURE
     from .wiki_temporal_work import preparing_temporal
     if command["op"] == "record_rule_evaluation" and preparing_temporal() == "candidate":
         return WikiRuleEvaluation.objects.filter(revision_id=command["revision_id"], subject_id=command["subject_id"],
             source_edit=wiki.edit_counter + 1, result={})
     if command["op"] in ("record_rule_evaluation", "record_artifact_observation"):
         return WikiRuleEvaluation.objects.none()
-    checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
+    checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).exclude(
+        snapshots__contains=[DIRECT_CAPTURE]).order_by("check_id", "-source_edit").distinct("check_id")
     if command["op"] in ("record_learned_ability", "correct_learned_ability"):
         from .wiki_continuity import REGISTRY
         checks = checks.filter(revision__definition__registry=REGISTRY)

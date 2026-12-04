@@ -69,7 +69,7 @@ function supportsHistoryPanel(entry: WikiEntry, panel: WikiHistoryPanel) {
 type RuleEdit =
   | { kind: 'mechanism-definition'; revision?: WikiRuleRevision }
   | { kind: 'mechanism-preview'; revision: WikiRuleRevision }
-  | { kind: 'discovery-scope'; rule: WikiRuleRevision; scope?: WikiRuleRevision }
+  | { kind: 'discovery-scope'; rule: WikiRuleRevision; scope?: WikiRuleRevision; direct?: boolean }
   | { kind: 'rule-review'; event: WikiEvent; candidate?: WikiRuleCandidate }
   | { kind: 'library-definition'; purpose: WikiLibraryPurpose; revision?: WikiRuleRevision }
   | { kind: 'property-value'; record?: WikiPropertyRecord }
@@ -721,7 +721,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         entries={view.entries} entryHref={display.entryHref} onOccurrence={onTimeline} />}
       {!view.viewpoint && <DiscoveryScopes rules={[...(article.operational_rules ?? []), ...(article.acquisition_rules ?? []),
         ...(article.retention_rules ?? []), ...(article.activation_rules ?? [])]} scopes={article.discovery_scopes ?? []} entries={view.entries}
-        onEdit={edit && ((rule, scope) => edit({ kind: 'discovery-scope', rule, scope }))} />}
+        onEdit={edit && ((rule, scope, direct) => edit({ kind: 'discovery-scope', rule, scope, direct }))} />}
       {!view.viewpoint && <section className="wiki-block" aria-label="Reusable mechanisms">
         <div className="wiki-card-heading"><h2>Reusable mechanisms</h2>
           {edit && <button type="button" className="button secondary" onClick={() => edit({ kind: 'mechanism-definition' })}>New reusable mechanism</button>}
@@ -1740,8 +1740,8 @@ export function Wiki({ account, worldId, onAuthError }: {
                     canSave={canBuild}
                     revision={editing.revision} entries={view.entries} worldId={worldId} token={account.csrf_token}
                     edit={view.edit_counter} at={view.at} />}
-                  {editing?.kind === 'discovery-scope' && <DiscoveryScopeForm {...actions} rule={editing.rule} scope={editing.scope}
-                    entries={view.entries} fields={view.fields} at={view.at} />}
+                  {editing?.kind === 'discovery-scope' && <DiscoveryScopeForm {...actions} rule={editing.rule} scope={editing.scope} direct={editing.direct}
+                    policy={view.rule_policy} entries={view.entries} fields={view.fields} at={view.at} />}
                   {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
                   {editing?.kind === 'library-definition' && activeArticle && <LibraryDefinitionForm {...actions}
                     entry={activeArticle.entry} purpose={editing.purpose} revision={editing.revision}

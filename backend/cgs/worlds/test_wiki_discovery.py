@@ -93,6 +93,247 @@ class DiscoveryTests(TransactionTestCase):
         self.assertEqual(len(saved["associations"]), 2)
         self.assertEqual({row["id"] for row in saved["reviews"] if row["decision"] == "accept"}, {first, second})
 
+    def direct_limit(self):
+        lift = self.entry("Cargo lift", "item")
+        rule_article = self.entry("Lift charter", "requirement")
+        subject = {"kind": "role", "name": "subject"}
+        _, rule = self.declaration(rule_article, "compliance", call("O03.LE",
+            call("O02", subject=subject, field=literal("text", value="mass_kg")), quantity("500", "kg")),
+            {"subject": "item"})
+        predicate = call("O07", subject=subject, field=literal("text", value="item_container"),
+            target=literal("ref", ref={"id": lift, "kind": "item"}), coverage=literal("boolean", value=True))
+        scope = call("O24", predicate,
+            rule_family=literal("ref", ref={"id": rule["family"], "kind": "rule_family"}),
+            node_kinds=literal("collection", members=[{"kind": "text", "value": "entry"}]),
+            role_subject=literal("text", value="subject"))
+        command = {"op": "save_definition_revision", "version": 1, "policy": "flag", "supersedes": None,
+            "definition": {**rule, "family": str(uuid4()), "purpose": "discovery", "result_domain": "applicability",
+                "expression": scope}}
+        return lift, rule, command
+
+    def test_first_direct_relationship_match_enforces_rule_without_manual_check(self):
+        from .models import WikiRuleEvaluation
+
+        lift, rule, scope = self.direct_limit()
+        over = self.entry("Overweight crate", "item")
+        exact = self.entry("Boundary crate", "item")
+        unrelated = self.entry("Unassigned crate", "item")
+        self.apply(scope)
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        self.fact(unrelated, "mass_kg", "501")
+        self.fact(over, "mass_kg", "501")
+        assignment = {"op": "record_fact", "entry_id": over, "field": "item_container", "value": lift, "from_tick": 0}
+        blocked = self.post(assignment)
+        self.assertEqual(blocked.status_code, 422, blocked.json())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+        self.fact(exact, "item_container", lift)
+        self.fact(exact, "mass_kg", "500")
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.apply(assignment)
+        evaluations = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
+        self.assertFalse(evaluations.filter(subject_id=unrelated).exists())
+        for item, passed in ((over, False), (exact, True)):
+            result = evaluations.filter(subject_id=item).latest("source_edit").result
+            self.assertEqual(result["outcome"]["value"], {"kind": "boolean", "value": passed})
+
+    @override_settings(WIKI_VALIDATION_BATCH=1)
+    def test_direct_scope_work_retains_cursor_and_publishes_only_when_complete(self):
+        from .models import WikiRuleEvaluation, WikiRuleRevision, WikiRuleWork
+
+        lift, rule, command = self.direct_limit()
+        items = [self.entry(f"Prior cargo {index}", "item") for index in range(2)]
+        for item in items:
+            self.fact(item, "item_container", lift)
+            self.fact(item, "mass_kg", "500")
+        key, head = uuid4(), self.edit
+        response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 202, response.json())
+        job = response.json()["record_id"]
+        receipt = response.json()["receipt_id"]
+        saw_direct_checkpoint = False
+        for _ in range(20):
+            self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
+            self.assertFalse(WikiRuleRevision.objects.filter(family_id=command["definition"]["family"]).exists())
+            self.assertFalse(WikiRuleEvaluation.objects.exists())
+            response = self.post(command, key=key, expected=head)
+            self.assertEqual(response.json().get("receipt_id"), receipt, response.json())
+            if response.status_code == 200:
+                break
+            self.assertEqual(response.status_code, 202, response.json())
+            work = WikiRuleWork.objects.get(pk=job)
+            if work.cursor.get("direct_after"):
+                saw_direct_checkpoint = True
+                self.assertTrue(work.cursor["direct_pending"])
+                self.assertFalse(response.json()["pending"]["validation_complete"])
+        self.assertTrue(saw_direct_checkpoint)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["edit_counter"], head + 1)
+        evaluations = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
+        self.assertCountEqual([str(value) for value in evaluations.values_list("subject_id", flat=True)], items)
+        self.assertEqual(self.post(command, key=key, expected=head).json(), response.json())
+
+    def test_direct_scope_revisions_follow_dated_membership_and_keep_earlier_findings(self):
+        from .models import WikiRuleEvaluation
+        from .wiki_operational_rules import check_status
+
+        lift, rule, scope = self.direct_limit()
+        other = self.entry("Other lift", "item")
+        subject = self.entry("Dated cargo", "item")
+        old_mass = self.fact(subject, "mass_kg", "501", until_tick=10)
+        self.fact(subject, "mass_kg", "500", start=10)
+        self.fact(subject, "item_container", lift, until_tick=10)
+        self.fact(subject, "item_container", other, start=10, until_tick=20)
+        scope_revision = self.apply(scope)
+        history = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"], subject_id=subject)
+
+        def latest(tick):
+            return history.filter(tick=tick).latest("source_edit")
+
+        initial = latest(0)
+        self.assertEqual(check_status(initial.result), "failed")
+        self.assertEqual(check_status(latest(10).result), "outside")
+        revised = deepcopy(rule)
+        revised["expression"]["args"][1] = quantity("600", "kg")
+        revised["effective"]["terms"][0]["tick"] = 6
+        new_rule = self.apply({"op": "save_definition_revision", "version": 1, "policy": "flag",
+            "supersedes": str(initial.revision_id), "definition": revised})
+        self.assertEqual(latest(0).pk, initial.pk)
+        self.assertEqual(str(latest(6).revision_id), new_rule)
+        self.assertEqual(check_status(latest(6).result), "passed")
+        scope["definition"]["expression"]["args"][0]["bindings"]["target"]["value"]["ref"]["id"] = other
+        scope["definition"]["effective"]["terms"][0]["tick"] = 10
+        scope["supersedes"] = scope_revision
+        self.apply(scope)
+        self.assertEqual(check_status(latest(10).result), "passed")
+        self.assertEqual(check_status(latest(20).result), "outside")
+        self.apply({"op": "correct_fact", "assertion_id": old_mass, "value": "499"})
+        self.assertEqual(check_status(latest(0).result), "passed")
+        initial.refresh_from_db()
+        self.assertEqual(check_status(initial.result), "failed")
+
+    def test_direct_scope_crosses_256_checks_without_publishing_partial_strict_save(self):
+        from .models import WikiAssertion, WikiRuleEvaluation, WikiRuleRevision, WikiRuleWork
+        from .wiki import typed_value
+
+        lift, rule, command = self.direct_limit()
+        items = WikiEntry.objects.bulk_create([WikiEntry(wiki_id=self.world, kind="item", name=f"Load {index}")
+            for index in range(257)])
+        WikiAssertion.objects.bulk_create([WikiAssertion(entry=item, field=field, value=typed_value(item, field, value), from_tick=0)
+            for item in items for field, value in (("item_container", lift), ("mass_kg", "500"))])
+        command["policy"] = "strict"
+        key, head = uuid4(), self.edit
+        response = self.post(command, key=key, expected=head)
+        self.assertEqual(response.status_code, 202, response.json())
+        job = response.json()["record_id"]
+        receipt = response.json()["receipt_id"]
+        checkpoints = []
+        for _ in range(32):
+            self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
+            self.assertFalse(WikiRuleRevision.objects.filter(family_id=command["definition"]["family"]).exists())
+            self.assertFalse(WikiRuleEvaluation.objects.exists())
+            response = self.post(command, key=key, expected=head)
+            self.assertEqual(response.json().get("receipt_id"), receipt, response.json())
+            if response.status_code == 200:
+                break
+            self.assertEqual(response.status_code, 202, response.json())
+            work = WikiRuleWork.objects.get(pk=job)
+            if work.cursor.get("direct_pending"):
+                checkpoints.append(work.processed)
+                self.assertFalse(response.json()["pending"]["validation_complete"])
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertTrue(any(0 < completed < 257 for completed in checkpoints))
+        self.assertEqual(response.json()["edit_counter"], head + 1)
+        self.assertCountEqual(list(WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
+            .values_list("subject_id", flat=True)), [item.pk for item in items])
+
+    @override_settings(WIKI_VALIDATION_BATCH=1)
+    def test_stale_direct_scope_worker_cannot_publish_its_discovered_candidates(self):
+        from .models import WikiRuleEvaluation, WikiRuleRevision, WikiRuleWork
+
+        lift, rule, command = self.direct_limit()
+        for index in range(2):
+            subject = self.entry(f"Prior load {index}", "item")
+            self.fact(subject, "item_container", lift)
+            self.fact(subject, "mass_kg", "500")
+        key, head = uuid4(), self.edit
+        queued = self.post(command, key=key, expected=head)
+        self.assertEqual(queued.status_code, 202, queued.json())
+        work = WikiRuleWork.objects.get(pk=queued.json()["record_id"])
+        partial = self.post(command, key=key, expected=head)
+        self.assertEqual(partial.status_code, 202, partial.json())
+        work.refresh_from_db()
+        self.assertTrue(work.cursor.get("direct_pending"))
+        self.entry("Independent author change", "source")
+        stale = self.post(command, key=key, expected=head)
+        self.assertEqual(stale.status_code, 409, stale.json())
+        self.assertEqual(stale.json()["code"], "STALE_VALIDATION_WORK")
+        self.assertFalse(WikiRuleRevision.objects.filter(family_id=command["definition"]["family"]).exists())
+        self.assertFalse(WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"]).exists())
+
+    def test_selective_direct_checks_match_full_fact_inventory_in_either_edit_order(self):
+        from .models import WikiAssertion, WikiRuleEvaluation
+        from .wiki_operational_rules import check_status
+
+        lift, rule, scope = self.direct_limit()
+        other_lift = self.entry("Bench", "item")
+        forward = self.entry("Mass first", "item")
+        reverse = self.entry("Link first", "item")
+        unrelated = self.entry("Unrelated", "item")
+        self.apply(scope)
+        manual = self.declaration(rule["entry"], "compliance", deepcopy(rule["expression"]), {"subject": "item"})[1]
+        items = [forward, reverse, unrelated]
+        previously_in_scope = set()
+        evaluations = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
+
+        def compare_full_inventory():
+            # Independent exhaustive calculation over the fixture's stored
+            # relationship and mass observations at tick 0.
+            slots = {item: {} for item in items}
+            for row in WikiAssertion.objects.filter(entry_id__in=items, from_tick=0):
+                slots[str(row.entry_id)][row.field] = row
+            expected_families = set()
+            expected_instances = set()
+            for item, facts in slots.items():
+                assignment = facts.get("item_container")
+                mass = facts.get("mass_kg")
+                found = evaluations.filter(subject_id=item, tick=0).order_by("-source_edit").first()
+                if assignment is not None and assignment.value == lift:
+                    expected_families.add(rule["family"])
+                    expected_instances.add((rule["family"], item))
+                    previously_in_scope.add(item)
+                    self.assertIsNotNone(found)
+                    status = "unresolved" if mass is None else "passed" if int(mass.value) <= 500 else "failed"
+                    self.assertEqual(check_status(found.result), status)
+                    self.assertEqual(found.result["computation"], "complete")
+                    reads = {row["field"]: row for row in found.dependencies}
+                    self.assertEqual(set(reads), {"item_container", "mass_kg"})
+                    self.assertIn(str(assignment.pk), reads["item_container"]["evidence"])
+                    self.assertEqual(reads["mass_kg"]["evidence"], [str(mass.pk)] if mass else [])
+                elif item in previously_in_scope:
+                    self.assertIsNotNone(found)
+                    self.assertEqual(check_status(found.result), "outside")
+                else:
+                    self.assertIsNone(found)
+            current = evaluations.filter(tick=0).order_by("subject_id", "-source_edit").distinct("subject_id")
+            actual = {(str(row.revision.family_id), str(row.subject_id)) for row in current
+                if row.result["applicability"] == "applies"}
+            self.assertSetEqual(actual, expected_instances)
+            self.assertSetEqual({family for family, _ in actual}, expected_families)
+            self.assertFalse(WikiRuleEvaluation.objects.filter(revision__family_id=manual["family"]).exists())
+
+        self.fact(forward, "mass_kg", "500")
+        compare_full_inventory()
+        assignment = self.fact(forward, "item_container", lift)
+        compare_full_inventory()
+        self.fact(reverse, "item_container", lift)
+        compare_full_inventory()
+        self.fact(reverse, "mass_kg", "500")
+        compare_full_inventory()
+        self.fact(unrelated, "mass_kg", "501")
+        compare_full_inventory()
+        self.apply({"op": "correct_fact", "assertion_id": assignment, "value": other_lift})
+        compare_full_inventory()
+
     def test_reject_does_not_remove_objective_scope_and_changes_recheck(self):
         self.setup_crossing()
         event = self.crossing_event()

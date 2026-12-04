@@ -25,21 +25,33 @@ function meta(scope: WikiRuleRevision | undefined, key: string) {
   return (scope?.definition.expression.bindings[key] as { value?: { value?: string; members?: { kind: string; value?: string; ref?: { id: string; kind: string } }[] } } | undefined)?.value
 }
 
-export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...actions }: FormActions & {
-  rule: WikiRuleRevision; scope?: WikiRuleRevision; entries: WikiEntry[]; fields: WikiField[]; at: number | null
+function isDirectScope(scope?: WikiRuleRevision) {
+  return meta(scope, 'node_kinds')?.members?.some(member => member.value === 'entry') ?? false
+}
+
+function canScopeDirectly(rule: WikiRuleRevision) {
+  return ['compliance', 'feasibility'].includes(rule.definition.purpose) &&
+    rule.definition.registry === '00000000-0000-4000-8000-000000000019' &&
+    Object.keys(rule.definition.roles).length === 1 && !!referenceKind(rule.definition.roles.subject)
+}
+
+export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope), policy = 'flag', entries, fields, at, ...actions }: FormActions & {
+  rule: WikiRuleRevision; scope?: WikiRuleRevision; direct?: boolean; policy?: 'strict' | 'flag'; entries: WikiEntry[]; fields: WikiField[]; at: number | null
 }) {
   const primary = ['acquisition', 'retention', 'use'].includes(rule.definition.purpose) ? 'holder' : 'subject'
   const [family] = useState(scope?.definition.family ?? crypto.randomUUID())
   const [clause] = useState(scope?.definition.expression.clause ?? crypto.randomUUID())
   const [roles, setRoles] = useState(() => Object.entries(scope?.definition.roles ?? rule.definition.roles).filter(([, kind]) => referenceKind(kind))
     .sort(([left], [right]) => left === primary ? -1 : right === primary ? 1 : left.localeCompare(right)).map(([name, kind]) =>
-    ({ name, kind: referenceKind(kind)!, from: meta(scope, 'role_' + name)?.value ?? (name === 'holder' && rule.definition.purpose === 'use' ? 'ability_actor' : 'performer') })))
+    ({ name, kind: referenceKind(kind)!, from: meta(scope, 'role_' + name)?.value ?? (direct ? 'subject' :
+      name === 'holder' && rule.definition.purpose === 'use' ? 'ability_actor' : 'performer') })))
   const [inputs, setInputs] = useState<Record<string, Expr>>(() => Object.fromEntries(Object.entries(rule.definition.roles)
     .filter(([, domain]) => !referenceKind(domain)).map(([name, domain]) => [name,
       scope?.definition.expression.bindings['input_' + name] as Expr ?? inputNode(domain)])))
   const [facets, setFacets] = useState(() => Object.keys(scope?.definition.expression.bindings ?? {}).filter(key => key.startsWith('match_')).map(key =>
     ({ role: key.slice(6), ids: meta(scope, key)?.members?.map(member => member.ref!.id) ?? [] })))
-  const [expression, setExpression] = useState<Expr>(() => scope ? scope.definition.expression.args[0] as Expr : { kind: 'const', value: { kind: 'boolean', value: true } })
+  const [expression, setExpression] = useState<Expr>(() => scope ? scope.definition.expression.args[0] as Expr :
+    { kind: 'const', value: { kind: 'boolean', value: !direct } })
   const unitNames = new Set(['g', 'kg', 'tonne', 'cm', 'm', 'scalar', 'tick', 'rating_level',
     ...entries.filter(entry => entry.kind === 'resource').map(entry => entry.id)])
   for (const domain of Object.values(rule.definition.roles)) {
@@ -56,9 +68,9 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
     }
   }
   const units = [...unitNames].map(value => ({ value, label: entries.find(entry => entry.id === value)?.name ?? value }))
-  const [kinds, setKinds] = useState(() => meta(scope, 'node_kinds')?.members?.map(item => item.value!) ?? ['occurrence', 'action'])
+  const [kinds, setKinds] = useState(() => meta(scope, 'node_kinds')?.members?.map(item => item.value!) ?? (direct ? ['entry'] : ['occurrence', 'action']))
   const [inputError, setInputError] = useState('')
-  const title = scope ? 'Edit event discovery scope' : 'New event discovery scope'
+  const title = (scope ? 'Edit ' : 'New ') + (direct ? 'direct-entry scope' : 'event discovery scope')
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault(); const values = new FormData(event.currentTarget)
     if (new Set(roles.map(role => role.name)).size !== roles.length) { setInputError('Choose a distinct name for every input role.'); return }
@@ -66,7 +78,8 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
     const matches: Record<string, string[]> = {}
     for (const facet of facets) matches[facet.role] = [...new Set([...(matches[facet.role] ?? []), ...facet.ids])]
     const source = String(values.get('source') ?? '')
-    actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: scope?.id ?? null, policy: 'flag', definition: {
+    actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: scope?.id ?? null,
+      policy: direct && values.get('policy') === 'strict' ? 'strict' : 'flag', definition: {
       family, entry: rule.definition.entry, purpose: 'discovery', result_domain: 'applicability',
       roles: Object.fromEntries(roles.map(role => [role.name, role.kind])), registry: '00000000-0000-4000-8000-000000000019',
       source: [...(source ? [{ id: source, kind: 'source' }] : []), ...(scope?.definition.source.slice(1) ?? [])],
@@ -83,6 +96,7 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
     } })
   }}><h2>{title}</h2><p>Rule: {entries.find(entry => entry.id === rule.definition.entry)?.name} · {rule.definition.purpose}</p>
     {inputError && <p role="alert">{inputError}</p>}
+    {direct ? <p>Define when this rule governs entries of type {referenceKind(rule.definition.roles.subject)}.</p> : <>
     <p>Discovery uses typed event roles and this authored scope, independently of manual rule links.</p>
     <fieldset disabled={actions.busy}><legend>Event kinds</legend>
       {['occurrence', 'action'].map(kind => <label key={kind}><input type="checkbox" checked={kinds.includes(kind)} onChange={event => setKinds(event.currentTarget.checked ? [...kinds, kind] : kinds.filter(value => value !== kind))} />{kind}</label>)}
@@ -109,7 +123,7 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
       }}>{entries.filter(entry => fitsRole(entry, facet.role)).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
       <button type="button" className="button secondary" onClick={() => setFacets(facets.filter((_, i) => i !== index))}>Remove facet</button>
     </fieldset>)}
-    <button type="button" className="button secondary" disabled={actions.busy} onClick={() => setFacets([...facets, { role: 'behavior', ids: [] }])}>Require event facet</button>
+    <button type="button" className="button secondary" disabled={actions.busy} onClick={() => setFacets([...facets, { role: 'behavior', ids: [] }])}>Require event facet</button></>}
     <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={referenceKind(rule.definition.roles[primary])!}
       roles={roles.map(role => ({ name: role.name, label: role.name === primary ? 'Rule ' + primary : role.name }))}
       roleKinds={Object.fromEntries(roles.map(role => [role.name, role.kind]))} unitChoices={units} disabled={actions.busy} label="Applies when" />
@@ -121,20 +135,28 @@ export function DiscoveryScopeForm({ rule, scope, entries, fields, at, ...action
     {(!scope || scope.definition.effective.terms.some(term => term.kind === 'lower')) && <label className="field">Effective from<input name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required defaultValue={scope?.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0} /></label>}
     <label className="field">Scope source<select name="source" defaultValue={(scope?.definition.source[0] as { id?: string } | undefined)?.id ?? ''}>
       <option value="">No source selected</option>{entries.filter(entry => entry.kind === 'source').map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-    </select></label><Actions {...actions} submit="Save event scope" />
+    </select></label>
+    {direct && <label className="field">Save policy<select name="policy" defaultValue={policy} disabled={actions.busy}>
+      <option value="strict">Strict · block failed requirements</option>
+      <option value="flag">Flag · save with findings</option>
+    </select></label>}
+    <Actions {...actions} submit={direct ? 'Save direct-entry scope' : 'Save event scope'} />
   </form>
 }
 
 export function DiscoveryScopes({ rules, scopes, entries, onEdit }: { rules: WikiRuleRevision[]; scopes: WikiRuleRevision[]; entries: WikiEntry[];
-  onEdit?: (rule: WikiRuleRevision, scope?: WikiRuleRevision) => void }) {
+  onEdit?: (rule: WikiRuleRevision, scope?: WikiRuleRevision, direct?: boolean) => void }) {
   if (!rules.length) return null
-  return <section className="wiki-block" aria-label="Event discovery scopes"><h2>Event discovery scopes</h2>
+  return <section className="wiki-block" aria-label="Rule discovery scopes"><h2>Rule discovery scopes</h2>
     {rules.map(rule => <div key={rule.id}><p>{entries.find(entry => entry.id === rule.definition.entry)?.name} · Rule revision {rule.revision}</p>
       {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule)}>New event discovery scope</button>}
+      {onEdit && canScopeDirectly(rule) && <button type="button" className="button secondary" onClick={() => onEdit(rule, undefined, true)}>New direct-entry scope</button>}
       {scopes.filter(scope => (scope.definition.expression.bindings.rule_family as { value: { ref: { id: string } } }).value.ref.id === rule.definition.family).map(scope =>
-        <div key={scope.id}><p>Scope revision {scope.revision} · {primaryRoleLabel(rule.definition.purpose)} from {meta(scope,
-          'role_' + (['acquisition', 'retention', 'use'].includes(rule.definition.purpose) ? 'holder' : 'subject'))?.value}</p>
-          {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule, scope)}>Edit event discovery scope</button>}</div>)}
+        <div key={scope.id}><p>Scope revision {scope.revision} · {isDirectScope(scope) ? 'Direct entry' :
+          primaryRoleLabel(rule.definition.purpose) + ' from ' + meta(scope,
+            'role_' + (['acquisition', 'retention', 'use'].includes(rule.definition.purpose) ? 'holder' : 'subject'))?.value}</p>
+          {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule, scope, isDirectScope(scope))}>
+            {isDirectScope(scope) ? 'Edit direct-entry scope' : 'Edit event discovery scope'}</button>}</div>)}
     </div>)}
   </section>
 }

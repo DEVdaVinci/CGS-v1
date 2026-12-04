@@ -57,13 +57,16 @@ def scopes(wiki, command, affected, record_id, impact):
         (event_recheck_scope(wiki, command, record_id, impact), "pk"))
 
 
-def require_interactive_scope(wiki, command, affected, record_id, impact):
+def require_interactive_scope(wiki, command, affected, record_id, impact, direct):
     remaining = batch_size()
     selected = scopes(wiki, command, affected, record_id, impact)
     for query, _ in selected:
         remaining -= query.count()
         if remaining < 0:
             raise NeedsValidation()
+    direct = list(islice(direct, remaining + 1))
+    if len(direct) > remaining:
+        raise NeedsValidation()
     # Count a bounded prefix of known retention frames before evaluating them.
     # A large grant can reserve work promptly instead of calculating a tranche
     # that must immediately be rolled back to respect the parent quota.
@@ -83,6 +86,9 @@ def require_interactive_scope(wiki, command, affected, record_id, impact):
         remaining -= query.count()
         if remaining < 0:
             raise NeedsValidation()
+    if len(direct) > remaining:
+        raise NeedsValidation()
+    return direct
 
 
 class BatchImpact:
@@ -125,6 +131,7 @@ def capture_outputs(wiki, baseline):
 
 
 def collect_validation_batch(work_id, generation):
+    from .wiki_direct_discovery import direct_contexts, evaluate_direct
     from .wiki_temporal_source import proposed_temporal_source
     from .wiki_writes import apply_candidate
     # All candidate writes below are rolled back. Other transactions continue to
@@ -142,6 +149,8 @@ def collect_validation_batch(work_id, generation):
         inner = work.cursor.get("inner")
         budget = WorkBudget(work.payload.get("profile", profile(worker=True)))
         outstanding = None
+        direct_after = work.cursor.get("direct_after")
+        direct_complete = False
         try:
             with work_budget(budget), prepared_discovery(), prepared_responses("candidate"), prepared_temporal("candidate"), proposed_temporal_source(wiki.pk, wiki.edit_counter):
                 before = before_change(wiki, command)
@@ -205,18 +214,36 @@ def collect_validation_batch(work_id, generation):
                     if len(identities) > remaining:
                         break
                     phase += 1; after = None
+                if phase == len(PHASES):
+                    for context in direct_contexts(wiki, command, affected, before, after=direct_after):
+                        if consumed == batch_size():
+                            break
+                        before_checks = budget.completed_checks
+                        with transaction.atomic():
+                            evaluate_direct(wiki, command, context, work.principal_id)
+                            piece = capture_outputs(wiki, baseline)
+                            budget.retain(piece)
+                            transaction.set_rollback(True)
+                        merge_outputs(outputs, piece)
+                        checks += budget.completed_checks - before_checks
+                        consumed += 1
+                        direct_after = context.key
+                    else:
+                        direct_complete = True
         except TemporalProfileExceeded as error:
             raise profile_error(error) from error
         except (WorkBudgetExceeded, NestedWorkPending) as error:
             outstanding = str(error)
         outputs.update(budget=budget.evidence(), outstanding=outstanding, checked=checks)
         cursor = {"phase": phase, "after": after}
+        if phase == len(PHASES) and not direct_complete:
+            cursor.update(direct_pending=True, direct_after=direct_after)
         if inner:
             cursor["inner"] = inner
         if checks or work.cursor.get("checks"):
             cursor["checks"] = work.cursor.get("checks", 0) + checks
         transaction.set_rollback(True)
-    return outputs, cursor, consumed, phase == len(PHASES)
+    return outputs, cursor, consumed, phase == len(PHASES) and direct_complete
 
 
 def _scope(world_id, account_id, request_key):
@@ -228,12 +255,16 @@ def _error(receipt):
     raise CgsError(receipt.response_status, error["code"], error["message"], error.get("field_errors", ()))
 
 
+def direct_pending(work):
+    return work.control_direct_pending if hasattr(work, "control_direct_pending") else work.cursor.get("direct_pending")
+
+
 def pending_result(work, receipt):
     phase, checks, publication, outstanding = progress(work)
     return {"receipt_id": str(receipt.pk), "edit_counter": work.source_edit, "record_id": str(work.pk),
         "pending": {"id": str(work.pk), "state": work.state, "processed": work.processed,
             "checks": checks, "lease_generation": work.lease_generation,
-            "validation_complete": work.kind == "save_validation" and phase == len(PHASES),
+            "validation_complete": work.kind == "save_validation" and phase == len(PHASES) and not direct_pending(work),
             "publication": publication, "outstanding": outstanding}}
 
 
@@ -337,7 +368,8 @@ def publish_pending_save(work_id, generation, receipt_id):
         wiki = WikiWorld.objects.get(pk=world.pk)
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
         _guard(work, wiki, generation)
-        if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner") or not work.cursor.get("publication", {}).get("complete"):
+        if (work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner")
+                or work.cursor.get("direct_pending") or not work.cursor.get("publication", {}).get("complete")):
             raise ValueError("Candidate validation is unfinished.")
         from .wiki_temporal_responses import require_current_response_generation
         require_current_response_generation(work)
@@ -389,7 +421,7 @@ def run_claimed_save(claim):
     generation = claim.generation
     try:
         _guard(work, work.wiki, generation)
-        if work.cursor.get("phase", 0) != len(PHASES):
+        if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("direct_pending"):
             outputs, cursor, consumed, complete = collect_validation_batch(work.pk, generation)
             store_validation_batch(work.pk, generation, receipt.pk, outputs, cursor, consumed, complete)
             work.refresh_from_db()
@@ -443,7 +475,7 @@ def read_rule_work(world_id, account_id, work_id):
         if state in ("queued", "leased", "expired"):
             if work.kind == "index_rebuild":
                 outstanding.append(f"Index setup remains unfinished after {work.processed} completed contexts.")
-            elif phase == len(PHASES):
+            elif phase == len(PHASES) and not direct_pending(work):
                 prepared = (publication or {}).get("prepared", 0)
                 outstanding.append(f"Validation is complete; saved-result publication remains unfinished after {prepared} prepared items.")
             else:
