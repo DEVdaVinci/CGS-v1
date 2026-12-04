@@ -18,7 +18,8 @@ def derive_multiple_journal(records, lesson_evidence):
     return derive_typed_journal(records, lesson_evidence, _legacy=True)
 
 
-def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_family=None, _opaque_family=None):
+def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_family=None, _opaque_family=None,
+        _allow_positions=False, _modifier=False):
     if _opaque_family is not None and (_legacy or _issuing_family is not None):
         raise InvalidExpression("Choose one compatible opaque journal reader.")
     opaque_family = _opaque_family if _opaque_family is not None else _issuing_family
@@ -47,7 +48,7 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
         domain = next(iter(domains))
         if _issuing_family is not None and domain != "issuing_authority":
             raise InvalidExpression("Only an identified issuing journal may retain opaque governing records.")
-        if _opaque_family is not None and domain != "waiver":
+        if _opaque_family is not None and domain != "waiver" and not (_modifier and domain in ("replacement", "priority")):
             raise InvalidExpression("This net-effect reader requires one typed waiver journal.")
         operators = {operator for operator in MODIFIER_PERMISSIONS if operator.split(".")[1] == domain}
         if domain == "issuing_authority":
@@ -72,7 +73,8 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
         return derive_taught_journal(records, lesson_evidence)
     missing = ({row["supersedes"] for row in rows if row["supersedes"]} | set(corrected)
         | {identity for identity, anchor in lineage["initial_anchors"].items() if anchor["family"] == family}) - set(by_id)
-    if len(missing) != len(holes):
+    unnamed = len(holes) - len(missing)
+    if unnamed < 0 or unnamed and not (_allow_positions and opaque_family is not None):
         raise InvalidExpression("Identify every absent record; an unnamed journal body cannot be invented.")
     positions, occupied = {}, {}
 
@@ -97,9 +99,9 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
             assign(identity, 1)
     unplaced = sorted(missing - set(positions))
     free = sorted(set(holes) - set(occupied))
-    if len(unplaced) != len(free):
+    if len(unplaced) + unnamed != len(free):
         raise InvalidExpression("Retain a distinct position for every identified missing record.")
-    if len(unplaced) > 6:
+    if len(free) > 6:
         raise AuthorityProfileExceeded("The joint journal exceeds its bounded position-assignment profile.")
     cases = []
 
@@ -123,13 +125,19 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
             return None
         value["representatives"][anchor] = identity
         value["anchors"][identity], value["paths"][identity], value["format"] = anchor, path, version
-        if identity in missing:
+        if identity in missing or isinstance(identity, int):
             value["hypotheses"][identity] = {"format_version": version, "kind": kind, "corrects": target}
         return value
 
-    for arrangement in permutations(unplaced):
+    # Unreferenced positions have no identity. Only permute disclosed references
+    # over the free positions, without manufacturing revisions or lessons.
+    assignments = ((dict(zip(slots, unplaced)) for slots in permutations(free, len(unplaced)))
+        if unnamed else (dict(zip(free, order)) for order in permutations(unplaced)))
+    for assignment in assignments:
         charge_nodes()
-        identities = {ordinal: identity for identity, ordinal in positions.items()} | dict(zip(free, arrangement))
+        identities = {ordinal: identity for identity, ordinal in positions.items()} | assignment
+        for slot in free:
+            identities.setdefault(slot, slot)
         if any(row["supersedes"] != (identities[row["revision"] - 1] if row["revision"] > 1 else None) for row in rows):
             continue
         states = [{"representatives": {}, "anchors": {}, "intents": {}, "paths": {}, "format": 0, "hypotheses": {}}]
@@ -137,7 +145,7 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
             next_states = []
             identity = identities[ordinal]
             for state in states:
-                if identity in missing:
+                if identity in missing or isinstance(identity, int):
                     choices = [(version, "legacy_revision" if version < 3 else "initial" if ordinal == 1 else "amendment", None)
                         for version in allowed_formats]
                     if ordinal > 1:
@@ -181,8 +189,24 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
                 "representatives": [item for item in representatives if item["id"] in by_id]}
             if opaque_family is not None:
                 order["opaque_representatives"] = [item for item in representatives if item["id"] not in by_id]
-            cases.append({"hypothesis": {"positions": {identity: ordinal for ordinal, identity in sorted(identities.items()) if identity in missing},
-                "records": state["hypotheses"]}, "order": order})
+            hypothesis = {"positions": {identity: ordinal for ordinal, identity in sorted(identities.items()) if identity in missing},
+                "records": state["hypotheses"]}
+            if unnamed:
+                def reference(value):
+                    return {"position": value} if isinstance(value, int) else value
+                for item in representatives:
+                    if isinstance(item["id"], int):
+                        item["position"], item["id"] = item["id"], None
+                    item["correction_path"] = [reference(value) for value in item["correction_path"]]
+                hypothesis["unnamed_positions"] = []
+                hypothesis["records"] = {}
+                for key, values in state["hypotheses"].items():
+                    described = {**values, "corrects": reference(values["corrects"])}
+                    if isinstance(key, int):
+                        hypothesis["unnamed_positions"].append({"position": key, **described})
+                    else:
+                        hypothesis["records"][key] = described
+            cases.append({"hypothesis": hypothesis, "order": order})
             if len(cases) > MAX_JOURNAL_CASES:
                 raise AuthorityProfileExceeded("The joint journal exceeds its 64-order-case profile.")
     if not cases:
@@ -193,5 +217,7 @@ def derive_typed_journal(records, lesson_evidence, *, _legacy=False, _issuing_fa
         "profile": "cgs.taught-opaque-waiver-journal.v1" if _opaque_family is not None else (
             OPAQUE_ISSUING_JOURNAL_PROFILE if _issuing_family is not None else (
                 MULTIPLE_JOURNAL_PROFILE if _legacy else TYPED_JOURNAL_PROFILE)),
+        **({"kind": "taught_modifier_order", "profile": "cgs.taught-modifier-journal.v1"} if _modifier else {}),
+        **({"unnamed_count": unnamed, "version": 2, "profile": "cgs.taught-positional-journal.v2"} if unnamed else {}),
         "family": family, "holes": [{"id": identity, "ordinal": positions.get(identity), "intent": "unknown", "logical_anchor": "unknown"}
             for identity in sorted(missing)], "lesson_evidence": {identity: sorted(lesson_evidence[identity]) for identity in sorted(by_id)}, "cases": cases}

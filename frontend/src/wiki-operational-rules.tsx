@@ -256,6 +256,8 @@ export function OperationalRules({ rules, entries, onEdit, onPreview }: { rules:
 }
 
 const codes: Record<string, string> = {
+  CONTINUITY_CONTINUING: 'Continuing subject',
+  CONTINUITY_DISTINCT: 'Distinct subject derived from the original',
   CONDITION_MET: 'Condition met', CONDITION_UNMET: 'Condition unmet', INPUT_UNRESOLVED: 'Needs evidence',
   TEMPORAL_VALUE_PROVEN: 'Conclusion determined across captured histories',
   TEMPORAL_VALUE_UNDETERMINED: 'Conclusion remains undetermined',
@@ -316,6 +318,8 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
   </form>
 }
 
+import { ContinuityRecord } from './wiki-continuity'
+
 export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref, onOccurrence }: {
   worldId: string; entryId: string; checks: WikiOperationalCheck[]; historyPage?: WikiHistoryPageInfo; entries: WikiEntry[];
   entryHref: (id: string, at: number | null) => string; onOccurrence?: (id: string) => void }) {
@@ -332,6 +336,8 @@ export function OperationalChecks({ worldId, entryId, checks, historyPage, entri
         <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
           {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>
         <RuleResult result={check.result} entries={entries} />
+        {check.snapshots.filter(fact => fact.kind === 'continuity_assessment').map(capture =>
+          <ContinuityRecord key={capture.occurrence} record={capture} entries={entries} />)}
         {check.snapshots.filter(fact => fact.kind === 'canonical_temporal_expression_snapshot').map(capture =>
           <TemporalEvidence key={capture.id} capture={capture} entries={entries} entryHref={entryHref} onOccurrence={onOccurrence} />)}
         {check.snapshots.filter(fact => fact.kind === 'canonical_authority_evidence_ref').map(capture =>

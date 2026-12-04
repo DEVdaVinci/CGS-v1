@@ -4,7 +4,7 @@ import { expect, test, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
 
-function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'multiple_journal' | 'linked_journal' | 'linked_correction' | 'opaque_future' | 'opaque_retroactive' | 'mixed_waiver_true' | 'mixed_waiver_false' | 'audit', data: object = {}) {
+function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_gap' | 'noninitial_amendment' | 'noninitial_correction' | 'noninitial_pruned' | 'multiple_journal' | 'linked_journal' | 'linked_correction' | 'opaque_future' | 'opaque_retroactive' | 'mixed_waiver_true' | 'mixed_waiver_false' | 'unnamed_waiver' | 'mixed_replacement' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const env = { CGS_E2E_AUTHORITY_MODE: mode, CGS_E2E_AUTHORITY_DATA: JSON.stringify(data), CGS_E2E_AUTHORITY_TEMPORAL: mode === 'temporal' ? '1' : '0' }
@@ -14,16 +14,19 @@ function authorityFixture(mode: 'seed' | 'temporal' | 'correction' | 'relative_g
   return JSON.parse(output.split(/\r?\n/).find(line => line.startsWith('CGS_ACTOR_AUTHORITY_NATIVE='))!.slice('CGS_ACTOR_AUTHORITY_NATIVE='.length))
 }
 
-for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned', 'multiple_journal', 'linked_journal', 'linked_correction', 'opaque_future', 'opaque_retroactive', 'mixed_waiver_true', 'mixed_waiver_false'] as const) {
+for (const variant of ['seed', 'correction', 'noninitial_amendment', 'noninitial_correction', 'noninitial_pruned', 'multiple_journal', 'linked_journal', 'linked_correction', 'opaque_future', 'opaque_retroactive', 'mixed_waiver_true', 'mixed_waiver_false', 'unnamed_waiver', 'mixed_replacement'] as const) {
+const replacement = variant === 'mixed_replacement'
+const unnamed = variant === 'unnamed_waiver' || replacement
+const baseline = unnamed ? 10 : 8
 const correction = variant === 'correction'
 const opaque = variant === 'opaque_future' || variant === 'opaque_retroactive'
 const mixed = variant === 'mixed_waiver_true' || variant === 'mixed_waiver_false'
 const linked = variant === 'linked_journal' || variant === 'linked_correction'
 const linkedCorrection = variant === 'linked_correction'
-const multiple = variant === 'multiple_journal' || linked || mixed
+const multiple = variant === 'multiple_journal' || linked || mixed || unnamed
 const noninitial = variant.startsWith('noninitial_') || multiple || opaque
 const pruned = variant === 'noninitial_pruned'
-test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both disclosures and reopen earlier knowledge' : opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens explicit disclosure' : linked ? 'linked journal ' + variant + ' teaches waiver and root bodies and reopens earlier knowledge' : multiple ? 'joint missing journal teaches two exact lessons and reopens earlier knowledge' : noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
+test(replacement ? 'mixed replacement retains an untaught waiver until exact disclosure' : unnamed ? 'unnamed waiver history reveals only explicitly taught revisions' : mixed ? 'mixed governing bodies ' + variant + ' resolve only after both disclosures and reopen earlier knowledge' : opaque ? 'opaque issuing ' + variant + ' retains past adoption and reopens explicit disclosure' : linked ? 'linked journal ' + variant + ' teaches waiver and root bodies and reopens earlier knowledge' : multiple ? 'joint missing journal teaches two exact lessons and reopens earlier knowledge' : noninitial ? 'noninitial journal ' + variant + ' teaches the exact intent and reopens permitted results' : correction ? 'taught amendment resolves a derived correction anchor without the erroneous body' : 'teaches reviewed authority revisions and reopens independent permitted knowledge', async ({ page }, info) => {
   test.setTimeout(300_000)
   page.setDefaultTimeout(25_000)
   const began = performance.now()
@@ -55,7 +58,7 @@ test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both dis
     await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Mira Character', exact: true }).click()
     await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
     await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption(observer)
-    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill(correction || multiple ? '10' : '9')
+    await page.getByRole('spinbutton', { name: 'View state at time', exact: true }).fill(unnamed ? '12' : correction || multiple ? '10' : '9')
     await page.getByRole('button', { name: 'Show time', exact: true }).click()
     await expect(panel).toBeVisible()
   }
@@ -96,11 +99,11 @@ test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both dis
     expect(review.disclosure.revision).toBe(revision)
     expect(review.disclosure.lineage.revision).toBe(ordinal)
     await expect(form.getByRole('button', { name: 'Save knowledge', exact: true })).toBeDisabled()
-    if (history && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(mixed && revision === data.missing_revision && variant === 'mixed_waiver_true')
-    if (history && !correction && ordinal !== 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
+    if (history && !unnamed && ordinal === 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(mixed && revision === data.missing_revision && variant === 'mixed_waiver_true')
+    if (history && !unnamed && !correction && ordinal !== 2) expect(review.disclosure.definition.expression.args[0].value.value).toBe(true)
     await form.getByRole('checkbox', { name: 'Teach this exact definition and lineage', exact: true }).check()
     await form.getByRole('spinbutton', { name: 'Learned at time', exact: true }).fill(String(learned))
-    if (noninitial) {
+    if (noninitial && !(unnamed && ordinal === 1)) {
       const disclosedCorrection = variant === 'noninitial_correction' || linkedCorrection && revision === data.missing_revision
       expect(review.disclosure.definition.revision_intent.kind).toBe(disclosedCorrection ? 'correction' : 'amendment')
       if (disclosedCorrection) await expect(form).toContainText('Correction of recorded revision ' + (linked ? data.root_initial : data.waiver))
@@ -133,6 +136,10 @@ test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both dis
     expect(JSON.stringify(result)).not.toContain('source_edit')
     expect(JSON.stringify(result)).not.toContain(data.private_source)
     await expect(form.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+    if (unnamed && learned === baseline) {
+      expect(JSON.stringify(result)).not.toContain(data.waiver)
+      await expect(panel.getByLabel('Actor knowledge result')).toContainText(replacement ? 'The lessons leave more than one possible effect' : 'These lessons leave the combined waiver effects')
+    }
     if (mixed && heading === 'Unknown from permitted knowledge') {
       await expect(panel.getByLabel('Actor knowledge result')).toContainText('The untaught waiver, its amendment authority or the rule’s effective period remains unresolved from permitted evidence.')
       await expect(panel.getByLabel('Actor knowledge result')).not.toContainText('Review this condition.')
@@ -140,13 +147,13 @@ test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both dis
     return result
   }
   await character()
-  const existingView = await page.request.get(`/api/v1/worlds/${data.world}/wiki/entries/${data.holder}`, { params: { at: 9 } })
+  const existingView = await page.request.get(`/api/v1/worlds/${data.world}/wiki/entries/${data.holder}`, { params: { at: baseline + 1 } })
   expect(existingView.status()).toBe(200)
   const existingQuestion = (await existingView.json()).article.artifact_knowledge.find((item: { id: string; revision?: string; learned_at: number; profile?: string }) =>
-    item.revision === data.question && item.learned_at === 8 && item.profile === 'cgs.captured-authority-definition-lesson.v1')
-  const questionLesson = existingQuestion?.id ?? await teach(data.ability, data.question, 8)
+    item.revision === data.question && item.learned_at === baseline && item.profile === 'cgs.captured-authority-definition-lesson.v1')
+  const questionLesson = existingQuestion?.id ?? await teach(data.ability, data.question, baseline)
   const baselineHeading = pruned ? 'Condition met from permitted knowledge' : 'Unknown from permitted knowledge'
-  const unknown = await check(questionLesson, 8, baselineHeading)
+  const unknown = await check(questionLesson, baseline, baselineHeading)
   await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath(pruned ? 'authority-knowledge-proven-order.png' : 'authority-knowledge-unknown.png') })
   await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Definitions', exact: true }).click()
   const instruments = page.getByRole('region', { name: 'Issuing powers and modifiers', exact: true })
@@ -157,40 +164,54 @@ test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both dis
   await edit.getByRole('group', { name: 'Beneficiary or issuing scope', exact: true }).getByRole('combobox', { name: 'Boolean value', exact: true }).selectOption('false')
   const privateChange = await save(edit, 'Save authority definition')
   await character()
-  expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
-  const rootLesson = mixed ? await teach(data.power_entry, data.earlier_revision, 9, true, 2) : opaque ? await teach(data.power_entry, data.missing_revision, 9, true, 2) : multiple ? await teach(data.waiver_entry, data.earlier_revision, 9, true, linked ? 3 : 2) : noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
+  expect(await check(questionLesson, baseline, baselineHeading)).toEqual(unknown)
+  const rootLesson = unnamed ? await teach(data.waiver_entry, data.waiver, baseline + 1, true) : mixed ? await teach(data.power_entry, data.earlier_revision, 9, true, 2) : opaque ? await teach(data.power_entry, data.missing_revision, 9, true, 2) : multiple ? await teach(data.waiver_entry, data.earlier_revision, 9, true, linked ? 3 : 2) : noninitial ? await teach(data.waiver_entry, data.missing_revision, 9, true, 3) : correction ? await teach(data.waiver_entry, data.intervening, 9, true, 2) : await teach(data.power_entry, data.power, 9, true)
   const waiverLesson = correction || noninitial ? rootLesson : await teach(data.waiver_entry, data.waiver, 9)
   await page.reload()
-  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (opaque ? 2 : linked ? 3 : multiple ? 2 : noninitial ? 3 : correction ? 2 : 1))
+  await expect(panel.locator('#wiki-record-' + rootLesson)).toContainText('Captured family revision ' + (unnamed ? 1 : opaque ? 2 : linked ? 3 : multiple ? 2 : noninitial ? 3 : correction ? 2 : 1))
   await character(data.holder)
   await expect(panel.getByRole('button', { name: 'Record rule or award knowledge', exact: true })).toHaveCount(0)
   let intermediate: unknown
   let finalLesson: string | undefined
   if (multiple) {
-    intermediate = await check(questionLesson, 9, 'Unknown from permitted knowledge')
-    await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('joint-knowledge-still-unknown-9.png') })
-    expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
+    intermediate = await check(questionLesson, baseline + 1, 'Unknown from permitted knowledge')
+    await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('joint-knowledge-still-unknown-' + (baseline + 1) + '.png') })
+    expect(await check(questionLesson, baseline, baselineHeading)).toEqual(unknown)
     await character()
-    finalLesson = await teach(linked ? data.root_entry : data.waiver_entry, data.missing_revision, 10, true, mixed ? 2 : 3)
+    finalLesson = await teach(linked ? data.root_entry : data.waiver_entry, data.missing_revision, baseline + 2, true, mixed || unnamed ? 2 : 3)
     await page.reload()
-    await expect(panel.locator('#wiki-record-' + finalLesson)).toContainText('Captured family revision ' + (mixed ? 2 : 3))
+    await expect(panel.locator('#wiki-record-' + finalLesson)).toContainText('Captured family revision ' + (mixed || unnamed ? 2 : 3))
     await character(data.holder)
   }
-  const permittedLearned = multiple ? 10 : 9
+  const permittedLearned = baseline + (multiple ? 2 : 1)
   const permittedValue = linkedCorrection || variant === 'opaque_retroactive' || variant === 'mixed_waiver_false' ? false : noninitial ? variant !== 'noninitial_correction' : !correction
   const permittedHeading = permittedValue ? 'Condition met from permitted knowledge' : 'Condition unmet from permitted knowledge'
   const permitted = await check(questionLesson, permittedLearned, permittedHeading)
   expect(permitted.outcome.value).toEqual({ kind: 'boolean', value: permittedValue })
+  if (replacement) expect(permitted.reasons.map((reason: { code: string }) => reason.code)).toEqual(
+    expect.arrayContaining(['REPLACEMENT_APPLIES', 'CLAUSE_WAIVED']))
   expect(JSON.stringify(permitted)).not.toContain(privateChange.record_id)
   expect(permitted.context.evidence_version).not.toBe(unknown.context.evidence_version)
   if (noninitial) {
-    expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
-    if (multiple) expect(await check(questionLesson, 9, 'Unknown from permitted knowledge')).toEqual(intermediate)
+    expect(await check(questionLesson, baseline, baselineHeading)).toEqual(unknown)
+    if (multiple) expect(await check(questionLesson, baseline + 1, 'Unknown from permitted knowledge')).toEqual(intermediate)
     expect(await check(questionLesson, permittedLearned, permittedHeading)).toEqual(permitted)
   }
   await panel.getByLabel('Actor knowledge result').screenshot({ path: info.outputPath('authority-knowledge-permitted.png') })
   const beforeReopen = authorityFixture('audit', data)
-  if (mixed) {
+  if (unnamed) {
+    const positional = beforeReopen.queries.filter((row: { public: { context: { learned_by: number } }; capture: { authority: { kind: string; version: number } } }) =>
+      row.capture.authority.kind === 'actor_mixed_waiver_snapshot' && row.capture.authority.version === (replacement ? 3 : 2) && row.public.context.learned_by === baseline)
+    expect(positional.length).toBeGreaterThan(0)
+    for (const row of positional) {
+      expect(row.public).toEqual(unknown)
+      expect(JSON.stringify(row.capture.authority)).not.toContain(data.waiver)
+      expect(row.capture.authority.journal.journals.some((journal: { unnamed_count?: number }) => journal.unnamed_count === 1)).toBe(true)
+    }
+    for (const [id, revision, learned_at] of [[rootLesson, data.waiver, 11], [finalLesson, data.missing_revision, 12]]) {
+      expect(beforeReopen.lessons).toContainEqual(expect.objectContaining({ id, learned_at, snapshot: expect.objectContaining({ revision }) }))
+    }
+  } else if (mixed) {
     const packets = beforeReopen.queries.map((row: { capture: { authority: { kind: string; records: { id: string }[]; journal: { cases: unknown[] }; proof: { regions: { details: { contexts: boolean[] } }[] } } } }) => row.capture.authority)
       .filter((packet: { kind: string }) => packet.kind === 'actor_mixed_waiver_snapshot')
     expect(packets.length).toBeGreaterThan(0)
@@ -237,7 +258,7 @@ test(mixed ? 'mixed governing bodies ' + variant + ' resolve only after both dis
     await character(data.holder)
     const fullyTaught = await check(questionLesson, 10, permittedHeading)
     expect(fullyTaught.outcome.value).toEqual(permitted.outcome.value)
-    expect(await check(questionLesson, 8, baselineHeading)).toEqual(unknown)
+    expect(await check(questionLesson, baseline, baselineHeading)).toEqual(unknown)
     expect(await check(questionLesson, 9, permittedHeading)).toEqual(permitted)
     const finalAudit = authorityFixture('audit', data)
     expect(finalAudit.queries.every((row: { source_edit: number; capture: { profile: string; _audit: { source_edit: number } } }) =>

@@ -25,6 +25,7 @@ import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { GrantTemporalProof } from './wiki-grant-proof'
 import { AuthorityConclusion } from './wiki-authority-result'
 import { AuthorityEditor, AuthorityPanel, AuthorityPreview } from './wiki-authority'
+import { ContinuityAtEvent, ContinuityBuilder } from './wiki-continuity'
 import { type MapView, WikiMapImageForm, WikiMapPanel } from './wiki-map'
 import { CharacterEventReports, WikiTimeline, type TimelineEdit } from './wiki-timeline'
 import {
@@ -1646,10 +1647,12 @@ export function Wiki({ account, worldId, onAuthError }: {
                     entries={view.entries} at={view.at} entryHref={entryHref} onOpen={navigationLocked ? undefined : openEntry} /> : (
                     <WikiTimeline worldId={worldId} events={view.timeline ?? []} entries={view.entries} fields={view.fields} reports={view.event_reports}
                       historyPanel={!view.viewpoint && view.edit_counter !== undefined && view.history_authoring ? event =>
+                        <>{view.continuity_authoring && <ContinuityAtEvent key={'identity:' + event.id + ':' + view.edit_counter}
+                          view={view} event={event} {...actions} busy={!canBuild || navigationLocked} />}
                         <CanonicalHistoryPanel key={event.id + ':' + view.edit_counter} worldId={worldId} accountId={account.account_id}
                           token={account.csrf_token} sourceEdit={view.edit_counter!} entries={view.entries} fields={view.fields}
                           event={event} events={view.timeline} policy={view.rule_policy ?? 'flag'} busy={navigationLocked}
-                          onSave={canBuild ? save : undefined} /> : undefined}
+                          onSave={canBuild ? save : undefined} /></> : undefined}
                       entryHref={entryHref}
                       eventTime={eventTime} onEventTimeChange={setEventTime}
                       currentEvent={location.eventId} onEdit={canBuild && !navigationLocked ? beginEdit : undefined}
@@ -1779,6 +1782,8 @@ export function Wiki({ account, worldId, onAuthError }: {
                       enactmentEnabled={view.authority_enactment_authoring} worldLawEnabled={view.world_law_authoring}
                       onEdit={canBuild && view.authority_authoring ? (instrument, revision) => beginEdit({ kind: 'authority-definition', instrument, revision }) : undefined}
                       onPreview={canAnalyze && !navigationLocked ? revision => beginEdit({ kind: 'authority-preview', revision }) : undefined} />}
+                  {!editing && !activeArticle && section === 'definitions' && !view.viewpoint && view.continuity_authoring &&
+                    <ContinuityBuilder key={view.edit_counter} worldId={worldId} view={view} {...actions} busy={!canBuild || navigationLocked} />}
                   {!editing && <WikiDirectory key={section} section={section} entries={view.entries} currentId={entryId}
                     disabled={navigationLocked} actions={catalogActions} hrefFor={(entry) => articleHref(entry, section)}
                     onOpen={(entry) => openArticle(entry, section)} onPlaces={() => selectSection('places')} />}

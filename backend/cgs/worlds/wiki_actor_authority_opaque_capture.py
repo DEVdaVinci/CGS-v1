@@ -1,9 +1,10 @@
 """Frozen conservative issuing bounds evaluated in the whole adoption graph."""
 from copy import deepcopy
+from functools import partial
 import json
 
 from .wiki_actor_authority_journal_capture import _evaluate_journal
-from .wiki_actor_authority_opaque_journal import OPAQUE_JOURNAL_PROFILE, derive_opaque_journals
+from .wiki_actor_authority_opaque_journal import OPAQUE_JOURNAL_PROFILE, POSITIONAL_JOURNAL_PROFILE, derive_opaque_journals
 from .wiki_actor_authority_opaque_power import InvalidOpaqueAlternative, NeedOpaqueChoice, OpaquePowerBound
 from .wiki_authority import AuthorityProfileExceeded, replay_authority_question, resolve_authority_adoptions
 from .wiki_authority_profiles import shared_authority_capture
@@ -87,18 +88,22 @@ def _enumerate_bound(authority, *, audit, opaque, kernel, region=None):
 
 
 def evaluate_opaque_journal(authority, lineage, journal):
-    return _evaluate_journal(authority, lineage, journal, derive_opaque_journals,
+    derive = partial(derive_opaque_journals, positions=journal.get("version") == 2)
+    return _evaluate_journal(authority, lineage, journal, derive,
         context_for_case=_context, replay_for_case=_bound_replay)
 
 
 def capture_opaque_journal(authority, lineage, journal, proof):
-    return deepcopy({"kind": "actor_opaque_issuing_snapshot", "version": 1, "profile": OPAQUE_JOURNAL_PROFILE,
+    return deepcopy({"kind": "actor_opaque_issuing_snapshot", "version": journal["version"], "profile": journal["profile"],
         "authority": authority, "lineage": lineage, "journal": journal, "proof": proof})
 
 
 def replay_opaque_journal(snapshot):
-    if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) != (
-            "actor_opaque_issuing_snapshot", 1, OPAQUE_JOURNAL_PROFILE) or snapshot.get("proof") is None:
+    journal = snapshot.get("journal") or {}
+    if (snapshot.get("kind") != "actor_opaque_issuing_snapshot" or snapshot.get("proof") is None
+            or (snapshot.get("version"), snapshot.get("profile")) not in (
+                (1, OPAQUE_JOURNAL_PROFILE), (2, POSITIONAL_JOURNAL_PROFILE))
+            or snapshot["version"] != journal.get("version") or snapshot["profile"] != journal.get("profile")):
         raise InvalidExpression("Retain the complete captured opaque issuing reader.")
     result, dependencies, proof = evaluate_opaque_journal(snapshot["authority"], snapshot["lineage"], snapshot["journal"])
     if proof != snapshot["proof"]:

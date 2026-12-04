@@ -284,7 +284,7 @@ class ActorAuthorityTests(TransactionTestCase):
         self.teach(case["six"])
         return case
 
-    def prior_root_body_case(self, *, root_start=6, later_start=6, later_permission=True):
+    def prior_root_body_case(self, *, root_start=6, later_start=6, later_permission=True, teach_initial=True):
         from .test_wiki_authority import literal, quantity
         unused, question, power, original, waiver = self.qualification_corpus(retention=False)
         self.correct_a()
@@ -308,7 +308,9 @@ class ActorAuthorityTests(TransactionTestCase):
         fifth["effective"]["terms"].append({"kind": "upper", "tick": 32, "inclusive": False})
         five = self.amend(four, fifth)
         lesson = self.teach(question)
-        for revision in (power, three, four, five, waiver):
+        if teach_initial:
+            self.teach(power)
+        for revision in (three, four, five, waiver):
             self.teach(revision)
         for identity in (self.a, self.b):
             fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=identity)
@@ -415,8 +417,171 @@ class ActorAuthorityTests(TransactionTestCase):
     def test_one_opaque_waiver_cannot_repair_two_distinct_failed_requirements_without_amendment_context(self):
         self.assert_opaque_waiver_invariant(expected=False)
 
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def test_two_taught_waiver_families_share_one_question_without_revealing_either_prior_body(self):
+        import json
+        from uuid import uuid4
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_mixed_waiver import replay_mixed_waiver
+        case = self.opaque_initial_waiver_case()
+        def read(learned, profile="actor-authority-v2.12"):
+            return evaluate_actor(self.world, self.owner.pk, {**self.actor_request(case["lesson"], learned),
+                "_actor_profile": profile})
+        before = read(8)["public"]
+        self.assertEqual(before["outcome"]["value"], {"kind": "boolean", "value": False})
+        old = deepcopy(WikiRuleRevision.objects.get(pk=case["waiver"]).definition)
+        old.update(family=str(uuid4()), entry=self.entry("Independent second waiver", "source"))
+        new = self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+            "definition": old, "policy": "flag"})
+        later = deepcopy(WikiRuleRevision.objects.get(pk=case["two"]).definition)
+        later.update(family=old["family"], entry=old["entry"])
+        head = self.amend(new, later)
+        self.assertEqual(read(8)["public"], before)
+        lesson = self.teach(head, learned=9)
+        self.assertEqual(read(9, "actor-authority-v2.10")["public"]["computation"], "unsupported")
+        two = read(9)
+        packet = two["capture"]["authority"]
+        self.assertEqual(two["public"]["computation"], "complete", two["public"])
+        self.assertEqual(two["public"]["outcome"]["value"]["kind"], "unknown")
+        self.assertIn({"kind": "artifact_observation", "id": lesson}, two["public"]["visible_dependencies"])
+        self.assertEqual(packet["version"], 2)
+        self.assertEqual(sorted(len(item["target_clauses"]) for item in packet["proof"]["alternatives"]), [0, 1, 1, 2])
+        self.assertFalse({new, case["waiver"]} & {row["id"] for row in packet["records"]})
+        self.assertNotIn("source_edit", str(two["public"]))
+        with self.assertNumQueries(0):
+            self.assertEqual(replay_mixed_waiver(json.loads(json.dumps(packet)))["outcome"], two["public"]["outcome"])
+        self.teach(new, learned=10)
+        one = read(10)["public"]
+        self.assertEqual(one["computation"], "complete", one)
+        self.teach(case["waiver"], learned=11)
+        self.assertEqual(read(11)["public"]["outcome"]["value"], {"kind": "boolean", "value": False})
+        for tick, expected in ((8, before), (9, two["public"]), (10, one)):
+            self.assertEqual(read(tick)["public"], expected)
+
     def test_one_grouped_requirement_is_not_two_independent_waiver_targets(self):
         self.assert_opaque_waiver_invariant(grouped=True, expected=None)
+
+    def acquisition_replacement(self, case):
+        from .test_wiki_authority import call, literal, quantity, ref, text
+        target = dict(target=ref("definition_revision", case["question"]), clause=ref("clause", self.a_clause["clause"]),
+            jurisdiction=ref("place", self.site), operation=text("acquisition"))
+        roles = {"holder": "character"}
+        power, root = self.definition(self.entry("Acquisition replacement power", "source"), "instrument",
+            call("O14.root", literal("boolean", value=True), issuer=ref("group", self.government),
+                recipient=ref("group", self.bank), permission=text("replace"), issued_at=quantity("0", "tick"),
+                **target), roles=roles, result_domain="issuing_authority")
+        replacement, unused = self.definition(self.entry("Alternate condition for A", "source"), "instrument",
+            call("O14.replacement", literal("boolean", value=True), literal("boolean", value=True),
+                issuer=ref("group", self.bank), authority=ref("definition_family", root["family"]),
+                issued_at=quantity("5", "tick"), chain_policy=text("continuing"), **target),
+            start=5, roles=roles, result_domain="replacement", policy="flag")
+        return power, replacement
+
+    def test_taught_replacement_and_untaught_waiver_do_not_cancel_independent_failures(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_mixed_waiver import replay_mixed_waiver
+        case = self.opaque_initial_waiver_case()
+        def read(tick):
+            return evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], tick))
+        before = read(8)["public"]
+        self.assertEqual(before["outcome"]["value"], {"kind": "boolean", "value": False})
+        power, replacement = self.acquisition_replacement(case)
+        self.assertEqual(read(8)["public"], before)
+        for identity in (power, replacement):
+            self.teach(identity, learned=9)
+        partial = read(9)
+        self.assertEqual(partial["public"]["computation"], "complete", partial["public"]["outstanding"])
+        self.assertEqual(partial["public"]["outcome"]["value"]["kind"], "unknown")
+        packet = partial["capture"]["authority"]
+        self.assertEqual(packet["version"], 3)
+        self.assertTrue(any(item["effects"] for item in packet["proof"]["alternatives"]))
+        self.assertNotIn(case["waiver"], [row["id"] for row in packet["records"]])
+        with self.assertNumQueries(0):
+            self.assertEqual(replay_mixed_waiver(json.loads(json.dumps(packet)))["outcome"], partial["public"]["outcome"])
+        self.teach(case["waiver"], learned=10)
+        self.assertEqual(read(10)["public"]["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertEqual(read(9)["public"], partial["public"])
+
+    def test_authorized_priority_displaces_waiver_only_after_the_original_is_taught(self):
+        from .test_wiki_authority import call, literal, quantity, ref, text
+        from .wiki_actor_preview import evaluate_actor
+        case = self.opaque_initial_waiver_case()
+        power, replacement = self.acquisition_replacement(case)
+        waiver = WikiRuleRevision.objects.get(pk=case["waiver"]).definition["expression"]
+        preferred = WikiRuleRevision.objects.get(pk=replacement).definition["expression"]
+        target = dict(target=ref("definition_revision", case["waiver"]), clause=ref("clause", waiver["clause"]),
+            jurisdiction=ref("place", self.site), operation=text("acquisition"))
+        roles = {"holder": "character"}
+        law, root = self.definition(self.entry("Acquisition priority power", "source"), "instrument",
+            call("O14.root", literal("boolean", value=True), issuer=ref("group", self.government),
+                recipient=ref("group", self.government), permission=text("priority"), issued_at=quantity("0", "tick"),
+                **target), roles=roles, result_domain="issuing_authority")
+        priority, unused = self.definition(self.entry("Prefer the alternate condition", "source"), "instrument",
+            call("O14.priority", literal("boolean", value=True), issuer=ref("group", self.government),
+                authority=ref("definition_family", root["family"]), preferred=ref("definition_revision", replacement),
+                preferred_clause=ref("clause", preferred["clause"]), issued_at=quantity("6", "tick"),
+                chain_policy=text("continuing"), **target), start=6, roles=roles, result_domain="priority", policy="flag")
+        for identity in (power, replacement, law, priority):
+            self.teach(identity, learned=9)
+        def read(tick):
+            return evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], tick))["public"]
+        partial = read(9)
+        self.assertEqual(partial["computation"], "complete", partial["outstanding"])
+        self.assertEqual(partial["outcome"]["value"]["kind"], "unknown")
+        self.teach(case["waiver"], learned=10)
+        final = read(10)
+        self.assertEqual(final["outcome"]["value"], {"kind": "boolean", "value": False})
+        self.assertIn("PRIORITY_APPLIES", [row["code"] for row in final["reasons"]])
+        self.assertEqual(read(9), partial)
+
+    @override_settings(WIKI_AUTHORITY_ENACTMENT_WRITES=True)
+    def unnamed_waiver_case(self):
+        from .test_wiki_authority import quantity
+        ability, question, power, power_definition, first = self.qualification_corpus(retention=False)
+        self.correct_a()
+        draft = deepcopy(WikiRuleRevision.objects.get(pk=first).definition)
+        draft.update(format_version=4, revision_intent={"kind": "amendment"},
+            enactment={"kind": "exact_scope", "bindings": {"holder": {"kind": "character", "id": self.holder}}})
+        def revise(previous, tick):
+            draft["effective"]["terms"][0]["tick"] = tick
+            draft["expression"]["bindings"]["issued_at"] = quantity(str(tick), "tick")
+            return self.amend(previous, draft)
+        second = revise(first, 8)
+        third = revise(second, 9)
+        lesson = self.teach(question, learned=10)
+        for revision in (power, third):
+            self.teach(revision, learned=10)
+        for identity in (self.a, self.b):
+            fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=identity, until_tick=None)
+            self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+                "source_id": str(fact.pk), "about_tick": 7, "learned_at": 10})
+        return dict(ability=ability, question=question, power=power, power_definition=power_definition,
+            waiver=first, waiver_two=second, lesson=lesson)
+
+    def test_unnamed_waiver_position_never_becomes_a_disclosed_revision(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_mixed_waiver import replay_mixed_waiver
+        case = self.unnamed_waiver_case()
+        first, second, lesson = case["waiver"], case["waiver_two"], case["lesson"]
+        def read(learned, profile="actor-authority-v2.12"):
+            return evaluate_actor(self.world, self.owner.pk, {**self.actor_request(lesson, learned), "_actor_profile": profile})
+        self.assertEqual(read(10, "actor-authority-v2.10")["public"]["computation"], "unsupported")
+        early = read(10)
+        self.assertEqual(early["public"]["computation"], "complete", early["public"]["outstanding"])
+        self.assertEqual(early["public"]["outcome"]["value"]["kind"], "unknown")
+        self.assertNotIn(first, json.dumps(early["public"]))
+        packet = early["capture"]["authority"]
+        self.assertNotIn(first, json.dumps(packet))
+        self.assertEqual(packet["version"], 2)
+        with self.assertNumQueries(0):
+            self.assertEqual(replay_mixed_waiver(json.loads(json.dumps(packet)))["outcome"], early["public"]["outcome"])
+        self.teach(first, learned=11)
+        self.assertEqual(read(11)["public"]["outcome"]["value"]["kind"], "unknown")
+        self.teach(second, learned=12)
+        self.assertEqual(read(12)["public"]["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertEqual(read(10)["public"], early["public"])
 
     def test_mixed_waiver_bound_preserves_false_when_waived_disposition(self):
         self.assert_opaque_waiver_invariant(when_waived=False, expected=False)
@@ -515,6 +680,28 @@ class ActorAuthorityTests(TransactionTestCase):
 
     def test_missing_final_root_body_retains_past_issuance_uncertainty_until_true_disclosure(self):
         self.assert_prior_root_body_disclosure(root_start=6)
+
+    def test_unnamed_issuing_position_preserves_independent_authority_choices(self):
+        import json
+        from .wiki_actor_preview import evaluate_actor
+        from .wiki_actor_authority_opaque_capture import replay_opaque_journal
+        case = self.prior_root_body_case(teach_initial=False)
+        def read(learned):
+            return evaluate_actor(self.world, self.owner.pk, self.actor_request(case["lesson"], learned))
+        early = read(8)
+        self.assertEqual(early["public"]["computation"], "complete", early["public"]["outstanding"])
+        self.assertEqual(early["public"]["outcome"]["value"]["kind"], "unknown")
+        packet = early["capture"]["authority"]
+        self.assertNotIn(case["initial"], json.dumps([packet, early["public"]]))
+        self.assertEqual(packet["version"], 2)
+        with self.assertNumQueries(0):
+            result, unused = replay_opaque_journal(json.loads(json.dumps(packet)))
+        self.assertEqual(result["outcome"], early["public"]["outcome"])
+        self.teach(case["initial"], learned=9)
+        self.assertEqual(read(9)["public"]["outcome"]["value"]["kind"], "unknown")
+        self.teach(case["two"], learned=10)
+        self.assertEqual(read(10)["public"]["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertEqual(read(8)["public"], early["public"])
 
     def test_missing_final_root_body_retains_past_issuance_uncertainty_until_false_disclosure(self):
         self.assert_prior_root_body_disclosure(root_start=0)

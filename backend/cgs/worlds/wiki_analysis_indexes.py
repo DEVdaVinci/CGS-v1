@@ -204,6 +204,9 @@ def _grant_dependencies(deps, grant, phase):
 
 
 def _operational_dependencies(deps, check):
+    from .wiki_continuity import REGISTRY, continuity_dependencies
+    if check.revision.definition["registry"] == REGISTRY:
+        return continuity_dependencies(deps, check)
     from .wiki_authority_definitions import AUTHORITY_REGISTRY
     if check.revision.definition["registry"] == AUTHORITY_REGISTRY:
         from .wiki_authority_inventory import potential_authority_dependencies

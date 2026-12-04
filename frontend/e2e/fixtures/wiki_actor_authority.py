@@ -21,12 +21,15 @@ require_authority_knowledge()
 username, password = os.environ["CGS_E2E_USERNAME"], os.environ["CGS_E2E_PASSWORD"]
 if not username.startswith("e2e-authority-"):
     raise RuntimeError("Preserve the existing owner test accounts.")
-owner = get_user_model().objects.get(username=username)
-assert owner.check_password(password)
 with connection.cursor() as cursor:
     cursor.execute("SELECT current_user,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user")
     role = cursor.fetchone()
     assert role[0].startswith("cgs_w2_") and not any(role[1:])
+
+owner = get_user_model().objects.filter(username=username).first()
+if owner is None and os.environ.get("CGS_E2E_AUTHORITY_MODE") in ("unnamed_waiver", "mixed_replacement"):
+    owner = get_user_model().objects.create_user(username=username, password=password)
+assert owner is not None and owner.check_password(password)
 
 if os.environ.get("CGS_E2E_AUTHORITY_MODE") == "audit":
     data = json.loads(os.environ["CGS_E2E_AUTHORITY_DATA"])
@@ -46,7 +49,7 @@ if os.environ.get("CGS_E2E_AUTHORITY_MODE") == "audit":
 mode = os.environ.get("CGS_E2E_AUTHORITY_MODE")
 opaque = mode in ("opaque_future", "opaque_retroactive")
 mixed = mode in ("mixed_waiver_true", "mixed_waiver_false")
-noninitial = mixed or opaque or mode in ("noninitial_amendment", "noninitial_correction", "noninitial_pruned", "multiple_journal", "linked_journal", "linked_correction")
+noninitial = mode in ("unnamed_waiver", "mixed_replacement") or mixed or opaque or mode in ("noninitial_amendment", "noninitial_correction", "noninitial_pruned", "multiple_journal", "linked_journal", "linked_correction")
 correction = mode == "correction"
 relative_gap = os.environ.get("CGS_E2E_AUTHORITY_MODE") == "relative_gap"
 temporal = os.environ.get("CGS_E2E_AUTHORITY_TEMPORAL") == "1" or relative_gap
@@ -59,7 +62,16 @@ fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST="localhost", header
 fixture.browser.force_login(owner)
 fixture.token = fixture.browser.get("/api/v1/session").json()["csrf_token"]
 data = {"title": title, "world": fixture.world, "runtime": role[0], "profile": ACTOR_AUTHORITY_PROFILE, "variant": mode}
-if mixed:
+if mode in ("unnamed_waiver", "mixed_replacement"):
+    case = fixture.unnamed_waiver_case()
+    if mode == "mixed_replacement":
+        for revision in fixture.acquisition_replacement(case):
+            fixture.teach(revision, learned=10)
+    power = case["power_definition"]
+    data.update(case, power_entry=power["entry"], power_name=WikiEntry.objects.get(pk=power["entry"]).name,
+        waiver_entry=WikiRuleRevision.objects.get(pk=case["waiver"]).definition["entry"],
+        missing_revision=case["waiver_two"])
+elif mixed:
     case = fixture.mixed_waiver_case(waiver_value=mode == "mixed_waiver_true")
     question, power, power_definition, waiver = (case[key] for key in ('question', 'power', 'power_definition', 'waiver'))
     data.update(ability=WikiRuleRevision.objects.get(pk=question).definition['entry'], question=question, power=power,

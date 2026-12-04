@@ -9,10 +9,11 @@ from .wiki_work_budget import charge_nodes
 
 
 OPAQUE_JOURNAL_PROFILE = "cgs.taught-opaque-authority-order.v1"
+POSITIONAL_JOURNAL_PROFILE = "cgs.taught-opaque-authority-order.v2"
 MAX_METADATA_CASES = 64
 
 
-def derive_opaque_journals(records, lesson_evidence):
+def derive_opaque_journals(records, lesson_evidence, *, positions=False):
     lineage = derive_initial_anchors(records, lesson_evidence)
     known = {row["id"] for row in records}
     gaps = [row for row in records if row["definition"]["purpose"] == "instrument"
@@ -25,7 +26,8 @@ def derive_opaque_journals(records, lesson_evidence):
     rows_by_family = {family: [row for row in records if row["definition"]["family"] == family] for family in families}
     issuing = {family for family, rows in rows_by_family.items()
         if all(row["definition"].get("result_domain") == "issuing_authority" for row in rows)}
-    derived = {family: derive_typed_journal(rows_by_family[family], lesson_evidence, _issuing_family=family)
+    derived = {family: derive_typed_journal(rows_by_family[family], lesson_evidence, _issuing_family=family,
+        _allow_positions=positions)
         for family in sorted(issuing)}
     if not any(case["order"].get("opaque_representatives") for journal in derived.values() for case in journal["cases"]):
         return None
@@ -48,6 +50,8 @@ def derive_opaque_journals(records, lesson_evidence):
         charge_nodes()
         cases.append({"hypothesis": {journal["family"]: case["hypothesis"] for journal, case in zip(journals, combination)},
             "order": {"orders": {journal["family"]: case["order"] for journal, case in zip(journals, combination)}}})
-    return {"kind": "taught_opaque_authority_order", "version": 1, "profile": OPAQUE_JOURNAL_PROFILE,
+    positional = any(row.get("unnamed_count") for row in journals)
+    return {"kind": "taught_opaque_authority_order", "version": 2 if positional else 1,
+        "profile": POSITIONAL_JOURNAL_PROFILE if positional else OPAQUE_JOURNAL_PROFILE,
         "journals": journals, "reference_families": {hole["id"]: journal["family"]
             for journal in journals for hole in journal["holes"]}, "cases": cases}

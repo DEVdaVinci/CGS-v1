@@ -311,7 +311,10 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             if row.get("_opaque_issuing"):
                 if row["id"] in excluded:
                     continue
-                state = _opaque_power.value(row["id"], issuer, target_definition, target_clause, tick,
+                # Repeated calls share the same hypothesis only within this
+                # family and ordinal. A position never becomes an evidence ID.
+                reference = row["id"] if row["id"] is not None else {"family": family, "position": row["position"]}
+                state = _opaque_power.value(reference, issuer, target_definition, target_clause, tick,
                     permission=permission, need_delegate=need_delegate, enactment_bindings=enactment_bindings)
                 if state == "skip":
                     continue

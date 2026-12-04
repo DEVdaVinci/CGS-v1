@@ -152,6 +152,9 @@ def save_rule_revision(wiki, command):
             raise CgsError(409, "STALE_RULE_REVISION", "Reopen the current rule revision before saving.")
         if previous.definition["purpose"] != definition["purpose"]:
             reject("RULE_PHASE_CHANGED", "Create a separate rule for the other phase.")
+        from .wiki_continuity import REGISTRY as CONTINUITY_REGISTRY
+        if CONTINUITY_REGISTRY in (previous.definition["registry"], definition["registry"]):
+            reject("PINNED_CONTINUITY_QUESTION", "Revise a governing law through its adoption or correction history. Save changed role assignments as a separate question.")
         if definition["purpose"] == "instrument" and previous.definition.get("result_domain") != definition.get("result_domain"):
             reject("INSTRUMENT_KIND_CHANGED", "Create a separate instrument for a different kind of legal effect.")
 

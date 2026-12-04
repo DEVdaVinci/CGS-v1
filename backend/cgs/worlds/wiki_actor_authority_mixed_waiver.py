@@ -1,4 +1,4 @@
-"""Conservative whole-question effects of one incompletely taught waiver family."""
+"""Bound the joint effects of partially taught modifier families on one question."""
 from copy import deepcopy
 from itertools import product
 import json
@@ -16,26 +16,30 @@ from .wiki_work_budget import charge_nodes
 
 
 MIXED_WAIVER_PROFILE = "cgs.taught-mixed-waiver-bound.v1"
+JOINT_WAIVER_PROFILE = "cgs.taught-mixed-waiver-bound.v2"
+MODIFIER_PROFILE = "cgs.taught-mixed-modifier-bound.v3"
 MAX_METADATA_CASES = 64
 MAX_TARGETS = 64
 
 
-def derive_mixed_waiver(records, evidence):
+def derive_mixed_waiver(records, evidence, *, joint=False, modifiers=False):
     instruments = [row for row in records if row["definition"]["purpose"] == "instrument"]
-    waiver_families = {row["definition"]["family"] for row in instruments
-        if row["definition"].get("result_domain") == "waiver"}
-    if len(waiver_families) != 1:
+    domains = {row["definition"]["family"]: row["definition"]["result_domain"] for row in instruments}
+    extended = modifiers and bool({"priority", "replacement"} & set(domains.values()))
+    kinds = ("waiver", "priority", "replacement") if extended else ("waiver",)
+    modifier_families = {family for family, domain in domains.items() if domain in kinds}
+    if not modifier_families or (len(modifier_families) != 1 and not joint):
         return None
-    family = next(iter(waiver_families))
-    waiver = derive_typed_journal([row for row in instruments if row["definition"]["family"] == family],
-        evidence, _opaque_family=family)
-    if not any(case["order"]["opaque_representatives"] for case in waiver["cases"]):
+    effects = {family: derive_typed_journal([row for row in instruments if row["definition"]["family"] == family],
+        evidence, _opaque_family=family, _allow_positions=joint, _modifier=extended) for family in sorted(modifier_families)}
+    if not any(case["order"]["opaque_representatives"] for effect in effects.values() for case in effect["cases"]):
         return None
-    if any(row["definition"].get("result_domain") not in ("waiver", "issuing_authority") for row in instruments):
+    if not extended and any(row["definition"].get("result_domain") not in ("waiver", "issuing_authority") for row in instruments):
         raise InvalidExpression("Retain the compatible linked-effect reader for this other modifier kind.")
     families = sorted({row["definition"]["family"] for row in instruments})
-    journals = [waiver if identity == family else derive_typed_journal(
-        [row for row in instruments if row["definition"]["family"] == identity], evidence, _issuing_family=identity)
+    journals = [effects[identity] if identity in effects else derive_typed_journal(
+        [row for row in instruments if row["definition"]["family"] == identity], evidence, _issuing_family=identity,
+        _allow_positions=joint)
         for identity in families]
     total = 1
     for journal in journals:
@@ -47,7 +51,85 @@ def derive_mixed_waiver(records, evidence):
         charge_nodes()
         cases.append({"orders": {journal["family"]: case["order"] for journal, case in zip(journals, combination)},
             "hypotheses": {journal["family"]: case["hypothesis"] for journal, case in zip(journals, combination)}})
-    return {"profile": MIXED_WAIVER_PROFILE, "waiver_family": family, "journals": journals, "cases": cases}
+    if extended:
+        return {"profile": MODIFIER_PROFILE, "modifier_domains": {key: domains[key] for key in sorted(effects)},
+            "journals": journals, "cases": cases}
+    if joint and (len(effects) > 1 or any(row.get("unnamed_count") for row in journals)):
+        return {"profile": JOINT_WAIVER_PROFILE, "waiver_families": sorted(effects), "journals": journals, "cases": cases}
+    return {"profile": MIXED_WAIVER_PROFILE, "waiver_family": next(iter(effects)), "journals": journals, "cases": cases}
+
+
+def _modifier_choices(journal, requirements, records):
+    """Upper bound on net effects. No hypothetical instrument enters evidence."""
+    choices = {()}
+    for family, domain in sorted(journal["modifier_domains"].items()):
+        orders = [case["orders"][family] for case in journal["cases"]]
+        targets = set(requirements) if any(order["opaque_representatives"] for order in orders) else {
+            records[row["id"]]["definition"]["expression"]["bindings"]["clause"]["value"]["ref"]["id"]
+            for order in orders for row in order["representatives"]} & set(requirements)
+        expanded = set(choices)
+        for target in sorted(targets):
+            # Modifying another instrument can suppress an effect. The absent
+            # branch already includes that possibility. Only a declared direct
+            # priority can displace a governing requirement.
+            bindings = requirements[target]["bindings"]
+            if domain == "priority" and "when_displaced" not in bindings:
+                continue
+            if domain == "replacement":
+                effects = ("true", "false", "unknown")
+            else:
+                key = "when_displaced" if domain == "priority" else "when_waived"
+                effects = ("true" if atom(bindings[key], "boolean")["value"] else "false", "unknown")
+            for prior, effect in product(choices, effects):
+                charge_nodes()
+                values = dict(prior)
+                values[target] = effect if values.get(target, effect) == effect else "unknown"
+                expanded.add(tuple(sorted(values.items())))
+                if len(expanded) > MAX_TARGETS:
+                    raise AuthorityProfileExceeded("The joint modifier bound exceeds its 64 distinct effect combinations.")
+        choices = expanded
+    return sorted(choices, key=lambda value: (len(value), value))
+
+
+def _requirement_value(node, visit, target, extended):
+    if node.get("operator") != "O14.requirement":
+        return None
+    if extended:
+        value = dict(target).get(node["clause"])
+        if value == "unknown":
+            return {"kind": "unknown", "reason": "The permitted modifiers may conflict."}
+        if value is not None:
+            return {"kind": "boolean", "value": value == "true"}
+    elif node["clause"] in target:
+        return atom(node["bindings"]["when_waived"], "boolean")
+    return visit(node["args"][0])
+
+
+def _targets(journal, requirements, records):
+    """Each family can waive at most one clause, including a whole group."""
+    if journal["profile"] == MODIFIER_PROFILE:
+        return _modifier_choices(journal, requirements, records)
+    if journal["profile"] == MIXED_WAIVER_PROFILE:
+        if len(requirements) + 1 > MAX_TARGETS:
+            raise AuthorityProfileExceeded("The mixed waiver bound exceeds its 64-target profile.")
+        return [(), *((key,) for key in sorted(requirements))]
+    choices = {()}
+    for family in journal["waiver_families"]:
+        orders = [case["orders"][family] for case in journal["cases"]]
+        if any(order["opaque_representatives"] for order in orders):
+            targets = requirements
+        else:
+            targets = {records[row["id"]]["definition"]["expression"]["bindings"]["clause"]["value"]["ref"]["id"]
+                for order in orders for row in order["representatives"]} & set(requirements)
+        expanded = set(choices)
+        for prior in choices:
+            for target in targets:
+                charge_nodes()
+                expanded.add(tuple(sorted({*prior, target})))
+                if len(expanded) > MAX_TARGETS:
+                    raise AuthorityProfileExceeded("The joint waiver bound exceeds its 64 distinct target combinations.")
+        choices = expanded
+    return sorted(choices, key=lambda value: (len(value), value))
 
 
 def _applicable(definition, tick, region):
@@ -98,36 +180,39 @@ def _question_period(snapshot):
 
 
 def _evaluate(snapshot):
-    if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) != (
-            "actor_mixed_waiver_snapshot", 1, MIXED_WAIVER_PROFILE):
+    extended = snapshot.get("version") == 3
+    joint = snapshot.get("version") == 2 or extended
+    if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) not in (
+            ("actor_mixed_waiver_snapshot", 1, MIXED_WAIVER_PROFILE),
+            ("actor_mixed_waiver_snapshot", 2, JOINT_WAIVER_PROFILE),
+            ("actor_mixed_waiver_snapshot", 3, MODIFIER_PROFILE)):
         raise InvalidExpression("Retain this mixed-waiver evidence reader.")
     records = {row["id"]: row for row in snapshot["records"]}
     definition = snapshot["definition"]
     if (records[snapshot["selected_revision"]]["definition"] != definition
             or derive_initial_anchors(snapshot["records"], snapshot["lesson_evidence"]) != snapshot["lineage"]
-            or derive_mixed_waiver(snapshot["records"], snapshot["lesson_evidence"]) != snapshot["journal"]):
+            or snapshot["journal"]["profile"] != snapshot["profile"]
+            or derive_mixed_waiver(snapshot["records"], snapshot["lesson_evidence"], joint=joint, modifiers=extended) != snapshot["journal"]):
         raise InvalidExpression("Retain the selected question and every validated mixed journal case.")
     predicate = definition["expression"]["args"][0]
     requirements = {node["clause"]: node for node in nodes(predicate) if node.get("operator") == "O14.requirement"}
     period = _question_period(snapshot)
     has_applicable = any(leaf.value.state == "value" for leaf in period.alternatives)
-    if has_applicable and len(requirements) + 1 > MAX_TARGETS:
-        raise AuthorityProfileExceeded("The mixed waiver bound exceeds its 64-target profile.")
     def read(subject, field, qualifier):
         key = json.dumps([subject, field, qualifier], sort_keys=True)
         if key not in snapshot["reads"]:
             raise InvalidExpression("Retain every permitted field consumed by the mixed waiver bound.")
         return deepcopy(snapshot["reads"][key])
     alternatives, reasons = [], []
-    for target in [None, *sorted(requirements)] if has_applicable else []:
+    for target in _targets(snapshot["journal"], requirements, records) if has_applicable else []:
         charge_nodes()
         def requirement(node, visit):
-            if node.get("operator") != "O14.requirement":
-                return None
-            return atom(node["bindings"]["when_waived"], "boolean") if node["clause"] == target else visit(node["args"][0])
+            return _requirement_value(node, visit, target, extended)
         value, diagnostics, unused = evaluate_expression(predicate, snapshot["bindings"], read, special_value=requirement)
-        alternatives.append({"target_clause": target, "value": value})
-        if target is None:
+        alternatives.append({"effects": dict(target), "value": value} if extended else
+            {"target_clauses": list(target), "value": value} if joint else
+            {"target_clause": target[0] if target else None, "value": value})
+        if not target:
             reasons = deepcopy(diagnostics)
             for diagnostic in reasons:
                 diagnostic["code"] = "RAW_" + diagnostic["code"]
@@ -137,8 +222,10 @@ def _evaluate(snapshot):
     def evaluate(region):
         if not _applicable(definition, snapshot["tick"], region):
             return RegionalValue("absent", details={"applicability": "outside", "contexts": []})
-        contexts = [_context_possible(case["orders"][snapshot["journal"]["waiver_family"]], records,
-            snapshot["bindings"], snapshot["tick"], region) for case in snapshot["journal"]["cases"]]
+        families = sorted(snapshot["journal"]["modifier_domains"]) if extended else (
+            snapshot["journal"]["waiver_families"] if joint else [snapshot["journal"]["waiver_family"]])
+        contexts = [_context_possible(case["orders"][family], records, snapshot["bindings"], snapshot["tick"], region)
+            for case in snapshot["journal"]["cases"] for family in families]
         details = {"applicability": "applies", "contexts": contexts}
         if not invariant or any(contexts):
             return RegionalValue("undetermined", details=details)
@@ -149,14 +236,16 @@ def _evaluate(snapshot):
     outcome = None if resolution.state == "absent" else {"type": definition.get("result_domain", definition["purpose"]),
         "value": json.loads(resolution.value_json) if resolution.state == "value" else {"kind": "unknown",
             "reason": "Conflicting permitted timing evidence." if resolution.state == "conflict" else
+                "The disclosed modifiers do not establish one conclusion." if extended else
                 "The permitted waiver or its amendment authority does not establish one conclusion."}}
     evidence = [{"kind": "artifact_observation", "id": identity} for identity in sorted({identity
         for identities in snapshot["lesson_evidence"].values() for identity in identities})]
     evidence.extend(item for item in snapshot["timing_evidence"] if item["id"] in resolution.evidence)
     if resolution.state in ("absent", "conflict"):
         reasons = []
-    reasons.append({"id": str(uuid5(NAMESPACE_URL, MIXED_WAIVER_PROFILE + resolution.state)),
-        "code": "AUTHORITY_MIXED_WAIVER_" + resolution.state.upper(), "clause": definition["expression"]["clause"],
+    reasons.append({"id": str(uuid5(NAMESPACE_URL, snapshot["profile"] + resolution.state)),
+        "code": ("AUTHORITY_JOINT_MODIFIER_" if extended else "AUTHORITY_JOINT_WAIVER_" if joint else "AUTHORITY_MIXED_WAIVER_") + resolution.state.upper(),
+        "clause": definition["expression"]["clause"],
         "actual": outcome["value"] if outcome else None, "expected": None, "parents": [], "evidence": evidence})
     proof = {"alternatives": alternatives, "state": resolution.state, "regions": [{"conditions": [
         {"left": term.left, "right": term.right, "upper": term.upper, "evidence": list(term.evidence)}
@@ -182,7 +271,9 @@ def capture_mixed_waiver(definition, bindings, tick, selected_revision, records,
                 raise AuthorityProfileExceeded("The mixed waiver bound exceeds its 64-field-read profile.")
             reads[key] = deepcopy(reader.read(subject, field, qualifier))
         return deepcopy(reads[key])
-    snapshot = deepcopy({"kind": "actor_mixed_waiver_snapshot", "version": 1, "profile": MIXED_WAIVER_PROFILE,
+    extended = journal["profile"] == MODIFIER_PROFILE
+    version = 3 if extended else 2 if journal["profile"] == JOINT_WAIVER_PROFILE else 1
+    snapshot = deepcopy({"kind": "actor_mixed_waiver_snapshot", "version": version, "profile": journal["profile"],
         "definition": definition, "bindings": bindings, "tick": tick, "selected_revision": selected_revision,
         "records": records, "lesson_evidence": {identity: row["lessons"] for identity, row in by_revision.items()},
         "lineage": lineage, "journal": journal, "placement": placement[0], "reads": reads, "timing_evidence": timing_evidence})
@@ -191,17 +282,13 @@ def capture_mixed_waiver(definition, bindings, tick, selected_revision, records,
     except TemporalProfileExceeded as error:
         raise AuthorityProfileExceeded(str(error)) from error
     predicate = definition["expression"]["args"][0]
-    requirements = {node["clause"] for node in nodes(predicate) if node.get("operator") == "O14.requirement"}
+    requirements = {node["clause"]: node for node in nodes(predicate) if node.get("operator") == "O14.requirement"}
     has_applicable = any(leaf.value.state == "value" for leaf in period.alternatives)
-    if has_applicable and len(requirements) + 1 > MAX_TARGETS:
-        raise AuthorityProfileExceeded("The mixed waiver bound exceeds its 64-target profile.")
     # A conditional expression may read a different branch after a waiver.
-    for target in [None, *sorted(requirements)] if has_applicable else []:
+    for target in _targets(journal, requirements, {row["id"]: row for row in records}) if has_applicable else []:
         charge_nodes()
         def requirement(node, visit):
-            if node.get("operator") != "O14.requirement":
-                return None
-            return atom(node["bindings"]["when_waived"], "boolean") if node["clause"] == target else visit(node["args"][0])
+            return _requirement_value(node, visit, target, extended)
         evaluate_expression(predicate, bindings, read, special_value=requirement)
     snapshot["reads"] = deepcopy(reads)
     try:

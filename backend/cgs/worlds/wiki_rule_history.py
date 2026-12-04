@@ -83,8 +83,11 @@ def grant_history_page(grant, phase, at, base_edit, after=None, focus=None):
 
 
 def operational_history_rows(entry, base_edit):
-    return WikiRuleEvaluation.objects.filter(Q(subject=entry) | Q(revision__family__entry=entry),
-        source_edit__lte=base_edit)
+    from .wiki_continuity import REGISTRY
+    return WikiRuleEvaluation.objects.filter(
+        Q(subject=entry) | Q(revision__family__entry=entry) |
+        Q(subject__wiki_id=entry.wiki_id, revision__definition__registry=REGISTRY,
+            snapshots__0__derived_subject=str(entry.pk)), source_edit__lte=base_edit)
 
 
 def operational_article_history(entry, base_edit):

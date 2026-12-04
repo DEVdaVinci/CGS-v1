@@ -364,10 +364,22 @@ export function getWikiGrantProof(worldId: string, proofId: string, signal: Abor
   return request<WikiGrantProof>(wikiPath(worldId) + '/grant-temporal-proofs/' + proofId,
     { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
+type ContinuityLaw = { family: string; head: string; answer: boolean | null; applicability: string; reasons: string[]; revisions: string[]; governing: string[] }
+type ContinuityGrant = { id: string; holder: string; learned_at: number; ended_at: number | null; acquisition: string; retention: string }
+export type WikiContinuity = {
+  kind: 'continuity_assessment'; version: 1; transition: string; occurrence: string; tick: number | null; ability: string
+  bindings: Record<string, { id: string; kind: string }>; register_complete: boolean
+  identity_law: ContinuityLaw | null; inheritance_law: ContinuityLaw | null; destination_law: ContinuityLaw | null
+  original_grant: ContinuityGrant | null; distinct_grant: ContinuityGrant | null
+  decision: { identity: string; alternatives: { identity: string; subject: string; derived_from: string | null
+    ends_body: string | null; begins_body: string; destination: string; direct_grant: string | null
+    direct_access: boolean | null; inherited_access: boolean | null; access: boolean | null
+    destination_permitted: boolean | null; use: boolean | null }[] }
+}
 export type WikiOperationalCheck = {
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
   status: 'passed' | 'failed' | 'unresolved' | 'outside'; result: WikiRuleResult
-  snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef)[]
+  snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef | WikiContinuity)[]
 }
 export type WikiOperationalFactSnapshot = { kind?: 'assertion'; id: string; entry_id: string; value: string; source: string; citation_id: string | null; from_tick: number; until_tick: number | null }
 export type WikiAuthorityEvidenceRef = { kind: 'canonical_authority_evidence_ref'; version: 1; evaluation_id: string; source_edit: number; profile: string }
@@ -447,6 +459,9 @@ export type WikiArticle = {
 export type WikiView = {
   read_version: typeof wikiReadVersion
   authority_authoring?: boolean
+  continuity_authoring?: boolean
+  continuity_questions?: WikiRuleRevision[]
+  continuity_assessments?: { id: string; check_id: string; source_edit: number; snapshot: WikiContinuity }[]
   authority_enactment_authoring?: boolean
   world_law_authoring?: boolean
   authority_knowledge_authoring?: boolean
@@ -524,7 +539,7 @@ export type WikiCommand =
   | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
   | { op: 'apply_retention_repair'; version: 1 | 2; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
       goal: WikiRetentionRepairGoal; source?: { id: string; kind: 'source' } }
-  | ({ op: 'record_rule_evaluation'; revision_id: string; subject_id: string; policy: 'strict' | 'flag' }
+  | ({ op: 'record_rule_evaluation'; revision_id: string; subject_id: string; policy: 'strict' | 'flag'; bindings?: Record<string, { kind: string; id: string }> }
       & ({ tick: number; occurrence_id?: never } | { tick?: never; occurrence_id: string }))
   | { op: 'save_definition_revision'; version: 1; definition: WikiRatingRule | WikiAuthorityDefinition; supersedes: string | null; policy: 'strict' | 'flag' }
   | { op: 'record_quest_award'; ability_id: string; holder_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }

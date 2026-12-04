@@ -111,12 +111,16 @@ def operational_evidence_query(query):
     pointer = Func(JSONObject(kind=Value("canonical_authority_evidence_ref"), version=Value(1),
         evaluation_id=F("pk"), source_edit=F("source_edit"), profile=F("snapshots__0__profile")), function="jsonb_build_array", output_field=JSONField())
     return query.defer("snapshots").annotate(_read_snapshots=Case(
+        When(snapshots__0__kind="continuity_assessment", then=Func(F("snapshots__0__summary"),
+            function="jsonb_build_array", output_field=JSONField())),
         When(snapshots__0__kind="canonical_authority_question_snapshot", then=pointer), default=F("snapshots"), output_field=JSONField()))
 
 
 def describe_operational_snapshots(check):
     if hasattr(check, "_read_snapshots"):
         return check._read_snapshots
+    if check.snapshots and check.snapshots[0].get("kind") == "continuity_assessment":
+        return [check.snapshots[0]["summary"]]
     if check.snapshots and check.snapshots[0].get("kind") == "canonical_authority_question_snapshot":
         return [{"kind": "canonical_authority_evidence_ref", "version": 1, "evaluation_id": str(check.pk),
             "source_edit": check.source_edit, "profile": check.snapshots[0]["profile"]}]

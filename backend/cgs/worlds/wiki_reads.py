@@ -736,6 +736,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 authority_knowledge_authoring=bool(getattr(settings, "WIKI_AUTHORITY_KNOWLEDGE_WRITES", False)),
                 property_policy_authoring=bool(settings.WIKI_PROPERTY_POLICY_WRITES),
                 world_law_authoring=bool(settings.WIKI_WORLD_LAW_WRITES),
+                continuity_authoring=bool(getattr(settings, "WIKI_CONTINUITY_WRITES", False)),
                 rule_policy=wiki.rule_policy if wiki else "flag",
                 shared_library=describe_library(world_id),
                 mechanisms=[{"id": str(row.pk), "revision": row.revision, "definition": row.definition}
@@ -773,6 +774,9 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 for report in reports.select_related("observer").prefetch_related("known_entries").order_by("learned_at", "id")
             ]
         if observer is None:
+            if wiki and timeline:
+                from .wiki_continuity import related_assessments
+                response["continuity_assessments"] = related_assessments(wiki)
             from .wiki_temporal_read_contract import capture_read_intervals
             response["_temporal_intervals"] = capture_read_intervals(wiki, response)
         return response

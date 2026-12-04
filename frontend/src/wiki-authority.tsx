@@ -257,7 +257,7 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
   </fieldset></form>
 }
 
-function useAuthorityCatalogue(worldId: string, sourceEdit: number, entryId?: string) {
+export function useAuthorityCatalogue(worldId: string, sourceEdit: number, entryId?: string) {
   const [rows, setRows] = useState<WikiAuthorityRevision[]>([]), [next, setNext] = useState<string | null>(null)
   const [busy, setBusy] = useState(true), [error, setError] = useState('')
   const active = useRef<AbortController | undefined>(undefined)

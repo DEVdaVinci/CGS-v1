@@ -54,8 +54,12 @@ def project_wiki_read(response):
     # Authority operands have their own typed authoring/reader path. A legacy
     # rating/operational editor cannot retain their issuer, scope and targets.
     def legacy_rules(rows):
-        return [row for row in rows if row["definition"]["registry"] != "00000000-0000-4000-8000-000000000021"]
+        from .wiki_continuity import REGISTRY
+        return [row for row in rows if row["definition"]["registry"] not in
+            ("00000000-0000-4000-8000-000000000021", REGISTRY)]
     if "operational_rules" in result:
+        from .wiki_continuity import REGISTRY
+        result["continuity_questions"] = [row for row in result["operational_rules"] if row["definition"]["registry"] == REGISTRY]
         result["operational_rules"] = legacy_rules(result["operational_rules"])
     article = response.get("article")
     if article is not None:

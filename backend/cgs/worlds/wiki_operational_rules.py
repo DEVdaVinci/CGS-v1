@@ -45,6 +45,14 @@ def field_type(subject_kind, key, qualifier, link=False):
 
 
 def validate_operational_definition(wiki, definition):
+    from .wiki_continuity import REGISTRY, validate_question
+    if definition["registry"] == REGISTRY:
+        from .wiki_authority_runtime import require_authority_runtime
+        from django.conf import settings
+        require_authority_runtime(force=True)
+        if not getattr(settings, "WIKI_CONTINUITY_WRITES", False):
+            raise CgsError(503, "CONTINUITY_UNAVAILABLE", "Enable the compatible continuity reader before authoring.")
+        return validate_question(wiki, definition)
     from .wiki_authority_definitions import AUTHORITY_REGISTRY, validate_authority_definition
     if definition["registry"] == AUTHORITY_REGISTRY:
         return validate_authority_definition(wiki, definition)
@@ -177,10 +185,16 @@ def record_operational_check(wiki, command, account_id):
     if revision is None or revision.definition["purpose"] not in ("compliance", "feasibility"):
         raise resource_unavailable()
     subject = entry_for(wiki, command["subject_id"])
+    from .wiki_continuity import REGISTRY
+    if revision.definition["registry"] == REGISTRY:
+        validate_operational_definition(wiki, revision.definition)
+        from .models import WikiEvent
+        if not WikiEvent.objects.filter(wiki=wiki, pk=command.get("occurrence_id")).exclude(node_kind="group").exists():
+            reject("INVALID_CONTINUITY_EVENT", "Select a recorded occurrence in this Wiki.")
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
     from .wiki_temporal_work import preparing_temporal
     from .wiki_fixed_temporal import world_has_history
-    if preparing_temporal() == "candidate" and (revision.definition["registry"] == TEMPORAL_REGISTRY_V1 or world_has_history(wiki)):
+    if preparing_temporal() == "candidate" and (revision.definition["registry"] in (TEMPORAL_REGISTRY_V1, REGISTRY) or world_has_history(wiki)):
         row = WikiRuleEvaluation.objects.create(revision=revision, subject=subject, tick=command.get("tick"),
             occurrence_id=command.get("occurrence_id"), source_edit=wiki.edit_counter + 1, result={},
             snapshots=[{"kind": "temporal_check_inputs", "version": 1, "bindings": command.get("bindings")}])
@@ -206,7 +220,10 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
              {"kind": "constraints", "terms": [{"kind": "exact", "tick": tick}]}}
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1, temporal_operational_result
     temporal = definition["registry"] == TEMPORAL_REGISTRY_V1
-    if temporal:
+    from .wiki_continuity import REGISTRY, continuity_result
+    if definition["registry"] == REGISTRY:
+        result, snapshots, dependencies = continuity_result(wiki, account_id, revision, subject, occurrence_id, bindings, frame)
+    elif temporal:
         if bindings is None or bindings.get("subject") != binding:
             reject("INVALID_RULE_BINDING", "Bind this check's subject and every declared temporal role.")
         if occurrence_id is not None:
@@ -243,7 +260,7 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
     unchanged = previous and not root_placeholder and (previous.revision_id, previous.result["outcome"], previous.result["reasons"], previous.dependencies) == (
         revision.pk, result["outcome"], result["reasons"], dependencies)
     joint_capture = snapshots and snapshots[0].get("kind") in (
-        "canonical_temporal_expression_snapshot", "canonical_authority_question_snapshot")
+        "canonical_temporal_expression_snapshot", "canonical_authority_question_snapshot", "continuity_assessment")
     if (temporal or joint_capture) and previous and not root_placeholder:
         unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
     if unchanged:
@@ -267,9 +284,12 @@ def operational_recheck_scope(wiki, command, impact=None):
     if command["op"] == "record_rule_evaluation" and preparing_temporal() == "candidate":
         return WikiRuleEvaluation.objects.filter(revision_id=command["revision_id"], subject_id=command["subject_id"],
             source_edit=wiki.edit_counter + 1, result={})
-    if command["op"] in ("record_rule_evaluation", "record_learned_ability", "correct_learned_ability", "record_artifact_observation"):
+    if command["op"] in ("record_rule_evaluation", "record_artifact_observation"):
         return WikiRuleEvaluation.objects.none()
     checks = WikiRuleEvaluation.objects.filter(subject__wiki=wiki).order_by("check_id", "-source_edit").distinct("check_id")
+    if command["op"] in ("record_learned_ability", "correct_learned_ability"):
+        from .wiki_continuity import REGISTRY
+        checks = checks.filter(revision__definition__registry=REGISTRY)
     identities = impact.identities("operational") if impact is not None else None
     if identities is not None:
         checks = checks.filter(check_id__in=identities)
@@ -279,6 +299,11 @@ def operational_recheck_scope(wiki, command, impact=None):
 def refresh_operational_checks(wiki, command, account_id, impact=None):
     checks = operational_recheck_scope(wiki, command, impact)
     for check in checks.select_related("revision__family", "subject"):
+        from .wiki_continuity import REGISTRY
+        if check.revision.definition["registry"] == REGISTRY:
+            _save_check(wiki, check.revision, check.subject, None, command.get("policy", wiki.rule_policy),
+                account_id, previous=check, occurrence_id=check.occurrence_id, bindings=check.snapshots[0]["bindings"])
+            continue
         from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
         from .wiki_authority_definitions import AUTHORITY_REGISTRY
         if check.revision.definition["registry"] == AUTHORITY_REGISTRY:
