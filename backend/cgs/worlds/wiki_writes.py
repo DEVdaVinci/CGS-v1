@@ -21,7 +21,8 @@ from .wiki_events import (
     attach_event, check_event_tree, event_bounds, organize_event, update_event_causes, update_event_references,
 )
 from .wiki_grant_evaluations import record_grant_evaluation, record_quest_award, refresh_grant_evaluations
-from .wiki_layouts import save_connection, save_layout, save_waypoint
+from .wiki_layouts import record_position, save_connection, save_layout, save_waypoint
+from .wiki_signals import capture_signal, deliver_signal
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
 from .wiki_rule_revisions import save_rule_revision
@@ -738,6 +739,8 @@ OPERATIONS = {
     "record_claim": _record_claim,
     "correct_claim": _correct_claim,
     "record_observation": _record_observation,
+    "capture_signal": capture_signal,
+    "deliver_signal": deliver_signal,
     "record_event_report": _save_event_report,
     "correct_event_report": _save_event_report,
     "record_proposition": _save_proposition,
@@ -748,6 +751,7 @@ OPERATIONS = {
     "set_calendar": _set_calendar,
     "save_layout": save_layout,
     "save_waypoint": save_waypoint,
+    "record_position": record_position,
     "save_connection": save_connection,
     "save_map_pin": save_map_pin,
     "remove_map_pin": remove_map_pin,

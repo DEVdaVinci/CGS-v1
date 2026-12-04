@@ -29,8 +29,11 @@ def field_type(subject_kind, key, qualifier, link=False):
         raise InvalidExpression("This field requires a qualifier.")
     if field.many and not link:
         raise InvalidExpression("Use a relationship lookup for a repeated field.")
-    if link and (not field.target_kinds or len(field.target_kinds) != 1):
-        raise InvalidExpression("Choose a relationship with one declared target type.")
+    if link and not field.target_kinds:
+        raise InvalidExpression("Choose a relationship with a declared target type.")
+    if link and len(field.target_kinds) > 1:
+        # A lookup tests membership. It never returns an untyped scalar field.
+        return "ref", "entity"
     if field.value_kind in ("integer", "decimal"):
         if link:
             raise InvalidExpression("Relationship lookup requires a reference field.")

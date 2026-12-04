@@ -189,6 +189,61 @@ class ActorMechanismTests(TransactionTestCase):
         self.assertEqual(result["outcome"]["value"]["kind"], "unknown")
         self.assertEqual(result["effects"], [])
 
+    @override_settings(WIKI_POSITION_WRITES=True)
+    def test_disclosed_place_is_readable_but_does_not_disclose_a_private_waypoint(self):
+        from .test_wiki_action_composition import ActionCompositionTests
+        from .test_wiki_expressions import literal
+        self.origin, self.destination = self.entry("Court"), self.entry("Hall")
+        location = self.fact(self.holder, "located_in", self.origin)
+        route, position = ActionCompositionTests.crossing(self)
+        identity = self.apply(position)
+        read = self.definition("Read location", {"holder": "character"}, literal("boolean", value=True))
+        read["outputs"] = {"place": call("O02", subject=role(), field=text("located_in"))}
+        self.lesson = self.teach(self.save(read), 21)
+        request = {"tick": 20, "learned_by": 21, "inputs": {}}
+        hidden = self.preview(**request)
+        self.assertNotIn(self.origin, str(hidden))
+        self.assertEqual(hidden["outcome"]["value"]["members"][1]["kind"], "unknown")
+        disclosed = self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+            "source_id": location, "learned_at": 21, "about_tick": 20})
+        known = self.preview(**request)
+        self.assertEqual(known["outcome"]["value"]["members"][1]["ref"]["id"], self.origin)
+        self.assertIn({"id": disclosed, "kind": "observation"}, known["visible_dependencies"])
+        move = self.definition("Attempt crossing", {"holder": "character"}, call("O23", ActionCompositionTests.leg(self, route)))
+        move.pop("outputs")
+        self.lesson = self.teach(self.save(move), 21)
+        with patch("cgs.worlds.wiki_layouts.traversal_snapshot", side_effect=AssertionError("Canonical route read")):
+            result = self.preview(**request)
+            self.assertEqual(result["effects"], [])
+            self.assertEqual(result["reasons"][0]["code"], "POSITION_UNRESOLVED")
+            for private in (position["point_id"], identity, position["source_id"], route["to_point"]):
+                self.assertNotIn(private, str(result))
+            self.apply({**route, "bidirectional": False})
+            self.assertEqual(self.preview(**request), result)
+
+    def test_registered_controller_can_be_taught_without_teaching_storage_or_other_controllers(self):
+        from .test_wiki_expressions import literal
+        store = self.entry("Device", "item")
+        other = self.entry("Other operator", "person")
+        amount = self.fact(store, "resource_amount", "4", qualifier_id=self.resource)
+        registration = self.fact(store, "resource_controller", self.holder, qualifier_id=self.resource)
+        second = self.fact(store, "resource_controller", other, qualifier_id=self.resource, author_only=True)
+        read = self.definition("Registration", {"holder": "character"}, literal("boolean", value=True))
+        read["outputs"] = {"control": call("O07", subject=ref("item", store), field=text("resource_controller"),
+            qualifier=ref("resource", self.resource), target=role(), coverage=literal("boolean", value=False))}
+        self.lesson = self.teach(self.save(read))
+        hidden = self.preview(inputs={})
+        self.assertEqual(hidden["outcome"]["value"]["members"][1]["kind"], "unknown")
+        taught = self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+            "source_id": registration, "learned_at": 5, "about_tick": 0})
+        known = self.preview(inputs={})
+        self.assertEqual(known["outcome"]["value"]["members"][1], {"kind": "boolean", "value": True})
+        self.assertIn({"id": taught, "kind": "observation"}, known["visible_dependencies"])
+        for private in (other, second, amount):
+            self.assertNotIn(private, str(known))
+        self.apply({"op": "correct_fact", "assertion_id": amount, "value": "8"})
+        self.assertEqual(self.preview(inputs={}), known)
+
     def test_movement_amount_requires_disclosure_and_keeps_its_captured_nominal_unit(self):
         from .test_wiki_expressions import literal
         movement = self.entry("Private movement", "resource_mv")

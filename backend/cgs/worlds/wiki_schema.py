@@ -314,8 +314,14 @@ FIELDS = {
                   section=PHYSICAL, many=True, inverse="Used in items"),
         WikiField("inventory", "Inventory quantity", (*ACTORS, *DEFINITIONS, "group"), "integer",
                   section=RESOURCES, qualifier_kind="item", qualifier_required=True, inherited=True),
-        WikiField("resource_amount", "Resource amount", (*ACTORS, "group"), "decimal",
+        WikiField("resource_amount", "Resource amount", RESOURCE_HOLDERS, "decimal",
                   section=RESOURCES, qualifier_kind="resource", qualifier_required=True),
+        WikiField("resource_controller", "Registered resource controller", RESOURCE_HOLDERS, "reference",
+                  section=RESOURCES, qualifier_kind="resource", qualifier_required=True, many=True,
+                  targets=(*ACTORS, "group", "item"), inverse="Controlled resource stores"),
+        WikiField("signal_recipient", "Signal recipient", ENTITY_KINDS, "reference",
+                  section=RELATIONSHIPS, qualifier_kind="relation", qualifier_required=True, many=True,
+                  targets=ENTITY_KINDS, inverse="Signals from"),
         WikiField("movement_sender", "From holder", ("resource_mv",), "reference", section=RESOURCES,
                   targets=RESOURCE_HOLDERS, inverse="Outgoing resource movements"),
         WikiField("movement_recipient", "To holder", ("resource_mv",), "reference", section=RESOURCES,
@@ -1138,6 +1144,29 @@ class RecordArtifactObservation(StrictSerializer):
         return attrs
 
 
+class CaptureSignal(StrictSerializer):
+    op = serializers.ChoiceField(choices=("capture_signal",))
+    sensor_id = WikiRef()
+    about_tick = ExactClock()
+    source_kind = serializers.ChoiceField(choices=("assertion", "claim", "sample"))
+    source_id = WikiRef()
+    sample = StateValue(required=False)
+
+    def validate(self, data):
+        if ("sample" in data) != (data["source_kind"] == "sample"):
+            raise serializers.ValidationError("Supply a value only for an attributed sample.")
+        return data
+
+
+class DeliverSignal(StrictSerializer):
+    op = serializers.ChoiceField(choices=("deliver_signal",))
+    capture_id = WikiRef()
+    link_id = WikiRef()
+    observer_id = WikiRef()
+    learned_at = ExactClock()
+    transport = serializers.ChoiceField(choices=("at_dispatch", "through_receipt"))
+
+
 class RecordObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_observation",))
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -1245,6 +1274,16 @@ class SaveWaypoint(StrictSerializer):
     point_id = WikiRef(required=False)
     x_cm = ExactInteger(min_value=-MAX_CLOCK, max_value=MAX_CLOCK)
     y_cm = ExactInteger(min_value=-MAX_CLOCK, max_value=MAX_CLOCK)
+
+
+class RecordPosition(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_position",))
+    subject_id = WikiRef()
+    place_id = WikiRef()
+    point_id = WikiRef()
+    tick = ExactClock()
+    source_id = WikiRef()
+    occurrence_id = WikiRef(required=False)
 
 
 class SaveConnection(StrictSerializer):
@@ -1356,6 +1395,8 @@ COMMANDS = {
     "record_claim": RecordClaim,
     "correct_claim": CorrectClaim,
     "record_observation": RecordObservation,
+    "capture_signal": CaptureSignal,
+    "deliver_signal": DeliverSignal,
     "record_artifact_observation": RecordArtifactObservation,
     "record_event_report": RecordEventReport,
     "correct_event_report": CorrectEventReport,
@@ -1367,6 +1408,7 @@ COMMANDS = {
     "set_calendar": SetCalendar,
     "save_layout": SaveLayout,
     "save_waypoint": SaveWaypoint,
+    "record_position": RecordPosition,
     "save_connection": SaveConnection,
     "create_image_map": CreateImageMap,
     "attach_map_image": AttachMapImage,

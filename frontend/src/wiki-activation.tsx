@@ -5,6 +5,7 @@ import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ComposedActivationForm } from './wiki-action-composition'
 import { ExpressionEditor } from './wiki-operational-rules'
 import { WorkingHistory } from './wiki-working-history'
+import { getWikiPreview, type WikiArticle } from './wiki-api'
 
 export function ActivationRuleForm({ ability, entries, fields, at, revision, mechanisms = [], ...actions }: FormActions & {
   ability: WikiEntry
@@ -74,6 +75,12 @@ const previewStatus: Record<string, string> = {
   BALANCE_UNRESOLVED: 'The resource balance is missing or has conflicting values.',
   INSUFFICIENT_RESOURCE: 'The holder has too little of the required resource.',
   ORIGIN_UNRESOLVED: 'The holder’s starting location is missing or has conflicting values.',
+  POSITION_UNRESOLVED: 'The departure waypoint needs current position evidence at this time.',
+  POSITION_MISMATCH: 'The recorded position does not match the departure waypoint.',
+  CONNECTION_MISMATCH: 'The route does not join the selected places in this direction.',
+  CONNECTION_ONE_WAY: 'This connection does not allow reverse travel.',
+  CONNECTION_INACTIVE: 'This connection is inactive at the preview time.',
+  ENDPOINT_UNRESOLVED: 'A measured endpoint is missing at the preview time.',
   STATUS_END_OUT_OF_RANGE: 'The status would end outside the supported clock range.',
   AMBIGUOUS_WORKING_WRITE: 'More than one same-frame assignment targets the same slot.',
   CONDITIONAL_BRANCHES_UNRESOLVED: 'The condition is unresolved. Both possible branches remain open.',
@@ -125,13 +132,16 @@ function StatusProjection({ effects, name, initial }: {
   </section>
 }
 
-export function ActivationPreview({ revision, worldId, token, edit, entries, fields, at, onCancel }: {
+export function ActivationPreview({ revision, worldId, token, edit, entries, fields, at, onCancel, recent }: {
+  recent?: WikiArticle['recent_proposals']
   revision: WikiRuleRevision; worldId: string; token: string; edit: number
   entries: WikiEntry[]; at: number | null; onCancel: () => void
   fields: WikiField[]
 }) {
   const preview = usePreviewWork<WikiActivationPreview>(worldId)
   const [useTime, setUseTime] = useState('0')
+  const [historicalEdit, setHistoricalEdit] = useState<number>()
+  const saved = recent?.filter(row => row.revision === revision.id)
   const [collections, setCollections] = useState<Record<string, WikiRuleValue>>({})
   const [unresolved, setUnresolved] = useState<Record<string, boolean>>({})
   const mechanism = revision.definition.purpose === 'mechanism'
@@ -159,12 +169,24 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
       else if (domain.startsWith('many:')) inputs[name] = collections[name] ?? { kind: 'collection', members: [] }
       else bindings[name] = { kind: domain.replace(/^ref:/, ''), id: String(input.get(name)) }
     }
+    setHistoricalEdit(undefined)
     setUseTime(String(input.get('tick')))
     await preview.run((key, signal) => mechanism ? previewWikiMechanism(worldId, token, edit, revision,
       { id: revision.definition.entry, kind: entries.find(entry => entry.id === revision.definition.entry)?.kind ?? 'process' }, bindings, inputs, Number(input.get('tick')), { key, signal })
       : previewWikiActivation(worldId, token, edit, revision.id, bindings, Number(input.get('tick')), { key, signal }, inputs))
   }}>
     <h2>{mechanism ? 'Preview mechanism' : 'Preview activation'}</h2>
+    {Boolean(saved?.length) && <details>
+      <summary>Recent saved previews of this revision</summary>
+      <p>Up to ten of your completed previews, newest first. Reopening one leaves the current inputs unchanged.</p>
+      <ul>{saved?.map(row => <li key={row.id}><button type="button" className="button secondary" disabled={busy || Boolean(preview.work)}
+        onClick={() => {
+          preview.reset()
+          setHistoricalEdit(row.edit)
+          setUseTime(String(row.tick))
+          void preview.run((_, signal) => getWikiPreview<WikiActivationPreview>(worldId, row.id, signal, true))
+        }}>Reopen time {row.tick} · edit {row.edit}</button></li>)}</ul>
+    </details>}
     <fieldset disabled={busy} onChange={preview.reset}>
       <legend>Activation inputs</legend>
       {Object.entries(revision.definition.roles).map(([role, domain]) => {
@@ -188,7 +210,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     {error && <p role="alert">{error}</p>}
     <PreviewProgress work={preview.work} busy={busy} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {result && <section aria-label="Proposed activation effects">
-      <h3>Preview result</h3>
+      <h3>{historicalEdit === undefined ? 'Preview result' : 'Historical preview · time ' + useTime + ' · edit ' + historicalEdit}</h3>
       {result.coverage === 'partial' && <p role="status">Preview incomplete. {(result.outstanding ?? []).join(' ')}</p>}
       {result.computation === 'unsupported' && <p role="status">A required calculation cannot be completed. No complete effects bundle is available.</p>}
       <p>{result.applicability === 'outside' ? 'This activation rule is outside its effective time.'
@@ -201,7 +223,12 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
           const display = (key: string) => args[key]?.kind === 'unknown' ? 'Unresolved' : args[key]?.kind === 'ref' ? refName(key) : args[key]?.kind === 'quantity' ? amount(key) : String(args[key]?.value ?? '')
           if (operator === 'O17' || operator === 'O18') return <li key={key}>{refName('resource') || fields.find(field => field.key === display('field'))?.label || display('field')}: {display('before')} → {display('after')}</li>
           if (operator === 'O19' || operator === 'O20') return <li key={key}>{operator === 'O19' ? 'Add' : 'End'} {display('relation')}: {refName('source')} → {refName('target')}</li>
-          if (operator === 'O21') return <li key={key}>Move from {display('origin')} to {refName('destination')}</li>
+          if (operator === 'O21') return <li key={key}>Move from {display('origin')} to {refName('destination')}
+            {args.connection && <><p>{display('connection_name')} · {display('reverse') === 'true' ? 'Reverse' : 'Forward'} · {display('bidirectional') === 'true' ? 'Two-way' : 'One-way'}
+              {args.length_cm && <> · {amount('length_cm')} cm</>}</p>
+              {['departure', 'arrival'].map(side => <p key={side}>{side === 'departure' ? 'Departure' : 'Arrival'} · {display(side + '_name')} at ({amount(side + '_x')}, {amount(side + '_y')}) cm
+                {' · '}Frame from {amount(side + '_frame')} · {amount(side + '_width')} × {amount(side + '_height')} cm starting at ({amount(side + '_left')}, {amount(side + '_top')}) cm</p>)}
+            </>}</li>
           return <li key={key}>Apply {refName('status')} from time {amount('start')} until time {amount('end')} (exclusive)
             {args.contributor && <> · Supplied by {refName('contributor')}</>}</li>
         })}

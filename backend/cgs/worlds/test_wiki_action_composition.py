@@ -66,6 +66,123 @@ class ActionCompositionTests(TransactionTestCase):
         return (WikiWorld.objects.get(pk=self.world).edit_counter, MutationReceipt.objects.count(),
                 list(WikiAssertion.objects.order_by("pk").values_list("pk", "value", "from_tick", "until_tick")))
 
+    def crossing(self):
+        points = []
+        for place, x in ((self.origin, 25), (self.destination, 75)):
+            self.apply({"op": "save_layout", "place_id": place, "name": "Measured room", "from_tick": 0,
+                "left_cm": 0, "top_cm": 0, "width_cm": 200, "height_cm": 100})
+            points.append(self.apply({"op": "save_waypoint", "place_id": place, "name": "Door",
+                "x_cm": x, "y_cm": 30, "from_tick": 0}))
+        route = {"op": "save_connection", "name": "Passage", "from_place": self.origin, "from_point": points[0],
+            "to_place": self.destination, "to_point": points[1], "from_tick": 0, "until_tick": 21, "length_cm": 500}
+        route["connection_id"] = self.apply(route)
+        position = {"op": "record_position", "subject_id": self.holder, "place_id": self.origin, "tick": 20,
+            "point_id": points[0], "source_id": self.entry("Survey log", "source")}
+        return route, position
+
+    def leg(self, route, reverse=False):
+        return call("O21", destination=ref("place", route["from_place" if reverse else "to_place"]),
+            connection=text(route["connection_id"]), reverse=literal("boolean", value=reverse))
+
+    @override_settings(WIKI_POSITION_WRITES=True)
+    def test_exact_traversal_requires_a_position_and_pins_route_geometry_across_same_tick_edits(self):
+        route, position = self.crossing()
+        action = self.definition(self.leg(route))
+        missing = self.evaluate(action)
+        self.assertEqual(missing[1], "POSITION_UNRESOLVED")
+        self.assertFalse(missing[3])
+        identity = self.apply(position)
+        history = self.article(self.holder, 20)["position_history"]
+        self.assertEqual(history["frame"]["points"][0]["id"], position["point_id"])
+        self.assertEqual(history["records"][0]["id"], identity)
+        self.assertEqual(self.article(self.ability, 20)["route_choices"][0]["id"], route["connection_id"])
+        before = self.canon()
+        first = self.evaluate(action)
+        self.assertEqual(first[:2], (True, "ACTIVATION_READY"))
+        args = first[3][0]["arguments"]
+        self.assertEqual(args["arrival_x"]["decimal"], "75")
+        self.assertEqual(args["arrival_x"]["unit"], "cm")
+        self.assertEqual(args["position"]["ref"]["id"], identity)
+        self.assertTrue(args["bidirectional"]["value"])
+        self.assertEqual(self.canon(), before)
+        self.apply({"op": "save_waypoint", "place_id": self.destination, "name": "Moved door",
+            "point_id": route["to_point"], "x_cm": 125, "y_cm": 30, "from_tick": 0})
+        self.apply({**route, "bidirectional": False})
+        revised = self.evaluate(action)[3][0]["arguments"]
+        self.assertEqual(revised["arrival_x"]["decimal"], "125")
+        self.assertFalse(revised["bidirectional"]["value"])
+        self.assertEqual(args["arrival_x"]["decimal"], "75")
+        self.assertEqual(self.evaluate(action, tick=21)[1], "CONNECTION_INACTIVE")
+
+    @override_settings(WIKI_POSITION_WRITES=True)
+    def test_route_preview_reopens_original_geometry_and_keeps_independent_legs(self):
+        from .models import WikiRuleWork
+        from .test_wiki_temporal_eligibility import TemporalEligibilityTests
+        route, position = self.crossing()
+        self.apply(position)
+        action = self.definition(self.leg(route), self.leg(route, True))
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "definition": action,
+            "supersedes": None, "policy": "flag"})
+        request = TemporalEligibilityTests.request(self, action, 20, revision)
+        response = TemporalEligibilityTests.http_preview(self, request)
+        self.assertEqual(response.status_code, 200, response.json())
+        original = response.json()
+        self.assertEqual([leg["arguments"]["arrival_x"]["decimal"] for leg in original["effects"]], ["75", "25"], original)
+        work = WikiRuleWork.objects.get(kind="preview_rule")
+        self.apply({**route, "bidirectional": False})
+        current = self.evaluate(action)
+        self.assertEqual(current[:2], (False, "CONNECTION_ONE_WAY"))
+        self.assertFalse(current[3])
+        self.assertEqual(sum(reason["code"] == "PROVISIONAL_STEP" for reason in current[4]), 1)
+        self.apply({"op": "save_waypoint", "place_id": self.destination, "name": "Moved door",
+            "point_id": route["to_point"], "x_cm": 125, "y_cm": 30, "from_tick": 0})
+        path = self.path + "/rule-work/" + str(work.pk) + "/preview"
+        self.assertEqual(self.article(self.ability, 20)["recent_proposals"], [
+            {"id": str(work.pk), "revision": revision, "edit": work.source_edit, "tick": 20}])
+        self.assertEqual(self.browser.get(path, {"historical": "true"}).json(), original)
+        self.apply({"op": "save_waypoint", "place_id": self.origin, "name": "Moved departure",
+            "point_id": route["from_point"], "x_cm": 35, "y_cm": 30, "from_tick": 0})
+        self.assertEqual(self.evaluate(action)[1], "POSITION_UNRESOLVED")
+
+    @override_settings(WIKI_POSITION_WRITES=True)
+    def test_position_round_trip_under_intended_roles(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        from psycopg import sql
+        from .models import WikiSubjectPosition
+        from .test_wiki_authority_preview import AuthorityPreviewTests
+        from .wiki_temporal_runtime import retire_runtime_logins
+        schema = dict(connection.settings_dict)
+        table = WikiSubjectPosition._meta.db_table
+        with AuthorityPreviewTests.runtime(self) as (admin, _, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=schema["NAME"])
+            _, position = self.crossing()
+            self.apply(position)
+            self.apply(position)
+            original = list(WikiSubjectPosition.objects.order_by("source_edit").values())
+            self.assertEqual(len(original), 2)
+            runtime = dict(connection.settings_dict)
+            connection.close()
+            connection.settings_dict.update(schema)
+            latest = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
+            try:
+                MigrationExecutor(connection).migrate([("worlds", "0070_modifier_support")])
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT current_user, to_regclass(%s), to_regclass(%s)", [table, table + "_archive_v1"])
+                    self.assertEqual(cursor.fetchone(), (schema["USER"], None, table + "_archive_v1"))
+            finally:
+                try:
+                    MigrationExecutor(connection).migrate(latest)
+                finally:
+                    connection.close()
+                    connection.settings_dict.update(runtime)
+            admin.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(
+                sql.Identifier(runtime["USER"])))
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT current_user, to_regclass(%s), to_regclass(%s)", [table, table + "_archive_v1"])
+                self.assertEqual(cursor.fetchone(), (runtime["USER"], table, None))
+            self.assertEqual(list(WikiSubjectPosition.objects.order_by("source_edit").values()), original)
+
     def test_repeated_cost_and_formula_read_one_private_balance(self):
         condition = call("O03.EQ", self.read(), quantity("8", self.resource))
         action = self.definition(self.cost(), call("O15", condition,
@@ -116,6 +233,40 @@ class ActionCompositionTests(TransactionTestCase):
         condition = call("O03.EQ", call("O02", subject=ref("item", self.item), field=text("mass_kg")), quantity("0.75", "kg"))
         action = self.definition(set_mass("750"), call("O15", condition, call("O23", self.cost()), call("O23")))
         self.assertEqual(len(self.evaluate(action)[3]), 2)
+
+    def test_end_one_registration_preserves_other_controller_and_store_balance(self):
+        other = self.entry("Other controller", "person")
+        self.fact(self.item, "resource_amount", "4", qualifier_id=self.resource)
+        for controller in (self.holder, other):
+            self.fact(self.item, "resource_controller", controller, qualifier_id=self.resource)
+        item = ref("item", self.item)
+        resource = ref("resource", self.resource)
+        end = call("O20", source=item, relation=text("resource_controller"), qualifier=resource, target=role())
+        balance = call("O02", subject=item, field=text("resource_amount"), qualifier=resource)
+        def check(target, complete):
+            return call("O07", subject=item, field=text("resource_controller"), qualifier=resource,
+                target=target, coverage=literal("boolean", value=complete))
+        condition = call("O04", call("O03.EQ", balance, quantity("4", self.resource)),
+            check(ref("person", other), False), call("O06", check(role(), True)))
+        action = self.definition(end, call("O15", condition, call("O23", self.cost("1")), call("O23", self.cost("99"))))
+        before = self.canon()
+        result = self.evaluate(action)
+        self.assertEqual(result[:2], (True, "ACTIVATION_READY"))
+        self.assertEqual([effect["operator"] for effect in result[3]], ["O20", "O18"])
+        self.assertEqual(result[3][1]["arguments"]["after"]["decimal"], "11")
+        self.assertEqual(self.evaluate(self.definition(end, call("O15", check(role(), False),
+            call("O23", self.cost("1")), call("O23", self.cost("2")))))[:2], (None, "CONDITIONAL_BRANCHES_UNRESOLVED"))
+        self.assertEqual(self.canon(), before)
+
+    def test_possession_lookup_matches_bound_character_but_rejects_wrong_endpoint(self):
+        self.fact(self.item, "possessor", self.holder)
+        test = call("O07", subject=ref("item", self.item), field=text("possessor"), target=role(),
+            coverage=literal("boolean", value=False))
+        action = self.definition(call("O15", test, call("O23", self.cost("1")), call("O23", self.cost("99"))))
+        self.assertEqual(self.evaluate(action)[:2], (True, "ACTIVATION_READY"))
+        test["bindings"]["target"] = ref("place", self.origin)
+        with self.assertRaises(InvalidExpression):
+            compile_action(action)
 
     def test_possession_changes_have_legal_endpoints_and_preserve_ownership(self):
         other = self.entry("Carrier", "person")

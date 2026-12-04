@@ -449,11 +449,12 @@ class MechanismRuntime:
         if not matches_rule_time(plan["source"]["effective"]["terms"], self.frame.tick):
             raise IncompleteProposal("MECHANISM_OUTSIDE_TIME", identity)
         frame = self.frame
-        previous = frame.bindings, frame.special_value, frame.invoke, frame.read_hook
+        previous = frame.bindings, frame.special_value, frame.invoke, frame.read_hook, frame.lookup_hook
         reason_start = len(frame.reasons)
         states = {key: {"state": "waiting", "started": False, "qualified": False, "outputs": {}, "reads": {}}
                   for key in plan["stages"]}
         observed, ancestors, owners, prepared = {}, {}, {}, {}
+        status_writers, status_reads = {}, {key: set() for key in states}
         phase = None
         tracking, future, excluded = True, False, None
 
@@ -515,6 +516,15 @@ class MechanismRuntime:
             if phase is not None and phase[1] in ("start", "produce"):
                 states[phase[0]]["reads"].setdefault(key, digest_json(values))
 
+        def lookup_hook(node, subject, qualifier, target, values, certificate):
+            if not tracking:
+                return
+            if previous[4] is not None:
+                previous[4](node, subject, qualifier, target, values, certificate)
+            if (phase is not None and phase[1] in ("start", "produce") and target["kind"] == "ref"
+                    and node["bindings"]["field"]["value"]["value"] == "assigned_status"):
+                status_reads[phase[0]].add((subject["id"], target["ref"]["id"]))
+
         def probe(node, *, omit=None, read_key=None, waiting=False):
             nonlocal tracking, future, excluded
             saved = tracking, future, excluded
@@ -528,7 +538,7 @@ class MechanismRuntime:
                 return original_read(subject, field, qualifier)
             frame.read = read
             try:
-                return evaluate_expression(node, frame.bindings, frame.read, special_value=special)[0]
+                return evaluate_expression(node, frame.bindings, frame.expression_read, special_value=special)[0]
             except (IncompleteProposal, InvalidExpression, DecimalException):
                 return UNKNOWN
             finally:
@@ -569,6 +579,10 @@ class MechanismRuntime:
 
         def check_parallel_reads(current):
             settle_ancestors(current)
+            for status in status_reads[current[0]]:
+                if ((status[0], "assigned_status", None) in states[current[0]]["reads"] and any(
+                        writer[0] != current[0] and writer not in ancestors[current] for writer in status_writers.get(status, ()))):
+                    raise IncompleteProposal("AMBIGUOUS_PARALLEL_READ", current[0], True)
             for key in states[current[0]]["reads"]:
                 owner = owners.get(key)
                 if owner is not None and owner[0] != current[0] and owner not in ancestors[current]:
@@ -587,6 +601,13 @@ class MechanismRuntime:
                 if digest_json(frame.read(ref, key[1], qualifier)[0]) != expected:
                     raise IncompleteProposal("STALE_WORKING_PROPOSAL", current[0], True)
             for key, intervals in proposal["statuses"].items():
+                if any(start <= frame.tick < end for start, end, _ in intervals):
+                    slot = (key[0], "assigned_status", None)
+                    for sibling, state in states.items():
+                        if (sibling != current[0] and key in status_reads[sibling] and slot in state["reads"]
+                                and (sibling, "complete") not in ancestors[current]):
+                            raise IncompleteProposal("AMBIGUOUS_PARALLEL_READ", current[0], True)
+                    status_writers.setdefault(key, set()).add(current)
                 existing = frame.status_intervals.setdefault(key, [])
                 for interval in intervals:
                     add_status_interval(existing, interval, current[0])
@@ -600,6 +621,7 @@ class MechanismRuntime:
         frame.bindings, frame.special_value = bindings, special
         frame.invoke = lambda node, parent: self.invoke(node, parent)
         frame.read_hook = read_hook
+        frame.lookup_hook = lookup_hook
         try:
             for current in plan["phase_order"]:
                 charge_nodes()
@@ -732,7 +754,7 @@ class MechanismRuntime:
             return {name: frame.value(node) for name, node in plan["source"].get("outputs", {}).items()}
         finally:
             self.scoped(reason_start, identity)
-            frame.bindings, frame.special_value, frame.invoke, frame.read_hook = previous
+            frame.bindings, frame.special_value, frame.invoke, frame.read_hook, frame.lookup_hook = previous
 
 
 def mechanism_preview_numeric(world_id, account_id, definition, request, revisions, *, temporal_guard=False):

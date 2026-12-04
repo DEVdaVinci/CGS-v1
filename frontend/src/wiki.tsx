@@ -12,7 +12,9 @@ import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
-import { ComposedActivationForm, StatusSupportEnabled } from './wiki-action-composition'
+import { ComposedActivationForm, RouteChoices, StatusSupportEnabled } from './wiki-action-composition'
+import { PositionHistory } from './wiki-position'
+import { SignalHistory } from './wiki-signals'
 import { GrantRepairReview } from './wiki-repairs'
 import { ReplacementHistory, RetentionRepairHistory } from './wiki-retention-repair-history'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
@@ -236,6 +238,16 @@ function Observations({ article, display }: { article: WikiArticle; display: Dis
   return (
     <section className="wiki-block" aria-label={viewpoint ? 'Character knowledge' : 'Recorded observations'}>
       <h2>{viewpoint ? 'Character knowledge' : 'Recorded observations'}</h2>
+      {Boolean(article.sensor_samples?.length) && <>
+        <h3>Delivered sensor readings</h3>
+        {article.sensor_samples?.map(row => {
+          const field = display.view.fields.find(item => item.key === row.field)
+          return <p className="wiki-record" key={row.id}><EntryReference {...display} id={row.entry_id} />
+            {' · '}{field?.label}{row.qualifier_id && <> · <EntryReference {...display} id={row.qualifier_id} /></>}
+            {' · '}{field?.target_kinds.length ? <EntryReference {...display} id={String(row.value)} /> : formatFieldValue(field, row.value)}
+            {' '}{row.unit} · Captured at {row.about_tick} · Learned at {row.learned_at}</p>
+        })}
+      </>}
       {article.observations.length === 0 ? (
         <p className="muted">{viewpoint ? 'No recorded knowledge of this entry at this time.' : 'No observations recorded.'}</p>
       ) : (
@@ -1151,6 +1163,7 @@ function timeOfChange(command: WikiCommand) {
     case 'correct_event_date':
       return command.tick
     case 'record_observation':
+    case 'deliver_signal':
     case 'record_artifact_observation':
     case 'record_learned_ability':
     case 'correct_learned_ability':
@@ -1714,17 +1727,19 @@ export function Wiki({ account, worldId, onAuthError }: {
                       {editing?.kind === 'acquisition-rule' && activeArticle &&
                         <AcquisitionRuleForm {...actions} ability={activeArticle.entry} entries={view.entries}
                           at={view.at} revision={editing.revision} purpose={editing.purpose} />}
+                      <RouteChoices.Provider value={activeArticle?.route_choices}>
                       <StatusSupportEnabled.Provider value={Boolean(view.modifier_support_authoring)}>
                       {editing?.kind === 'activation-rule' && activeArticle &&
                         <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
                       {editing?.kind === 'mechanism-definition' && activeArticle &&
                         <ComposedActivationForm {...actions} purpose="mechanism" ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
                       </StatusSupportEnabled.Provider>
+                      </RouteChoices.Provider>
                       {editing?.kind === 'mechanism-preview' && view.edit_counter !== undefined &&
-                        <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
+                        <ActivationPreview recent={activeArticle?.recent_proposals} revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'activation-preview' && view.edit_counter !== undefined &&
-                        <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
+                        <ActivationPreview recent={activeArticle?.recent_proposals} revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
                         <GrantRepairReview key={[worldId, editing.evaluation.id, editing.initialGoal].join('.')} initialGoal={editing.initialGoal} {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
@@ -1745,12 +1760,19 @@ export function Wiki({ account, worldId, onAuthError }: {
                       )}
                       {!editing && activeArticle && (
                         <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined} onPreview={canAnalyze ? beginEdit : undefined}
-                          canonicalPanel={!view.viewpoint && showingHistory && view.edit_counter !== undefined &&
+                          canonicalPanel={!view.viewpoint && showingHistory && view.edit_counter !== undefined && <>
+                            <SignalHistory key={'signal/' + activeArticle.entry.id + '/' + view.edit_counter + '/' + view.at}
+                              article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} href={entryHref}
+                              busy={navigationLocked} onSave={canBuild ? save : undefined} />
+                            {view.at !== null && <PositionHistory key={[activeArticle.entry.id, view.at, view.edit_counter].join('/')}
+                              article={activeArticle} at={view.at} entries={view.entries} href={entryHref}
+                              busy={navigationLocked} onSave={canBuild ? save : undefined} />}
+                            {
                             (view.history_authoring || activeArticle.assertions?.some(row => row.history_declaration || row.applied_transition_end)) &&
                             <CanonicalHistoryPanel key={activeArticle.entry.id + ':' + view.edit_counter} worldId={worldId} accountId={account.account_id}
                               token={account.csrf_token} sourceEdit={view.edit_counter} entries={view.entries} fields={view.fields}
                               subject={activeArticle.entry} events={activeArticle.events} policy={view.rule_policy ?? 'flag'} busy={navigationLocked}
-                              onSave={canBuild && view.history_authoring ? save : undefined} />}
+                              onSave={canBuild && view.history_authoring ? save : undefined} />}</>}
                           knowledgePanel={isWikiActor(activeArticle.entry) && (!view.viewpoint || view.viewpoint.id === activeArticle.entry.id) &&
                             <ActorKnowledge key={activeArticle.entry.id + ':' + (view.viewpoint?.id ?? 'author') + ':' + view.at + ':' + JSON.stringify(activeArticle.artifact_knowledge)} worldId={worldId} accountId={account.account_id} token={account.csrf_token}
                               article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} viewpoint={view.viewpoint?.id} onSave={canBuild ? save : undefined} busy={navigationLocked}

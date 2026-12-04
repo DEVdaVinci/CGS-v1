@@ -391,6 +391,22 @@ class WikiConnection(CreatedRecord):
         ]
 
 
+class WikiSubjectPosition(CreatedRecord):
+    """A dated point observation. The measured geometry can subsequently change."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="waypoint_positions")
+    layout = models.ForeignKey(WikiLayout, on_delete=models.RESTRICT)
+    point = models.UUIDField()
+    tick = models.PositiveBigIntegerField()
+    source_edit = models.PositiveBigIntegerField()
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="sourced_positions")
+    occurrence = models.ForeignKey("WikiEvent", null=True, on_delete=models.RESTRICT)
+    evidence = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["subject", "tick", "source_edit"], name="wiki_position_revision")]
+
+
 class WikiEvent(PublishedRecord):
     class Kind(models.TextChoices):
         OCCURRENCE = "occurrence", "Occurrence"
@@ -1019,6 +1035,41 @@ class WikiObservation(CreatedRecord):
                 condition=Q(learned_at__gte=F("about_tick")), name="wiki_observation_after_source",
             ),
         ]
+
+
+class WikiSignalCapture(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    subject = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="signal_captures")
+    sensor = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="sensor_readings")
+    assertion = models.ForeignKey(WikiAssertion, null=True, on_delete=models.RESTRICT)
+    claim = models.ForeignKey(WikiClaim, null=True, on_delete=models.RESTRICT)
+    citation = models.ForeignKey(WikiEntry, null=True, on_delete=models.RESTRICT, related_name="+")
+    unit_source = models.ForeignKey(WikiAssertion, null=True, on_delete=models.RESTRICT, related_name="+")
+    about_tick = models.PositiveBigIntegerField()
+    source_edit = models.PositiveBigIntegerField()
+    snapshot = models.JSONField()
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=(
+            Q(assertion__isnull=False, claim__isnull=True, citation__isnull=True)
+            | Q(assertion__isnull=True, claim__isnull=False, citation__isnull=True)
+            | Q(assertion__isnull=True, claim__isnull=True, citation__isnull=False)
+        ), name="wiki_signal_one_source")]
+
+
+class WikiSignalDelivery(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    capture = models.ForeignKey(WikiSignalCapture, on_delete=models.RESTRICT, related_name="deliveries")
+    observer = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="signal_deliveries")
+    link = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT)
+    observation = models.OneToOneField(WikiObservation, null=True, on_delete=models.RESTRICT)
+    learned_at = models.PositiveBigIntegerField()
+    source_edit = models.PositiveBigIntegerField()
+    evidence = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("capture", "observer", "link", "learned_at"),
+            name="wiki_unique_signal_delivery")]
 
 
 class WikiArtifactObservation(CreatedRecord):

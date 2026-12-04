@@ -104,7 +104,8 @@ class ActorReader:
         self.evidence, self.observations, self.beliefs, self.entries = {}, set(), set(), {str(actor.pk)}
 
     def value_type(self, ref, key, qualifier):
-        return field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[key].many)
+        return field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None,
+                          FIELDS[key].many or len(FIELDS[key].target_kinds) > 1)
 
     def read(self, ref, key, qualifier, *, member=None):
         identities = {ref["id"], *([qualifier["id"]] if qualifier else [])}

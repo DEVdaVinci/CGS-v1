@@ -105,6 +105,12 @@ export type WikiObservation = {
   unit?: string | null
   learning_note?: string; author_only?: boolean
 }
+
+export type WikiSignalReading = {
+  id: string; field: string; value: WikiValue; unit: string | null; qualifier_id: string | null; about_tick: number
+}
+export type WikiSignalLink = { sensor_id: string; carrier_id: string; recipient_id: string; from_tick: number | null; until_tick: number | null }
+export type SignalTransport = 'at_dispatch' | 'through_receipt'
 type AbilityUse = { ability_id: string; actor_id: string }
 export type EventDatePrecision = 'exact' | 'bounded' | 'unknown'
 export const eventSignificances = { major: 'Major', minor: 'Minor' } as const
@@ -391,6 +397,14 @@ export function getWikiAuthorityFindingEvidence(worldId: string, evaluationId: s
     + new URLSearchParams({ section, offset: String(offset), limit: '5', historical: 'true' }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export type WikiArticle = {
+  sensor_samples?: (WikiSignalReading & { entry_id: string; learned_at: number })[]
+  signals?: {
+    links: (WikiSignalLink & { id: string })[]
+    captures: (WikiSignalReading & { subject_id: string; sensor_id: string; source_kind: 'assertion' | 'claim' | 'sample'
+      source_id: string; edit: number; author_only: boolean
+      deliveries: (Omit<WikiSignalLink, 'sensor_id'> & { id: string; observer_id: string; learned_at: number
+        observation_id: string | null; transport: SignalTransport; link_id: string })[] })[]
+  }
   artifact_knowledge?: WikiArtifactKnowledge[]
   more_artifact_knowledge?: boolean
   mechanism_rules?: WikiRuleRevision[]
@@ -451,6 +465,13 @@ export type WikiArticle = {
   place_path_needs_review?: boolean
   enclosing_territories?: { place_id: string; territory_id: string }[]
   layout?: WikiPlaceLayout
+  route_choices?: Pick<WikiConnection, 'id' | 'name' | 'from_place' | 'to_place' | 'from_tick' | 'until_tick' | 'bidirectional'>[]
+  recent_proposals?: { id: string; edit: number; revision: string; tick: number }[]
+  position_history?: {
+    frame: WikiLayoutFrame | null
+    records: { id: string; edit: number; source: string; occurrence: string | null
+      point: WikiWaypoint & WikiBounds & { layout_id: string; place_id: string; from_tick: number } }[]
+  }
   image_map?: WikiImageMap
   legacy_location_review?: boolean
   observations: WikiObservation[]
@@ -527,6 +548,10 @@ export type WikiCanonicalCommand = WikiCanonicalBasis & (
   | { op: 'correct_event_boundary'; intent: 'canonical_history'; revision_id: string; event_id: string;
       active: boolean; end_relation?: 'same_boundary' })
 export type WikiCommand =
+  | { op: 'capture_signal'; sensor_id: string; about_tick: number; source_kind: 'assertion' | 'claim' | 'sample'
+      source_id: string; sample?: { entry_id: string; field: string; qualifier_id?: string; value: WikiValue; author_only: boolean } }
+  | { op: 'deliver_signal'; capture_id: string; link_id: string; learned_at: number; observer_id: string; transport: SignalTransport }
+  | { op: 'record_position'; subject_id: string; tick: number; place_id: string; point_id: string; source_id: string; occurrence_id?: string }
   | WikiCanonicalCommand
   | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];

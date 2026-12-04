@@ -64,7 +64,8 @@ def capture_numeric_read(entry, ref, field, qualifier, tick):
         "citation_id": str(fact.citation_id) if fact.citation_id else None}
         for fact in WikiAssertion.objects.filter(pk__in=ids).order_by("pk")]
     kind, unit = (("quantity", qualifier["id"]) if field in ("resource_amount", "movement_amount") else
-        field_type(ref["kind"], field, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[field].many))
+        field_type(ref["kind"], field, ("ref", qualifier["kind"]) if qualifier else None,
+                   FIELDS[field].many or len(FIELDS[field].target_kinds) > 1))
     atoms = []
     for value in values:
         # W1 emits a scalar "unknown" placeholder when the scoped search

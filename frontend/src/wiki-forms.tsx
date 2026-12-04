@@ -358,7 +358,7 @@ export function CitationInput({ entries, initial, name = 'citation_id', label = 
     initial={initial ?? undefined} required={false} />
 }
 
-function QualifierInput({ field, entries, name, initial }: {
+export function QualifierInput({ field, entries, name, initial }: {
   field: WikiField; entries: WikiEntry[]; name: string; initial?: string | null
 }) {
   if (!field.qualifier_kind) return null

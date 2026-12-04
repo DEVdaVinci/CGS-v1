@@ -59,6 +59,24 @@ class TemporalFrameTests(TransactionTestCase):
     def compute(self, definition):
         return compute_working_frame(self.world, self.owner.pk, definition, self.bindings, 7, self.edit, {})
 
+    @override_settings(WIKI_POSITION_WRITES=True)
+    def test_captured_route_replays_without_canonical_geometry_after_edited_connection(self):
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            self.corpus(exact=True)
+            self.origin, self.destination = self.entry("Court"), self.entry("Hall")
+            self.fact(self.holder, "located_in", self.origin)
+            route, position = action_fixtures.ActionCompositionTests.crossing(self)
+            self.apply({**position, "tick": 7})
+            definition = self.definition(self.cost("6"), action_fixtures.ActionCompositionTests.leg(self, route))
+            result, captured = self.compute(definition)
+            self.assertTrue(result["allowed"], result["code"])
+            self.assertEqual(result["effects"][1]["arguments"]["arrival_x"]["decimal"], "75")
+            self.apply({**route, "until_tick": 7})
+            with self.assertNumQueries(0):
+                self.assertEqual(replay_working_frame(captured), (result, captured))
+            self.assertEqual(self.evaluate(definition, tick=7)[1], "CONNECTION_INACTIVE")
+
     def test_exact_occurrence_balance_is_used_and_pure_replay_keeps_it_after_correction(self):
         with self.runtime() as (admin, previous, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])

@@ -37,6 +37,11 @@ def known_entry_query(observer, learned_by, *, captured_at=None):
     refs = eligible_artifacts(observer, learned_by, captured_at=captured_at).filter(
         public_refs__contains=Func(OuterRef("id"), function="jsonb_build_array"))
     visible = Q(pk=observer.pk) | Q(pk__in=discoveries.values("subject_id")) | Q(pk__in=reports.values("known_entries")) | Q(Exists(refs))
+    from django.conf import settings
+    if settings.WIKI_SIGNAL_WRITES:
+        from .wiki_signals import eligible_samples
+        samples = eligible_samples(observer, learned_by, captured_at=captured_at)
+        visible |= Q(Exists(samples.filter(capture__snapshot__refs__contains=Func(OuterRef("id"), function="jsonb_build_array"))))
     for relation in ("assertion", "claim"):
         for field in ("entry_id", "qualifier_id", *(["speaker_id"] if relation == "claim" else [])):
             visible |= Q(pk__in=observations.values(relation + "__" + field))

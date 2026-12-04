@@ -138,16 +138,20 @@ def save_rule_revision(wiki, command):
 
     if definition["purpose"] in ("use", "mechanism"):
         from django.conf import settings
-        if not getattr(settings, "WIKI_MODIFIER_SUPPORT_WRITES", False):
-            pending = [definition]
-            while pending:
-                value = pending.pop()
-                if isinstance(value, dict):
-                    if value.get("operator") == "O22" and "combination" in value.get("bindings", {}):
-                        raise CgsError(503, "STATUS_SUPPORT_UNAVAILABLE", "Shared status support needs a compatible runtime.")
-                    pending.extend(value.values())
-                elif isinstance(value, list):
-                    pending.extend(value)
+        from .wiki_mechanisms import nodes, roots
+        from .models import WikiConnection
+        connections = set()
+        for root in roots(definition):
+            for node in nodes(root):
+                if node.get("operator") == "O22" and "combination" in node["bindings"] and not settings.WIKI_MODIFIER_SUPPORT_WRITES:
+                    raise CgsError(503, "STATUS_SUPPORT_UNAVAILABLE", "Shared status support needs a compatible runtime.")
+                if node.get("operator") == "O21" and "connection" in node["bindings"]:
+                    if not settings.WIKI_POSITION_WRITES:
+                        raise CgsError(503, "POSITION_UNAVAILABLE", "Waypoint movement needs a compatible runtime.")
+                    connections.add(node["bindings"]["connection"]["value"]["value"])
+        if connections and WikiConnection.objects.filter(pk__in=connections, from_layout__place__wiki=wiki,
+                to_layout__place__wiki=wiki).count() != len(connections):
+            reject("INVALID_CONNECTION", "Choose a connection in this world.")
 
     family_id = definition["family"]
     previous_id = command["supersedes"]

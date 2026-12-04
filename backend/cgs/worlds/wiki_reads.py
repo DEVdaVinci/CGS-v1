@@ -12,7 +12,7 @@ from .models import (
 )
 from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
 from .wiki_events import event_bounds
-from .wiki_layouts import place_layout
+from .wiki_layouts import place_layout, position_authoring, route_choices
 from .wiki_maps import describe_image_map
 from .wiki_rule_revisions import latest_ability_rules
 from .wiki_retention import describe_retention
@@ -145,6 +145,12 @@ def _known_entries(observer, at, *, captured_at=None):
     lessons = eligible_artifacts(observer, at, captured_at=captured_at).values_list("public_refs", flat=True).iterator(chunk_size=100)
     for identities in lessons:
         known.update(identities)
+    from django.conf import settings
+    if settings.WIKI_SIGNAL_WRITES:
+        from .wiki_signals import eligible_samples
+        samples = eligible_samples(observer, at, captured_at=captured_at)
+        for identities in samples.values_list("capture__snapshot__refs", flat=True).iterator(chunk_size=100):
+            known.update(identities)
     return known
 
 
@@ -599,6 +605,9 @@ def _author_article_body(entry, at, identity, account_id):
         "replaced": hasattr(row, "successor")} for row in WikiPropertyValue.objects.filter(subject=entry)
         .select_related("successor").order_by("from_tick", "id")]
     from django.conf import settings
+    if settings.WIKI_SIGNAL_WRITES:
+        from .wiki_signals import author_signals
+        article["signals"] = author_signals(entry)
     if settings.WIKI_PROPERTY_POLICY_WRITES:
         from .models import WikiPropertyModifier
         from .wiki_property_modifiers import describe_modifier
@@ -619,12 +628,30 @@ def _author_article_body(entry, at, identity, account_id):
             str(entry_id) for entry_id in entry.variants.filter(wiki_id=entry.wiki_id, kind__in=ACTORS)
             .order_by("name", "id").values_list("id", flat=True)
         ]
+    if settings.WIKI_POSITION_WRITES:
+        article["route_choices"] = route_choices(entry)
+        revisions = [row["id"] for row in (*article["mechanism_rules"], *article.get("activation_rules", []))]
+        if revisions:
+            from .models import WikiRuleWork
+            from django.db.models import F, Window
+            from django.db.models.functions import RowNumber
+            saved = WikiRuleWork.objects.filter(wiki_id=entry.wiki_id, principal_id=account_id,
+                kind="preview_rule", state="complete", payload__request__definition__kind="saved",
+                payload__request__definition__revision__in=revisions,
+                payload__request__frame__perspective__kind="canon").exclude(payload__has_key="actor_scope")
+            saved = saved.annotate(rank=Window(RowNumber(), partition_by=[F("payload__request__definition__revision")],
+                order_by=[F("created_at").desc(), F("pk").desc()])).filter(rank__lte=10).order_by("-created_at", "-pk")
+            article["recent_proposals"] = [{"id": str(pk), "edit": edit, "revision": revision, "tick": tick}
+                for pk, edit, revision, tick in saved.values_list("pk", "source_edit",
+                    "payload__request__definition__revision", "payload__request__frame__time__terms__0__tick")]
     if at is None:
         article["relationship_history"] = _relationship_history(entry)
         return article
     from .wiki_temporal_consumers import dated_author_state
     state = dated_author_state(entry, account_id, history["base_edit"], at)
     values = state["values"]
+    if settings.WIKI_POSITION_WRITES and entry.kind in FIELDS["located_in"].kinds:
+        article["position_history"] = position_authoring(entry, at, values)
     article.update(values=values, propositions=propositions_for(entry, at),
                    incoming_links=state.get("incoming_links") if "incoming_links" in state else incoming_links(entry, at))
     if entry.kind in ACTORS:
@@ -688,6 +715,8 @@ def read_artifact_knowledge(world_id, account_id, entry_id, at=None, view_as=Non
 
 
 def _character_article(entry, observer, at, visible_ids):
+    from django.conf import settings
+    from .wiki_signals import delivered_samples
     from .wiki_artifact_knowledge import artifact_metadata, eligible_artifacts
     observations = _observations_about(entry).filter(observer=observer, learned_at__lte=at)
     knowledge = [_serialize_observation(o, visible_ids=visible_ids) for o in observations if observation_visible(o, visible_ids)]
@@ -696,6 +725,8 @@ def _character_article(entry, observer, at, visible_ids):
         lessons, more_lessons = artifact_metadata(eligible_artifacts(observer, at), available=visible_ids)
     return {
         "entry": _describe_entry(entry), "observations": knowledge,
+        **({"sensor_samples": list(delivered_samples(observer, at, visible_ids))}
+           if settings.WIKI_SIGNAL_WRITES and entry.pk == observer.pk else {}),
         "artifact_knowledge": lessons, "more_artifact_knowledge": more_lessons,
         "last_sightings": _last_sightings(entry, at, knowledge),
         "propositions": propositions_for(entry, at, observer, visible_ids),

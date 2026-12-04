@@ -1,7 +1,7 @@
 import { createContext, useContext, useState } from 'react'
 import { Actions, TimeInput, type FormActions } from './wiki-forms'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
-import type { WikiEntry, WikiField, WikiRuleRevision, WikiStage } from './wiki-api'
+import type { WikiArticle, WikiEntry, WikiField, WikiRuleRevision, WikiStage } from './wiki-api'
 import { StageEditor } from './wiki-stages'
 import { invokeNode } from './wiki-mechanism-types'
 
@@ -34,12 +34,14 @@ function fresh(operator: string): Expr {
 }
 
 export const StatusSupportEnabled = createContext(false)
+export const RouteChoices = createContext<WikiArticle['route_choices']>(undefined)
 
 export function EffectEditor({ node, onChange, entries, fields, roles, depth = 0, stages, mechanisms }: {
   node: Expr; onChange: (next: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; roles: Record<string, string>; depth?: number
   stages?: WikiStage[]; mechanisms?: WikiRuleRevision[]
 }) {
   const supportEnabled = useContext(StatusSupportEnabled)
+  const routes = useContext(RouteChoices)
   if (node.kind !== 'call') return <p role="alert">This effect needs an operation.</p>
   const context = { entries, fields, roles, stages, mechanisms, depth: depth + 1 }
   const bindings = { ...(['O16', 'O21', 'O22'].includes(node.operator)
@@ -110,7 +112,30 @@ export function EffectEditor({ node, onChange, entries, fields, roles, depth = 0
             ? { ...remaining, combination: text('any_active'), contributor: reference('item') } : remaining })
         }} /> Show one status while any supplying item is active
       </label>}
-      {Object.keys(bindings).filter(key => !['field', 'relation', 'combination'].includes(key)).map(key => expression(key,
+      {node.operator === 'O21' && (routes || bindings.connection) && <label className="field">Movement route
+        <select value={key('connection') ? key('connection') + '/' + key('reverse') : ''} disabled={!routes}
+          onChange={event => {
+            const [id, direction] = event.currentTarget.value.split('/')
+            const route = routes?.find(row => row.id === id)
+            const reverse = direction === 'true'
+            const { connection: _connection, reverse: _reverse, ...remaining } = bindings
+            onChange({ ...node, bindings: route ? { ...remaining, connection: text(id), reverse: constant('boolean', { value: reverse }),
+              destination: reference('place', reverse ? route.from_place : route.to_place) } : remaining })
+          }}>
+          <option value="">Place only</option>
+          {bindings.connection && !routes?.some(route => route.id === key('connection')) &&
+            <option value={key('connection') + '/' + key('reverse')}>Saved route unavailable</option>}
+          {routes?.flatMap(route => [false, true].map(reverse => {
+            const places = [route.from_place, route.to_place].map(id => entries.find(entry => entry.id === id)?.name ?? id)
+            return <option key={route.id + '/' + reverse} value={route.id + '/' + reverse}>
+              {route.name} · {(reverse ? places.reverse() : places).join(' → ')} · {reverse ? 'Reverse' : 'Forward'}
+              {reverse && !route.bidirectional ? ' (one-way restriction)' : ''} · from {route.from_tick}{route.until_tick === null ? '' : ' until ' + route.until_tick}
+            </option>
+          }))}
+        </select>
+        {bindings.connection && <small>Requires a recorded departure waypoint at the preview time. Check each leg separately.</small>}
+      </label>}
+      {Object.keys(bindings).filter(key => !['field', 'relation', 'combination', 'connection', 'reverse'].includes(key)).map(key => expression(key,
         ({ payer: 'Payer', subject: 'Effect subject', resource: 'Cost resource', amount: 'Cost formula', value: 'Proposed value',
           delta: 'Signed delta', source: 'Relationship source', target: 'Relationship target', qualifier: 'Slot qualifier',
           coverage: 'Complete relationship history', destination: 'Move destination', status: 'Status definition',

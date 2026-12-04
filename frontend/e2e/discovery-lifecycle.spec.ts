@@ -189,7 +189,8 @@ test('native eight-record discovery benchmark separates retrieval from scope and
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   const source = readFileSync(new URL('./fixtures/wiki_discovery_gold.py', import.meta.url), 'utf8')
   function fixture(mode: string, data: object = {}) {
-    const env = { CGS_E2E_ALLOW_FIXTURES: '1', CGS_E2E_FIXTURE_MODE: mode, CGS_E2E_FIXTURE_DATA: JSON.stringify(data) }
+    const env = { CGS_E2E_ALLOW_FIXTURES: '1', CGS_E2E_FIXTURE_MODE: mode, CGS_E2E_FIXTURE_DATA: JSON.stringify(data),
+      CGS_E2E_USERNAME: process.env.CGS_E2E_USERNAME ?? 'e2e-owner' }
     const output = execFileSync('docker', ['exec', '-i', container!, 'python', 'manage.py', 'shell'], {
       input: `import os\nos.environ.update(${JSON.stringify(env)})\n` + source, encoding: 'utf8', timeout: 150_000,
     })
@@ -198,8 +199,11 @@ test('native eight-record discovery benchmark separates retrieval from scope and
   const data = fixture('seed')
   expect(data.native).toEqual({ candidates: 9, retrieved: 7, correct_bindings: 7, gold: 7 })
   expect(data.baseline).toEqual({ candidates: 5, retrieved: 3, correct_bindings: 2 })
-  await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  const root = await page.goto('/')
+  expect(root?.status()).toBe(200)
+  if (process.env.CGS_E2E_EXPECTED_ASSET) expect(await root!.text()).toContain(process.env.CGS_E2E_EXPECTED_ASSET)
+  if (process.env.CGS_E2E_EXPECTED_CSS) expect(await root!.text()).toContain(process.env.CGS_E2E_EXPECTED_CSS)
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByRole('searchbox', { name: 'Find a world', exact: true }).fill(data.title)
@@ -217,6 +221,8 @@ test('native eight-record discovery benchmark separates retrieval from scope and
   await scope.getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
   const gold: Record<string, string[]> = { D1: ['P'], D2: ['P'], D3: [], D4: ['B', 'N'], D5: ['B'], D6: [], D7: ['G'], D8: ['U'] }
+  const started = performance.now()
+  const decisions = []
   for (const [name, rules] of Object.entries(gold)) {
     const event = page.getByRole('article', { name, exact: true })
     for (const rule of rules) {
@@ -225,6 +231,7 @@ test('native eight-record discovery benchmark separates retrieval from scope and
       const candidate = event.getByRole('region', { name: action + ' for ' + owner, exact: true })
       const actor = { D1: 'A', D2: 'B', D4: 'D', D5: 'E', D7: 'G', D8: 'H' }[name]!
       await expect(candidate).toContainText('Proposed ' + (['G', 'U'].includes(rule) ? 'holder' : 'subject') + ': ' + actor)
+      const opened = performance.now()
       await candidate.getByRole('button', { name: 'Review discovery', exact: true }).click()
       const review = page.getByRole('form', { name: 'Review discovered rule', exact: true })
       if (rule === 'G') await expect(review).toContainText('acquisition finding')
@@ -232,15 +239,19 @@ test('native eight-record discovery benchmark separates retrieval from scope and
       await review.getByLabel('Review reason', { exact: true }).fill(name + ': verified native role and authored scope.')
       await review.getByRole('button', { name: 'Save rule review', exact: true }).click()
       await expect(review).toHaveCount(0)
+      decisions.push({ name, rule, action, elapsedMs: Math.round(performance.now() - opened) })
     }
   }
   const negative = page.getByRole('article', { name: 'D3', exact: true })
+  const rejecting = performance.now()
   await negative.getByRole('region', { name: 'Outside scope for P', exact: true }).getByRole('button', { name: 'Review discovery', exact: true }).click()
   const reject = page.getByRole('form', { name: 'Review discovered rule', exact: true })
   await expect(reject.getByRole('combobox', { name: 'Review decision', exact: true })).toHaveValue('reject')
   await reject.getByLabel('Review reason', { exact: true }).fill('Below the native resource movement threshold.')
   await reject.getByRole('button', { name: 'Save rule review', exact: true }).click()
   await expect(reject).toHaveCount(0)
+  decisions.push({ name: 'D3', rule: 'P', action: 'Reject', elapsedMs: Math.round(performance.now() - rejecting) })
+  const reviewMs = Math.round(performance.now() - started)
   await page.reload()
   await expect(page.getByRole('article', { name: 'D6', exact: true })).toContainText('Finance office')
   await expect(page.getByRole('article', { name: 'D6', exact: true })).toContainText('Office visit')
@@ -254,5 +265,15 @@ test('native eight-record discovery benchmark separates retrieval from scope and
   const savedBorder = after.associations.find((row: { event_id: string; family_id: string }) => row.event_id === data.events['4'] && row.family_id === data.rules.B.family)
   expect(savedBorder.id).toBe(data.associations[0].id)
   expect(savedBorder.bindings.subject.id).toBe(data.people.D)
+  type Decision = { id: string; decision: string; receipt_id: string }
+  const rows = (audit: { events_audit: { reviews: Decision[] }[] }) => audit.events_audit.flatMap(event => event.reviews)
+  const existing = rows(data)
+  expect(existing.map(row => row.decision)).toEqual(['manual'])
+  expect(rows(after)).toEqual(expect.arrayContaining(existing))
+  const reviews = rows(after).filter(row => !existing.some(prior => prior.id === row.id))
+  expect(reviews.map((row: { decision: string }) => row.decision).sort()).toEqual([...Array(7).fill('accept'), 'reject'])
+  expect(new Set(reviews.map((row: { receipt_id: string }) => row.receipt_id)).size).toBe(8)
+  expect(reviews.every((row: { receipt_id: string }) => row.receipt_id)).toBe(true)
+  console.log('W2_REVIEW_TIMING', JSON.stringify({ world: data.world, reviewMs, decisions, receipts: reviews.length }))
   await info.attach('native-gold-browser-service-storage', { body: JSON.stringify(after, null, 2), contentType: 'application/json' })
 })

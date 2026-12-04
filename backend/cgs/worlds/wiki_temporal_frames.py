@@ -115,6 +115,13 @@ class CapturedCompiler(MechanismCompiler):
 
 
 class CapturedFrame(WorkingFrame):
+    def traversal(self, subject, connection):
+        key = f"{subject}/{connection}"
+        routes = self.snapshot.get("traversals", {})
+        if key not in routes:
+            raise _NeedInput("traversal", (key, subject, connection))
+        return routes[key]
+
     def __init__(self, snapshot, region, readers):
         wiki = SimpleNamespace(pk=UUID(snapshot["world"]), edit_counter=snapshot["source_edit"])
         super().__init__(wiki, snapshot["bindings"], snapshot["tick"])
@@ -383,11 +390,15 @@ def compute_working_frame(world_id, account_id, definition, bindings, tick, sour
                     raise CgsError(409, "STALE_WIKI", "The proposal source changed while it was read.")
                 return result, capture
             except _NeedInput as need:
-                if sum(len(snapshot[key]) for key in ("entries", "library", "reads")) >= 512:
+                if sum(len(snapshot.get(key, {})) for key in ("entries", "library", "reads", "traversals")) >= 512:
                     raise TemporalProfileExceeded("working-frame captured inputs")
                 if need.kind == "entry":
                     entry = entry_for(wiki, need.identity)
                     snapshot["entries"][need.identity] = {"id": str(entry.pk), "kind": entry.kind}
+                elif need.kind == "traversal":
+                    from .wiki_layouts import traversal_snapshot
+                    key, subject, connection_id = need.identity
+                    snapshot.setdefault("traversals", {})[key] = traversal_snapshot(wiki, subject, connection_id, tick)
                 elif need.kind == "revision":
                     revision = WikiRuleRevision.objects.filter(pk=need.identity, family__entry__wiki=wiki, source_edit__lte=source_edit).first()
                     if revision is None or revision.definition["purpose"] != "mechanism":
@@ -401,7 +412,8 @@ def compute_working_frame(world_id, account_id, definition, bindings, tick, sour
                         _, cap = read_author_inherited_temporal_slot(world_id, account_id, subject["id"], field,
                             source_edit=source_edit, qualifier_id=qualifier["id"] if qualifier else None, tick=tick, _whole_collection=many)
                         kind = (("quantity", qualifier["id"]) if field in ("resource_amount", "movement_amount") else
-                            field_type(subject["kind"], field, ("ref", qualifier["kind"]) if qualifier else None, many))
+                            field_type(subject["kind"], field, ("ref", qualifier["kind"]) if qualifier else None,
+                                       many or len(FIELDS[field].target_kinds) > 1))
                         snapshot["reads"][identity] = {"kind": "collection" if many else "temporal", "snapshot": cap, "type": kind}
                     else:
                         snapshot["reads"][identity] = {"kind": "numeric", "value": capture_numeric_read(entry, subject, field, qualifier, tick)}

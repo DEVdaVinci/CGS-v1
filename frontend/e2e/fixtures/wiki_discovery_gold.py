@@ -13,7 +13,7 @@ if os.environ.get("CGS_E2E_ALLOW_FIXTURES") != "1":
     raise RuntimeError("Explicit disposable fixture opt-in is required.")
 mode = os.environ.get("CGS_E2E_FIXTURE_MODE", "seed")
 data = json.loads(os.environ.get("CGS_E2E_FIXTURE_DATA", "{}"))
-owner = get_user_model().objects.get(username="e2e-owner")
+owner = get_user_model().objects.get(username=os.environ.get("CGS_E2E_USERNAME") or "e2e-owner")
 if mode == "seed":
     title = "Native discovery gold " + uuid4().hex[:8]
     _, created = create_world(owner.pk, uuid4(), title)
@@ -53,6 +53,6 @@ for event in WikiEvent.objects.filter(wiki=world).order_by("name"):
     data["events_audit"].append({"id": str(event.pk), "name": event.name, "tick": event.tick, "node_kind": event.node_kind,
         "ability_id": event.ability_id, "performed_by_id": event.performed_by_id,
         "links": list(event.links.values("role", "entry_id", "entry__name", "entry__kind")), "run": str(run.pk), "checked": run.checked,
-        "complete": run.complete, "candidates": list(run.candidates.values("id", "action", "bindings", "inputs", "evidence")),
+        "complete": run.complete, "candidates": list(run.candidates.values("id", "rule_revision_id", "action", "bindings", "inputs", "evidence")),
         "reviews": list(event.rule_reviews.order_by("source_edit").values("id", "decision", "rationale", "before", "after", "receipt_id"))})
 print("CGS_DISCOVERY_GOLD=" + json.dumps(data, default=str))

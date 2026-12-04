@@ -1,7 +1,7 @@
 """Typed ordered proposals over a private working frame; never a Wiki writer."""
 
 from decimal import Decimal, DecimalException, Inexact, localcontext
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from django.db import connection, transaction
 
@@ -133,10 +133,19 @@ def compile_action(definition, *, input_types=None, special_type=None, effect_ca
             if "coverage" in bindings and pure(bindings["coverage"]) != ("boolean", None):
                 raise InvalidExpression("History coverage must be Boolean.")
             return
-        if op == "O21" and set(bindings) == {"subject", "destination"}:
+        if op == "O21" and set(bindings) in ({"subject", "destination"}, {"subject", "destination", "connection", "reverse"}):
             field_type(subject(bindings["subject"]), "located_in", None)
             if pure(bindings["destination"]) != ("ref", "place"):
-                raise InvalidExpression("Movement requires a place destination; point movement needs its position contract.")
+                raise InvalidExpression("Movement requires a place destination.")
+            if "connection" in bindings:
+                identity = text_operand(bindings["connection"])
+                try:
+                    if str(UUID(identity)) != identity:
+                        raise ValueError
+                except (ValueError, TypeError, AttributeError):
+                    raise InvalidExpression("Choose a measured connection.") from None
+                if bindings["reverse"]["kind"] != "const" or pure(bindings["reverse"]) != ("boolean", None):
+                    raise InvalidExpression("Choose a traversal direction.")
             return
         if op == "O22" and bindings.keys() - {"contributor", "combination"} in (
                 {"subject", "status", "duration"}, {"subject", "status", "start", "end"}):
@@ -218,6 +227,7 @@ class WorkingFrame:
         self.authorized_payer_id = bindings.get("holder", {}).get("id")
         self.write_log = []
         self.read_hook = None
+        self.lookup_hook = None
         self.temporal_guard = False
 
     def entry_for(self, identity, kind=None):
@@ -267,8 +277,19 @@ class WorkingFrame:
                       "evidence": [item["id"] for item in evidence], "absent": not atoms}
         return list(atoms), evidence, dependency
 
+    def expression_read(self, subject, field, qualifier):
+        atoms, evidence, dependency = self.read(subject, field, qualifier)
+        if field == "assigned_status" and dependency:
+            for (owner, status), intervals in self.status_intervals.items():
+                if owner == subject["id"] and any(start <= self.tick < end for start, end, _ in intervals):
+                    atom = ref_value({"id": status, "kind": "status_def"})
+                    if atom not in atoms:
+                        atoms.append(atom)
+        return atoms, evidence, dependency
+
     def value(self, node):
-        value, reasons, dependencies = evaluate_expression(node, self.bindings, self.read, special_value=self.special_value)
+        value, reasons, dependencies = evaluate_expression(node, self.bindings, self.expression_read,
+            special_value=self.special_value, lookup_audit=self.lookup_hook)
         self.reasons.extend(reasons)
         self.dependencies.extend(dependencies)
         return value
@@ -279,6 +300,58 @@ class WorkingFrame:
         if len(atoms) != 1 or atoms[0]["kind"] == "unknown":
             raise IncompleteProposal(code, clause, True)
         return atoms[0], evidence
+
+    def traversal(self, subject, connection):
+        from .wiki_layouts import traversal_snapshot
+        return traversal_snapshot(self.wiki, subject, connection, self.tick)
+
+    def traverse(self, subject, origin, destination, arguments, clause):
+        route = self.traversal(subject["id"], arguments["connection"]["value"])
+        if route is None:
+            raise IncompleteProposal("POSITION_UNRESOLVED", clause, True)
+        if route.get("inactive"):
+            raise IncompleteProposal("CONNECTION_INACTIVE", clause)
+        reverse = arguments["reverse"]["value"]
+        if reverse and not route["bidirectional"]:
+            raise IncompleteProposal("CONNECTION_ONE_WAY", clause)
+        start, end = (route["to"], route["from"]) if reverse else (route["from"], route["to"])
+        if not start or not end:
+            raise IncompleteProposal("ENDPOINT_UNRESOLVED", clause, True)
+        if start["place_id"] != origin["id"] or end["place_id"] != destination["id"]:
+            raise IncompleteProposal("CONNECTION_MISMATCH", clause)
+        previous = next((e["arguments"] for e in reversed(self.effects) if e["operator"] == "O21"
+            and e["arguments"]["subject"]["ref"]["id"] == subject["id"]), None)
+        if previous is not None:
+            if "arrival_point" not in previous:
+                raise IncompleteProposal("POSITION_UNRESOLVED", clause, True)
+            if previous["arrival_point"]["ref"]["id"] != start["id"]:
+                raise IncompleteProposal("POSITION_MISMATCH", clause)
+            arguments["position"] = previous["position"]
+        else:
+            observed = route["position"]
+            if not observed or observed["location"] != self.evidence:
+                raise IncompleteProposal("POSITION_UNRESOLVED", clause, True)
+            if observed["point"]["id"] != start["id"] or observed["point"]["layout_id"] != start["layout_id"]:
+                raise IncompleteProposal("POSITION_MISMATCH", clause)
+            if any(observed["point"][key] != start[key] for key in ("x_cm", "y_cm")):
+                raise IncompleteProposal("POSITION_UNRESOLVED", clause, True)
+            arguments["position"] = ref_value({"kind": "position", "id": observed["id"]})
+            arguments["position_source"] = ref_value({"kind": "source", "id": observed["source"]})
+            if observed["occurrence"]:
+                arguments["occurrence"] = ref_value({"kind": "event", "id": observed["occurrence"]})
+        self.evidence = [*self.evidence, arguments["position"]["ref"]]
+        arguments["bidirectional"] = {"kind": "boolean", "value": route["bidirectional"]}
+        arguments["connection_name"] = {"kind": "text", "value": route["name"]}
+        for key in ("from_tick", "until_tick", "length_cm"):
+            if route[key] is not None:
+                arguments[key] = quantity(route[key], "cm" if key == "length_cm" else "tick")
+        for prefix, point in (("departure_", start), ("arrival_", end)):
+            arguments[prefix + "point"] = ref_value({"kind": "waypoint", "id": point["id"]})
+            arguments[prefix + "layout"] = ref_value({"kind": "layout", "id": point["layout_id"]})
+            arguments[prefix + "name"] = {"kind": "text", "value": point["name"]}
+            arguments[prefix + "frame"] = quantity(point["from_tick"], "tick")
+            for key in ("x", "y", "left", "top", "width", "height"):
+                arguments[prefix + key] = quantity(point[key + "_cm"], "cm")
 
     def write(self, subject, field, qualifier, atoms, mode, clause):
         key = self.key(subject, field, qualifier)
@@ -423,10 +496,12 @@ class WorkingFrame:
             subject, destination = refs("subject"), refs("destination")
             before, evidence = self.one(subject, "located_in", None, clause, "ORIGIN_UNRESOLVED")
             self.actual, self.expected, self.evidence = before, ref_value(destination), evidence
+            if "connection" in values:
+                self.traverse(subject, before["ref"], destination, arguments, clause)
             if self.cycle(subject, "located_in", None, destination):
                 raise IncompleteProposal("RELATIONSHIP_CYCLE", clause)
             after = self.validate_value(subject, "located_in", None, ref_value(destination))
-            self.write(subject, "located_in", None, [after], "set", clause)
+            self.write(subject, "located_in", None, [after], "move" if "connection" in values else "set", clause)
             arguments.update(origin=before)
         elif op == "O22":
             start = Decimal(values["start"]["decimal"]) if "start" in values else Decimal(self.tick)

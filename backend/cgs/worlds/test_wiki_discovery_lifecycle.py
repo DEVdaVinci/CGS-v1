@@ -39,6 +39,34 @@ class LifecycleDiscoveryTests(TransactionTestCase):
     def candidate(self, event, rule):
         return WikiDiscoveryRun.objects.filter(event_id=event).latest("source_edit").candidates.get(rule_revision__family_id=rule[1]["family"])
 
+    def test_unconditional_scope_reaches_untagged_old_and_new_events_without_choosing_an_ambiguous_actor(self):
+        from .models import WikiEventRulePlan
+        first, second = [self.entry(name, "person") for name in ("First", "Second")]
+        for person in (first, second):
+            self.fact(person, "status", "Cleared")
+        old = self.apply({"op": "record_event", "name": "Before scope", "tick": 1, "performer_ids": [first]})
+        rule = self.declaration(self.entry("Every occurrence", "requirement"), "compliance", call("O03.EQ",
+            call("O02", subject=role("subject"), field=literal("text", value="status")), literal("text", value="Cleared")),
+            {"subject": "character"})
+        self.lifecycle_scope(rule, {"subject": "performer"}, {})
+        self.assertFalse(WikiEventRulePlan.objects.get(rule_family_id=rule[1]["family"]).selectors.exists())
+        previous = self.candidate(old, rule)
+        self.assertEqual((previous.action, previous.bindings["subject"]["id"]), ("add", first))
+        new = self.apply({"op": "record_event", "name": "After scope", "tick": 2, "performer_ids": [second]})
+        current = self.candidate(new, rule)
+        self.assertEqual((current.action, current.bindings["subject"]["id"]), ("add", second))
+        self.apply({"op": "edit_event", "event_id": old, "name": "Both performers", "performer_ids": [first, second]})
+        run = WikiDiscoveryRun.objects.filter(event_id=old).latest("source_edit")
+        alternatives = list(run.candidates.filter(rule_revision__family_id=rule[1]["family"]))
+        self.assertEqual({row.bindings["subject"]["id"] for row in alternatives}, {first, second})
+        self.assertTrue(all(row.evidence["ambiguous"] for row in alternatives))
+        self.assertFalse(WikiEventRuleAssociation.objects.filter(event_id__in=[old, new]).exists())
+        self.apply({"op": "restart_rule_discovery", "event_id": new})
+        repeated = self.candidate(new, rule)
+        self.assertNotEqual(current.pk, repeated.pk)
+        self.assertEqual(repeated.bindings, current.bindings)
+        self.assertTrue(type(previous).objects.filter(pk=previous.pk).exists())
+
     def test_native_gold_corpus_counts_retrieval_scope_and_complete_bindings_separately(self):
         people = {letter: self.entry(letter, "person") for letter in "ABCDEFGH"}
         teller = self.entry("Teller", "person")
@@ -75,6 +103,7 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         baseline = {"finance": "P", "border": "B", "power": "U"}
         baseline_proposed, baseline_retrieved, baseline_bound = [], [], []
         retrieved, applicable, bound, proposed, events = [], [], [], [], {}
+        actions, complete_bindings, fanout = {}, set(), {}
         before = list(WikiAssertion.objects.order_by("pk").values_list("pk", "value"))
         grants_before = list(WikiLearnedAbility.objects.order_by("pk").values_list("pk", "character_id", "ability_id"))
         for number, letter in enumerate("ABCDEFGH", 1):
@@ -99,12 +128,30 @@ class LifecycleDiscoveryTests(TransactionTestCase):
                 command.update(node_kind="action", ability_use={"ability_id": ability, "actor_id": people[letter]})
             events[number] = self.apply(command)
             run = WikiDiscoveryRun.objects.filter(event_id=events[number]).latest("source_edit")
+            self.assertTrue(run.complete)
+            fanout[number] = run.checked
             for candidate in run.candidates.select_related("rule_revision"):
                 name = next(name for name, rule in rules.items() if rule[1]["family"] == str(candidate.rule_revision.family_id))
                 retrieved.append((number, name))
+                self.assertNotIn((number, name), actions, "Each gold pair has exactly one expected binding.")
+                actions[number, name] = candidate.action
+                self.assertFalse(candidate.evidence["ambiguous"])
+                scope = candidate.evidence["scope"]
+                if (scope.get("outcome") or {}).get("value") == {"kind": "boolean", "value": True}:
+                    applicable.append((number, name))
+                expected_actor = dict(gold[number]).get(name)
+                if expected_actor:
+                    primary = "holder" if name in "GU" else "subject"
+                    actor = {"kind": "character", "id": people[expected_actor]}
+                    expected_scope = {primary: actor}
+                    if name == "P":
+                        expected_scope["movement"] = {"kind": "resource_mv", "id": command["target_ids"][0]}
+                    self.assertEqual(candidate.evidence["scope_bindings"], expected_scope)
+                    self.assertEqual(candidate.bindings, {primary: actor})
+                    self.assertEqual(candidate.inputs, {})
+                    complete_bindings.add((number, name))
                 if candidate.action in ("add", "correct", "keep"):
                     proposed.append((number, name))
-                    applicable.append((number, name))
                     primary = "holder" if name in "GU" else "subject"
                     bound.append((number, name, candidate.bindings[primary]["id"]))
             for tag in tags[number]:
@@ -112,7 +159,8 @@ class LifecycleDiscoveryTests(TransactionTestCase):
                 baseline_proposed.append((number, name))
                 if any(expected == name for expected, _ in gold[number]):
                     baseline_retrieved.append((number, name))
-                    if number > 3:
+                    participant = teller if number <= 3 else people[letter]
+                    if participant == people[dict(gold[number])[name]]:
                         baseline_bound.append((number, name))
         expected = {(number, name) for number, labels in gold.items() for name, _ in labels}
         self.assertEqual((len(baseline_proposed), len(baseline_retrieved), len(baseline_bound)), (5, 3, 2))
@@ -120,13 +168,24 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         self.assertEqual(set(applicable), expected)
         self.assertEqual(set(bound), {(number, name, people[letter]) for number, labels in gold.items() for name, letter in labels})
         self.assertEqual(set(proposed), expected)
+        self.assertEqual(complete_bindings, expected)
+        additions = expected - {(4, "B")}
+        self.assertEqual({key for key in actions if actions[key] == "add"}, additions)
+        self.assertEqual({key for key in actions if actions[key] == "correct"}, {(4, "B")})
+        self.assertEqual({key for key in actions if actions[key] == "outside"}, {(3, "P"), (5, "N")})
+        self.assertEqual(sum(fanout.values()), len(retrieved))
+        scoring = {"fanout": fanout, "applicable": len(applicable), "complete_bindings": len(complete_bindings),
+            "proposals": len(proposed), "missed_additions": len(additions - set(proposed)),
+            "erroneous_removals": sum(action == "remove" for action in actions.values()),
+            "corrected_bindings_proposed": sum(action == "correct" for action in actions.values()),
+            "retrieval_only": sorted(set(retrieved) - set(applicable))}
         # New movement facts are fixture writes; discovery adds no changes to
         # any of the pre-existing actor values, grants or historical IDs.
         self.assertEqual(list(WikiAssertion.objects.filter(pk__in=[identity for identity, _ in before]).order_by("pk").values_list("pk", "value")), before)
         self.assertEqual(list(WikiLearnedAbility.objects.order_by("pk").values_list("pk", "character_id", "ability_id")), grants_before)
         self.assertEqual(self.candidate(events[4], rules["B"]).before["bindings"]["subject"]["id"], teller)
         self.assertEqual(self.candidate(events[3], rules["P"]).action, "outside")
-        self.gold_fixture = {"world": self.world, "people": people, "teller": teller, "events": events,
+        self.gold_fixture = {"world": self.world, "people": people, "teller": teller, "events": events, "scoring": scoring,
             "annotations": {str(number): {"tags": tags[number], "participant_order": [teller, people[letter]] if number <= 3 else [people[letter]]}
                 for number, letter in enumerate("ABCDEFGH", 1)},
             "rules": {name: {"revision": rule[0], "family": rule[1]["family"], "entry": rule[1]["entry"]} for name, rule in rules.items()},

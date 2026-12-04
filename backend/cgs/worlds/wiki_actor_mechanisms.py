@@ -48,6 +48,10 @@ class CompositionReader(ActorReader):
 
 
 class ActorWorkingFrame(WorkingFrame):
+    def traversal(self, subject, connection):
+        # Place knowledge alone does not disclose a measured position or a route.
+        return None
+
     def __init__(self, wiki, bindings, tick, reader):
         super().__init__(wiki, bindings, tick)
         self.reader = reader

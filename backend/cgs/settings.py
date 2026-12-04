@@ -95,15 +95,19 @@ WIKI_SCOPED_AUTHORITY_WRITES = os.environ.get("CGS_SCOPED_AUTHORITY_WRITES", "0"
 WIKI_AUTHORITY_ENACTMENT_WRITES = os.environ.get("CGS_AUTHORITY_ENACTMENT_WRITES", "0") == "1"
 WIKI_AUTHORITY_KNOWLEDGE_WRITES = os.environ.get("CGS_AUTHORITY_KNOWLEDGE_WRITES", "0") == "1"
 WIKI_PROPERTY_POLICY_WRITES = (os.environ.get("CGS_PROPERTY_POLICY_WRITES", "0") == "1"
-    and WIKI_SCOPED_AUTHORITY_WRITES and os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH") in ("author-knowledge-v17", "author-knowledge-v18", "author-knowledge-v19", "author-knowledge-v20", "author-knowledge-v21", "author-knowledge-v22"))
+    and WIKI_SCOPED_AUTHORITY_WRITES and os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH") in ("author-knowledge-v17", "author-knowledge-v18", "author-knowledge-v19", "author-knowledge-v20", "author-knowledge-v21", "author-knowledge-v22", "author-knowledge-v23", "author-knowledge-v24"))
 WIKI_WORLD_LAW_WRITES = (os.environ.get("CGS_WORLD_LAW_WRITES", "0") == "1"
-    and WIKI_SCOPED_AUTHORITY_WRITES and os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH") in ("author-knowledge-v18", "author-knowledge-v19", "author-knowledge-v20", "author-knowledge-v21", "author-knowledge-v22"))
+    and WIKI_SCOPED_AUTHORITY_WRITES and os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH") in ("author-knowledge-v18", "author-knowledge-v19", "author-knowledge-v20", "author-knowledge-v21", "author-knowledge-v22", "author-knowledge-v23", "author-knowledge-v24"))
 WIKI_CONTINUITY_WRITES = (os.environ.get("CGS_CONTINUITY_WRITES", "0") == "1"
-    and WIKI_WORLD_LAW_WRITES and os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH") in ("author-knowledge-v19", "author-knowledge-v20", "author-knowledge-v21", "author-knowledge-v22"))
+    and WIKI_WORLD_LAW_WRITES and os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH") in ("author-knowledge-v19", "author-knowledge-v20", "author-knowledge-v21", "author-knowledge-v22", "author-knowledge-v23", "author-knowledge-v24"))
 WIKI_AUTHORITY_RUNTIME_EPOCH = os.environ.get("CGS_AUTHORITY_RUNTIME_EPOCH", "")
-WIKI_RESPONSE_MODEL_WRITES = (WIKI_PROPERTY_POLICY_WRITES and WIKI_AUTHORITY_RUNTIME_EPOCH == "author-knowledge-v22"
+WIKI_RESPONSE_MODEL_WRITES = (WIKI_PROPERTY_POLICY_WRITES and WIKI_AUTHORITY_RUNTIME_EPOCH in ("author-knowledge-v22", "author-knowledge-v23", "author-knowledge-v24")
     and os.environ.get("CGS_RESPONSE_MODEL_WRITES", "0") == "1")
-WIKI_MODIFIER_SUPPORT_WRITES = (WIKI_PROPERTY_POLICY_WRITES and WIKI_AUTHORITY_RUNTIME_EPOCH == "author-knowledge-v22"
+WIKI_MODIFIER_SUPPORT_WRITES = (WIKI_PROPERTY_POLICY_WRITES and WIKI_AUTHORITY_RUNTIME_EPOCH in ("author-knowledge-v22", "author-knowledge-v23", "author-knowledge-v24")
     and os.environ.get("CGS_MODIFIER_SUPPORT_WRITES", "0") == "1")
+WIKI_POSITION_WRITES = (WIKI_MODIFIER_SUPPORT_WRITES and WIKI_AUTHORITY_RUNTIME_EPOCH in ("author-knowledge-v23", "author-knowledge-v24")
+    and os.environ.get("CGS_POSITION_WRITES", "0") == "1")
 WIKI_COMPATIBLE_RUNTIME_ROLE = os.environ.get("CGS_COMPATIBLE_RUNTIME_ROLE", "")
+WIKI_SIGNAL_WRITES = (WIKI_POSITION_WRITES and WIKI_AUTHORITY_RUNTIME_EPOCH == "author-knowledge-v24"
+    and os.environ.get("CGS_SIGNAL_WRITES", "0") == "1")
 WIKI_RETIRED_RUNTIME_ROLES = tuple(filter(None, os.environ.get("CGS_RETIRED_RUNTIME_ROLES", "").split(",")))

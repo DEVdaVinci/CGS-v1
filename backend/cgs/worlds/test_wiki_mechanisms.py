@@ -104,6 +104,103 @@ class MechanismTests(TransactionTestCase):
         unsupported = deepcopy(request); unsupported["inputs"]["mass"] = quantity("2", "cm")["value"]
         self.assertEqual(mechanism_preview(self.world, self.owner.pk, definition, unsupported, [revision])["computation"], "unsupported")
 
+    def device_preview(self, saved, tick=20, **inputs):
+        revision, definition = saved
+        request = {"kind": "preview", "version": 1, "purpose": "mechanism",
+            "subject": {"id": definition["entry"], "kind": "process"},
+            "definition": {"kind": "saved", "revision": revision},
+            "bindings": {"holder": {"id": self.item, "kind": "item"}},
+            "inputs": inputs, "overlay": [], "frame": {"world": self.world, "branch": self.world,
+                "source_edit": self.edit, "perspective": {"kind": "canon"},
+                "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": tick}]}}}
+        rule_validator("Preview").validate(request)
+        result = mechanism_preview(self.world, self.owner.pk, definition, request, [revision])
+        rule_validator("Result").validate(result)
+        return result
+
+    def test_device_charge_and_cooldown_preview_two_distinct_triggers_without_settlement(self):
+        charge = self.entry("Charge", "resource")
+        cooldown = self.entry("Cooling down", "status_def")
+        self.fact(self.item, "resource_amount", "1", qualifier_id=charge, until_tick=24)
+        self.fact(self.item, "resource_amount", "0", qualifier_id=charge, start=24)
+        self.fact(self.item, "assigned_status", cooldown, start=21, until_tick=23)
+        def cooling():
+            return call("O07", subject=role(), field=text("assigned_status"), target=ref("status_def", cooldown),
+                coverage=role("covered"))
+        saved = self.mechanism(roles={"holder": "item", "trigger": "text", "covered": "boolean"},
+            expression=call("O15", cooling(), call("O23"), call("O23",
+                call("O16", payer=role(), resource=ref("resource", charge), amount=quantity("1", charge)),
+                call("O22", subject=role(), status=ref("status_def", cooldown), duration=quantity("3", "tick")),
+                call("O22", subject=role(), status=ref("status_def", self.status), duration=quantity("1", "tick")))),
+            outputs={"trigger": role("trigger"), "cooling": cooling(),
+                "remaining": call("O02", subject=role(), field=text("resource_amount"), qualifier=ref("resource", charge))})
+        before = self.canon()
+        def run(tick, trigger, covered=True):
+            return self.device_preview(saved, tick, trigger=text(trigger)["value"], covered=literal("boolean", value=covered)["value"])
+        for trigger in ("Arrival A", "Arrival B"):
+            result = run(20, trigger)
+            self.assertEqual([row["operator"] for row in result["effects"]], ["O18", "O22", "O22"], result["reasons"][0])
+            debit, delay, immediate = [row["arguments"] for row in result["effects"]]
+            self.assertEqual((debit["holder"]["ref"]["id"], debit["after"]["decimal"]), (self.item, "0"))
+            self.assertEqual((delay["start"]["decimal"], delay["end"]["decimal"]), ("20", "23"))
+            self.assertEqual(immediate["status"]["ref"]["id"], self.status)
+            outputs = result["outcome"]["value"]["members"]
+            self.assertIn(text(trigger)["value"], outputs)
+            self.assertIn(literal("boolean", value=True)["value"], outputs)
+        self.assertEqual(run(21, "Blocked")["effects"], [])
+        self.assertEqual(len(run(23, "Reopened")["effects"]), 3)
+        self.assertEqual(run(24, "Empty")["reasons"][0]["code"], "INSUFFICIENT_RESOURCE")
+        self.assertEqual(run(20, "Uncertain", False)["reasons"][0]["code"], "CONDITIONAL_BRANCHES_UNRESOLVED")
+        self.assertEqual(self.canon(), before)
+
+    def test_repair_only_recharges_when_authored_and_within_declared_limit(self):
+        charge = self.entry("Charge", "resource")
+        damaged = self.entry("Damaged", "status_def")
+        self.fact(self.item, "assigned_status", damaged)
+        self.fact(self.item, "resource_amount", "1", qualifier_id=charge)
+        def balance():
+            return call("O02", subject=role(), field=text("resource_amount"), qualifier=ref("resource", charge))
+        def repair(replenish, maximum):
+            steps = [call("O20", source=role(), target=ref("status_def", damaged), relation=text("assigned_status"))]
+            if replenish:
+                steps.append(call("O15", call("O03.LE", call("O09", balance(), quantity("1", charge)), quantity(maximum, charge)),
+                    call("O23", call("O18", subject=role(), field=text("resource_amount"),
+                        qualifier=ref("resource", charge), delta=quantity("1", charge))), call("O23")))
+            return self.mechanism(roles={"holder": "item"}, outputs={"remaining": balance()}, expression=call("O23", *steps))
+        for replenish, maximum, expected in ((False, "2", "1"), (True, "2", "2"), (True, "1", "1")):
+            saved = repair(replenish, maximum)
+            before = self.canon()
+            result = self.device_preview(saved)
+            self.assertEqual([row["operator"] for row in result["effects"]], ["O20", "O18"] if expected == "2" else ["O20"])
+            self.assertIn(quantity(expected, charge)["value"], result["outcome"]["value"]["members"])
+            self.assertEqual(self.canon(), before)
+
+    def test_parallel_status_lookup_needs_order_and_active_interval(self):
+        def lookup():
+            return call("O07", subject=role(), field=text("assigned_status"), target=ref("status_def", self.status),
+                coverage=literal("boolean", value=True))
+        reader, _ = self.mechanism(roles={"holder": "character"}, outputs={"reading": lookup()})
+        read = self.stage(reader, {"holder": role()}, domain="boolean")
+        def status(start, end):
+            revision, _ = self.mechanism(roles={"holder": "character"}, expression=call("O23",
+                call("O22", subject=role(), status=ref("status_def", self.status),
+                    start=quantity(start, "tick"), end=quantity(end, "tick"))))
+            return self.stage(revision, {"holder": role()}, outputs=False)
+        active = status("20", "23")
+        for stages in ([active, read], [read, active]):
+            self.assertEqual(self.evaluate(self.composed(stages))[:2], (None, "AMBIGUOUS_PARALLEL_READ"))
+        other = lookup()
+        other["bindings"]["target"] = ref("status_def", self.entry("Independent status", "status_def"))
+        separate, _ = self.mechanism(roles={"holder": "character"}, outputs={"reading": other})
+        independent = self.stage(separate, {"holder": role()}, domain="boolean")
+        for stages in ([active, independent], [independent, active]):
+            self.assertTrue(self.evaluate(self.composed(stages))[0])
+        for start, end in (("17", "20"), ("21", "23")):
+            self.assertTrue(self.evaluate(self.composed([status(start, end), read]))[0])
+        read["entry"] = milestone(active)
+        action = self.composed([active, read], expression=call("O15", output(read), call("O23", self.cost("1")), call("O23", self.cost("99"))))
+        self.assertTrue(self.evaluate(action)[0])
+
     def test_survey_join_and_typed_fallback_read_either_reader(self):
         revision = self.reader()
         anchor = self.stage(revision, {"value": quantity("1", "mark")})

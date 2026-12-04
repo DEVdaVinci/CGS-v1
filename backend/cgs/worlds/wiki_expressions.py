@@ -90,8 +90,16 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
             qualifier = child(bindings["qualifier"]) if "qualifier" in bindings else None
             result = typed_read(node, subject[1], qualifier, op == "O07") if typed_read else read_type(subject[1], field["value"]["value"], qualifier, op == "O07")
             if op == "O07":
-                if "target" not in bindings or "coverage" not in bindings or child(bindings["target"]) != result:
+                if "target" not in bindings or "coverage" not in bindings:
                     raise InvalidExpression("Choose a compatible link target and coverage predicate.")
+                target = child(bindings["target"])
+                if result == ("ref", "entity"):
+                    from .wiki_schema import ACTORS, FIELDS
+                    kinds = ACTORS if target == ("ref", "character") else (target[1],)
+                    if target[0] != "ref" or not set(kinds) <= set(FIELDS[field["value"]["value"]].target_kinds):
+                        raise InvalidExpression("Choose a compatible relationship endpoint.")
+                elif target != result:
+                    raise InvalidExpression("Choose a compatible relationship endpoint.")
                 if child(bindings["coverage"]) != ("boolean", None):
                     raise InvalidExpression("Lookup coverage must be Boolean.")
                 return "boolean", None
@@ -192,7 +200,11 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
             certificate = None
             if target["kind"] == "unknown":
                 value = unknown
-            elif target in values:
+            elif target in values or (target["kind"] == "ref" and any(
+                    atom["kind"] == "ref" and atom["ref"]["id"] == target["ref"]["id"] and
+                    (atom["ref"]["kind"] == "entity" or "character" in (atom["ref"]["kind"], target["ref"]["kind"])
+                     and {atom["ref"]["kind"], target["ref"]["kind"]} <= {"character", "person", "organism"})
+                    for atom in values)):
                 value = {"kind": "boolean", "value": True}
             elif any(value["kind"] == "unknown" for value in values):
                 value = unknown
