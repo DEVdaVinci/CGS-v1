@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test'
 import type { WikiEvent, WikiView } from '../src/wiki-api'
+import { activate, activationDiagnostic, inspectActivation, journeyInput, submitEditor } from './form-activation'
 
 test('discovers a missing event rule and repairs its actor binding through reviewed saves', async ({ page }, info) => {
-  test.setTimeout(210_000)
+  test.setTimeout(activationDiagnostic ? 300_000 : 210_000)
   page.setDefaultTimeout(10_000)
   await page.goto('/')
   await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
@@ -81,12 +82,25 @@ test('discovers a missing event rule and repairs its actor binding through revie
     await form.getByRole('button', { name: 'Save event scope', exact: true }).click()
     await expect(form).toHaveCount(0)
     if (name === 'Site access') {
-      await page.getByRole('button', { name: 'Edit event discovery scope', exact: true }).click()
+      const trigger = page.getByRole('button', { name: 'Edit event discovery scope', exact: true })
       const reopened = page.getByRole('form', { name: 'Edit event discovery scope', exact: true })
+      await inspectActivation(page, info, wiki, {
+        label: 'edit-event-discovery-scope', trigger, form: reopened,
+        usable: reopened.getByRole('group', { name: 'Role 2', exact: true }).getByLabel('Input name', { exact: true }),
+        verify: async () => {
+          await expect(reopened.getByRole('group', { name: 'Role 2', exact: true }).getByLabel('Input name', { exact: true })).toHaveValue('site')
+          await expect(reopened.getByRole('combobox', { name: 'Scope source', exact: true })).toHaveValue(ids['Scope ledger'])
+        },
+      })
+      await activate(trigger, journeyInput ?? 'pointer')
       await expect(reopened.getByRole('group', { name: 'Role 2', exact: true }).getByLabel('Input name', { exact: true })).toHaveValue('site')
       await expect(reopened.getByRole('combobox', { name: 'Scope source', exact: true })).toHaveValue(ids['Scope ledger'])
-      await reopened.getByRole('button', { name: 'Save event scope', exact: true }).click()
-      await expect(reopened).toHaveCount(0)
+      const save = reopened.getByRole('button', { name: 'Save event scope', exact: true })
+      if (journeyInput) await submitEditor(page, wiki, reopened, save, journeyInput)
+      else {
+        await save.click()
+        await expect(reopened).toHaveCount(0)
+      }
     }
   }
   await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
@@ -114,13 +128,25 @@ test('discovers a missing event rule and repairs its actor binding through revie
   await expect(event.getByRole('region', { name: 'Missing rule for Site access', exact: true })).toBeVisible()
   await event.getByRole('region', { name: 'Event rule discovery', exact: true }).screenshot({ path: info.outputPath('independent-discovery.png') })
   async function review(region: string, reason: string, reject = false) {
-    await event.getByRole('region', { name: region, exact: true }).getByRole('button', { name: 'Review discovery', exact: true }).click()
+    const trigger = event.getByRole('region', { name: region, exact: true }).getByRole('button', { name: 'Review discovery', exact: true })
     const review = page.getByRole('form', { name: 'Review discovered rule', exact: true })
+    if (region === 'Binding correction for Border permit' && reason === 'Traveler performed this crossing.') await inspectActivation(page, info, wiki, {
+      label: 'review-discovered-rule', trigger, form: review, usable: review.getByLabel('Review reason', { exact: true }),
+      verify: async () => {
+        await expect(review).toContainText('Scope evidence')
+        await expect(review.getByLabel('Review reason', { exact: true })).toHaveValue('')
+      },
+    })
+    await activate(trigger, journeyInput ?? 'pointer')
     await expect(review).toContainText('Scope evidence')
     if (reject) await review.getByRole('combobox', { name: 'Review decision', exact: true }).selectOption('reject')
     await review.getByLabel('Review reason', { exact: true }).fill(reason)
-    await review.getByRole('button', { name: 'Save rule review', exact: true }).click()
-    await expect(review).toHaveCount(0)
+    const save = review.getByRole('button', { name: 'Save rule review', exact: true })
+    if (journeyInput) await submitEditor(page, wiki, review, save, journeyInput)
+    else {
+      await save.click()
+      await expect(review).toHaveCount(0)
+    }
   }
   await review('Binding correction for Border permit', 'Traveler performed this crossing.')
   await review('Missing rule for Site access', 'The recorded site-proximity facet establishes the scope.')

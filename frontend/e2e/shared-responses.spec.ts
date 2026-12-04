@@ -1,10 +1,11 @@
 import { expect as baseExpect, test, type Page } from '@playwright/test'
 import type { WikiView } from '../src/wiki-api'
+import { activate, activationDiagnostic, inspectActivation, journeyInput, submitEditor } from './form-activation'
 
 const expect = baseExpect.configure({ timeout: 30_000 })
 
 test('authors one shared response for two abilities, preserves history and traces interception', async ({ page }, info) => {
-  test.setTimeout(180_000)
+  test.setTimeout(activationDiagnostic ? 300_000 : 180_000)
   page.setDefaultTimeout(10_000)
   await page.goto('/')
   await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
@@ -51,8 +52,12 @@ test('authors one shared response for two abilities, preserves history and trace
     ids[name] = new URL(page.url()).searchParams.get('entry')!
   }
   async function finish(form: ReturnType<Page['getByRole']>) {
-    await form.getByRole('button', { name: 'Save declaration', exact: true }).click()
-    await expect(form).toHaveCount(0)
+    const save = form.getByRole('button', { name: 'Save declaration', exact: true })
+    if (journeyInput) await submitEditor(page, wiki, form, save, journeyInput)
+    else {
+      await save.click()
+      await expect(form).toHaveCount(0)
+    }
   }
   for (const name of ['Sensitivity', 'Warmth']) {
     await native(name, 'Property definition')
@@ -78,14 +83,27 @@ test('authors one shared response for two abilities, preserves history and trace
   for (const [name, kind, destination, coefficient] of subjects) {
     await open(name, kind, destination)
     for (const [property, amount] of [['Sensitivity', coefficient], ['Warmth', '0']]) {
-      await page.getByRole('button', { name: 'Record property value', exact: true }).press('Enter')
+      const trigger = page.getByRole('button', { name: 'Record property value', exact: true })
       const form = page.getByRole('form', { name: 'Record property value' })
+      if (name === 'Ceramic tile' && property === 'Sensitivity') await inspectActivation(page, info, wiki, {
+        label: 'record-property', trigger, form, usable: form.getByRole('combobox', { name: 'Property', exact: true }),
+        verify: async () => {
+          await expect(form).toContainText('Ceramic tile')
+          await expect(form.getByRole('option', { name: 'Sensitivity', exact: true })).toHaveCount(1)
+          await expect(form.getByLabel('Value', { exact: true })).toHaveValue('')
+        },
+      })
+      await activate(trigger, journeyInput ?? 'keyboard')
       await form.getByRole('combobox', { name: 'Property', exact: true }).selectOption({ label: property })
       await form.getByLabel('Value', { exact: true }).fill(amount)
       await form.getByLabel('Effective from', { exact: true }).fill('0')
       await form.getByRole('combobox', { name: 'Property source', exact: true }).selectOption({ label: 'Property ledger' })
-      await form.getByRole('button', { name: 'Save property value' }).click()
-      await expect(form).toHaveCount(0)
+      const save = form.getByRole('button', { name: 'Save property value' })
+      if (journeyInput) await submitEditor(page, wiki, form, save, journeyInput)
+      else {
+        await save.click()
+        await expect(form).toHaveCount(0)
+      }
     }
   }
   for (const [ability, amount, distribution] of [['Fireball', '4', 'zone'], ['Beam', '6', 'contacts']]) {
@@ -139,8 +157,15 @@ test('authors one shared response for two abilities, preserves history and trace
     await expect(library).toContainText(`Declaration revision ${revision}`)
     await expect(page.getByRole('region', { name: 'Shared response history' })).toContainText('Beam preview')
     const edit = library.getByRole('button', { name: 'Edit shared response' })
-    await edit.press('Enter')
     const form = page.getByRole('form', { name: 'Edit shared response' })
+    if (revision === 1) await inspectActivation(page, info, wiki, {
+      label: 'edit-shared-response', trigger: edit, form, usable: form.getByLabel('Output marks per exposure mark at sensitivity 1'),
+      verify: async () => {
+        await expect(form.getByRole('combobox', { name: 'Stimulus', exact: true })).toHaveValue(ids.Thermal)
+        await expect(form.getByLabel('Output marks per exposure mark at sensitivity 1')).toHaveValue('1')
+      },
+    })
+    await activate(edit, journeyInput ?? 'keyboard')
     await expect(form).toBeVisible()
     return form
   }

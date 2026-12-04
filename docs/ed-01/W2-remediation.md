@@ -271,15 +271,28 @@ W2-06/07, G4 Integration 19. E3167. B shared-responses 81–83 and B rule-discov
 
 Evidence. Thermal pointer attempts missed two forms. The committed keyboard journey and separate pointer open/cancel checks passed. Discovery missed its edit form once. These observations do not identify a product fault or a test fault.
 
-- [ ] F09-1 Use the same saved revision and prerequisites for pointer and keyboard. Record first attempt, any second activation, time to usable form, errors, stale draft and duplicate submissions. An extended timeout or replacing clicks with Enter cannot count as pointer proof.
-- [ ] F09-2 Proposed repeatability check per affected control is ten first activations per input method under ordinary load and ten under concurrent refresh. Each opens exactly one correct, usable form with expected focus and data. Preserve the initial failure trace even when a retry succeeds.
-- [ ] F09-3 Complete one full thermal edit and one discovery review per input method through reopen. If the harness was at fault, show why the new synchronization observes real readiness. If unexplained failures persist, leave the issue open with frequency and environment rather than declaring it fixed.
+**F09 first probe.** Reuse actual saved Thermal and discovery fixtures. The measured controls are Record property value, Edit shared response, Edit event discovery scope and Review discovery. Open and cancel at the same saved edit under pointer and keyboard, expecting the workspace focus target and the correct usable controls and values. For the concurrent condition, issue overlapping same-revision reads of the relevant article or Timeline. Record trusted events, first usable time, any retry, page errors, source edit and write requests. Full journeys use each input to submit and verify one idempotency key per save, then reopen through the established article and Timeline paths. The first disposable pointer pilot passed both journeys on the byte-verified 8104 build in 157.642 host seconds. The intermittent cause remains unknown. Retain the older failed traces.
+
+- [x] F09-1 Pointer and keyboard used the same saved revision and controls in each fixture. The native event trace counted one trusted activation, expected focus and the correct initial values. The source edits stayed fixed through the open/cancel loops, with zero writes and zero page errors. Full saves each sent one request with an idempotency key.
+- [x] F09-2 At disposable port 8104, `f09-matrix-pointer` opened all 160 forms on the first activation. Each control passed ten samples per input method and load condition. Every concurrent sample overlapped a real read of the same article or Timeline. The historical installed failure traces are retained. All 160 samples used a single activation.
+- [x] F09-3 The complete thermal edit and discovery review passed through article and Timeline reopen with each input method. The tested candidate had zero observed misses. The older miss cause remains unknown. Retain the same instrumentation for the final and installed checks.
+
+| Control | Source edit | Ordinary pointer / keyboard median ms | Concurrent pointer / keyboard median ms |
+| --- | ---: | ---: | ---: |
+| Record property value | 19 | 90.4 / 45.9 | 91.6 / 49.7 |
+| Edit shared response | 32 | 71.6 / 51.4 | 87.4 / 56.8 |
+| Edit event discovery scope | 15 | 86.2 / 56.0 | 92.5 / 66.2 |
+| Review discovery | 18 | 79.8 / 50.9 | 77.1 / 55.3 |
+
+The longest measured first usable form took 114.7 ms. The matrix and full pointer journeys took 230.764 host seconds. The separate complete keyboard journeys took 154.480 host seconds. Raw first-activation JSON, screenshots and exit receipts are in `f09-matrix-pointer` and `f09-keyboard-reopen`. This package adds verification instrumentation. It applies no product correction. No rerun followed a failed candidate gate. Account-wide 7-day use read 61% at opening and close, with no observable change at that precision.
 
 ### F10 · Set and verify an interactive operating envelope
 
 NFR-03/05, V12, G5 44 and performance review. E3128–3141,3157–3159. Work_budget 26–32.
 
 Evidence. The retained medians were 373 ms for one correction, 369 ms with 2,000 unrelated entries, 759 ms for four affected grants and about 1.9 s for actor preview. These measurements do not establish large-world capacity or an approved user wait.
+
+**F10 proposed release ceilings.** The local i9-13900H host supplies Docker Desktop with 20 logical CPUs and 8,131,878,912 bytes of memory. Use a dedicated disposable PostgreSQL and measure the restricted runtime, worker and database together. For the listed 1/4 affected, 2,000-unrelated and matched historical cases, propose 2 s warm interactive p95. For the paired actor preview, propose 4 s. For the boundary and larger history/fan-out workloads, propose visible pending feedback within 6 s at p95 and a ready or explicitly rejected result within 120 s at p95. Propose a combined cgroup peak of 3 GiB. Compare only matching warm cells, report cold separately and preserve exact correctness in either case. Review burden allows 100 diagnostics per page, one review per independent decision and no author action to drive an otherwise runnable queue. The existing source defines trial limits and distinguishes the first-playable targets. It contains no agreed numeric Wiki envelope. These are proposals pending owner agreement, with no change to workload scope or the existing code limits.
 
 - [ ] F10-1 Before candidate runs, record agreed ceilings for interactive p95, time to visible pending state, queue completion, peak memory and acceptable review burden by workload. Name the target machine and data sizes. If ceilings remain unset, report timings and leave performance acceptance open.
 - [ ] F10-2 Repeat the original one/four affected and 2,000 unrelated cells. Add 255/256/257 matching checks, deep history, overlapping scope paths, response fan-out, sparse versus dense relations and repeated edits with two or more writers. Include a cold start and matched warm runs. Use at least 100 warm samples for comparable interactive cells or explain the sampling limit.

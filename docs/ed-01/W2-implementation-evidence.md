@@ -2925,11 +2925,12 @@ The corrected 778-check command starts at 08:34:18 UTC after the intended-role a
 
 ## Current W2 inventory
 
+Package 4 · F09 measured 160 first activations on the 8104 disposable candidate and completed the thermal edit and discovery review through reopen with pointer and keyboard. All paired conditions passed. The historical cause remains unknown. No product code changed for this check. F10 and F11 have seven mandatory criteria outstanding. The approved seven original W2 journeys, final integration and installed acceptance still require final candidate proof. Account-wide weekly use stayed at 61% at the displayed precision during F09.
+
 Package 3 · F08 completes the disposable repair package. From Items → article → Operational findings the author can review exact values, related checks and sources, compare candidate measurements, and acknowledge effects on earlier observations before saving. The existing atomic writer retains the prior evidence, source, resulting findings and receipt. F08-1–4 and final browser, service, storage and role recovery evidence are in the remediation register. This brings the mandatory disposable matrix to 36 of 46 criteria. The 61% weekly account reading has no comparable opening reading for F08.
 
 | Remaining work | Dependency and acceptance |
 | --- | --- |
-| F09-1–3 · activation reliability | Start with a matched pointer and keyboard attempt on the same saved thermal property and discovery revisions. Time the first usable form and record actual activation events, focus, stale state and submit counts. Exercise ten first activations per control, input and load level and complete both journeys through reopen. Diagnose before editing product behavior. |
 | F10-1–4 · operating envelope | Identify agreed workload ceilings before candidate benchmarks. Repeat the original workloads and add the boundary, history, fan-out, contention and recovery cases. Preserve exact outcomes and report timings, capacity and remaining work. The current record has trial limits and timings, with no approved operating ceilings identified. |
 | F11-1–3 · reproducible delivery | Resolve the source manifest and owner-held references, rebuild independently with migrator, restricted service and worker, and verify save, read, correction, review and retry with exact assets and remote commit. Keep test overlays and installed delivery distinct. |
 | W2-01–07 · integrated and installed proof | After the final product candidate is frozen, run the required regression, compatibility and seven acceptance journeys with browser, service, saved/reopened and PostgreSQL evidence. Obtain separately required rollout authorization before a real installation change. F13 remains optional. |
