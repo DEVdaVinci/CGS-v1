@@ -58,16 +58,25 @@ export type ArticleEdit =
   | { kind: 'event-report'; event: WikiEvent; report?: WikiEventReport }
 
 export type FormActions = { onSave: (command: WikiCommand) => void; onCancel: () => void; busy: boolean }
+export type DefinitionActions = FormActions & { onDraft?: (definition: WikiRuleRevision['definition']) => void }
+
+export function submitDefinition(event: FormEvent<HTMLFormElement>, actions: DefinitionActions,
+  command: Extract<WikiCommand, { op: 'save_definition_revision' }> & { definition: WikiRuleRevision['definition'] }) {
+  const button = (event.nativeEvent as SubmitEvent).submitter
+  if (button?.getAttribute('name') === 'preview-draft') actions.onDraft?.(command.definition)
+  else actions.onSave(command)
+}
 type EntryFormProps = FormActions & {
   entry: WikiEntry; fields: WikiField[]; entries: WikiEntry[]; at: number | null
   observations?: WikiObservation[]; relatedEvents?: WikiEvent[]
   ruleOptions?: WikiRuleRevision[]
 }
 
-export function Actions({ busy, onCancel, submit }: Pick<FormActions, 'busy' | 'onCancel'> & { submit: string }) {
+export function Actions({ busy, onCancel, submit, onDraft }: Pick<DefinitionActions, 'busy' | 'onCancel' | 'onDraft'> & { submit: string }) {
   return (
     <div className="form-actions">
       <button className="button primary" type="submit" disabled={busy}>{busy ? 'Saving…' : submit}</button>
+      {onDraft && <button className="button secondary" type="submit" name="preview-draft" disabled={busy}>Preview draft</button>}
       <button className="button secondary" type="button" onClick={onCancel} disabled={busy}>Cancel</button>
     </div>
   )

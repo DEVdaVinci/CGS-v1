@@ -6,6 +6,7 @@ function isWork<T>(value: PreviewReply<T>): value is WikiPreviewWork {
   return typeof value === 'object' && value !== null && 'kind' in value && (value.kind === 'work_status' || value.kind === 'actor_work')
 }
 function message(error: unknown) {
+  if (error instanceof ApiError && error.fieldErrors.length) return error.fieldErrors.map(item => item.message).join(' ')
   if (error instanceof ApiError && error.code === 'PREVIEW_PROVIDER_CHANGED') return 'The preview checker changed. Your earlier result is preserved; start a new preview for the current checker.'
   if (error instanceof ApiError && error.code === 'PREVIEW_PROVIDER_UNAVAILABLE') return 'This unfinished preview needs its earlier checker. Its progress is preserved; start a new preview to use the current checker.'
   return error instanceof ApiError && error.code === 'STALE_WIKI'
@@ -13,11 +14,17 @@ function message(error: unknown) {
     : error instanceof Error ? error.message : 'The preview could not be completed.'
 }
 
-export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork, historical = false) {
+export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork, historical = false, onStale?: () => void) {
   const [result, setResult] = useState<T>()
   const [work, setWork] = useState(initialWork)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const fail = useCallback((failure: unknown) => {
+    if (onStale && failure instanceof ApiError && failure.code === 'STALE_WIKI') {
+      onStale()
+      setError('The Wiki changed. Refresh and keep draft, then run this preview again.')
+    } else setError(message(failure))
+  }, [onStale])
   const generation = useRef(0), requestKey = useRef<string | undefined>(undefined), active = useRef<AbortController | undefined>(undefined)
   const reset = useCallback(() => {
     generation.current++; active.current?.abort(); requestKey.current = undefined
@@ -27,13 +34,16 @@ export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork
     if (generation.current !== expected) return
     if (isWork(reply)) {
       if (['stale', 'historical', 'failed', 'cancelled'].includes(reply.state)) {
-        setError('This preview is no longer current. Reopen the article or start a new preview.')
+        if (onStale && ['stale', 'historical'].includes(reply.state)) {
+          onStale()
+          setError('The Wiki changed. Refresh and keep draft, then run this preview again.')
+        } else setError('This preview is no longer current. Reopen the article or start a new preview.')
         setWork(undefined)
       } else setWork(reply)
     } else {
       setResult(reply); setWork(undefined); requestKey.current = undefined
     }
-  }, [])
+  }, [onStale])
   const run = useCallback(async (action: (key: string, signal: AbortSignal) => Promise<PreviewReply<T>>, key?: string) => {
     const expected = ++generation.current
     active.current?.abort()
@@ -41,9 +51,9 @@ export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork
     requestKey.current = key ?? requestKey.current ?? crypto.randomUUID()
     setBusy(true); setError(''); setResult(undefined); setWork(undefined)
     try { accept(await action(requestKey.current, controller.signal), expected) }
-    catch (failure) { if (!controller.signal.aborted && expected === generation.current) setError(message(failure)) }
+    catch (failure) { if (!controller.signal.aborted && expected === generation.current) fail(failure) }
     finally { if (expected === generation.current) setBusy(false) }
-  }, [accept])
+  }, [accept, fail])
   const resume = useCallback((token: string) => {
     if (work) void run((_key, signal) => continueWikiPreview<T>(worldId, work.id, token, signal))
   }, [run, worldId, work])
@@ -59,13 +69,13 @@ export function usePreviewWork<T>(worldId: string, initialWork?: WikiPreviewWork
         if (!isWork(reply)) return
       } catch (failure) {
         if (controller.signal.aborted || generation.current !== expected) return
-        setError(message(failure)); setWork(undefined); return
+        fail(failure); setWork(undefined); return
       }
       timer = window.setTimeout(() => void poll(), 2000)
     }
     timer = window.setTimeout(() => void poll(), 2000)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [work?.id, worldId, accept, historical])
+  }, [work?.id, worldId, accept, fail, historical])
   useEffect(() => () => { generation.current++; active.current?.abort() }, [])
   return { result, work, busy, error, reset, run, resume }
 }

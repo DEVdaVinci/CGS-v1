@@ -12,6 +12,7 @@ import { WikiGroupForm, WikiOrganizeForm } from './wiki-event-outline'
 import { isLayoutEdit, WikiLayoutForm, WikiLayoutPanel, type LayoutEdit } from './wiki-layout'
 import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
+import { DraftPreview } from './wiki-draft-preview'
 import { ComposedActivationForm, RouteChoices, StatusSupportEnabled } from './wiki-action-composition'
 import { PositionHistory } from './wiki-position'
 import { SignalHistory } from './wiki-signals'
@@ -1190,6 +1191,9 @@ export function Wiki({ account, worldId, onAuthError }: {
   useEffect(() => { if (!saveError) setEndingReview(undefined) }, [saveError])
   const [validationProgress, setValidationProgress] = useState<number | null>(() => attempt?.validation?.processed ?? null)
   const [stale, setStale] = useState(false)
+  const staleDraft = useCallback(() => setStale(true), [])
+  const draftRefresh = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => draftRefresh.current?.abort(), [editing, worldId, location])
   const [notice, setNotice] = useState('')
   const [buildMode, setBuildMode] = useState(() => wikiMode(modeKey))
   const [pinEditing, setPinEditing] = useState(false)
@@ -1521,6 +1525,31 @@ export function Wiki({ account, worldId, onAuthError }: {
     void send({ command, edit: view.edit_counter, key: crypto.randomUUID(), location: { ...location, section } })
   }
 
+  async function refreshDraftSource() {
+    if (saving || !stale) return
+    const controller = new AbortController()
+    draftRefresh.current = controller
+    setSaving(true)
+    try {
+      const latest = await getWiki(worldId, { at, viewAs, entryId, section: timeline ? 'timeline' : undefined }, controller.signal)
+      if (controller.signal.aborted) return
+      if (!latest.can_edit || latest.viewpoint || latest.edit_counter === undefined) {
+        setSaveError('The current Wiki cannot be edited. No draft changes were saved.')
+        return
+      }
+      // Keep the editor mounted and its original supersedes ID intact. The
+      // revision writer still rejects a concurrently replaced definition.
+      setResult({ key, view: latest })
+      setStale(false)
+      setSaveError('')
+      setNotice('Draft retained. Review the latest Wiki and preview again before saving. The save will recheck the current rules.')
+    } catch (error) {
+      if (!controller.signal.aborted && !onAuthError(error)) setSaveError('Could not refresh the Wiki. Your draft is still here.')
+    } finally {
+      if (draftRefresh.current === controller) setSaving(false)
+    }
+  }
+
   function showOverview() {
     navigate({ ...location, at: null, viewAs: '', history: false, historyPanel: undefined })
   }
@@ -1602,8 +1631,12 @@ export function Wiki({ account, worldId, onAuthError }: {
               <button className="button primary" type="button" onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>
             </div>
           )}
+          {stale && (editing?.kind === 'activation-rule' || editing?.kind === 'operational-rule') &&
+            <button className="button primary wiki-message" type="button" disabled={saving} onClick={refreshDraftSource}>
+              Refresh and keep draft
+            </button>}
           {stale && (
-            <button className="button secondary wiki-message" type="button" onClick={() => {
+            <button className="button secondary wiki-message" type="button" disabled={saving} onClick={() => {
               actions.onCancel()
               setRefresh((previous) => previous + 1)
             }}>Reload and discard edit</button>
@@ -1692,8 +1725,11 @@ export function Wiki({ account, worldId, onAuthError }: {
                 </div>
               ) : (
                 <>
-                  {editing?.kind === 'operational-rule' && <OperationalRuleForm {...actions}
-                    entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
+                  {editing?.kind === 'operational-rule' && view.edit_counter !== undefined &&
+                    <DraftPreview onStale={staleDraft} worldId={worldId} token={account.csrf_token} edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at}>
+                      {onDraft => <OperationalRuleForm {...actions} onDraft={onDraft}
+                        entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
+                    </DraftPreview>}
                   {editing?.kind === 'authority-definition' && view.edit_counter !== undefined && <AuthorityEditor {...actions}
                     worldId={worldId} sourceEdit={view.edit_counter} entries={view.entries} fields={view.fields} entry={activeArticle?.entry}
                     enactmentEnabled={view.authority_enactment_authoring} worldLawEnabled={view.world_law_authoring}
@@ -1729,8 +1765,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                           at={view.at} revision={editing.revision} purpose={editing.purpose} />}
                       <RouteChoices.Provider value={activeArticle?.route_choices}>
                       <StatusSupportEnabled.Provider value={Boolean(view.modifier_support_authoring)}>
-                      {editing?.kind === 'activation-rule' && activeArticle &&
-                        <ActivationRuleForm {...actions} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
+                      {editing?.kind === 'activation-rule' && activeArticle && view.edit_counter !== undefined &&
+                        <DraftPreview onStale={staleDraft} worldId={worldId} token={account.csrf_token} edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at}>
+                          {onDraft => <ActivationRuleForm {...actions} onDraft={onDraft} ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
+                        </DraftPreview>}
                       {editing?.kind === 'mechanism-definition' && activeArticle &&
                         <ComposedActivationForm {...actions} purpose="mechanism" ability={activeArticle.entry} entries={view.entries} fields={view.fields} at={view.at} revision={editing.revision} mechanisms={mechanismChoices(view)} />}
                       </StatusSupportEnabled.Provider>

@@ -332,6 +332,30 @@ test('authors, rejects, reopens and previews ordered typed action effects withou
   expect((await rejected).status()).toBe(422)
   expect((await (await page.request.get(api + '/entries/' + ability)).json()).article.activation_rules).toHaveLength(0)
   await delta.getByRole('combobox', { name: 'Unit', exact: true }).selectOption('scalar')
+  const draft = page.getByRole('form', { name: 'Preview activation' })
+  const initial = await (await page.request.get(api + '/entries/' + holder, { params: { at: 20 } })).json()
+  for (const cost of [6, 4]) {
+    await root.locator(':scope > ol > li').first().getByRole('group', { name: 'Cost formula', exact: true })
+      .getByLabel('Amount', { exact: true }).fill(String(cost))
+    await form.getByRole('button', { name: 'Preview draft' }).click()
+    const actor = draft.getByRole('combobox', { name: 'Holder', exact: true })
+    if (cost === 6) {
+      await actor.selectOption(holder)
+      await draft.getByLabel('Use at time').fill('20')
+    }
+    await expect(actor).toHaveValue(holder)
+    await expect(draft.getByLabel('Use at time')).toHaveValue('20')
+    await draft.getByRole('button', { name: 'Run preview' }).click()
+    await expect(draft.getByRole('region', { name: 'Proposed activation effects' }).getByRole('listitem')).toHaveText([
+      'Focus: 12 → ' + (12 - cost), 'Focus: ' + (12 - cost) + ' → ' + (8 - cost), 'Inventory quantity: 3 → 5',
+    ], { timeout: 30000 })
+    const current = await (await page.request.get(api + '/entries/' + holder, { params: { at: 20 } })).json()
+    expect(current.edit_counter).toBe(initial.edit_counter)
+    expect(current.article.assertions).toEqual(initial.article.assertions)
+    await draft.screenshot({ path: info.outputPath('draft-composed-' + cost + '.png') })
+    await draft.getByRole('button', { name: 'Back to draft' }).click()
+    await expect(form.getByLabel('Effective until')).toHaveValue('21')
+  }
   await form.getByRole('button', { name: 'Save activation rule' }).click()
   await expect(form).toHaveCount(0)
   await page.reload()

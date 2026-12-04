@@ -275,6 +275,10 @@ export type WikiRatingRule = {
   source: unknown[]
 }
 export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
+export type PreviewDefinition = WikiRuleRevision | { definition: WikiRatingRule; id?: undefined }
+function previewSelection(rule: PreviewDefinition) {
+  return rule.id ? { kind: 'saved', revision: rule.id } : { kind: 'candidate', definition: rule.definition }
+}
 export type WikiAuthorityDefinition = Omit<WikiRatingRule, 'format_version' | 'purpose' | 'result_domain' | 'effective'> & {
   format_version?: 2 | 3 | 4 | 6
   enactment?: { kind: 'universal_scope' } | { kind: 'exact_scope'; bindings: Record<string, { id: string; kind: string }> }
@@ -954,14 +958,14 @@ export type WikiActivationPreview = {
   outcome?: { type: string; value: WikiRuleValue } | null
 }
 
-export function previewWikiActivation(worldId: string, token: string, edit: number, revision: string, bindings: Record<string, { id: string; kind: string }>, tick: number, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}) {
+export function previewWikiActivation(worldId: string, token: string, edit: number, revision: PreviewDefinition, bindings: Record<string, { id: string; kind: string }>, tick: number, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}) {
   const subject = bindings.holder
   return request<PreviewReply<WikiActivationPreview>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST',
     headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: 'use', subject,
-      definition: { kind: 'saved', revision },
+      definition: previewSelection(revision),
       bindings, ...(Object.keys(inputs).length ? { inputs } : {}),
       overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
@@ -970,25 +974,25 @@ export function previewWikiActivation(worldId: string, token: string, edit: numb
   })
 }
 
-export function previewWikiMechanism(worldId: string, token: string, edit: number, revision: WikiRuleRevision,
+export function previewWikiMechanism(worldId: string, token: string, edit: number, revision: PreviewDefinition,
   subject: { id: string; kind: string }, bindings: Record<string, { id: string; kind: string }>, inputs: Record<string, WikiRuleValue>,
   tick: number, options: PreviewOptions = {}) {
   return request<PreviewReply<WikiActivationPreview>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({ kind: 'preview', version: 1, purpose: 'mechanism', subject, bindings, inputs,
-      definition: { kind: 'saved', revision: revision.id }, overlay: [],
+      definition: previewSelection(revision), overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
         time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } } }),
   })
 }
 
-export function previewWikiOperational(worldId: string, token: string, edit: number, revision: WikiRuleRevision, subjectId: string, tick: number, options: PreviewOptions = {}) {
+export function previewWikiOperational(worldId: string, token: string, edit: number, revision: PreviewDefinition, subjectId: string, tick: number, options: PreviewOptions = {}) {
   const subject = { id: subjectId, kind: revision.definition.roles.subject }
   return request<PreviewReply<WikiRuleResult>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: revision.definition.purpose, subject,
-      definition: { kind: 'saved', revision: revision.id }, bindings: { subject }, overlay: [],
+      definition: previewSelection(revision), bindings: { subject }, overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
         time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
     }),

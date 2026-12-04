@@ -2925,6 +2925,8 @@ The corrected 778-check command starts at 08:34:18 UTC after the intended-role a
 
 ## Current W2 inventory
 
+Remediation package 1 · F01/F05/F12 have disposable evidence in W2-remediation.md. FR-11a and RULE-02 use the existing G4 candidate selector from the mounted editor. The author can return to the draft, refresh stale source data and deliberately save without replacing a concurrent revision. See F12 for Chrome builds, service and PostgreSQL comparisons and recovery timing. The older closeout below remains historical. F07/F02/F03/F04, F06/F08, F09/F10/F11 and final W2-01–07 verification remain open. F13 is optional.
+
 F05-2 · Actor v2 limits each result to 100 reasons. In Check actor knowledge, keep the conclusion and evidence version fixed while loading additional permitted reasons. Reauthorize each page against the captured work. Never return private capture inputs or a canonical edit number. Verify hidden versus explicitly learned evidence, replay and denied access.
 
 F05 · G1 33–39, G2 Discovery 32–36, G5 NFR05 and W2-04/05. From Definitions and saved Operational findings, show the completed conclusion above a bounded list of reasons and allow access to later reasons without recomputing. Distinguish missing evidence, pending work and failure. A3 missing mass remains indeterminate until supplied. A5 99/100/101/111 explanations must preserve both truth values. Independently required grant proof, repairs and real exhaustion need separate checks.

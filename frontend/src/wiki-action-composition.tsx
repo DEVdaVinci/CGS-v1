@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from 'react'
-import { Actions, type FormActions } from './wiki-forms'
+import { Actions, submitDefinition, type DefinitionActions } from './wiki-forms'
 import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import type { WikiArticle, WikiEntry, WikiField, WikiRuleRevision, WikiStage } from './wiki-api'
@@ -151,7 +151,7 @@ export function EffectEditor({ node, onChange, entries, fields, roles, depth = 0
   </fieldset>
 }
 
-export function ComposedActivationForm({ ability, entries, fields, at, revision, purpose = 'use', mechanisms = [], ...actions }: FormActions & {
+export function ComposedActivationForm({ ability, entries, fields, at, revision, purpose = 'use', mechanisms = [], ...actions }: DefinitionActions & {
   ability: WikiEntry; entries: WikiEntry[]; fields: WikiField[]; at: number | null; revision?: WikiRuleRevision
   purpose?: 'use' | 'mechanism'; mechanisms?: WikiRuleRevision[]
 }) {
@@ -171,7 +171,7 @@ export function ComposedActivationForm({ ability, entries, fields, at, revision,
     event.preventDefault()
     const previous = revision?.definition
     const named = !previous || previous.format_version === 2 || Object.keys(outputs).length > 0 || stages.length > 0
-    actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy: 'strict', definition: {
+    submitDefinition(event, actions, { op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy: 'strict', definition: {
       ...previous, ...frame.fields, family, entry: ability.id, purpose, result_domain: 'proposed_effects', roles,
       ...(named ? { format_version: 2 as const, outputs } : {}),
       ...(!previous || previous.stages || stages.length ? { stages } : {}),

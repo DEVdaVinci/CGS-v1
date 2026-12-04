@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { getWikiOperationalRevision } from './wiki-api'
 import { ruleDates } from './wiki-rating-rules'
 import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
-import { Actions, type FormActions } from './wiki-forms'
+import { Actions, type FormActions, submitDefinition, type DefinitionActions } from './wiki-forms'
 import { getWikiOperationalHistory, previewWikiOperational, type WikiHistoryPageInfo, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
   type WikiRuleResult, type WikiRuleRevision, type WikiRuleValue, type WikiStage, type WikiOperationalFactSnapshot } from './wiki-api'
 import { invokeNode } from './wiki-mechanism-types'
@@ -199,7 +199,7 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
   </fieldset>
 }
 
-export function OperationalRuleForm({ entries, fields, entry, revision, at, ...actions }: FormActions & {
+export function OperationalRuleForm({ entries, fields, entry, revision, at, ...actions }: DefinitionActions & {
   entries: WikiEntry[]; fields: WikiField[]; entry?: WikiEntry; revision?: WikiRuleRevision; at: number | null
 }) {
   const [owner, setOwner] = useState(revision?.definition.entry ?? entry?.id ?? '')
@@ -212,7 +212,7 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault()
     const values = new FormData(event.currentTarget)
-    actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
+    submitDefinition(event, actions, { op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
       policy: String(values.get('policy')) as 'strict' | 'flag', definition: {
         ...revision?.definition, ...frame.fields, family, entry: owner, purpose, result_domain: purpose,
         roles: { ...revision?.definition.roles, subject: subjectKind },
@@ -297,13 +297,16 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
   </div>
 }
 
-export function OperationalPreview({ revision, entries, worldId, token, edit, at, canSave = true, ...actions }: FormActions & {
-  revision: WikiRuleRevision; entries: WikiEntry[]; worldId: string; token: string; edit: number; at: number | null
+export function OperationalPreview({ revision, entries, worldId, token, edit, at, canSave = true, onStale, onReview, ...actions }: FormActions & {
+  onStale?: () => void; onReview?: () => void
+  revision: import('./wiki-api').PreviewDefinition; entries: WikiEntry[]; worldId: string; token: string; edit: number; at: number | null
   canSave?: boolean
 }) {
   const [subject, setSubject] = useState('')
   const [tick, setTick] = useState(String(at ?? 0))
-  const preview = usePreviewWork<WikiRuleResult>(worldId)
+  const preview = usePreviewWork<WikiRuleResult>(worldId, undefined, false, onStale)
+  const resetDraft = preview.reset
+  useLayoutEffect(() => { if (onStale) resetDraft() }, [edit, onStale, resetDraft])
   const { result, busy: pending, error } = preview
   const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   const choices = entries.filter(entry => revision.definition.roles.subject === 'character'
@@ -322,14 +325,18 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
     <button className="button secondary" type="submit" disabled={pending || actions.busy || Boolean(preview.work)}>Preview rule</button>
     <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {error && <p role="alert">{error}</p>}{result && <RuleResult result={result} entries={entries} />}
-    {canSave && <><label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
+    {canSave && revision.id && <><label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
       <option value="strict">Block contradictions and incomplete validation</option><option value="flag">Save and flag</option></select></label>
     <button className="button primary" type="button" disabled={!subject || pending || actions.busy} onClick={event => {
       if (event.currentTarget.form?.reportValidity()) actions.onSave({
-        op: 'record_rule_evaluation', revision_id: revision.id, subject_id: subject, tick: Number(tick), policy,
+        op: 'record_rule_evaluation', revision_id: revision.id!, subject_id: subject, tick: Number(tick), policy,
       })
     }}>Save finding</button></>}
-    <button className="button secondary" type="button" onClick={actions.onCancel}>Cancel</button>
+    <button className="button secondary" type="button" onClick={() => {
+      preview.reset()
+      if (onReview && (error || result?.computation === 'unsupported')) onReview()
+      else actions.onCancel()
+    }}>{revision.id ? 'Cancel' : 'Back to draft'}</button>
   </form>
 }
 

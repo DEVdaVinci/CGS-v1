@@ -1,13 +1,13 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { isWikiActor, previewWikiActivation, previewWikiMechanism, type WikiActivationPreview, type WikiEntry, type WikiField, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
-import { Actions, EntryPicker, TimeInput, type FormActions } from './wiki-forms'
+import { Actions, EntryPicker, TimeInput, submitDefinition, type DefinitionActions } from './wiki-forms'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ComposedActivationForm } from './wiki-action-composition'
 import { ExpressionEditor } from './wiki-operational-rules'
 import { WorkingHistory } from './wiki-working-history'
 import { getWikiPreview, type WikiArticle } from './wiki-api'
 
-export function ActivationRuleForm({ ability, entries, fields, at, revision, mechanisms = [], ...actions }: FormActions & {
+export function ActivationRuleForm({ ability, entries, fields, at, revision, mechanisms = [], ...actions }: DefinitionActions & {
   ability: WikiEntry
   entries: WikiEntry[]
   at: number | null
@@ -26,7 +26,7 @@ export function ActivationRuleForm({ ability, entries, fields, at, revision, mec
     const status = String(values.get('status'))
     const ref = (kind: string, id: string) => ({ kind: 'const', value: { kind: 'ref', ref: { kind, id } } })
     const quantity = (decimal: string, unit: string) => ({ kind: 'const', value: { kind: 'quantity', decimal, unit } })
-    actions.onSave({
+    submitDefinition(event, actions, {
       op: 'save_definition_revision', version: 1, supersedes: null, policy: 'strict',
       definition: {
         family, entry: ability.id, purpose: 'use', roles: { holder: 'character', destination: 'place' },
@@ -132,13 +132,16 @@ function StatusProjection({ effects, name, initial }: {
   </section>
 }
 
-export function ActivationPreview({ revision, worldId, token, edit, entries, fields, at, onCancel, recent }: {
+export function ActivationPreview({ revision, worldId, token, edit, entries, fields, at, onCancel, recent, onStale }: {
+  onStale?: () => void
   recent?: WikiArticle['recent_proposals']
-  revision: WikiRuleRevision; worldId: string; token: string; edit: number
-  entries: WikiEntry[]; at: number | null; onCancel: () => void
+  revision: import('./wiki-api').PreviewDefinition; worldId: string; token: string; edit: number
+  entries: WikiEntry[]; at: number | null; onCancel: (invalid?: boolean) => void
   fields: WikiField[]
 }) {
-  const preview = usePreviewWork<WikiActivationPreview>(worldId)
+  const preview = usePreviewWork<WikiActivationPreview>(worldId, undefined, false, onStale)
+  const resetDraft = preview.reset
+  useLayoutEffect(() => { if (onStale) resetDraft() }, [edit, onStale, resetDraft])
   const [useTime, setUseTime] = useState('0')
   const [historicalEdit, setHistoricalEdit] = useState<number>()
   const saved = recent?.filter(row => row.revision === revision.id)
@@ -173,7 +176,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     setUseTime(String(input.get('tick')))
     await preview.run((key, signal) => mechanism ? previewWikiMechanism(worldId, token, edit, revision,
       { id: revision.definition.entry, kind: entries.find(entry => entry.id === revision.definition.entry)?.kind ?? 'process' }, bindings, inputs, Number(input.get('tick')), { key, signal })
-      : previewWikiActivation(worldId, token, edit, revision.id, bindings, Number(input.get('tick')), { key, signal }, inputs))
+      : previewWikiActivation(worldId, token, edit, revision, bindings, Number(input.get('tick')), { key, signal }, inputs))
   }}>
     <h2>{mechanism ? 'Preview mechanism' : 'Preview activation'}</h2>
     {Boolean(saved?.length) && <details>
@@ -205,7 +208,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
     </fieldset>
     <div className="form-actions">
       <button type="submit" className="button primary" disabled={busy || Boolean(preview.work)}>Run preview</button>
-      <button type="button" className="button secondary" onClick={onCancel}>Close</button>
+      <button type="button" className="button secondary" onClick={() => { preview.reset(); onCancel(Boolean(error) || result?.computation === 'unsupported') }}>{revision.id ? 'Close' : 'Back to draft'}</button>
     </div>
     {error && <p role="alert">{error}</p>}
     <PreviewProgress work={preview.work} busy={busy} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
