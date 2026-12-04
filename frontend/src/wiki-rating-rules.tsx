@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import type { WikiEntry, WikiRatingRule, WikiRuleRevision } from './wiki-api'
 import { Actions, type FormActions } from './wiki-forms'
 
@@ -51,7 +52,7 @@ function buildComparison(row: RatingRow) {
   }
 }
 
-function ruleDates(rule: WikiRatingRule) {
+export function ruleDates(rule: WikiRatingRule) {
   return rule.effective.terms.map(term => {
     if (term.kind === 'exact') return `at time ${term.tick}`
     if (term.kind === 'lower') return `${term.inclusive ? 'from time' : 'after time'} ${term.tick}`
@@ -97,6 +98,7 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, purpose = 
   const existingRatings = revision && ratingExpression(revision.definition)
   const [mode, setMode] = useState(existingRatings?.operator === 'O05' ? 'O05' : 'O04')
   const [revisionMode, setRevisionMode] = useState('correction')
+  const frame = useRuleFrame(revision?.definition, at)
   const [policy, setPolicy] = useState<'strict' | 'flag'>('strict')
   const [issuerId, setIssuerId] = useState(() => revision ? questIssuer(revision.definition) : '')
   const [questClause] = useState(() => revision?.definition.expression.operator === 'O14'
@@ -116,7 +118,9 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, purpose = 
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault()
     const start = Number(new FormData(event.currentTarget).get('start'))
-    const ratings = { kind: 'call' as const, operator: mode, clause: groupClause, args: rows.map(buildComparison), bindings: {} }
+    const ratings = existingRatings?.operator === 'O03.GE' && rows.length === 1 && mode === 'O04'
+      ? { ...buildComparison(rows[0]), kind: 'call' as const }
+      : { kind: 'call' as const, operator: mode, clause: groupClause, args: rows.map(buildComparison), bindings: {} }
     const issuer = issuers.find(entry => entry.id === issuerId)
     const expression = issuer ? {
       kind: 'call' as const, operator: 'O14', clause: questClause, args: [ratings],
@@ -125,14 +129,10 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, purpose = 
     actions.onSave({
       op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy,
       definition: {
-        family, entry: ability.id, purpose, roles: { holder: 'character' },
-        source: revision?.definition.source ?? [],
+        ...revision?.definition, family, entry: ability.id, purpose, roles: { holder: 'character' },
+        source: frame.fields.source,
         registry: revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
-        effective: revision && revisionMode === 'correction' ? {
-          ...revision.definition.effective,
-          terms: revision.definition.effective.terms.map(term => term.kind === 'lower'
-            ? { ...term, tick: start } : term),
-        }
+        effective: revisionMode === 'correction' ? frame.fields.effective
           : { kind: 'constraints', terms: [{ kind: 'lower', tick: start, inclusive: true }] },
         expression,
       },
@@ -161,11 +161,10 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, purpose = 
       </label>
       <p>Existing interval: {ruleDates(revision.definition)}. Earlier evaluations remain in grant history.</p>
     </>}
-    {(!revision || revisionMode === 'amendment' || revision.definition.effective.terms.some(term => term.kind === 'lower')) &&
+    {revisionMode === 'correction' ? <RuleFrame frame={frame} entries={entries} disabled={actions.busy} /> :
       <label className="field">Effective from
         <input key={revisionMode} name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER}
-          step="1" defaultValue={revisionMode === 'correction' && revision
-            ? revision.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0 : at ?? 0}
+          step="1" defaultValue={at ?? 0}
           required disabled={actions.busy} /></label>}
     <label className="field">Save policy
       <select value={policy} onChange={event => setPolicy(event.currentTarget.value as 'strict' | 'flag')} disabled={actions.busy}>

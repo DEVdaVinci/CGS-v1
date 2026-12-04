@@ -2925,6 +2925,12 @@ The corrected 778-check command starts at 08:34:18 UTC after the intended-role a
 
 ## Current W2 inventory
 
+F01-2 · G4 Integration 9–19. In the owning or subject article's Operational findings, open a saved check and choose “Review saved rule”. Load only its pinned definition on demand. Show dates, citations in order and a read-only condition using the existing typed controls. Preserve the separate authority and occurrence evidence routes and keep these author controls out of actor views.
+
+F01-3 design · G4 Integration 9–19 and W2-02/03. Ability article → acquisition or retention correction and composed activation → stacked date and ordered source controls shared with Definitions. Preserve a single comparison root, role and clause identities and the saved frame. Keep the separate later amendment start. A cited source documents the rule and cannot supply a missing rating or quest award. Reject wrong-kind and cross-world references. Compare immutable prior receipts, results and unchanged fields on reopen.
+
+**Reopened 4 December after independent audit.** The later [remediation register](W2-remediation.md) supersedes the completion assessment below. The prior receipts prove individual cases only. W3 is blocked.
+
 Reconciled 4 December against the [seven owner checks](../CGS_Milestones_Delivery_Plan.md#w2-actions-powers-and-rule-checking), [G5 audit](G5-handoff-v1.md#requirements-audit), the [earlier journey audit](#w2-acceptance-evidence-audit-after-selective-temporal-checking--2-december-2026), subsequent package receipts and current source. The old pending-design language is superseded by owner approval. No deferrals. The table records the acceptance conditions. As of 13:28 UTC all seven checks have evidence. The final installed receipts below supersede the partial status in the owner-edited delivery plan. No open W2 implementation or verification dependencies remain.
 
 | Check | Existing evidence | Required final verification |
@@ -3167,6 +3173,8 @@ W2-04 passed first attempt in 39.5 s. World b0156a9d-b7a7-44ff-ad75-53a2ac400c6e
 First attempt stopped at Edit shared response after about 60 s. Waiting for the revision and saved history did not address a separate Record property value click in the retry (32.9 s). Both snapshots showed the available button without the requested form. The exact pointer timing cause remains unconfirmed. Preserved both contexts, used Enter on those buttons for the full case (91.28 host seconds), then separately opened and canceled both forms by pointer on the original revision-1 world. Only this workflow repeated. The passing case finished 93.66 s after the parallel six-case batch. No product change or broad rerun.
 
 ### W2 closeout · 4 December 2026
+
+Historical result superseded by the [remediation register](W2-remediation.md). F01, FR-10b/11a, NFR-04 and W2-03/04 first. From Build → Definitions and the owning article, display the ordered citations and each exact or bounded date in stacked, labeled controls. Keep the original frame and references on unchanged save, allow one-field edits and show the saved frame on reopen. Test [0,10) at 9 and 10 with two sources and a 501 kg subject, including strict refusal. Use disposable data only.
 
 | Check | Result and evidence |
 |---|---|

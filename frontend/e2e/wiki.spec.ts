@@ -17,6 +17,126 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('preserves the sky lift charter dates and citations on unchanged edit', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  await openWiki(page, 'Sky lift charter')
+  const wiki = '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(wiki + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  const entry = await write({ op: 'create_entry', kind: 'place', name: 'Sky lift' })
+  const crate = await write({ op: 'create_entry', kind: 'item', name: 'Crate' })
+  await write({ op: 'record_fact', entry_id: crate, field: 'mass_kg', value: '501', from_tick: 0 })
+  const source: { kind: string; id: string }[] = []
+  for (const name of ['Charter', 'Inspection']) source.push({ kind: 'source', id: await write({ op: 'create_entry', kind: 'source', name }) })
+  const definition = { entry, family: crypto.randomUUID(), purpose: 'feasibility', result_domain: 'feasibility',
+    registry: '00000000-0000-4000-8000-000000000019', roles: { subject: 'item' }, source,
+    effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }, { kind: 'upper', tick: 10, inclusive: false }] },
+    expression: { kind: 'call', operator: 'O03.LE', clause: crypto.randomUUID(), bindings: {}, args: [
+      { kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+        subject: { kind: 'role', name: 'subject' }, field: { kind: 'const', value: { kind: 'text', value: 'mass_kg' } } } },
+      { kind: 'const', value: { kind: 'quantity', decimal: '0.5', unit: 'tonne' } },
+    ] } }
+  await write({ op: 'save_definition_revision', version: 1, policy: 'flag', supersedes: null, definition })
+  await page.reload()
+  await page.getByRole('link', { name: /^Definitions/ }).first().click()
+  const rules = page.getByRole('region', { name: 'Operational rules', exact: true })
+  await rules.getByRole('button', { name: 'Edit operational rule' }).click()
+  const form = page.getByRole('form', { name: 'Edit operational rule' })
+  await form.getByLabel('Save policy').selectOption('flag')
+  const saving = page.waitForResponse(r => r.url().endsWith('/wiki/changes') && r.request().method() === 'POST')
+  await form.getByRole('button', { name: 'Save operational rule' }).click()
+  const saved = await saving
+  expect(saved.ok(), await saved.text()).toBeTruthy()
+  await expect(form).toHaveCount(0)
+  await page.reload()
+  const reopened = await readWiki(page, '/entries/' + entry, { overview: 'true' })
+  expect(reopened.article!.operational_rules![0].definition).toEqual(definition)
+  expect(saved.request().postDataJSON().command.definition).toEqual(definition)
+  await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Places', exact: true }).click()
+  await openEntry(page, 'Sky lift', 'Place')
+  for (const [tick, outcome] of [['10', 'Outside effective interval'], ['9', 'Failed']]) {
+    await rules.getByRole('button', { name: 'Evaluate rule' }).click()
+    const preview = page.getByRole('form', { name: 'Evaluate operational rule' })
+    await preview.getByRole('combobox', { name: 'Subject', exact: true }).selectOption(crate)
+    await preview.getByLabel('Evaluate at time').fill(tick)
+    await preview.getByRole('button', { name: 'Preview rule' }).click()
+    await expect(preview.getByRole('region', { name: 'Rule result' })).toContainText(outcome, { timeout: 30_000 })
+    if (tick === '9') {
+      await preview.getByLabel('Save policy').selectOption('flag')
+      await preview.getByRole('button', { name: 'Save finding' }).click()
+    } else await preview.getByRole('button', { name: 'Cancel' }).click()
+    await expect(preview).toHaveCount(0)
+  }
+  const read = async () => readWiki(page, '/entries/' + entry, { overview: 1 })
+  const before = await read()
+  expect(before.article!.rule_evaluations![0].status).toBe('failed')
+  const begin = async () => {
+    await rules.getByRole('button', { name: 'Edit operational rule' }).click()
+    await expect(form.getByLabel('Effective from')).toHaveValue('0')
+    await expect(form.getByRole('combobox', { name: 'Rule source', exact: true })).toHaveValue(source[0].id)
+  }
+  const submit = async (policy: string) => {
+    await form.getByLabel('Save policy').selectOption(policy)
+    const response = page.waitForResponse(r => r.url().endsWith('/wiki/changes') && r.request().method() === 'POST')
+    await form.getByRole('button', { name: 'Save operational rule' }).click()
+    return response
+  }
+  await begin()
+  await expect(form.getByLabel('Effective until')).toHaveValue('10')
+  await expect(form.getByLabel('Include end time')).not.toBeChecked()
+  await expect(form.getByLabel('Rule source 2')).toHaveValue(source[1].id)
+  const amount = form.getByRole('group', { name: 'Operand 2', exact: true }).getByLabel('Amount', { exact: true })
+  await amount.fill('0.49')
+  const refused = await submit('strict')
+  expect([409, 422]).toContain(refused.status())
+  await expect(amount).toHaveValue('0.49')
+  expect(await read()).toMatchObject({ edit_counter: before.edit_counter, article: {
+    operational_rules: before.article!.operational_rules, rule_evaluations: before.article!.rule_evaluations } })
+  const expected = structuredClone(definition)
+  expected.expression.args[1].value!.decimal = '0.49'
+  async function confirmChange() {
+    const response = await submit('flag')
+    expect(response.ok(), await response.text()).toBeTruthy()
+    expect(response.request().postDataJSON().command.definition).toEqual(expected)
+    await expect(form).toHaveCount(0)
+    await page.reload()
+    expect((await read()).article!.operational_rules![0].definition).toEqual(expected)
+  }
+  await confirmChange()
+  await begin()
+  await form.getByLabel('Effective until').fill('12')
+  expected.effective.terms[1].tick = 12
+  await confirmChange()
+  await begin()
+  await form.getByRole('button', { name: 'Remove source 2' }).click()
+  expected.source.pop()
+  await confirmChange()
+  const findings = page.getByRole('region', { name: 'Operational findings' })
+  const records = findings.locator('details[id^="wiki-rule-check-"]')
+  await expect(records).toHaveCount(4)
+  for (const [index, revision] of [5, 4, 3, 2].entries()) {
+    const record = records.nth(index)
+    if (index) await record.locator('summary').first().click()
+    await record.getByRole('button', { name: 'Review saved rule' }).click()
+    const pinned = record.getByRole('region', { name: 'Saved rule' })
+    await expect(pinned).toContainText('Revision ' + revision + ' · Effective from time 0, before time ' + (revision >= 4 ? 12 : 10))
+    await expect(pinned.getByRole('list', { name: 'Rule sources' }).getByRole('listitem')).toHaveText(
+      revision === 5 ? ['Charter'] : ['Charter', 'Inspection'])
+    const threshold = pinned.getByLabel('Amount', { exact: true })
+    await expect(threshold).toBeDisabled()
+    await expect(threshold).toHaveValue(revision === 2 ? '0.5' : '0.49')
+    if (revision === 2) await pinned.screenshot({ path: info.outputPath('original-check.png') })
+  }
+})
+
 test('serializes competing corrections and replays the winning receipt after reopen', async ({ page }, info) => {
   await openWiki(page, 'W2 competing corrections')
   const wiki = '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
@@ -348,12 +468,17 @@ test('rechecks grants after dated amendments and historical corrections', async 
     await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: trait, value: '5', from_tick: 0,
       ...(name === 'Ward control' ? { until_tick: 30 } : {}) })
   }
+  const citations = []
+  for (const name of ['Training code', 'Training supplement']) citations.push(await write({ op: 'create_entry', kind: 'source', name }))
   await page.reload()
   await page.getByRole('link', { name: /^Definitions/ }).first().click()
   await openEntry(page, 'Ward Step', 'Ability')
   const rules = page.getByRole('region', { name: 'Acquisition rules' })
   await rules.getByRole('button', { name: 'New acquisition rule' }).click()
   const create = page.getByRole('form', { name: 'New acquisition rule' })
+  await create.getByRole('combobox', { name: 'Rule source', exact: true }).selectOption(citations[0])
+  await create.getByRole('button', { name: 'Add another source' }).click()
+  await create.getByRole('combobox', { name: 'Rule source 2' }).selectOption(citations[1])
   await create.getByRole('button', { name: 'Add rating' }).click()
   for (const [index, name] of ['Focus control', 'Ward control'].entries()) {
     const row = create.getByRole('group', { name: `Rating ${index + 1}` })
@@ -409,6 +534,9 @@ test('rechecks grants after dated amendments and historical corrections', async 
   expect((await readWiki(page, '/entries/' + holder, { at: 2 })).article!.learned_abilities![0].evaluations).toEqual([original])
   await rules.getByRole('button', { name: 'Edit acquisition rule' }).click()
   await editor.getByLabel('Effective from').fill('0')
+  await editor.getByRole('button', { name: 'Add end', exact: true }).click()
+  await editor.getByLabel('Effective until').fill('40')
+  await expect(editor.getByRole('combobox', { name: 'Rule source 2' })).toHaveValue(citations[1])
   await editor.getByRole('button', { name: 'Save acquisition rule' }).click()
   await expect(page.getByText(/Resolve the rating requirements or save with a flag/)).toBeVisible()
   await editor.getByLabel('Save policy').selectOption('flag')

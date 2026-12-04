@@ -274,6 +274,34 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(current["status"], "outside")
         self.assertEqual(archived, original)
 
+    def test_cited_rating_rules_keep_provenance_separate_from_missing_ratings(self):
+        from .models import WikiRuleRevision
+
+        holder = self.entry("Reader", "person")
+        ability = self.entry("Translate", "ability")
+        trait = self.entry("Fluency", "trait")
+        sources = [{"kind": "source", "id": self.entry(name, "source")} for name in ("Handbook", "Appendix")]
+        expression = ward_step_expression(trait, self.entry("Memory", "trait"))["args"][0]
+        for purpose in ("acquisition", "retention"):
+            definition = {
+                "family": str(uuid4()), "entry": ability, "purpose": purpose, "roles": {"holder": "character"},
+                "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]},
+                "expression": expression, "registry": RATING_REGISTRY_V1, "source": sources,
+            }
+            command = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                       "definition": definition, "policy": "flag"}
+            invalid = {**definition, "source": [{"kind": "source", "id": trait}]}
+            self.assertFalse(self.post({**command, "definition": invalid}).status_code == 200)
+            original = self.apply(command)
+            successor = self.apply({**command, "supersedes": original})
+            for pk in (original, successor):
+                self.assertEqual(WikiRuleRevision.objects.get(pk=pk).definition, definition)
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 0, "policy": "flag"})
+        checks = self.article(holder, 0)["learned_abilities"][0]["evaluations"]
+        self.assertTrue(checks)
+        self.assertEqual({check["status"] for check in checks}, {"unresolved"})
+
     def test_rule_amendment_correction_and_missing_rating_recheck(self):
         from copy import deepcopy
         from .models import WikiRuleRevision

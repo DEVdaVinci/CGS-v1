@@ -707,7 +707,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         enactmentEnabled={view.authority_enactment_authoring} worldLawEnabled={view.world_law_authoring}
         onEdit={view.authority_authoring && edit ? (instrument, revision) => edit({ kind: 'authority-definition', instrument, revision }) : undefined}
         onPreview={preview && (revision => preview({ kind: 'authority-preview', revision }))} />}
-      {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
+      {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} fields={view.fields} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
         repairActions={preview && (check => article.learned_abilities?.map(grant => {
           const evaluation = grant.evaluations?.[0]
           if (!evaluation || grant.learned_at !== check.tick || !['failed', 'unresolved'].includes(evaluation.status)

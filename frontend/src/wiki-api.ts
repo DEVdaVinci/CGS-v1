@@ -294,6 +294,9 @@ export function getWikiAuthorityHistory(worldId: string, sourceEdit: number, fam
   return request<WikiAuthorityHistory>(wikiPath(worldId) + '/authority-definition-families/' + family + '/revisions?'
     + new URLSearchParams({ source_edit: String(sourceEdit), ...(before ? { before: String(before) } : {}) }), { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
+export function getWikiOperationalRevision(worldId: string, id: string, signal: AbortSignal) {
+  return request<WikiRuleRevision>(wikiPath(worldId) + '/definitions/revisions/' + id, { signal })
+}
 export function getWikiAuthorityRevision(worldId: string, id: string, signal: AbortSignal) {
   return request<WikiAuthorityRevision>(wikiPath(worldId) + '/definitions/revisions/' + id, { signal })
 }

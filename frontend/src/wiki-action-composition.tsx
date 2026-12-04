@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from 'react'
-import { Actions, TimeInput, type FormActions } from './wiki-forms'
+import { Actions, type FormActions } from './wiki-forms'
+import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import type { WikiArticle, WikiEntry, WikiField, WikiRuleRevision, WikiStage } from './wiki-api'
 import { StageEditor } from './wiki-stages'
@@ -158,29 +159,29 @@ export function ComposedActivationForm({ ability, entries, fields, at, revision,
   const [roles, setRoles] = useState<Record<string, string>>(() => revision?.definition.roles ?? (purpose === 'use' ? { holder: 'character' } : {}))
   const [root, setRoot] = useState<Expr>(() => revision?.definition.expression as Expr ?? (purpose === 'mechanism' ? constant('boolean', { value: true }) : call('O23')))
   const [newRole, setNewRole] = useState('')
-  const [source, setSource] = useState('')
+  const frame = useRuleFrame(revision?.definition, at)
   const [stages, setStages] = useState<WikiStage[]>(revision?.definition.stages ?? [])
   const [outputs, setOutputs] = useState<Record<string, Expr>>(revision?.definition.outputs ?? {})
   const [outputName, setOutputName] = useState('')
   const [predicate, setPredicate] = useState(!effectBody(root))
   const kinds = [...new Set(['character', ...fields.flatMap(field => field.kinds)])].sort()
-  const lower = revision?.definition.effective.terms.find(term => term.kind === 'lower' || term.kind === 'exact')
   const context = { entries, fields, subjectKind: 'character', stages, mechanisms, roleKinds: roles,
     roles: Object.keys(roles).map(name => ({ name, label: `Bound ${name}` })) }
   return <form className="wiki-form" aria-label={purpose === 'use' ? 'Compose activation rule' : 'Reusable mechanism'} onSubmit={event => {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const sources = [...revision?.definition.source ?? []]
-    if (source && !sources.some(item => (item as { id?: string }).id === source)) sources.push({ id: source, kind: 'source' })
+    const previous = revision?.definition
+    const named = !previous || previous.format_version === 2 || Object.keys(outputs).length > 0 || stages.length > 0
     actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null, policy: 'strict', definition: {
-      ...revision?.definition, format_version: 2, family, entry: ability.id, purpose, result_domain: 'proposed_effects', roles, stages, outputs,
-      expression: root as WikiRuleRevision['definition']['expression'], registry: '00000000-0000-4000-8000-000000000019', source: sources,
-      effective: revision?.definition.effective ?? { kind: 'constraints', terms: [{ kind: 'lower', tick: Number(form.get('start')), inclusive: true }] },
+      ...previous, ...frame.fields, family, entry: ability.id, purpose, result_domain: 'proposed_effects', roles,
+      ...(named ? { format_version: 2 as const, outputs } : {}),
+      ...(!previous || previous.stages || stages.length ? { stages } : {}),
+      expression: root as WikiRuleRevision['definition']['expression'],
+      registry: previous?.registry ?? '00000000-0000-4000-8000-000000000019',
     } })
   }}>
     <h2>{purpose === 'mechanism' ? revision ? 'Edit reusable mechanism' : 'New reusable mechanism' : revision ? 'Edit activation composition' : 'Compose activation rule'}</h2><p>{ability.name}</p>
     <p>Steps use a private working state. Later formulas can read earlier proposed values. Preview spends zero.</p>
-    {!revision && <TimeInput name="start" label="Effective from" day={lower?.tick ?? at ?? 0} />}
+    <RuleFrame frame={frame} entries={entries} disabled={actions.busy} sourceLabel={revision ? 'Rule source' : 'Add source'} />
     <fieldset><legend>Typed roles</legend>
       {Object.entries(roles).map(([name, kind]) => <div key={name}><label className="field">{name}<select value={kind.startsWith('quantity:') ? 'quantity' : kind.startsWith('many:') ? 'many' : kind} disabled={name === 'holder' && purpose === 'use'}
         onChange={event => setRoles({ ...roles, [name]: event.currentTarget.value === 'quantity' ? 'quantity:scalar' : event.currentTarget.value === 'many' ? 'many:quantity:scalar' : event.currentTarget.value })}>
@@ -195,8 +196,6 @@ export function ComposedActivationForm({ ability, entries, fields, at, revision,
       <button type="button" className="button secondary" disabled={!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(newRole) || newRole in roles || Object.keys(roles).length >= 128}
         onClick={() => { setRoles({ ...roles, [newRole]: 'item' }); setNewRole('') }}>Add typed role</button>
     </fieldset>
-    <label className="field">Add source<select value={source} onChange={event => setSource(event.currentTarget.value)}><option value="">Keep existing sources</option>
-      {entries.filter(entry => entry.kind === 'source').map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
     <StageEditor stages={stages} onChange={setStages} mechanisms={mechanisms} entries={entries} fields={fields} roles={roles} />
     {stages.length > 0 && <p>The body below checks the resulting stage proposal. Put a startup cost in a predecessor stage and gate dependent stages on its completion.</p>}
     <label className="field">Definition body<select value={predicate ? 'predicate' : 'effects'} onChange={event => {

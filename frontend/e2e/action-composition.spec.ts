@@ -23,11 +23,18 @@ async function actionWorld(page: Page) {
   const api = `/api/v1/worlds/${worldId}/wiki`
   const session = await (await page.request.get('/api/v1/session')).json()
   let edit = 0
+  let replayLast: () => Promise<void>
   async function write(command: object) {
-    const response = await page.request.post(api + '/changes', { data: { expected_edit: edit, command },
-      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    const request = { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } }
+    const response = await page.request.post(api + '/changes', request)
     expect(response.ok(), await response.text()).toBeTruthy()
     const result = await response.json(); edit = result.edit_counter
+    replayLast = async () => {
+      const repeated = await page.request.post(api + '/changes', request)
+      expect(repeated.status()).toBe(response.status())
+      expect(await repeated.json()).toEqual(result)
+    }
     return result.record_id as string
   }
   const ability = await write({ op: 'create_entry', kind: 'ability', name: 'Parcel handling' })
@@ -49,7 +56,7 @@ async function actionWorld(page: Page) {
     ], bindings: {} },
   } })
   await write({ op: 'record_learned_ability', character_id: holder, ability_id: ability, learned_at: 0 })
-  return { worldUrl, worldId, api, ability, holder, item, resource, write, sync: (next: number) => { edit = next } }
+  return { worldUrl, worldId, api, ability, holder, item, resource, write, replayLast: () => replayLast(), sync: (next: number) => { edit = next } }
 }
 
 async function openParcel(page: Page) {
@@ -183,8 +190,61 @@ test('reopens an item mechanism with independent control, charge and cooldown ev
   console.log('DEVICE_REOPENED', JSON.stringify({ worldId, holder, item, other, charge, resource, previews: after.article.recent_proposals }))
 })
 
+test('preserves an exact legacy activation and a single rating comparison on edit', async ({ page }, info) => {
+  const { api, ability, holder, resource, write, worldId, replayLast } = await actionWorld(page)
+  const source = []
+  for (const name of ['Manual', 'Addendum']) source.push({ id: await write({ op: 'create_entry', kind: 'source', name }), kind: 'source' })
+  const definition = {
+    family: crypto.randomUUID(), entry: ability, purpose: 'use', roles: { holder: 'character' },
+    result_domain: 'proposed_effects', source, registry: '00000000-0000-4000-8000-000000000019',
+    effective: { kind: 'constraints', terms: [{ kind: 'exact', tick: 0 }] },
+    expression: { kind: 'call', operator: 'O23', clause: crypto.randomUUID(), bindings: {}, args: [
+      { kind: 'call', operator: 'O16', clause: crypto.randomUUID(), args: [], bindings: {
+        resource: { kind: 'const', value: { kind: 'ref', ref: { kind: 'resource', id: resource } } },
+        amount: { kind: 'const', value: { kind: 'quantity', decimal: '2', unit: resource } },
+      } },
+    ] },
+  }
+  const original = await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'strict', definition })
+  const read = async (id: string) => (await (await page.request.get(api + '/entries/' + id, {
+    params: id === holder ? { at: 0 } : { overview: 'true' },
+  })).json())
+  const before = await read(ability)
+  const learned = (await read(holder)).article.learned_abilities[0].evaluations[0]
+  expect(before.article.activation_rules[0].id).toBe(original)
+  await page.reload()
+  await page.getByRole('link', { name: /^Definitions/ }).first().click()
+  await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Parcel handling Ability' }).click()
+  for (const kind of ['activation', 'acquisition']) {
+    const activation = kind === 'activation'
+    await page.getByRole('button', { name: activation ? 'Edit activation composition' : 'Edit acquisition rule' }).click()
+    const form = page.getByRole('form', { name: activation ? 'Compose activation rule' : 'Edit acquisition rule' })
+    if (activation) {
+      await expect(form.getByLabel('Exact time')).toHaveValue('0')
+      await expect(form.getByRole('combobox', { name: 'Rule source 2' })).toHaveValue(source[1].id)
+      await form.screenshot({ path: info.outputPath('legacy-exact.png') })
+    }
+    const saving = page.waitForResponse(r => r.url().endsWith('/wiki/changes') && r.request().method() === 'POST')
+    await form.getByRole('button', { name: 'Save ' + kind + ' rule' }).click()
+    const response = await saving
+    expect(response.ok(), await response.text()).toBeTruthy()
+    expect(response.request().postDataJSON().command.definition).toEqual(before.article[kind + '_rules'][0].definition)
+    await expect(form).toHaveCount(0)
+    await page.reload()
+  }
+  await replayLast()
+  const after = await read(ability)
+  expect(after.edit_counter).toBe(before.edit_counter + 2)
+  expect(after.article.activation_rules[0].definition).toEqual(definition)
+  expect(after.article.acquisition_rules[0].definition).toEqual(before.article.acquisition_rules[0].definition)
+  expect((await read(holder)).article.learned_abilities[0].evaluations).toContainEqual(learned)
+  console.log('LEGACY_REOPENED', worldId, original, after.article.activation_rules[0].id)
+})
+
 test('authors, rejects, reopens and previews ordered typed action effects without spending', async ({ page }, info) => {
-  const { worldUrl, worldId, api, ability, holder } = await actionWorld(page)
+  const { worldUrl, worldId, api, ability, holder, write } = await actionWorld(page)
+  const citations = []
+  for (const name of ['Manual', 'Supplement']) citations.push(await write({ op: 'create_entry', kind: 'source', name }))
   await page.reload()
   await page.getByRole('link', { name: /^Definitions/ }).first().click()
   await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Parcel handling Ability', exact: true }).click()
@@ -192,6 +252,11 @@ test('authors, rejects, reopens and previews ordered typed action effects withou
   await activation.getByRole('button', { name: 'New activation rule' }).click()
   await page.getByRole('button', { name: 'Compose custom effects' }).click()
   const form = page.getByRole('form', { name: 'Compose activation rule' })
+  await form.getByRole('button', { name: 'Add end', exact: true }).click()
+  await form.getByLabel('Effective until').fill('21')
+  await form.getByRole('combobox', { name: 'Add source', exact: true }).selectOption(citations[0])
+  await form.getByRole('button', { name: 'Add another source' }).click()
+  await form.getByRole('combobox', { name: 'Add source 2' }).selectOption(citations[1])
   const root = form.locator('fieldset.wiki-effect-row').first()
   for (let index = 0; index < 2; index++) {
     await root.getByRole('button', { name: 'Add effect', exact: true }).click()
@@ -218,6 +283,8 @@ test('authors, rejects, reopens and previews ordered typed action effects withou
   await page.reload()
   const saved = (await (await page.request.get(api + '/entries/' + ability)).json()).article.activation_rules[0]
   expect(saved.definition.expression.args.map((step: { operator: string }) => step.operator)).toEqual(['O16', 'O16', 'O18'])
+  expect(saved.definition.source.map((s: { id: string }) => s.id)).toEqual(citations)
+  expect(saved.definition.effective.terms[1]).toEqual({ kind: 'upper', tick: 21, inclusive: false })
   await activation.getByRole('button', { name: 'Edit activation composition' }).click()
   await expect(form.locator('fieldset.wiki-effect-row').first().locator(':scope > ol > li')).toHaveCount(3)
   await form.screenshot({ path: info.outputPath('ordered-composition-editor.png') })

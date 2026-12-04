@@ -1,4 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { getWikiOperationalRevision } from './wiki-api'
+import { ruleDates } from './wiki-rating-rules'
+import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { Actions, type FormActions } from './wiki-forms'
 import { getWikiOperationalHistory, previewWikiOperational, type WikiHistoryPageInfo, type WikiEntry, type WikiField, type WikiOperationalCheck, type WikiRatingRule,
@@ -204,17 +207,17 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
   const [subjectKind, setSubjectKind] = useState(revision?.definition.roles.subject ?? 'item')
   const [expression, setExpression] = useState<Expr>(() => revision ? revision.definition.expression as unknown as Expr : fresh('O03.LE'))
   const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
-  const [source, setSource] = useState((revision?.definition.source[0] as { id: string } | undefined)?.id ?? '')
+  const frame = useRuleFrame(revision?.definition, at)
   const title = revision ? 'Edit operational rule' : 'New operational rule'
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault()
     const values = new FormData(event.currentTarget)
     actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
       policy: String(values.get('policy')) as 'strict' | 'flag', definition: {
-        family, entry: owner, purpose, result_domain: purpose, roles: { subject: subjectKind },
-        expression: expression as unknown as WikiRatingRule['expression'], registry: '00000000-0000-4000-8000-000000000019',
-        source: source ? [{ id: source, kind: 'source' }] : [],
-        effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: Number(values.get('start')), inclusive: true }] },
+        ...revision?.definition, ...frame.fields, family, entry: owner, purpose, result_domain: purpose,
+        roles: { ...revision?.definition.roles, subject: subjectKind },
+        expression: expression as unknown as WikiRatingRule['expression'],
+        registry: revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
       } })
   }}>
     <h2>{title}</h2>
@@ -229,12 +232,7 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
       onChange={event => setSubjectKind(event.currentTarget.value)}>
       {['character', ...new Set(entries.map(item => item.kind))].map(kind => <option key={kind} value={kind}>{kind}</option>)}
     </select></label>
-    <label className="field">Effective from<input name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required
-      disabled={actions.busy}
-      defaultValue={revision?.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0} /></label>
-    <label className="field">Rule source<select value={source} disabled={actions.busy} onChange={event => setSource(event.currentTarget.value)}>
-      <option value="">No source selected</option>{entries.filter(item => item.kind === 'source').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-    </select></label>
+    <RuleFrame frame={frame} entries={entries} disabled={actions.busy} />
     <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={subjectKind} disabled={actions.busy} />
     <label className="field">Save policy<select name="policy" disabled={actions.busy}><option value="strict">Block contradictions or unresolved checks</option>
       <option value="flag">Save and flag affected checks</option></select></label>
@@ -320,7 +318,40 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
 
 import { ContinuityRecord } from './wiki-continuity'
 
-export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref, onOccurrence, repairActions }: {
+function SavedRule({ worldId, id, entries, fields }: {
+  worldId: string; id: string; entries: WikiEntry[]; fields: WikiField[]
+}) {
+  const [open, setOpen] = useState(false)
+  const [saved, setSaved] = useState<WikiRuleRevision>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (!open || saved) return
+    const controller = new AbortController()
+    getWikiOperationalRevision(worldId, id, controller.signal).then(row => {
+      if (!controller.signal.aborted) setSaved(row)
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [worldId, id, open, saved])
+  const rule = saved?.definition
+  return <>
+    <button type="button" className="button secondary" aria-expanded={open}
+      onClick={() => { setOpen(!open); setFailed(false) }}>{open ? 'Hide saved rule' : 'Review saved rule'}</button>
+    {open && <section aria-label="Saved rule">
+      {failed ? <p role="alert">Could not load the saved rule. Close and reopen to retry.</p> : !rule ? <p>Loading saved rule…</p> : <>
+        <p>Revision {saved.revision} · Effective {ruleDates(rule) || 'at all times'}</p>
+        <ol aria-label="Rule sources">{rule.source.map((source, index) => {
+          const ref = source as { id: string }
+          return <li key={index}>{entries.find(item => item.id === ref.id)?.name ?? ref.id}</li>
+        })}</ol>
+        <ExpressionEditor disabled entries={entries} fields={fields} subjectKind={rule.roles.subject}
+          node={rule.expression as Expr} onChange={() => {}} />
+      </>}
+    </section>}
+  </>
+}
+
+export function OperationalChecks({ worldId, fields, entryId, checks, historyPage, entries, entryHref, onOccurrence, repairActions }: {
+  fields: WikiField[]
   repairActions?: (check: WikiOperationalCheck) => React.ReactNode
   worldId: string; entryId: string; checks: WikiOperationalCheck[]; historyPage?: WikiHistoryPageInfo; entries: WikiEntry[];
   entryHref: (id: string, at: number | null) => string; onOccurrence?: (id: string) => void }) {
@@ -337,6 +368,8 @@ export function OperationalChecks({ worldId, entryId, checks, historyPage, entri
         <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
           {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>
         <RuleResult result={check.result} entries={entries} />
+        {!check.occurrence_id && !check.snapshots.some(item => item.kind === 'canonical_authority_evidence_ref' || item.kind === 'canonical_temporal_expression_snapshot') &&
+          <SavedRule key={check.revision_id} worldId={worldId} id={check.revision_id} entries={entries} fields={fields} />}
         {!archived && check.repair_traits && repairActions?.(check)}
         {check.snapshots.filter(fact => fact.kind === 'continuity_assessment').map(capture =>
           <ContinuityRecord key={capture.occurrence} record={capture} entries={entries} />)}
