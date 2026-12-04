@@ -279,6 +279,14 @@ class WikiGrantDisclosureView(CgsView):
 class WikiActorPreviewView(CgsView):
     parser_classes = [JSONParser]
 
+    def get(self, request, world_id):
+        from .wiki_preview_work import actor_reason_page
+        from .wiki_schema import ActorReasonQuery
+        query = ActorReasonQuery(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        result = actor_reason_page(parse_id(world_id, "world_id"), request.user.pk, **query.validated_data)
+        return Response(result, headers={"Cache-Control": "private, no-store"})
+
     def post(self, request, world_id):
         _author_query(request)
         if len(request._request.body) > 256 * 1024:

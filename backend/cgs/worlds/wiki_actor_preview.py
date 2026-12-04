@@ -197,6 +197,27 @@ def belief_capture_signature(actor, request):
     return digest.hexdigest()
 
 
+def partition_actor_reasons(result):
+    """Page only the permitted projection, leaving the captured answer intact."""
+    # Sibling clauses can cite the same observation. Each reason retains its
+    # own ordered references, including the combined reason at the parent.
+    for reason in result["reasons"]:
+        evidence = reason["evidence"]
+        if len(evidence) > 1:
+            reason["evidence"] = list({(ref["kind"], ref["id"]): ref for ref in evidence}.values())
+    extra_pages = []
+    if len(result["reasons"]) > 100:
+        reasons = result["reasons"]
+        result["reasons"] = reasons[:100]
+        result["outstanding"].append("More permitted reasons are available.")
+        for start in range(100, len(reasons), 100):
+            page = reasons[start:start + 100]
+            actor_validator("ActorResult").validate({**result, "reasons": page})
+            extra_pages.append(page)
+    actor_validator("ActorResult").validate(result)
+    return extra_pages
+
+
 def evaluate_actor(world_id, account_id, request):
     from .wiki_authority_knowledge import ACTOR_AUTHORITY_PROFILES
     if request.get("_actor_profile") in ACTOR_AUTHORITY_PROFILES:
@@ -298,8 +319,6 @@ def evaluate_actor(world_id, account_id, request):
                 result["reasons"].extend(reasons)
         except (InvalidExpression, ValueError) as error:
             result.update(computation="unsupported", outcome=None, effects=[], outstanding=[str(error)])
-        if len(result["reasons"]) > 100:
-            result.update(computation="exhausted", outcome=None, reasons=[], coverage="partial", outstanding=["The permitted diagnostic projection limit was reached."])
         result["visible_dependencies"] = [{"id": identity, "kind": "artifact_observation"} for identity in sorted(artifacts)] + [
             {"id": identity, "kind": row["kind"]} for identity, row in sorted(reader.evidence.items())]
         if len(result["visible_dependencies"]) > 512:
@@ -308,9 +327,9 @@ def evaluate_actor(world_id, account_id, request):
         public_request = {key: value for key, value in request.items() if not key.startswith("_")}
         result["context"]["evidence_version"] = digest_json({"profile": ACTOR_PROFILE, "request": public_request,
             "artifacts": captured, "values": sorted(reader.evidence.values(), key=lambda item: item["id"])})
-        actor_validator("ActorResult").validate(result)
+        extra_pages = partition_actor_reasons(result)
         authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
-        return {"public": result, "authorization": authorization,
+        return {"public": result, "authorization": authorization, "reason_pages": extra_pages,
             "capture": {"profile": ACTOR_PROFILE, "artifacts": captured, "values": sorted(reader.evidence.values(), key=lambda item: item["id"])}}

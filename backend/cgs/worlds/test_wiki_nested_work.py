@@ -72,6 +72,24 @@ class NestedWorkTests(TransactionTestCase):
             self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
         self.fail("The bounded continuation did not reach a terminal result: " + str(response.json()))
 
+    @override_settings(WIKI_INTERACTIVE_CHECKS=4, WIKI_WORK_CHECKS=3)
+    def test_strict_continuation_keeps_missing_prefix_when_later_rating_arrives(self):
+        self.setup_retention(cuts=10, missing=True)
+        command = {"op": "record_fact", "entry_id": self.holder, "field": "actual_rating",
+                   "qualifier_id": self.b, "value": "10", "from_tick": 6}
+        key, before, work = self.queue(command)
+        self.assertEqual(self.post(command, key=key).status_code, 202)
+        rows = WikiRetentionEvaluation.objects.filter(grant_id=self.grant)
+        self.assertEqual(list(rows.values_list("pk", flat=True)), [self.original[0].pk])
+        final = self.finish(command, key, before)
+        self.assertEqual(final.status_code, 200, final.json())
+        work.refresh_from_db()
+        self.assertEqual(work.state, "complete")
+        self.assertEqual(list(rows.filter(source_edit=before + 1).order_by("from_tick").values_list(
+            "from_tick", "until_tick", "status")), [(0, 6, "unresolved"), (6, None, "passed")])
+        self.assertEqual(rows.get(pk=self.original[0].pk).rules, self.original[0].rules)
+        self.assertEqual(self.post(command, key=key, expected=before).json(), final.json())
+
     def test_more_than_256_retention_cuts_resume_without_rechecking_the_prefix(self):
         self.setup_retention(cuts=300)
         command = {"op": "correct_fact", "assertion_id": self.b_fact, "value": "11"}

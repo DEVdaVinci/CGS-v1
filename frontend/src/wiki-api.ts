@@ -852,6 +852,14 @@ export type WikiActorResult = Omit<WikiActivationPreview, 'reasons' | 'effects'>
   reasons: { code: string; actual?: unknown; expected?: unknown; evidence: { id: string; kind: string }[] }[];
   context: { world: string; actor: string; learned_by: number; tick: number; evidence_version: string };
   visible_dependencies: { id: string; kind: string }[] }
+export type ActorReasonPage = {
+  kind: 'actor_reason_page'; version: 1; page: number; evidence_version: string
+  reasons: WikiActorResult['reasons']; more: boolean
+}
+export function getActorReasonPage(worldId: string, key: string, page: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ request_key: key, page: String(page) })
+  return request<ActorReasonPage>(wikiPath(worldId) + '/actor-previews?' + query, { signal })
+}
 export function previewWikiActor(worldId: string, token: string, actor: string, lesson: string, tick: number, learnedBy: number,
   bindings: Record<string, { id: string; kind: string }>, options: PreviewOptions = {}, inputs: Record<string, WikiRuleValue> = {}, queryMode?: 'response') {
   return request<PreviewReply<WikiActorResult>>(wikiPath(worldId) + '/actor-previews', {

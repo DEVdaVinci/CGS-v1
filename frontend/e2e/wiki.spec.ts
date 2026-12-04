@@ -17,6 +17,68 @@ async function openWiki(page: Page, worldLabel = 'Cedar world') {
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
 }
 
+test('keeps a decisive reason on the second page after reopening a finding', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  await openWiki(page, 'W2 reason pages')
+  const api = wikiApi(page)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(api + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  const entry = await write({ op: 'create_entry', kind: 'place', name: 'Lantern charter' })
+  const subject = await write({ op: 'create_entry', kind: 'item', name: 'Jade lantern' })
+  const call = (operator: string, ...args: object[]) => ({ kind: 'call', operator, args, bindings: {}, clause: crypto.randomUUID() })
+  const kg = (decimal: string) => ({ kind: 'const', value: { kind: 'quantity', decimal, unit: 'kg' } })
+  const groups = Array.from({ length: 10 }, (_, i) => call('O04', ...Array.from({ length: 10 },
+    (_, j) => call('O03.EQ', kg('1'), kg(i === 9 && j === 9 ? '2' : '1')))))
+  await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'strict', definition: {
+    entry, family: crypto.randomUUID(), purpose: 'feasibility', result_domain: 'feasibility', roles: { subject: 'item' },
+    registry: '00000000-0000-4000-8000-000000000019', source: [], expression: call('O04', ...groups),
+    effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+  } })
+  await page.reload()
+  await page.getByRole('link', { name: /^Definitions/ }).first().click()
+  await page.getByRole('button', { name: 'Evaluate rule', exact: true }).click()
+  const preview = page.getByRole('form', { name: 'Evaluate operational rule' })
+  await preview.getByRole('combobox', { name: 'Subject', exact: true }).selectOption(subject)
+  await preview.getByRole('button', { name: 'Preview rule' }).click()
+  const result = page.getByRole('region', { name: 'Rule result', exact: true })
+  async function inspect() {
+    await expect(result).toContainText('Failed', { timeout: 30000 })
+    const reasons = result.getByRole('list', { name: 'Evaluation reasons' }).getByRole('listitem')
+    await expect(reasons).toHaveCount(100)
+    await result.getByRole('button', { name: 'Next reasons' }).click()
+    await expect(reasons).toHaveCount(11)
+    await expect(result).toContainText('Actual 1 kg · Required 2 kg')
+    await expect(reasons.last()).toHaveText('Condition unmet')
+    await expect(result).toContainText('Failed')
+    await expect(result.getByRole('button', { name: 'Next reasons' })).toBeDisabled()
+  }
+  await inspect()
+  await preview.getByLabel('Save policy').selectOption('flag')
+  await preview.getByRole('button', { name: 'Save finding' }).click()
+  await expect(preview).toHaveCount(0)
+  await page.getByRole('link', { name: 'Items', exact: true }).first().click()
+  await openEntry(page, 'Jade lantern', 'Item')
+  await page.reload()
+  await inspect()
+  await result.screenshot({ path: info.outputPath('decisive-reason.png') })
+  await result.getByRole('button', { name: 'Previous reasons' }).click()
+  await expect(result).toContainText('Reasons 1–100 of 111')
+  const saved = await readWiki(page, '/entries/' + subject, { overview: 1 })
+  const check = saved.article!.rule_evaluations![0]
+  expect(check.status).toBe('failed')
+  expect(new Set(check.result.reasons.map(r => r.id)).size).toBe(111)
+  expect(saved.edit_counter).toBe(edit + 1)
+  console.log('PAGED_FINDING', check.id)
+})
+
 test('preserves the sky lift charter dates and citations on unchanged edit', async ({ page }, info) => {
   test.setTimeout(90_000)
   await openWiki(page, 'Sky lift charter')
@@ -555,7 +617,7 @@ test('rechecks grants after dated amendments and historical corrections', async 
   expect(evaluations[1]).toEqual(original)
 })
 
-for (const mode of ['all', 'any', 'quest'] as const) {
+for (const mode of ['all', 'any', 'quest', 'missing'] as const) {
   test(`saves and reopens the Ward Step grant finding (${mode})`, async ({ page }, info) => {
     test.setTimeout(120_000)
     await openWiki(page, 'Ward Step grant')
@@ -595,8 +657,10 @@ for (const mode of ['all', 'any', 'quest'] as const) {
       await write({ op: 'record_fact', entry_id: holder, field: 'located_in', value: court, from_tick: 0 })
     }
     const requirements = [['Focus control', mode === 'any' ? '10' : '5'], ['Ward control', '10']]
+    let absentTrait = ''
     for (const [name] of requirements) {
       const trait = await write({ op: 'create_entry', kind: 'trait', name })
+      if (mode === 'missing' && name === 'Ward control') { absentTrait = trait; continue }
       const improves = mode === 'any' && name === 'Focus control'
       await write({
         op: 'record_fact', entry_id: name === 'Ward control' ? ratingOwner : holder,
@@ -616,6 +680,7 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     await rules.getByRole('button', { name: 'New acquisition rule' }).click()
     const editor = page.getByRole('form', { name: 'New acquisition rule' })
     const groupLabel = mode === 'any' ? 'At least one rating' : 'All ratings'
+    if (mode === 'missing') await expect(editor).toContainText('A missing rating can leave a saved finding unresolved')
     await editor.getByLabel('Ratings required').selectOption({ label: groupLabel })
     if (mode === 'quest') await editor.getByLabel('Alternate quest award issuer').selectOption({ label: 'Ward Guild' })
     await editor.getByRole('button', { name: 'Add rating' }).click()
@@ -654,7 +719,31 @@ for (const mode of ['all', 'any', 'quest'] as const) {
     const form = page.getByRole('form', { name: 'Record learned ability' })
     await form.getByRole('combobox', { name: 'Ability definition', exact: true }).selectOption({ label: 'Ward Step' })
     await form.getByLabel('Source (optional)').fill('Training ledger')
+    if (mode === 'missing') await expect(form.getByLabel('Save with a flag', { exact: false })).not.toBeChecked()
     await form.getByRole('button', { name: 'Save learned ability' }).click()
+    if (mode === 'missing') {
+      await expect(form).toHaveCount(0)
+      await page.reload()
+      const history = page.getByRole('region', { name: 'Learned abilities' })
+      await expect(history).toContainText('Acquisition needs evidence')
+      await expect(history).toContainText('Grant source Training ledger')
+      const before = await readWiki(page, '/entries/' + holder, { at: 0 })
+      const original = before.article!.learned_abilities![0].evaluations![0]
+      expect(original.status).toBe('unresolved')
+      await history.screenshot({ path: info.outputPath('missing-grant.png') })
+      edit = before.edit_counter!
+      await write({ op: 'set_rule_policy', policy: 'strict' })
+      await write({ op: 'record_fact', entry_id: holder, field: 'actual_rating', qualifier_id: absentTrait, value: '10', from_tick: 0 })
+      await page.reload()
+      await expect(history).toContainText('Acquisition requirements met')
+      await expect(history).toContainText('Earlier check · Acquisition needs evidence')
+      const saved = (await readWiki(page, '/entries/' + holder, { at: 0 })).article!.learned_abilities![0]
+      expect(saved.evaluations!.map(row => row.status)).toEqual(['passed', 'unresolved'])
+      expect(saved.evaluations![1]).toEqual(original)
+      console.log('STRICT_GRANT', world, holder, edit)
+      await history.screenshot({ path: info.outputPath('resolved-grant.png') })
+      return
+    }
     await expect(page.getByText(/Resolve the rating requirements or save with a flag/)).toBeVisible()
     await form.getByLabel('Save with a flag', { exact: false }).check()
     await form.getByRole('button', { name: 'Save learned ability' }).click()

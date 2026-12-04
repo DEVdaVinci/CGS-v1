@@ -36,7 +36,7 @@ def project_author_result(frame, *, revisions, reasons, effects, outcome, depend
     revisions = list(dict.fromkeys(revisions))
     evidence = sorted({identity for dependency in dependencies for identity in dependency.get("evidence", [])})
     evidence_refs = {row["id"]: row for dependency in dependencies for row in dependency.get("evidence_refs", [])}
-    if (len(revisions) > 512 or len(reasons) > 100 or len(effects) > 512 or len(evidence) > 512
+    if (len(revisions) > 512 or len(reasons) > 512 or len(effects) > 512 or len(evidence) > 512
             or any(len(reason["evidence"]) > 512 for reason in reasons)):
         result = _result(frame, revisions=revisions[:512], computation="exhausted", reasons=[_reason(limit_code)])
         result.update(coverage="partial", outstanding=["Definition, diagnostic, effect or evidence projection limit reached."])

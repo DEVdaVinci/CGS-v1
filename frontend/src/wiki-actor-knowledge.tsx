@@ -1,4 +1,49 @@
 import { useEffect, useRef, useState } from 'react'
+import { getActorReasonPage, type ActorReasonPage } from './wiki-api'
+
+const moreReasons = 'More permitted reasons are available.'
+
+function ActorReasons({ result, worldId, requestKey, children }: {
+  result: WikiActorResult; worldId: string; requestKey: string
+  children: (reasons: WikiActorResult['reasons']) => React.ReactNode
+}) {
+  const [page, setPage] = useState<ActorReasonPage>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(false)
+  const active = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => active.current?.abort(), [])
+  async function select(number: number) {
+    active.current?.abort()
+    setError(false)
+    if (number === 1) { setPage(undefined); setLoading(false); return }
+    const controller = new AbortController()
+    active.current = controller
+    setLoading(true)
+    try {
+      const next = await getActorReasonPage(worldId, requestKey, number, controller.signal)
+      if (controller.signal.aborted) return
+      if (next.kind !== 'actor_reason_page' || next.version !== 1 || next.page !== number ||
+          next.evidence_version !== result.context.evidence_version) throw new Error()
+      setPage(next)
+    } catch {
+      if (!controller.signal.aborted) { setPage(undefined); setError(true) }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }
+  const current = page?.page ?? 1
+  return <>
+    {result.outstanding?.includes(moreReasons) && <div className="form-actions">
+      <button type="button" className="button secondary" disabled={loading || current === 1}
+        onClick={() => void select(current - 1)}>Previous reasons</button>
+      <span role="status">{loading ? 'Loading permitted reasons…' : 'Reason page ' + current}</span>
+      <button type="button" className="button secondary" disabled={loading || page?.more === false}
+        onClick={() => void select(current + 1)}>Next reasons</button>
+    </div>}
+    {error && <p role="alert">This evidence page is unavailable. Run the knowledge check again.</p>}
+    {!error && children(page?.reasons ?? result.reasons)}
+  </>
+}
 import { getArtifactKnowledge, getKnownOccurrences, getWiki, isWikiActor, previewWikiActor, wikiHref, type WikiActorResult, type WikiArtifactKnowledge, type WikiArticle, type WikiCommand, type WikiEntry, type WikiField, type WikiKnownOccurrence, type WikiPreviewWork, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 import { ActorInput, emptyActorInput, referenceDomain } from './wiki-actor-inputs'
@@ -323,7 +368,9 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
       <PreviewProgress work={preview.work} busy={preview.busy} onContinue={() => preview.resume(token)} onRestart={resetPreview} />
       {preview.error && <p role="alert">{preview.error}</p>}
       {preview.result && <div aria-label="Actor knowledge result">
-        <h3>{preview.result.computation === 'unsupported' ? 'This knowledge check could not complete' : preview.result.reasons[0]?.code === 'MECHANISM_READY'
+        <h3>{preview.result.computation === 'exhausted' ? 'Knowledge check incomplete — a limit was reached'
+          : preview.result.computation !== 'complete' ? 'This knowledge check could not complete'
+          : preview.result.reasons[0]?.code === 'MECHANISM_READY'
           ? 'Mechanism proposals from permitted knowledge' : preview.result.reasons[0]?.code === 'ACTIVATION_READY' ? 'Activation proposed from permitted knowledge'
           : preview.result.reasons[0]?.code === 'CONDITIONAL_RESPONSE_READY' ? 'Conditional response from permitted knowledge'
           : preview.result.outcome?.value.kind === 'unknown' || preview.result.reasons[0]?.code === 'MECHANISM_OUTPUT_UNRESOLVED'
@@ -341,13 +388,14 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
         {Object.keys(namedOutputs).length > 0 &&
           <section aria-label="Known mechanism outputs"><h4>Named outputs</h4><ul>{Object.entries(namedOutputs).map(([key, value]) =>
             <li key={key}>{key}: {valueText(value)}</li>)}</ul></section>}
-        {preview.result.reasons.some(item => item.code.startsWith('STAGE_') && pairs(item.actual).stage_name) && <section aria-label="Known stage outcomes"><h4>Stage outcomes</h4><ul>
-          {preview.result.reasons.filter(item => item.code.startsWith('STAGE_') && pairs(item.actual).stage_name).map((item, index) => { const data = pairs(item.actual); return <li key={index}>
+        <ActorReasons key={requestKey} result={preview.result} worldId={worldId} requestKey={requestKey}>{reasons => <>
+        {reasons.some(item => item.code.startsWith('STAGE_') && pairs(item.actual).stage_name) && <section aria-label="Known stage outcomes"><h4>Stage outcomes</h4><ul>
+          {reasons.filter(item => item.code.startsWith('STAGE_') && pairs(item.actual).stage_name).map((item, index) => { const data = pairs(item.actual); return <li key={index}>
             {valueText(data.stage_name)} · {item.code.slice(6).toLowerCase().replaceAll('_', ' ')}
             <ul>{Object.entries(pairs(data.outputs)).map(([key, value]) => <li key={key}>{key}: {valueText(value)}</li>)}</ul>
           </li> })}
         </ul></section>}
-        <ul>{preview.result.reasons.filter(item => !item.code.startsWith('STAGE_') || !pairs(item.actual).stage_name).map((reason, index) => <li key={index}>
+        <ul aria-label="Permitted reasons">{reasons.filter(item => !item.code.startsWith('STAGE_') || !pairs(item.actual).stage_name).map((reason, index) => <li key={index}>
           <p>{reasonLabels[reason.code] ?? 'Review this condition.'}
             {hasQuantityRequirement(reason.expected) && <>
               {valueText(reason.actual) && <> Actual {valueText(reason.actual)}.</>}
@@ -362,8 +410,8 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
             }, '#wiki-record-' + item.id)}>
               {item.kind === 'artifact_observation' ? 'View disclosed lesson' : item.kind === 'event_report' ? 'View event report' : item.kind === 'belief' ? 'View belief' : 'View observation'}</a>
           </li>)}</ul>}
-        </li>)}</ul>
-        {preview.result.outstanding?.map(item => <p key={item}>{item}</p>)}
+        </li>)}</ul></>}</ActorReasons>
+        {preview.result.outstanding?.filter(item => item !== moreReasons).map(item => <p key={item}>{item}</p>)}
         <p className="muted">No resources spent or authored state changed.</p>
       </div>}
     </form>}

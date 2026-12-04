@@ -20,7 +20,6 @@ from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE, WORLD_LAW_PROF
 from .wiki_actor_authority_uncertainty import AuthorityKnowledgeCompletion, missing_waiver_completion
 from .wiki_actor_authority_temporal import TaughtAuthorityPositions
 from .wiki_expressions import InvalidExpression
-from .wiki_rule_wire import actor_validator
 from .wiki_work_budget import charge_nodes
 
 
@@ -66,7 +65,7 @@ def taught_inventory(lessons, selected, *, include_journal_targets=False, includ
 
 def evaluate_actor_authority(world_id, account_id, request):
     from .wiki_actor_evidence import known_entries_for
-    from .wiki_actor_preview import ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
+    from .wiki_actor_preview import partition_actor_reasons, ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
     with transaction.atomic():
         _scoped_read()
         actor, lessons, selected = actor_scope(world_id, account_id, request, full=True)
@@ -288,7 +287,7 @@ def evaluate_actor_authority(world_id, account_id, request):
             identities[reason["id"]] = str(uuid5(NAMESPACE_URL, profile + digest_json(public_core)))
         for reason in result["reasons"]:
             reason["id"], reason["parents"] = identities[reason["id"]], [identities[parent] for parent in reason["parents"] if parent in identities]
-        if len(result["reasons"]) > 100 or len(result["visible_dependencies"]) > 512 or len(result["revisions"]) > 512:
+        if len(result["visible_dependencies"]) > 512 or len(result["revisions"]) > 512:
             result.update(computation="exhausted", outcome=None, reasons=[], revisions=result["revisions"][:512], coverage="partial",
                 visible_dependencies=result["visible_dependencies"][:512], outstanding=["The permitted authority evidence projection limit was reached."])
         captured.sort(key=lambda item: item["id"])
@@ -296,7 +295,7 @@ def evaluate_actor_authority(world_id, account_id, request):
         result["context"]["evidence_version"] = digest_json({"profile": profile,
             "request": public_request, "artifacts": captured, "values": sorted(values.values(), key=lambda item: item["id"]),
             "reports": [reports[identity] for identity in sorted(reports)]})
-        actor_validator("ActorResult").validate(result)
+        extra_pages = partition_actor_reasons(result)
         authorization = {"fingerprint_version": 3, "entries": sorted(entries), "artifacts": sorted(artifacts),
             "observations": sorted(observations), "beliefs": sorted(beliefs), "reports": sorted(reports)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
@@ -312,7 +311,7 @@ def evaluate_actor_authority(world_id, account_id, request):
         else:
             private_authority = capture_derived_authority(authority, derived_lineage) if derived_lineage is not None and authority and (
                 authority.get("kind") == "canonical_authority_question_snapshot") else authority
-        return {"public": result, "authorization": authorization, "capture": {"profile": profile,
+        return {"public": result, "reason_pages": extra_pages, "authorization": authorization, "capture": {"profile": profile,
             "artifacts": captured, "values": sorted(values.values(), key=lambda item: item["id"]),
             "authority": private_authority,
             "reports": [reports[identity] for identity in sorted(reports)],

@@ -8,7 +8,7 @@ from .drafts import _scoped_read
 from .services import digest_json
 from .wiki import entry_for
 from .wiki_actor_evidence import known_entries_for
-from .wiki_actor_preview import actor_scope, belief_capture_signature, evidence_fingerprint
+from .wiki_actor_preview import partition_actor_reasons, actor_scope, belief_capture_signature, evidence_fingerprint
 from .wiki_artifact_knowledge import public_artifact
 from .wiki_expressions import InvalidExpression, signature
 from .wiki_response_steps import compiled_profile, response_piece
@@ -16,7 +16,6 @@ from .wiki_responses import kinds, metadata, reference, unit
 from .wiki_schema import ENTITY_KINDS
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_revisions import matches_rule_time
-from .wiki_rule_wire import actor_validator
 from .wiki_work_budget import charge_nodes
 
 
@@ -233,7 +232,7 @@ def evaluate_actor_response(world_id, account_id, request):
         values = sorted(reader.evidence.values(), key=lambda value: value["id"])
         active_profile = request["_actor_profile"]
         result["context"]["evidence_version"] = digest_json({"profile": active_profile, "request": public_request, "artifacts": captured, "values": values})
-        actor_validator("ActorResult").validate(result)
+        extra_pages = partition_actor_reasons(result)
         authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts), "observations": [], "beliefs": []}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
-        return {"public": result, "authorization": authorization, "capture": {"profile": active_profile, "artifacts": captured, "values": values}}
+        return {"public": result, "reason_pages": extra_pages, "authorization": authorization, "capture": {"profile": active_profile, "artifacts": captured, "values": values}}

@@ -190,6 +190,60 @@ test('reopens an item mechanism with independent control, charge and cooldown ev
   console.log('DEVICE_REOPENED', JSON.stringify({ worldId, holder, item, other, charge, resource, previews: after.article.recent_proposals }))
 })
 
+test('pages only the permitted actor reasons when the knowledge date changes', async ({ page }, info) => {
+  const { holder, ability, write, worldId } = await actionWorld(page)
+  const gate = await write({ op: 'create_entry', kind: 'place', name: 'Sky gate' })
+  for (const entry_id of [ability, gate]) await write({ op: 'set_discovery', entry_id, observer_id: holder, learned_at: 0 })
+  const fact = await write({ op: 'record_fact', entry_id: holder, field: 'located_in', value: gate, from_tick: 0 })
+  const call = (operator: string, args: object[], bindings = {}) => ({ kind: 'call', operator, clause: crypto.randomUUID(), args, bindings })
+  const literal = (value: object) => ({ kind: 'const', value })
+  const kg = literal({ kind: 'quantity', decimal: '1', unit: 'kg' })
+  const groups = Array.from({ length: 10 }, (_, i) => call('O04', Array.from({ length: 10 }, (_, j) =>
+    i === 9 && j === 9 ? call('O07', [], { subject: { kind: 'role', name: 'subject' },
+      field: literal({ kind: 'text', value: 'located_in' }), target: literal({ kind: 'ref', ref: { id: gate, kind: 'place' } }),
+      coverage: literal({ kind: 'boolean', value: true }) }) : call('O03.EQ', [kg, kg]))))
+  const revision = await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+    family: crypto.randomUUID(), entry: ability, purpose: 'feasibility', result_domain: 'feasibility', roles: { subject: 'person' },
+    registry: '00000000-0000-4000-8000-000000000019', source: [], expression: call('O04', groups),
+    effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+  } })
+  await write({ op: 'record_artifact_observation', observer_id: holder, source_kind: 'definition_revision', source_id: revision, learned_at: 5 })
+  const observation = await write({ op: 'record_observation', observer_id: holder, source_kind: 'assertion', source_id: fact, learned_at: 7, about_tick: 0 })
+  await page.reload()
+  await page.getByRole('link', { name: /^Characters/ }).first().click()
+  await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: /^Mira\b/ }).click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History' }).click()
+  await page.getByRole('combobox', { name: 'View as', exact: true }).selectOption(holder)
+  await page.getByLabel('View state at time', { exact: true }).fill('7')
+  await page.getByRole('button', { name: 'Show time', exact: true }).click()
+  await page.getByRole('button', { name: 'Check from this knowledge' }).click()
+  const form = page.getByRole('form', { name: 'Check actor knowledge' })
+  await form.getByLabel('Rule time', { exact: true }).fill('0')
+  await form.getByRole('combobox', { name: 'Bind subject' }).selectOption(holder)
+  for (const time of [5, 7, 5]) {
+    await form.getByLabel('Knowledge as of time', { exact: true }).fill(String(time))
+    await expect(form.getByRole('button', { name: 'Next reasons' })).toHaveCount(0)
+    await form.getByRole('button', { name: 'Run knowledge check' }).click()
+    const heading = form.getByRole('heading', { name: time === 7 ? 'Condition met from permitted knowledge' : 'Unknown from permitted knowledge' })
+    await expect(heading).toBeVisible()
+    const list = form.getByRole('list', { name: 'Permitted reasons' })
+    await expect(list.locator(':scope > li')).toHaveCount(100)
+    const response = page.waitForResponse(r => r.url().includes('/actor-previews?'))
+    await form.getByRole('button', { name: 'Next reasons' }).click()
+    const body = await (await response).json()
+    expect(JSON.stringify(body)).not.toContain('source_edit')
+    expect(JSON.stringify(body)).not.toContain(fact)
+    expect(JSON.stringify(body).includes(observation)).toBe(time === 7)
+    await expect(list.locator(':scope > li')).toHaveCount(11)
+    await expect(heading).toBeVisible()
+    expect(await list.getByRole('link', { name: 'View observation' }).count() > 0).toBe(time === 7)
+    await list.screenshot({ path: info.outputPath('actor-reasons-' + time + '.png') })
+    await form.getByRole('button', { name: 'Previous reasons' }).click()
+    await expect(list.locator(':scope > li')).toHaveCount(100)
+  }
+  console.log('ACTOR_PAGES', worldId, observation)
+})
+
 test('preserves an exact legacy activation and a single rating comparison on edit', async ({ page }, info) => {
   const { api, ability, holder, resource, write, worldId, replayLast } = await actionWorld(page)
   const source = []

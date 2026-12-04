@@ -953,6 +953,11 @@ class ResponsePreviewInput(StrictSerializer):
     invocation_id = WikiRef()
 
 
+class ActorReasonQuery(StrictSerializer):
+    request_key = serializers.UUIDField()
+    page = serializers.IntegerField(min_value=2, max_value=2147483647)
+
+
 class PreviewResultQuery(StrictSerializer):
     historical = serializers.BooleanField(default=False)
 

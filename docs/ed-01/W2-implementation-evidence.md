@@ -2925,6 +2925,10 @@ The corrected 778-check command starts at 08:34:18 UTC after the intended-role a
 
 ## Current W2 inventory
 
+F05-2 · Actor v2 limits each result to 100 reasons. In Check actor knowledge, keep the conclusion and evidence version fixed while loading additional permitted reasons. Reauthorize each page against the captured work. Never return private capture inputs or a canonical edit number. Verify hidden versus explicitly learned evidence, replay and denied access.
+
+F05 · G1 33–39, G2 Discovery 32–36, G5 NFR05 and W2-04/05. From Definitions and saved Operational findings, show the completed conclusion above a bounded list of reasons and allow access to later reasons without recomputing. Distinguish missing evidence, pending work and failure. A3 missing mass remains indeterminate until supplied. A5 99/100/101/111 explanations must preserve both truth values. Independently required grant proof, repairs and real exhaustion need separate checks.
+
 F01-2 · G4 Integration 9–19. In the owning or subject article's Operational findings, open a saved check and choose “Review saved rule”. Load only its pinned definition on demand. Show dates, citations in order and a read-only condition using the existing typed controls. Preserve the separate authority and occurrence evidence routes and keep these author controls out of actor views.
 
 F01-3 design · G4 Integration 9–19 and W2-02/03. Ability article → acquisition or retention correction and composed activation → stacked date and ordered source controls shared with Definitions. Preserve a single comparison root, role and clause identities and the saved frame. Keep the separate later amendment start. A cited source documents the rule and cannot supply a missing rating or quest award. Reject wrong-kind and cross-world references. Compare immutable prior receipts, results and unchanged fields on reopen.

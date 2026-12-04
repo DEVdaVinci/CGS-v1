@@ -234,7 +234,7 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
     </select></label>
     <RuleFrame frame={frame} entries={entries} disabled={actions.busy} />
     <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={subjectKind} disabled={actions.busy} />
-    <label className="field">Save policy<select name="policy" disabled={actions.busy}><option value="strict">Block contradictions or unresolved checks</option>
+    <label className="field">Save policy<select name="policy" disabled={actions.busy}><option value="strict">Block contradictions and incomplete validation</option>
       <option value="flag">Save and flag affected checks</option></select></label>
     <Actions {...actions} submit="Save operational rule" />
   </form>
@@ -271,12 +271,29 @@ function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
   return String(value.value)
 }
 export function RuleResult({ result, entries }: { result: WikiRuleResult; entries: WikiEntry[] }) {
+  const [page, setPage] = useState({ result, start: 0 })
+  const start = page.result === result ? page.start : 0
+  const end = Math.min(start + 100, result.reasons.length)
+  const unfinished: Record<string, string> = {
+    pending: 'Calculation pending', unsupported: 'Unsupported calculation',
+    exhausted: 'Calculation incomplete', error: 'Calculation failed',
+  }
   return <div aria-label="Rule result" role="region">
-    <p><strong>{result.applicability === 'outside' ? result.reasons.some(reason => reason.code === 'LAW_SCOPE_OUTSIDE'
+    <p><strong>{unfinished[result.computation] ?? (result.applicability === 'outside' ? result.reasons.some(reason => reason.code === 'LAW_SCOPE_OUTSIDE'
       || reason.code === 'LAW_CLASS_SCOPE_OUTSIDE') ? 'Outside governing scope' : 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
-      ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence'}</strong> · {result.outcome?.type} · Computation {result.computation}</p>
-    <ul>{result.reasons.map(reason => <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
-      {' · Actual '}{showValue(reason.actual, entries)}{' · Required '}{showValue(reason.expected, entries)}</li>)}</ul>
+      ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence')}</strong>{result.outcome && ' · ' + result.outcome.type} · Computation {result.computation}</p>
+    {result.outstanding?.map((message, index) => <p key={index}>{message}</p>)}
+    {result.reasons.length > 100 && <div className="form-actions">
+      <button type="button" className="button secondary" disabled={!start}
+        onClick={() => setPage({ result, start: start - 100 })}>Previous reasons</button>
+      <span role="status">Reasons {start + 1}–{end} of {result.reasons.length}</span>
+      <button type="button" className="button secondary" disabled={end === result.reasons.length}
+        onClick={() => setPage({ result, start: end })}>Next reasons</button>
+    </div>}
+    <ul aria-label="Evaluation reasons">{result.reasons.slice(start, end).map(reason => <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
+      {reason.actual?.kind === 'boolean' && reason.expected?.kind === 'boolean'
+        ? <> · Inputs {showValue(reason.actual, entries)}, {showValue(reason.expected, entries)}</>
+        : (reason.actual || reason.expected) && <> · Actual {showValue(reason.actual, entries)} · Required {showValue(reason.expected, entries)}</>}</li>)}</ul>
   </div>
 }
 
@@ -306,7 +323,7 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
     <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {error && <p role="alert">{error}</p>}{result && <RuleResult result={result} entries={entries} />}
     {canSave && <><label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
-      <option value="strict">Block contradictions or unresolved checks</option><option value="flag">Save and flag</option></select></label>
+      <option value="strict">Block contradictions and incomplete validation</option><option value="flag">Save and flag</option></select></label>
     <button className="button primary" type="button" disabled={!subject || pending || actions.busy} onClick={event => {
       if (event.currentTarget.form?.reportValidity()) actions.onSave({
         op: 'record_rule_evaluation', revision_id: revision.id, subject_id: subject, tick: Number(tick), policy,

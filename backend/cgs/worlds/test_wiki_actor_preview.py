@@ -42,6 +42,137 @@ class ActorPreviewTests(TransactionTestCase):
             actor_validator("ActorResult").validate(response.json())
         return response.json()
 
+    def test_restricted_reader_reopens_every_reason_at_display_boundaries(self):
+        from .test_wiki_expressions import call, quantity
+        from .tests import provision
+        self.setup_audience()
+        reader = provision("boundary-reader")
+        WorldAccess.objects.create(world_id=self.world, account=reader, role="editor", enabled=True, capabilities=[])
+        requests = []
+        for count in (99, 100, 101, 111):
+            for passed in (True, False):
+                leaves = [call("O03.EQ", quantity("1", "kg"), quantity("1", "kg")) for _ in range(count - 11)]
+                if not passed:
+                    leaves[-1]["args"][1]["value"]["decimal"] = "2"
+                groups = [call("O04", *leaves[i:i + 9]) for i in range(0, 81, 9)]
+                groups.append(call("O04", *leaves[81:]))
+                root = call("O04", *groups)
+                definition = {"family": str(uuid4()), "entry": self.ability, "purpose": "feasibility",
+                    "result_domain": "feasibility", "roles": {"subject": "person"}, "registry": self.definition["registry"],
+                    "source": [], "effective": self.definition["effective"], "expression": root}
+                self.lesson = self.teach("definition_revision", self.apply({"op": "save_definition_revision",
+                    "version": 1, "supersedes": None, "policy": "flag", "definition": definition}))
+                clauses = [node["clause"] for group in groups for node in [*group["args"], group]] + [root["clause"]]
+                requests.append((self.request(bindings={"subject": {"id": self.holder, "kind": "person"}}), clauses, passed))
+        self.browser, self.token = self.sign_in(reader)
+        for request, clauses, passed in requests:
+            with self.subTest(count=len(clauses), passed=passed):
+                key = str(uuid4())
+                first = self.preview(request, key=key)
+                self.assertEqual(first["outcome"]["value"], {"kind": "boolean", "value": passed})
+                self.assertEqual(first["computation"], "complete")
+                self.assertEqual(self.preview(request, key=key), first)
+                reasons = list(first["reasons"])
+                self.assertEqual(len(reasons), min(100, len(clauses)))
+                query = {"request_key": key, "page": 2}
+                page = self.browser.get(self.path + "/actor-previews", query)
+                if len(clauses) > 100:
+                    self.assertEqual(page.status_code, 200)
+                    self.assertFalse(page.json()["more"])
+                    self.assertEqual(self.browser.get(self.path + "/actor-previews", query).json(), page.json())
+                    reasons.extend(page.json()["reasons"])
+                else:
+                    self.assertEqual(page.status_code, 404)
+                self.assertEqual([row["clause"] for row in reasons], clauses)
+                self.assertEqual(len({row["id"] for row in reasons}), len(clauses))
+                self.assertEqual(reasons[-1]["code"], "CONDITION_MET" if passed else "CONDITION_UNMET")
+
+    def test_actor_repeated_evidence_is_counted_once_per_reason_at_the_reader_limit(self):
+        from .test_wiki_expressions import call, literal
+        self.setup_audience()
+        place = self.entry("Observatory", "place")
+        self.discover(place, self.holder)
+        fact = self.fact(self.holder, "located_in", place)
+
+        def observed():
+            return call("O07", subject={"kind": "role", "name": "subject"},
+                field=literal("text", value="located_in"), target=literal("ref", ref={"id": place, "kind": "place"}),
+                coverage=literal("boolean", value=True))
+
+        definition = {"family": str(uuid4()), "entry": self.ability, "purpose": "feasibility", "result_domain": "feasibility",
+            "roles": {"subject": "person"}, "registry": self.definition["registry"], "source": [],
+            "effective": self.definition["effective"], "expression": call("O04", observed(), observed())}
+        self.lesson = self.teach("definition_revision", self.apply({"op": "save_definition_revision", "version": 1,
+            "supersedes": None, "policy": "flag", "definition": definition}))
+        rows = WikiObservation.objects.bulk_create([WikiObservation(observer_id=self.holder, assertion_id=fact,
+            value=place, about_tick=0, learned_at=tick) for tick in [7] * 511 + [8, 9]])
+        bindings = {"subject": {"id": self.holder, "kind": "person"}}
+        captured = self.preview(self.request(learned_by=7, bindings=bindings))
+        self.assertEqual(captured["computation"], "complete", captured["outstanding"])
+        self.assertEqual(len(captured["visible_dependencies"]), 512)  # The taught definition is also evidence.
+        self.assertEqual(captured["outcome"]["value"], {"kind": "boolean", "value": True})
+        self.assertEqual(len(captured["reasons"]), 3)
+        for reason in captured["reasons"]:
+            self.assertEqual(len(reason["evidence"]), 511)
+            self.assertEqual({item["id"] for item in reason["evidence"]}, {str(row.pk) for row in rows[:511]})
+        self.assertNotIn(fact, str(captured))
+        self.assertNotIn(str(rows[-1].pk), str(captured))
+        projected = self.preview(self.request(learned_by=8, bindings=bindings))
+        self.assertEqual(projected["computation"], "exhausted")
+        self.assertEqual(projected["coverage"], "partial")
+        self.assertIsNone(projected["outcome"])
+        over = self.preview(self.request(learned_by=9, bindings=bindings))
+        self.assertEqual(over["computation"], "unsupported")
+        self.assertIsNone(over["outcome"])
+        self.assertTrue(over["outstanding"])
+        self.assertNotIn(fact, str(over))
+
+    def test_paged_actor_reasons_are_captured_and_reauthorized(self):
+        from .test_wiki_expressions import call, literal, quantity
+        from .tests import provision
+        self.setup_audience()
+        place = self.entry("Sky gate", "place")
+        self.discover(place, self.holder)
+        fact = self.fact(self.holder, "located_in", place)
+        groups = [call("O04", *(call("O03.EQ", quantity("1", "kg"), quantity("1", "kg"))
+                                for _ in range(10))) for _ in range(10)]
+        groups[-1]["args"][-1] = call("O07", subject={"kind": "role", "name": "subject"},
+            field=literal("text", value="located_in"), target=literal("ref", ref={"id": place, "kind": "place"}),
+            coverage=literal("boolean", value=True))
+        definition = {"family": str(uuid4()), "entry": self.ability, "purpose": "feasibility", "result_domain": "feasibility",
+            "roles": {"subject": "person"}, "registry": self.definition["registry"], "source": [],
+            "effective": self.definition["effective"], "expression": call("O04", *groups)}
+        self.lesson = self.teach("definition_revision", self.apply({"op": "save_definition_revision", "version": 1,
+            "supersedes": None, "policy": "flag", "definition": definition}))
+        observation = self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+                                  "source_id": fact, "learned_at": 7, "about_tick": 0})
+        reader = provision("page-reader")
+        access = WorldAccess.objects.create(world_id=self.world, account=reader, role="editor", enabled=True, capabilities=[])
+        owner = self.browser
+        self.browser, self.token = self.sign_in(reader)
+        path = self.path + "/actor-previews"
+        for learned_by in (5, 7):
+            key = str(uuid4())
+            request = self.request(learned_by=learned_by, bindings={"subject": {"id": self.holder, "kind": "person"}})
+            result = self.preview(request, key=key)
+            self.assertEqual(result["computation"], "complete")
+            self.assertEqual(len(result["reasons"]), 100)
+            query = {"request_key": key, "page": 2}
+            page = self.browser.get(path, query).json()
+            self.assertEqual(page["evidence_version"], result["context"]["evidence_version"])
+            self.assertFalse(page["more"])
+            self.assertEqual(len({r["id"] for r in result["reasons"] + page["reasons"]}), 111)
+            self.assertNotIn("source_edit", str(page))
+            self.assertNotIn(fact, str(page))
+            self.assertEqual(observation in str(page), learned_by == 7)
+            self.assertEqual(result["outcome"]["value"]["kind"], "boolean" if learned_by == 7 else "unknown")
+            self.assertEqual(self.browser.get(path, query).json(), page)
+            self.assertEqual(owner.get(path, query).status_code, 404)
+            self.assertEqual(self.browser.get(path, {**query, "page": 3}).status_code, 404)
+        access.enabled = False
+        access.save(update_fields=["enabled"])
+        self.assertEqual(self.browser.get(path, query).status_code, 404)
+
     def test_hidden_award_is_indistinguishable_but_explicit_disclosure_changes_only_after_learning(self):
         self.setup_actor()
         before = self.preview()

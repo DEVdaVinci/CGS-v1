@@ -87,7 +87,7 @@ def evaluate_actor_temporal(world_id, account_id, request):
     from .models import WikiEntry
     from .services import digest_json
     from .wiki_actor_evidence import known_entries_for
-    from .wiki_actor_preview import ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
+    from .wiki_actor_preview import partition_actor_reasons, ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
     from .wiki_artifact_knowledge import public_artifact
     from .wiki_expressions import InvalidExpression, evaluate_expression, validate_expression
     from .wiki_operational_rules import entry_kinds, field_type
@@ -243,7 +243,7 @@ def evaluate_actor_temporal(world_id, account_id, request):
             result.update(computation="unsupported", outcome=None, reasons=[], outstanding=[str(error)])
         result["visible_dependencies"] = [{"id": identity, "kind": "artifact_observation"} for identity in sorted(artifacts)] + [
             {"id": identity, "kind": row["kind"]} for identity, row in sorted(reader.evidence.items())]
-        if len(result["reasons"]) > 100 or len(result["visible_dependencies"]) > 512 or len(result["revisions"]) > 512:
+        if len(result["visible_dependencies"]) > 512 or len(result["revisions"]) > 512:
             result.update(computation="exhausted", outcome=None, effects=[], reasons=[], coverage="partial",
                 visible_dependencies=result["visible_dependencies"][:512], outstanding=["The permitted temporal projection limit was reached."])
         public_request = {key: value for key, value in request.items() if not key.startswith("_")}
@@ -251,9 +251,9 @@ def evaluate_actor_temporal(world_id, account_id, request):
         bodies = [captured[key] for key in sorted(captured)]
         result["context"]["evidence_version"] = digest_json({"profile": ACTOR_TEMPORAL_PROFILE,
             "request": public_request, "artifacts": bodies, "values": values})
-        actor_validator("ActorResult").validate(result)
+        extra_pages = partition_actor_reasons(result)
         authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
                          "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
-        return {"public": result, "authorization": authorization,
+        return {"public": result, "reason_pages": extra_pages, "authorization": authorization,
                 "capture": {"profile": ACTOR_TEMPORAL_PROFILE, "artifacts": bodies, "values": values}}

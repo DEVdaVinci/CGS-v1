@@ -2,7 +2,7 @@
 
 from .models import WikiAssertion, WikiQuestAward, WikiRetentionEvaluation, WikiRuleRevision
 from .wiki import reject
-from .wiki_grant_evaluations import evaluate_grant_rules
+from .wiki_grant_evaluations import blocks_rating_save, evaluate_grant_rules
 from .wiki_rule_revisions import _rule_bounds
 from .wiki_schema import MAX_CLOCK
 from heapq import merge
@@ -54,7 +54,7 @@ def _record_retention_evaluations(wiki, grant, policy, *, account_id=None):
     )) if newest else []
     if previous == intervals:
         return
-    if policy == "strict" and any(item["status"] in ("failed", "unresolved") for item in intervals):
+    if policy == "strict" and any(blocks_rating_save(item["status"], item["rules"]) for item in intervals):
         reject("RETENTION_REQUIREMENT_FAILED", "Resolve continuing eligibility or save with a flag to preserve its findings.")
     WikiRetentionEvaluation.objects.bulk_create([
         WikiRetentionEvaluation(grant=grant, source_edit=wiki.edit_counter + 1, **item)
@@ -72,7 +72,10 @@ def record_temporal_retention(wiki, grant, policy, account_id):
         "from_tick", "until_tick", "status", "rules")) if newest else []
     if (previous == intervals and newest.temporal_proof_id is not None and same_grant_proof(newest.temporal_proof.snapshot, proof)):
         return
-    if policy == "strict" and any(row["status"] in ("failed", "unresolved") for row in intervals):
+    applicable = (item for item in proof["intervals"]
+                  if item["until_tick"] is None or item["until_tick"] > grant.learned_at)
+    if policy == "strict" and any(blocks_rating_save(row["status"], row["rules"], proof=proof, interval=item)
+                                  for row, item in zip(intervals, applicable, strict=True)):
         reject("RETENTION_REQUIREMENT_FAILED", "Resolve continuing eligibility or save with a flag to preserve its findings.")
     captured = persist_grant_proof(wiki, grant, "retention", proof)
     WikiRetentionEvaluation.objects.bulk_create([WikiRetentionEvaluation(grant=grant, source_edit=wiki.edit_counter + 1,

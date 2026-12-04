@@ -82,6 +82,34 @@ def evaluate_grant_rules(grant, purpose, at, *, account_id=None, include_proof=F
     return (status, rules, None) if include_proof else (status, rules)
 
 
+def blocks_rating_save(status, rules, *, proof=None, interval=None):
+    """Completed absent ratings may be recorded, but cannot certify eligibility."""
+    if status != "unresolved":
+        return status == "failed"
+    if proof is not None:
+        from .wiki_temporal_grants import GRANT_PROOF_PROFILE
+        import json
+        if proof["profile"] != GRANT_PROOF_PROFILE or interval["conflict"] or not interval["cases"]:
+            return True
+        # A merged summary can hide a failing placement or conflicting evidence.
+        for index in interval["cases"]:
+            region = proof["regions"][index]
+            if region["state"] != "value" or region["details"].get("conflicting_traits"):
+                return True
+            packet = json.loads(region["value_json"])
+            if packet["status"] != "unresolved" or blocks_rating_save(packet["status"], packet["rules"]):
+                return True
+        return False
+    unresolved = [rule for rule in rules if rule["status"] == "unresolved"]
+    if not unresolved:
+        return True
+    for rule in unresolved:
+        missing = [check for check in rule["checks"] if check["status"] == "unresolved"]
+        if not missing or any(check["evidence"] for check in missing):
+            return True
+    return False
+
+
 def record_grant_evaluation(wiki, grant, policy, *, recheck=False, account_id=None):
     _record_grant_evaluation(wiki, grant, policy, recheck=recheck, account_id=account_id)
     from .wiki_analysis_indexes import publish_context
@@ -103,7 +131,8 @@ def _record_grant_evaluation(wiki, grant, policy, *, recheck=False, account_id=N
         (proof is not None and previous.temporal_proof_id is not None and same_grant_proof(previous.temporal_proof.snapshot, proof)))
     if unchanged and recheck:
         return
-    if policy == "strict" and status in ("failed", "unresolved"):
+    if policy == "strict" and blocks_rating_save(status, rules, proof=proof,
+            interval=proof["intervals"][0] if proof is not None else None):
         reject(
             "GRANT_REQUIREMENT_FAILED" if status == "failed" else "GRANT_REQUIREMENT_UNRESOLVED",
             "Resolve the rating requirements or save with a flag to keep the grant and its finding.",

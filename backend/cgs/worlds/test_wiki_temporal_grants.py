@@ -199,6 +199,37 @@ class TemporalGrantTests(TransactionTestCase):
             self.assertEqual({str(row.pk): row.snapshot for row in grant.temporal_proofs.filter(pk__in=originals)}, originals)
             self.assertEqual(self.post(change, key=key, expected=head).json(), response.json())
 
+    def test_strict_completed_history_keeps_an_absent_independent_rating(self):
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            self.corpus()
+            other = self.entry("Balance", "trait")
+            retention = self.definition("retention", [self.trait, other])
+            retention["effective"]["terms"].append({"kind": "upper", "tick": 11, "inclusive": False})
+            self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                        "definition": retention, "policy": "strict"})
+            self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                        "definition": self.definition("acquisition", [self.trait, other]), "policy": "strict"})
+            mixed = self.post({"op": "record_learned_ability", "character_id": self.holder,
+                "ability_id": self.ability, "learned_at": 6, "policy": "strict"})
+            self.assertEqual(mixed.status_code, 422, mixed.json())
+            self.assertEqual(mixed.json()["field_errors"][0]["code"], "GRANT_REQUIREMENT_UNRESOLVED")
+            self.apply({"op": "set_rule_policy", "policy": "strict"})
+            identity = self.apply({"op": "record_learned_ability", "character_id": self.holder,
+                "ability_id": self.ability, "learned_at": 9, "policy": "strict"})
+            grant = WikiLearnedAbility.objects.get(pk=identity)
+            original = grant.evaluations.get()
+            self.assertEqual(original.status, "unresolved")
+            self.assertIsNotNone(original.temporal_proof_id)
+            self.assertEqual([c["status"] for c in original.rules[0]["checks"]], ["passed", "unresolved"])
+            old = grant.retention_evaluations.get(from_tick=9)
+            self.assertEqual((old.status, old.until_tick), ("unresolved", 11))
+            self.fact(self.holder, "actual_rating", "10", start=9, qualifier_id=other)
+            self.assertEqual(grant.evaluations.latest("source_edit").status, "passed")
+            self.assertEqual(grant.retention_evaluations.get(from_tick=9, source_edit=self.edit).status, "passed")
+            self.assertEqual(grant.retention_evaluations.get(pk=old.pk).status, "unresolved")
+            self.assertEqual(grant.evaluations.get(pk=original.pk).rules, original.rules)
+
     def test_strict_failed_grant_correction_preserves_the_entire_prior_generation(self):
         with self.runtime() as (admin, previous, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])

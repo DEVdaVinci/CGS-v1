@@ -362,6 +362,40 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(evaluations()[1], failed)
         self.assertEqual(failed["rules"][0]["checks"][1]["evidence"][0]["value"], "5")
 
+    def test_strict_grant_keeps_missing_ratings_while_rechecking_both_dates(self):
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        focus, ward = self.entry("Focus", "trait"), self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=focus)
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        for purpose, tick in (("acquisition", 0), ("retention", 20)):
+            definition = {"family": str(uuid4()), "entry": ability, "purpose": purpose,
+                          "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [
+                              {"kind": "lower", "tick": tick, "inclusive": True}]},
+                          "expression": ward_step_expression(focus, ward), "registry": RATING_REGISTRY_V1, "source": []}
+            self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                        "policy": "strict", "definition": definition})
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 10, "policy": "strict"})
+
+        def history(at):
+            return self.article(holder, at)["learned_abilities"][0]
+
+        original = history(20)
+        acquisition = original["evaluations"][0]
+        self.assertEqual(acquisition["status"], "unresolved")
+        self.assertEqual(original["retention_evaluations"][0]["status"], "unresolved")
+        self.assertEqual(history(19)["retention_evaluations"][0]["status"], "outside")
+        self.fact(holder, "actual_rating", "10", start=20, qualifier_id=ward)
+        later = history(20)
+        self.assertEqual(later["evaluations"], [acquisition])
+        self.assertEqual(later["retention_evaluations"][0]["status"], "passed")
+        self.fact(holder, "actual_rating", "10", start=10, until_tick=20, qualifier_id=ward)
+        current = history(20)
+        self.assertEqual(current["evaluations"][0]["status"], "passed")
+        self.assertEqual(current["evaluations"][1], acquisition)
+        self.assertEqual(current["retention_evaluations"], later["retention_evaluations"])
+
     def test_retention_intervals_are_separate_from_acquisition_and_recheck_missing_inputs(self):
         from copy import deepcopy
         from .models import WikiLearnedAbility, WikiRetentionEvaluation, WikiRuleRevision
@@ -454,6 +488,269 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
         self.assertEqual(self.values(holder, 30)["resource_amount"], "12")
 
+    def test_completed_missing_mass_is_not_a_confirmed_contradiction(self):
+        from .test_wiki_expressions import call, literal, quantity
+
+        owner = self.entry("Lift charter", "place")
+        subject = self.entry("Unweighed lantern", "item")
+        expression = call("O03.LE", call("O02", subject={"kind": "role", "name": "subject"},
+                                        field=literal("text", value="mass_kg")), quantity("500", "kg"))
+        revision = self._save_lantern_limit(owner, expression)
+        check = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0,
+                 "policy": "strict"}
+        self.apply(check)
+        missing = self.article(subject)["rule_evaluations"][0]
+        self.assertEqual(missing["status"], "unresolved")
+        self.assertEqual(missing["result"]["computation"], "complete")
+        self.fact(subject, "mass_kg", "500")
+        current, earlier = self.article(subject)["rule_evaluations"]
+        self.assertEqual(earlier, missing)
+        self.assertEqual(current["status"], "passed")
+        heavy = self.entry("Heavy lantern", "item")
+        self.fact(heavy, "mass_kg", "501")
+        refused = self.post({**check, "subject_id": heavy})
+        self.assertEqual(refused.status_code, 422)
+        self.assertEqual(refused.json()["field_errors"][0]["code"], "RULE_REQUIREMENT_FAILED")
+        self.apply({**check, "subject_id": heavy, "policy": "flag"})
+        self.assertEqual(self.article(heavy)["rule_evaluations"][0]["status"], "failed")
+
+    def test_unsupported_context_and_calculation_error_are_not_missing_facts(self):
+        from .test_wiki_expressions import call, literal, quantity
+        from .models import WikiAssertion
+
+        owner = self.entry("Load calculation", "place")
+        subject = self.entry("Unmeasured freight", "item")
+        measured = self.entry("Measured freight", "item")
+        self.fact(measured, "mass_kg", "10")
+        mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        revision = self._save_lantern_limit(owner, call("O03.LE",
+            call("O12", mass, quantity("0", "scalar")), quantity("500", "kg")))
+        check = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0}
+        for policy in ("strict", "flag"):
+            self.apply({"op": "set_rule_policy", "policy": policy})
+            self.apply({**check, "policy": policy})
+            history = self.article(subject)["rule_evaluations"]
+            self.assertEqual(history[0]["status"], "unresolved")
+            self.assertEqual(history[0]["result"]["computation"], "complete")
+            for command, code in (
+                ({**check, "policy": policy, "bindings": {"subject": {"id": subject, "kind": "item"}}},
+                 "UNSUPPORTED_CHECK_CONTEXT"),
+                ({**check, "policy": policy, "subject_id": measured}, "RULE_CALCULATION_FAILED"),
+                ({"op": "record_fact", "entry_id": subject, "field": "mass_kg", "value": "10", "from_tick": 0},
+                 "RULE_CALCULATION_FAILED"),
+            ):
+                rejected = self.post(command)
+                self.assertEqual(rejected.status_code, 422, rejected.json())
+                error = rejected.json()
+                if code == "UNSUPPORTED_CHECK_CONTEXT":
+                    self.assertEqual(error["field_errors"][0]["code"], code)
+                else:
+                    self.assertEqual(error["code"], code, error)
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+                self.assertFalse(WikiAssertion.objects.filter(entry_id=subject, field="mass_kg").exists())
+                self.assertEqual(self.article(subject)["rule_evaluations"], history)
+                self.assertEqual(self.article(measured)["rule_evaluations"], [])
+
+    def test_missing_mass_does_not_hide_an_independent_failed_condition(self):
+        from .test_wiki_expressions import call, literal, quantity
+
+        owner = self.entry("Freight charter", "place")
+        subject = self.entry("Unweighed parcel", "item")
+        mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        revision = self._save_lantern_limit(owner, call("O04",
+            call("O03.LE", mass, quantity("500", "kg")),
+            call("O03.LE", quantity("4", "kg"), quantity("3", "kg"))))
+        command = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0}
+        refused = self.post({**command, "policy": "strict"})
+        self.assertEqual(refused.status_code, 422, refused.json())
+        self.assertEqual(self.article(subject)["rule_evaluations"], [])
+        self.apply({**command, "policy": "flag"})
+        original, = self.article(subject)["rule_evaluations"]
+        self.assertEqual(original["status"], "failed")
+        self.assertEqual([r["code"] for r in original["result"]["reasons"]],
+                         ["INPUT_UNRESOLVED", "CONDITION_UNMET", "CONDITION_UNMET"])
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        edit = {"op": "record_fact", "entry_id": subject, "field": "mass_kg", "value": "500", "from_tick": 0}
+        refused = self.post(edit)
+        self.assertEqual(refused.status_code, 422, refused.json())
+        self.assertEqual(refused.json()["field_errors"][0]["code"], "RULE_REQUIREMENT_FAILED")
+        self.assertEqual(self.article(subject)["rule_evaluations"], [original])
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.apply(edit)
+        current, previous = self.article(subject)["rule_evaluations"]
+        self.assertEqual(previous, original)
+        self.assertEqual(current["status"], "failed")
+        self.assertEqual([r["code"] for r in current["result"]["reasons"]],
+                         ["CONDITION_MET", "CONDITION_UNMET", "CONDITION_UNMET"])
+
+    def test_policy_cannot_bypass_write_authority_or_publish_unfinished_direct_checks(self):
+        from .test_wiki_expressions import call, quantity
+        from .models import WikiRuleEvaluation
+        account = provision("read-only-checks")
+        WorldAccess.objects.create(world_id=self.world, account=account, role="editor", capabilities=[], enabled=True)
+        reader, token = self.sign_in(account)
+        owner = self.entry("Handling rule", "place")
+        revision = self._save_lantern_limit(owner, call("O03.LE", quantity("500", "kg"), quantity("500", "kg")))
+        for policy in ("strict", "flag"):
+            subject = self.entry(f"Cargo {policy}", "item")
+            command = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject,
+                       "tick": 0, "policy": policy}
+            for candidate in (command, {"op": "set_rule_policy", "policy": policy}):
+                self.assertEqual(self.post(candidate, browser=reader, token=token).status_code, 403)
+            self.assertEqual(self.post({**command, "tick": -1}).status_code, 400)
+            self.assertEqual(self.post({**command, "revision_id": str(uuid4())}).status_code, 404)
+            key = uuid4()
+            with override_settings(WIKI_INTERACTIVE_NODES=1):
+                result = self.post(command, key=key)
+            self.assertEqual(result.status_code, 202, result.json())
+            for _ in range(10):
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+                self.assertFalse(WikiRuleEvaluation.objects.filter(subject_id=subject).exists())
+                result = self.post(command, key=key)
+                if result.status_code != 202:
+                    break
+            self.assertEqual(result.status_code, 200, result.json())
+            self.edit = result.json()["edit_counter"]
+            finding, = self.article(subject)["rule_evaluations"]
+            self.assertEqual(finding["status"], "passed")
+
+    def test_both_policies_preserve_paged_mass_and_outside_history(self):
+        from copy import deepcopy
+        from .test_wiki_expressions import call, literal, quantity
+        from .models import WikiAssertion, WikiRuleRevision
+
+        for policy in ("strict", "flag"):
+            with self.subTest(policy=policy):
+                self.apply({"op": "set_rule_policy", "policy": policy})
+                owner = self.entry(f"Lift charter {policy}", "place")
+                subject = self.entry(f"Parcel {policy}", "item")
+                mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+                groups = [call("O04", *(call("O03.EQ", quantity("1", "kg"), quantity("1", "kg"))
+                                        for _ in range(10))) for _ in range(10)]
+                groups[-1]["args"][-1] = call("O03.LE", mass, quantity("0.5", "tonne"))
+                definition = {"family": str(uuid4()), "entry": owner, "purpose": "feasibility",
+                    "result_domain": "feasibility", "roles": {"subject": "item"}, "source": [],
+                    "registry": RATING_REGISTRY_V1, "expression": call("O04", *groups),
+                    "effective": {"kind": "constraints", "terms": [{"kind": "upper", "tick": 10, "inclusive": False}]}}
+                save = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                        "definition": definition, "policy": policy}
+                revision = self.apply(save)
+                check = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject,
+                         "tick": 9, "policy": policy}
+                self.apply({**check, "tick": 10})
+                self.apply(check)
+                initial = self.article(subject)["rule_evaluations"]
+                self.assertEqual([row["status"] for row in initial], ["unresolved", "outside"])
+                fact = self.fact(subject, "mass_kg", "500")
+                passed = self.article(subject)["rule_evaluations"][0]
+                self.assertEqual(passed["status"], "passed")
+                self.assertEqual(len(passed["result"]["reasons"]), 111)
+                self.apply(check)
+                history = self.article(subject)["rule_evaluations"]
+                correction = {"op": "correct_fact", "assertion_id": fact, "value": "501"}
+                if policy == "strict":
+                    refused = self.post(correction)
+                    self.assertEqual(refused.status_code, 422, refused.json())
+                    self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "500")
+                    self.assertEqual(self.article(subject)["rule_evaluations"], history)
+                else:
+                    self.apply(correction)
+                    failed = self.article(subject)["rule_evaluations"][:2]
+                    self.assertEqual([row["status"] for row in failed], ["failed", "failed"])
+                    for row in failed:
+                        self.assertEqual(row["result"]["reasons"][108]["code"], "CONDITION_UNMET")
+                revised = deepcopy(definition)
+                revised["effective"]["terms"][0]["tick"] = 9
+                change = {**save, "definition": revised, "supersedes": revision}
+                invalid = self.post({**change, "definition": {**revised, "source": [{"kind": "source", "id": subject}]}})
+                self.assertIn(invalid.status_code, (404, 422), invalid.json())
+                self.assertEqual(WikiRuleRevision.objects.filter(family_id=definition["family"]).count(), 1)
+                before_revision = self.article(subject)["rule_evaluations"]
+                successor = self.apply(change)
+                reopened = self.article(subject)["rule_evaluations"]
+                # At 9 the earlier v1 rule still governs. At 10 neither applies.
+                self.assertEqual((reopened[0]["tick"], reopened[0]["status"]), (10, "outside"))
+                self.assertEqual(reopened[0]["result"]["revisions"], [successor])
+                self.assertEqual(reopened[1:], before_revision)
+                self.assertEqual(reopened[-2:], initial)
+
+    def test_strict_mass_rechecks_resume_without_publishing_partial_answers(self):
+        self._verify_mass_continuation("strict")
+
+    def test_flag_mass_rechecks_resume_without_publishing_partial_answers(self):
+        self._verify_mass_continuation("flag")
+
+    def _verify_mass_continuation(self, policy):
+        from .test_wiki_expressions import call, literal, quantity
+
+        subject = self.entry("Suspended cargo", "item")
+        for limit in ("500", "510"):
+            owner = self.entry(f"Lift {limit}", "place")
+            mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+            revision = self._save_lantern_limit(owner, call("O03.LE", mass, quantity(limit, "kg")))
+            self.apply({"op": "record_rule_evaluation", "revision_id": revision,
+                        "subject_id": subject, "tick": 0, "policy": policy})
+        self.apply({"op": "set_rule_policy", "policy": policy})
+        original = self.article(subject)["rule_evaluations"]
+        self.assertEqual([r["status"] for r in original], ["unresolved", "unresolved"])
+        edit = {"op": "record_fact", "entry_id": subject, "field": "mass_kg", "value": "500", "from_tick": 0}
+        before, key = self.edit, uuid4()
+        with override_settings(WIKI_INTERACTIVE_CHECKS=1, WIKI_WORK_CHECKS=1):
+            response = self.post(edit, key=key)
+            self.assertEqual(response.status_code, 202, response.json())
+            for _ in range(12):
+                pending = response.json()["pending"]
+                self.assertTrue(pending["id"])
+                self.assertGreaterEqual(pending["processed"], 0)
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+                self.assertEqual(self.article(subject)["rule_evaluations"], original)
+                response = self.post(edit, key=key)
+                if response.status_code != 202:
+                    break
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["edit_counter"], before + 1)
+        self.assertEqual(self.post(edit, key=key, expected=before).json(), response.json())
+        rows = self.article(subject)["rule_evaluations"]
+        self.assertEqual([r["status"] for r in rows], ["passed", "passed", "unresolved", "unresolved"])
+        self.assertEqual(rows[2:], original)
+
+    def _save_lantern_limit(self, owner, expression):
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": "feasibility", "result_domain": "feasibility",
+                      "roles": {"subject": "item"}, "effective": {"kind": "constraints", "terms": [
+                          {"kind": "lower", "tick": 0, "inclusive": True}]},
+                      "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}
+        return self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                           "definition": definition, "policy": "strict"})
+
+    def test_operational_truth_survives_reason_page_boundary(self):
+        from .test_wiki_expressions import call, quantity
+        from .wiki_rule_wire import rule_validator
+
+        owner = self.entry("Lantern charter", "place")
+        for count in (111, 99, 100, 101):
+            for passed in (True, False):
+                with self.subTest(count=count, passed=passed):
+                    subject = self.entry(f"Jade lantern {count} {passed}", "item")
+                    # Ten inner groups plus the root each contribute one reason.
+                    leaves = [call("O03.EQ", quantity("1", "kg"), quantity("1", "kg"))
+                              for _ in range(count - 11)]
+                    if not passed:
+                        leaves[-1]["args"][1]["value"]["decimal"] = "2"
+                    groups = [call("O04", *leaves[i * 9:(i + 1) * 9]) for i in range(9)]
+                    groups.append(call("O04", *leaves[81:]))
+                    revision = self._save_lantern_limit(owner, call("O04", *groups))
+                    self.apply({"op": "record_rule_evaluation", "revision_id": revision,
+                                "subject_id": subject, "tick": 0, "policy": "flag"})
+                    check = self.article(subject)["rule_evaluations"][0]
+                    result = check["result"]
+                    self.assertEqual(check["status"], "passed" if passed else "failed")
+                    self.assertEqual(result["computation"], "complete")
+                    self.assertEqual(len(result["reasons"]), count)
+                    self.assertIsNone(result["reasons"][-1]["actual"])
+                    self.assertIsNone(result["reasons"][-1]["expected"])
+                    self.assertEqual(len({reason["id"] for reason in result["reasons"]}), count)
+                    self.assertTrue(rule_validator("Result").is_valid(result))
+
     def test_operational_rules_reuse_units_coverage_and_immutable_findings(self):
         from .test_wiki_expressions import call, literal, quantity
         from .wiki_rule_wire import rule_validator
@@ -544,7 +841,11 @@ class WikiTests(TransactionTestCase):
         _, holder, _, b, source, _, original, command = self._repair_fixture()
         baseline = list(WikiAssertion.objects.filter(entry_id=holder).values())
         unsourced = {key: value for key, value in command.items() if key != "source"}
-        self.assertEqual(self.post(unsourced).status_code, 422)
+        for policy in ("strict", "flag"):
+            rejected = self.post({**unsourced, "policy": policy})
+            self.assertEqual(rejected.status_code, 422, rejected.json())
+            self.assertEqual(rejected.json()["field_errors"][0]["code"], "REPAIR_SOURCE_REQUIRED")
+            self.assertIn("source", rejected.json()["field_errors"][0]["message"])
         invalid = deepcopy(command)
         invalid["edits"].append({**invalid["edits"][0], "field": "arbitrary_override"})
         self.assertEqual(self.post(invalid).status_code, 422)

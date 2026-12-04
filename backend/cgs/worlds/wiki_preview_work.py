@@ -264,6 +264,28 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
     return resume_preview(world_id, account_id, work.pk)
 
 
+def actor_reason_page(world_id, account_id, request_key, page):
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        identity = WikiRuleWork.objects.filter(
+            wiki_id=world_id, principal_id=account_id, state="complete",
+            kind__in=("preview_actor", "preview_actor_use", "preview_actor_response"),
+            payload__preview_key=str(request_key)).values_list("pk", flat=True).first()
+        if identity is None:
+            raise resource_unavailable()
+        work = _owned(world_id, account_id, identity)
+        if not work.control_actor_scope or not work.control_actor_authorization:
+            raise resource_unavailable()
+        reasons, following, version = WikiRuleWorkChunk.objects.values_list(
+            f"outputs__reason_pages__{page - 2}", f"outputs__reason_pages__{page - 1}__0__id",
+            "outputs__public__context__evidence_version").get(work=work, position=0)
+        if not reasons:
+            raise resource_unavailable()
+        return {"kind": "actor_reason_page", "version": 1, "page": page, "evidence_version": version,
+                "reasons": reasons, "more": following is not None}
+
+
 def start_actor_preview(world_id, account_id, request, request_key=None):
     from django.db.models.functions import Now
     from .wiki_actor_preview import ACTOR_PROFILE, actor_scope, belief_capture_signature, validate_request

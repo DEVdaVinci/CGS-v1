@@ -96,7 +96,7 @@ class GrantContinuation:
         state["tail"] = None
 
     def retention(self, wiki, grant, policy, *, account_id=None):
-        from .wiki_grant_evaluations import evaluate_grant_rules
+        from .wiki_grant_evaluations import blocks_rating_save, evaluate_grant_rules
         from .wiki_retention import retention_ticks
         from .wiki_analysis_indexes import context_snapshot, publish_snapshot
         from .wiki_temporal_grants import grant_needs_history
@@ -129,7 +129,7 @@ class GrantContinuation:
                             self.flush_interval(wiki, grant, state)
                             tail = None
                     state["tail"] = {**tail, "until_tick": end} if tail else interval
-                    state["invalid"] |= status in ("failed", "unresolved")
+                    state["invalid"] |= blocks_rating_save(status, rules)
                     state["last_tick"] = tick
                     self.completed += 1
                     tick = end

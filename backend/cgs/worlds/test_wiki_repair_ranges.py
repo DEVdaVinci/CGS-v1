@@ -429,6 +429,43 @@ class RepairRangeTests(TransactionTestCase):
         self.assertTrue(option["downstream_issue_ids"])
         self.assertTrue(any(reason["code"] == "FIXED_CONSTRAINT_SCOPE_UNFINISHED" for reason in tree["reasons"]))
 
+    def test_unfinished_search_cannot_certify_missing_compliance_or_change_dated_facts(self):
+        from .models import WikiGrantEvaluation, WikiRepairApplication
+        _, holder, _, trait, source, grant, original, command = self._repair_fixture()
+        absent = self.entry("Independent qualification", "trait")
+        _, checked = self.constraint(holder, trait, call("O04",
+            call("O03.GE", self.rating(trait), quantity("10", "rating_level")),
+            call("O03.GE", self.rating(absent), quantity("1", "rating_level"))),
+            source, purpose="compliance", policy="flag")
+
+        def snapshot():
+            return (WikiWorld.objects.get(pk=self.world).edit_counter,
+                list(WikiAssertion.objects.filter(entry_id=holder).order_by("pk").values()),
+                list(WikiRuleEvaluation.objects.filter(subject_id=holder).order_by("pk").values()),
+                list(WikiGrantEvaluation.objects.filter(grant_id=grant).order_by("pk").values()),
+                WikiRepairApplication.objects.filter(base_evaluation_id=original["id"]).count(),
+                MutationReceipt.objects.filter(world_id=self.world).count())
+
+        before = snapshot()
+        with override_settings(WIKI_WORK_CHECKS=1):
+            response = self.browser.get(self.path + "/grant-evaluations/" + original["id"] + "/repairs",
+                {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
+                 "operational_goals": json.dumps([checked])})
+        self.assertEqual(response.status_code, 200, response.json())
+        tree = response.json()
+        unfinished = {r["id"] for r in tree["reasons"] if r["code"] == "REPAIR_CHECK_SCOPE_UNFINISHED"}
+        self.assertTrue(unfinished)
+        issue = next(i for i in tree["issues"] if unfinished.intersection(i["reason_ids"]))
+        self.assertFalse(issue["options"])
+        option = next(o for o in tree["options"] if o["edits"])
+        self.assertIn(issue["id"], option["downstream_issue_ids"])
+        self.assertEqual(option["cost"]["minimum"], "incomplete")
+        self.assertEqual(snapshot(), before)
+        rejected = self.post({**command, "version": 2, "operational_goals": [checked], "edits": option["edits"]})
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        self.assertEqual(rejected.json()["field_errors"][0]["code"], "OPERATIONAL_GOAL_UNRESOLVED")
+        self.assertEqual(snapshot(), before)
+
     def test_shared_check_budget_retains_an_unresolved_dependent_scope(self):
         from .models import WikiRuleWork
         _, holder, _, trait, source, _, original, _ = self._repair_fixture()

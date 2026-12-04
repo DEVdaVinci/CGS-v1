@@ -168,10 +168,11 @@ export function AcquisitionRuleForm({ ability, entries, at, revision, purpose = 
           required disabled={actions.busy} /></label>}
     <label className="field">Save policy
       <select value={policy} onChange={event => setPolicy(event.currentTarget.value as 'strict' | 'flag')} disabled={actions.busy}>
-        <option value="strict">Block contradictions or unresolved requirements</option>
+        <option value="strict">Block contradictions and incomplete validation</option>
         <option value="flag">Save and flag affected grants</option>
       </select>
     </label>
+    {policy === 'strict' && <p>A missing rating can leave a saved finding unresolved. It does not establish eligibility.</p>}
     {rows.map((row, index) => <fieldset key={row.clause} disabled={actions.busy}>
       <legend>Rating {index + 1}</legend>
       <label className="field">Trait

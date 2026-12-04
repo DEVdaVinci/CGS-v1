@@ -165,12 +165,13 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
     for reason in reasons:
         reason["evidence"] = [{"id": identity, "kind": "assertion"}
                               for identity in dict.fromkeys(item["id"] for item in reason["evidence"])]
-    exhausted = len(reasons) > 100 or len(snapshots) > 512
+    # The first 100 reasons are a UI page. Result v1 can carry up to 512.
+    exhausted = len(reasons) > 512 or len(snapshots) > 512
     return {
         "kind": "result", "version": 1, "frame": frame, "revisions": revisions,
         "applicability": applicability, "computation": "exhausted" if exhausted else "complete",
         "outcome": {"type": definition["purpose"], "value": value} if value and not exhausted else None,
-        "reasons": reasons[:100], "effects": [], "coverage": "partial" if exhausted else "complete",
+        "reasons": reasons[:512], "effects": [], "coverage": "partial" if exhausted else "complete",
         "outstanding": ["Diagnostic or evidence projection limit reached."] if exhausted else [],
         "visible_dependencies": [{"id": identity, "kind": "assertion"} for identity in list(snapshots)[:512]],
     }, list(snapshots.values()), dependencies
@@ -268,7 +269,12 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
         unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
     if unchanged:
         return previous
-    if policy == "strict" and check_status(result) in ("failed", "unresolved"):
+    missing_evidence = (
+        definition["registry"] == RATING_REGISTRY_V1 and not joint_capture
+        and result["computation"] == "complete" and result["coverage"] == "complete"
+        and (result.get("outcome") or {}).get("value", {}).get("kind") == "unknown"
+    )
+    if policy == "strict" and check_status(result) in ("failed", "unresolved") and not missing_evidence:
         reject("RULE_REQUIREMENT_FAILED", "Resolve the rule finding or save with a flag.")
     result["frame"]["source_edit"] = wiki.edit_counter + 1
     if root_placeholder:

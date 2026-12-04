@@ -21,6 +21,27 @@ def output(stage, name="reading"):
 
 
 class MechanismProjectionTests(SimpleTestCase):
+    def test_author_truth_survives_display_boundaries_with_full_evidence(self):
+        from .wiki_rule_preview import project_author_result, _reason
+        identity = str(uuid4())
+        frame = {"world": identity, "branch": identity, "source_edit": 0, "perspective": {"kind": "canon"},
+            "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]}}
+        pins = [str(uuid4()) for _ in range(512)]
+        for count in (99, 100, 101, 111, 512):
+            for value in (True, False):
+                with self.subTest(count=count, value=value):
+                    reasons = [_reason("CONDITION_MET") for _ in range(count - 1)]
+                    reasons.append(_reason("CONDITION_MET" if value else "CONDITION_UNMET",
+                        evidence=[{"id": pin, "kind": "assertion"} for pin in pins]))
+                    outcome = {"type": "mechanism_outputs", "value": {"kind": "boolean", "value": value}}
+                    result = project_author_result(frame, revisions=[], reasons=reasons, effects=[],
+                        outcome=outcome, dependencies=[{"evidence": pins}])
+                    self.assertEqual(result["computation"], "complete")
+                    self.assertEqual(result["outcome"], outcome)
+                    self.assertEqual(result["reasons"], reasons)
+                    self.assertEqual(len(result["visible_dependencies"]), 512)
+                    rule_validator("Result").validate(result)
+
     def test_large_revision_or_evidence_scope_returns_a_valid_nonexecutable_resource(self):
         from .wiki_rule_preview import project_author_result, _reason
         identity = str(uuid4())

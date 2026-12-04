@@ -9,7 +9,7 @@ from .models import WikiEntry, WikiWorld
 from .services import digest_json
 from .wiki import entry_for, typed_value
 from .wiki_actor_evidence import known_entries_for
-from .wiki_actor_preview import ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
+from .wiki_actor_preview import partition_actor_reasons, ActorReader, actor_scope, belief_capture_signature, evidence_fingerprint
 from .wiki_artifact_knowledge import public_artifact
 from .wiki_action_composition import IncompleteProposal, WorkingFrame, compile_action, quantity
 from .wiki_grant_knowledge import USE_PROFILE, actor_grant_gate
@@ -17,7 +17,6 @@ from .wiki_expressions import UNITS, InvalidExpression
 from .wiki_mechanisms import MechanismCompiler, MechanismRuntime, bind_inputs, collection
 from .wiki_operational_rules import entry_kinds, field_type
 from .wiki_rule_revisions import matches_rule_time
-from .wiki_rule_wire import actor_validator
 from .wiki_schema import FIELDS
 from .wiki_work_budget import charge_nodes
 
@@ -250,14 +249,14 @@ def evaluate_actor_mechanism(world_id, account_id, request):
         result["revisions"] = list(dict.fromkeys([*result["revisions"], *sorted(compiler.pins)]))
         result["visible_dependencies"] = [{"id": identity, "kind": "artifact_observation"} for identity in sorted(artifacts)] + [
             {"id": identity, "kind": row["kind"]} for identity, row in sorted(reader.evidence.items())]
-        if len(result["reasons"]) > 100 or len(result["effects"]) > 512 or len(result["revisions"]) > 512 or len(result["visible_dependencies"]) > 512:
+        if len(result["effects"]) > 512 or len(result["revisions"]) > 512 or len(result["visible_dependencies"]) > 512:
             result.update(computation="exhausted", outcome=None, effects=[], reasons=[], revisions=result["revisions"][:512],
                 visible_dependencies=result["visible_dependencies"][:512], coverage="partial", outstanding=["The permitted mechanism projection limit was reached."])
         public_request = {key: value for key, value in request.items() if not key.startswith("_")}
         evidence = sorted(reader.evidence.values(), key=lambda item: item["id"])
         result["context"]["evidence_version"] = digest_json({"profile": profile, "request": public_request, "artifacts": captured, "values": evidence})
-        actor_validator("ActorResult").validate(result)
+        extra_pages = partition_actor_reasons(result)
         authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
-        return {"public": result, "authorization": authorization, "capture": {"profile": profile, "artifacts": captured, "values": evidence}}
+        return {"public": result, "reason_pages": extra_pages, "authorization": authorization, "capture": {"profile": profile, "artifacts": captured, "values": evidence}}

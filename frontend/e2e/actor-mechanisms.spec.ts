@@ -10,8 +10,9 @@ test('actor composition reopens typed inputs and joins taught stages while prese
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use only disposable W2')
   const script = readFileSync(new URL('./fixtures/wiki_actor_mechanisms.py', import.meta.url), 'utf8')
+  const username = process.env.CGS_E2E_USERNAME ?? 'e2e-owner'
   function fixture(mode: string, data: object = {}) {
-    const env = { CGS_E2E_ALLOW_FIXTURES: '1', CGS_E2E_FIXTURE_MODE: mode, CGS_E2E_FIXTURE_DATA: JSON.stringify(data) }
+    const env = { CGS_E2E_USERNAME: username, CGS_E2E_ALLOW_FIXTURES: '1', CGS_E2E_FIXTURE_MODE: mode, CGS_E2E_FIXTURE_DATA: JSON.stringify(data) }
     const output = execFileSync('docker', ['exec', '-i', container!, 'python', 'manage.py', 'shell'], {
       input: `import os\nos.environ.update(${JSON.stringify(env)})\n` + script, encoding: 'utf8', timeout: 90_000,
     })
@@ -19,7 +20,7 @@ test('actor composition reopens typed inputs and joins taught stages while prese
   }
   let data = fixture('seed')
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByRole('searchbox', { name: 'Find a world', exact: true }).fill(data.title)
