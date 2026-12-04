@@ -79,7 +79,7 @@ class RepairTree:
         return option
 
 
-def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition"):
+def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None):
     pinned = {item["revision_id"] for item in evaluation.rules}
     revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
     plans = [
@@ -87,7 +87,8 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
         for plan in (compile_rating_requirements(revision.definition["expression"]) for revision in revisions)
     ]
     traits = {condition.trait_id for plan, _ in plans for condition in plan.conditions}
-    ratings, evidence = read_effective_ratings(evaluation.grant.character, evaluation.learned_at, traits)
+    ratings, evidence = (read_effective_ratings(evaluation.grant.character, evaluation.learned_at, traits)
+        if rating_readings is None else rating_readings)
     holder = _ref(evaluation.grant.character_id, "character")
     names = dict(WikiEntry.objects.filter(
         wiki_id=evaluation.grant.character.wiki_id, pk__in=traits,
@@ -99,7 +100,10 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
     for plan, award in plans:
         result = check_ratings(plan, ratings.get, award)
         if result.status != "passed":
-            unmet = [check.requirement for check in result.checks if check.status != "passed"]
+            unmet = [check.requirement for check in result.checks if check.status != "passed"
+                and (known_passed_clauses is None or check.requirement.clause not in known_passed_clauses)]
+            if known_passed_clauses is not None and not unmet:
+                continue
             groups.append([[item] for item in unmet] if plan.mode == "any" else [unmet])
     needed = {item.trait_id for group in groups for route in group for item in route}
     if proposed_ratings and (not set(proposed_ratings) <= needed or not fixed_constraints):

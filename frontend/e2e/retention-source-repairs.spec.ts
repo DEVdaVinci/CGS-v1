@@ -87,7 +87,8 @@ for (const mode of ['source-single', 'source-pair', 'source-flag'] as const) {
     await expect(option).toContainText('between times 4 and 8')
     await expect(review).toContainText('This can affect history outside the selected continuing interval.')
     const sourceTab = context.waitForEvent('page')
-    await option.getByRole('link', { name: 'Review original source record in a new tab', exact: true }).first().click()
+    await option.locator('a[href*="' + data.fact + '"]')
+      .filter({ hasText: 'Review original source record in a new tab' }).click()
     const record = await sourceTab
     await expect(record.locator('#wiki-record-' + data.fact)).toBeVisible()
     await expect(record.locator('#wiki-record-' + data.fact)).toContainText('5')

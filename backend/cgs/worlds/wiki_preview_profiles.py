@@ -9,7 +9,8 @@ LEGACY_AUTHOR_RESPONSE_PROFILE = "cgs.author-response-numeric.v1"
 AUTHOR_AUTHORITY_PROFILE = "cgs.author-scoped-authority.v1"
 LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v1"
 PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v2"
-AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v3"
+RETAINED_AUTHOR_RETENTION_SOURCE_PROFILE_V3 = "cgs.retention-source-repair.v3"
+AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v4"
 PREVIEW_RUNTIME_EPOCH = "author-knowledge-v16"
 
 

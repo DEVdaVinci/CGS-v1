@@ -9,7 +9,7 @@ from cgs.api import CgsError
 from .models import WikiAssertion, WikiLearnedAbility
 from .services import digest_json
 from .wiki_analysis_indexes import Impact
-from .wiki_preview_profiles import AUTHOR_RETENTION_SOURCE_PROFILE
+from .wiki_preview_profiles import RETAINED_AUTHOR_RETENTION_SOURCE_PROFILE_V3 as AUTHOR_RETENTION_SOURCE_PROFILE
 from .wiki_repairs import RepairTree, _rating_repairs, _ref
 from .wiki_retention_source_options import _intervals, _passed
 from .wiki_retention_source_writes import source_record_scope

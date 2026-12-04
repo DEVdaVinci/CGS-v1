@@ -14,6 +14,7 @@ from cgs.worlds.test_wiki_retention_repairs import RetentionRepairTests
 from cgs.worlds.test_wiki_retention_source_repairs import RetentionSourceRepairTests
 from cgs.worlds.test_wiki_inherited_source_repairs import InheritedSourceRepairTests
 from cgs.worlds.test_wiki_coupled_source_repairs import CoupledSourceRepairTests
+from cgs.worlds.test_wiki_root_source_repairs import RootSourceRepairTests
 from cgs.worlds.test_wiki_actor_activation import ActorActivationTests
 from cgs.worlds.test_wiki_action_composition import role, ref
 from cgs.worlds.test_wiki_expressions import call, literal, quantity
@@ -67,10 +68,10 @@ if mode == 'audit':
     data = json.loads(os.environ['CGS_E2E_RETENTION_DATA'])
     print('CGS_RETENTION_REPAIR=' + json.dumps(audit(data), default=str), flush=True)
 else:
-    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled')
+    assert mode in ('finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled', 'source-root', 'source-root-preserve')
     title = 'Continuing repairs ' + mode + ' ' + uuid4().hex[:8]
     unused, created = create_world(owner.pk, uuid4(), title)
-    fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else CoupledSourceRepairTests() if mode == 'inherited-coupled' else InheritedSourceRepairTests() if mode.startswith('inherited-') else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
+    fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else CoupledSourceRepairTests() if mode == 'inherited-coupled' else InheritedSourceRepairTests() if mode.startswith('inherited-') else RootSourceRepairTests() if mode == 'source-root-preserve' else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
     fixture.owner, fixture.world, fixture.edit = owner, created['world']['id'], 0
     fixture.path = f'/api/v1/worlds/{fixture.world}/wiki'
     fixture.browser = Client(enforce_csrf_checks=True, HTTP_HOST='localhost', headers={'X-CGS-Wiki-Read-Version': '10'})
@@ -128,8 +129,13 @@ else:
         data.update(holder=str(grant.character_id), holder_name='Tarin', source=source, replacement=replacement,
             replacement_holder=str(WikiLearnedAbility.objects.get(pk=replacement).character_id),
             assignments=[assignment], event=event, threshold='1')
+    elif mode == 'source-root-preserve':
+        grant, base, earlier, later = fixture.higher_passed_case()
+        earlier_evaluation = grant.retention_evaluations.filter(from_tick=0).latest('source_edit')
+        data.update(holder=fixture.holder, holder_name='Mira', source=fixture.source, trait=fixture.trait,
+            fact=str(later.pk), earlier_fact=str(earlier.pk), earlier_evaluation=str(earlier_evaluation.pk), threshold='10')
     elif mode.startswith('source-'):
-        grant, base, fact, command = fixture.source_case(finite=mode != 'source-flag', later='5' if mode == 'source-pair' else '10')
+        grant, base, fact, command = fixture.source_case(finite=mode != 'source-flag', later='5' if mode in ('source-pair', 'source-root') else '10')
         data.update(holder=fixture.holder, holder_name='Mira', source=fixture.source,
             trait=fixture.trait, fact=str(fact.pk), threshold='10')
     else:
@@ -137,7 +143,7 @@ else:
             status='unresolved' if mode == 'missing' else 'failed', rule_end=6 if mode == 'finite' else None)
         data.update(holder=str(grant.character_id), holder_name='Tarin', source=source,
             trait=edit['qualifier']['id'], fact=str(fact.pk) if fact else None, threshold='1')
-    base = (grant.retention_evaluations.filter(from_tick=4 if mode == 'source-pair' else 0).latest('source_edit')
+    base = (grant.retention_evaluations.filter(from_tick=4 if mode in ('source-pair', 'source-root-preserve') else 0).latest('source_edit')
         if mode.startswith(('source-', 'inherited-')) else grant.retention_evaluations.filter(status__in=('failed', 'unresolved')).latest('source_edit'))
     data.update(grant=str(grant.pk), ability=str(grant.ability_id), base=str(base.pk), from_tick=base.from_tick,
         until_tick=base.until_tick, status=base.status)
