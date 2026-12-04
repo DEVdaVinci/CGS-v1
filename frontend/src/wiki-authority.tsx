@@ -290,11 +290,16 @@ export function AuthorityPanel({ worldId, sourceEdit, entryId, entries, onEdit, 
   onEdit?: (instrument: boolean, revision?: WikiAuthorityRevision) => void; onPreview?: (revision: WikiAuthorityRevision) => void
 }) {
   const page = useAuthorityCatalogue(worldId, sourceEdit, entryId)
+  const showDefinitions = Boolean(page.rows.length || onEdit || !entryId)
+  const readingEmpty = page.busy && !page.rows.length
   return <section aria-label="Authority definitions">
-    {page.busy && <p role="status">Reading authority definitions…</p>}{page.error && <p role="alert">{page.error}</p>}
-    {(page.rows.length > 0 || onEdit || !entryId) && <AuthorityDefinitions revisions={page.rows} entries={entries} onEdit={onEdit} onPreview={onPreview}
-      enactmentEnabled={enactmentEnabled} worldLawEnabled={worldLawEnabled} />}
-    {page.next && <button type="button" className="button secondary" disabled={page.busy} onClick={() => void page.more()}>Load more authority definitions</button>}
+    {page.busy && !showDefinitions && <p role="status" className="visually-hidden">Reading authority definitions…</p>}
+    {page.error && <p role="alert">{page.error}</p>}
+    {showDefinitions && <AuthorityDefinitions revisions={page.rows} entries={entries} onEdit={onEdit} onPreview={onPreview}
+      reading={readingEmpty} enactmentEnabled={enactmentEnabled} worldLawEnabled={worldLawEnabled} />}
+    {page.next && <button type="button" className="button secondary" disabled={page.busy} onClick={() => void page.more()}>
+      {page.busy ? 'Reading authority definitions…' : 'Load more authority definitions'}
+    </button>}
   </section>
 }
 
@@ -368,15 +373,18 @@ function AuthorityEffectiveTerms({ value, events, onChange }: { value: WikiAutho
   </div>)}<button type="button" className="button secondary" onClick={() => onChange({ ...value, terms: [...value.terms, { kind: 'upper', tick: 0, inclusive: false }] })}>Add effective bound</button></fieldset>
 }
 
-export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview, enactmentEnabled = false, worldLawEnabled = false }: {
+export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview, reading = false, enactmentEnabled = false, worldLawEnabled = false }: {
   revisions: WikiAuthorityRevision[]; entries: WikiEntry[]; onEdit?: (instrument: boolean, revision?: WikiAuthorityRevision) => void
   onPreview?: (revision: WikiAuthorityRevision) => void
-  enactmentEnabled?: boolean; worldLawEnabled?: boolean
+  reading?: boolean; enactmentEnabled?: boolean; worldLawEnabled?: boolean
 }) {
   return <>{[false, true].map(instrument => <section key={String(instrument)} className="wiki-block" aria-label={instrument ? 'Issuing powers and modifiers' : 'Authority questions'}>
     <div className="wiki-card-heading"><h2>{instrument ? 'Issuing powers and modifiers' : 'Authority questions'}</h2>
       {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(instrument)}>New authority {instrument ? 'instrument' : 'question'}</button>}</div>
-    {!revisions.some(row => (row.definition.purpose === 'instrument') === instrument) && <p>No authority {instrument ? 'instruments' : 'questions'} recorded.</p>}
+    {!revisions.some(row => (row.definition.purpose === 'instrument') === instrument) && <p aria-live={instrument ? undefined : 'polite'}>
+      {reading ? (instrument ? 'Reading issuing powers…' : 'Reading authority definitions…')
+        : `No authority ${instrument ? 'instruments' : 'questions'} recorded.`}
+    </p>}
     {revisions.filter(row => (row.definition.purpose === 'instrument') === instrument).map(row => <div key={row.id}>
       <h3>{entries.find(entry => entry.id === row.definition.entry)?.name ?? 'Authority definition'}</h3>
       <p>{instrument ? instrumentNames[asNode(row.definition).operator] : row.definition.purpose} · revision {row.revision}

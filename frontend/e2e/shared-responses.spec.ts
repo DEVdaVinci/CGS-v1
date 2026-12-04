@@ -99,10 +99,40 @@ test('authors one shared response for two abilities, preserves history and trace
       await form.getByLabel('Effective from', { exact: true }).fill('0')
       await form.getByRole('combobox', { name: 'Property source', exact: true }).selectOption({ label: 'Property ledger' })
       const save = form.getByRole('button', { name: 'Save property value' })
-      if (journeyInput) await submitEditor(page, wiki, form, save, journeyInput)
-      else {
-        await save.click()
-        await expect(form).toHaveCount(0)
+      const saveValue = async () => {
+        if (journeyInput) await submitEditor(page, wiki, form, save, journeyInput)
+        else {
+          await save.click()
+          await expect(form).toHaveCount(0)
+        }
+      }
+      if (name !== 'Ceramic tile' || property !== 'Sensitivity') {
+        await saveValue()
+        continue
+      }
+      // Exercise the catalogue refresh that used to move the next property button.
+      const { edit_counter: beforeSave } = await (await page.request.get(wiki)).json()
+      const refreshingCatalogue = (url: URL) => url.pathname === wiki + '/authority-definitions'
+        && url.searchParams.get('entry_id') === ids[name] && Number(url.searchParams.get('source_edit')) > beforeSave
+      let release = () => {}
+      const held = new Promise<void>(resolve => { release = resolve })
+      await page.route(refreshingCatalogue, async route => {
+        await held
+        await route.continue()
+      }, { times: 1 })
+      try {
+        await saveValue()
+        await expect(page.getByText('Reading authority definitions…', { exact: true })).toBeVisible()
+        await trigger.scrollIntoViewIfNeeded()
+        const verticalPosition = () => trigger.evaluate(button => button.getBoundingClientRect().top + window.scrollY)
+        const loadingTop = await verticalPosition()
+        release()
+        await expect(page.getByText('Reading authority definitions…', { exact: true })).toHaveCount(0)
+        await expect(page.getByText('No authority questions recorded.', { exact: true })).toBeVisible()
+        expect(await verticalPosition()).toBe(loadingTop)
+      } finally {
+        release()
+        await page.unroute(refreshingCatalogue)
       }
     }
   }
