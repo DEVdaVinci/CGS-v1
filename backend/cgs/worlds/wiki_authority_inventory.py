@@ -1,6 +1,6 @@
 """Bounded incoming-instrument and explicit issuing-family capture."""
 from .models import WikiRuleRevision
-from .wiki_authority_definitions import AUTHORITY_REGISTRY, MODIFIER_PERMISSIONS, issued_tick, literal_ref
+from .wiki_authority_definitions import AUTHORITY_REGISTRY, MODIFIER_PERMISSIONS, class_scope, issued_tick, literal_ref
 from .wiki_work_budget import charge_nodes
 
 
@@ -34,13 +34,17 @@ def capture_instrument_inventory(wiki, visible, primary, *, limit, exceeded):
         references = set()
         for row in records.values():
             charge_nodes()
-            if row.definition["registry"] != AUTHORITY_REGISTRY or row.definition["purpose"] != "instrument":
+            if row.definition["registry"] != AUTHORITY_REGISTRY:
                 continue
-            families.add(str(row.family_id))
             metadata = row.definition["expression"]["bindings"]
-            if "authority" in metadata:
-                families.add(literal_ref(metadata["authority"], "definition_family")["id"])
-            references.update(literal_ref(metadata[name])["id"] for name in ("target", "preferred") if name in metadata)
+            if row.definition["purpose"] == "instrument":
+                families.add(str(row.family_id))
+                if "authority" in metadata:
+                    families.add(literal_ref(metadata["authority"], "definition_family")["id"])
+                references.update(literal_ref(metadata[name])["id"] for name in ("target", "preferred") if name in metadata)
+            elif row.definition.get("format_version") == 6 and "adoption_authority" in metadata:
+                families.add(literal_ref(metadata["adoption_authority"], "definition_family")["id"])
+                references.add(literal_ref(metadata["adoption_target"], "definition_revision")["id"])
         pending_families = families - loaded_families
         if pending_families:
             retain(instruments.filter(family_id__in=pending_families).order_by("pk")[:limit + 1])
@@ -65,6 +69,11 @@ def potential_authority_dependencies(deps, primary, bindings):
         deps.add("definition-family:" + str(row.family_id))
         deps.add(AUTHORITY_TARGET_PREFIX + str(row.family_id))
         deps.definition(row.definition, bindings, 0, None)
+        if scope := class_scope(row.definition):
+            field, target = scope
+            for subject in bindings.get(next(iter(row.definition["roles"])), [None]):
+                deps.field(subject, field, 0, None)
+            deps.add("meta:name", target["id"])
         for term in row.definition["effective"]["terms"]:
             if term["kind"] == "relative":
                 deps.temporal_events.add(term["event"])
@@ -75,5 +84,9 @@ def potential_authority_dependencies(deps, primary, bindings):
             issuance = issued_tick(metadata["issued_at"])
             if isinstance(issuance, dict):
                 deps.temporal_events.add(issuance["id"])
+        elif row.definition.get("format_version") == 6 and "adopted_at" in metadata:
+            adoption = issued_tick(metadata["adopted_at"])
+            if isinstance(adoption, dict):
+                deps.temporal_events.add(adoption["id"])
     if not deps.fallback_reason:
         deps.add(AUTHORITY_INDEX_MARKER)

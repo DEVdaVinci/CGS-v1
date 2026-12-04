@@ -11,9 +11,12 @@ from cgs.api import CgsError
 from .drafts import _scoped_read
 from .models import WikiRuleRevision, WikiWorld
 from .wiki import entry_for, wiki_access
-from .wiki_authority_definitions import (AUTHORITY_PROFILE, AUTHORITY_TEMPORAL_PROFILE, AUTHORITY_INTENT_PROFILE, AUTHORITY_ADOPTION_PROFILE, AUTHORITY_ENACTMENT_PROFILE, AUTHORITY_SELECTION_PROFILE, shared_authority_capture, AUTHORITY_REGISTRY, atom, clause_node,
-    issued_tick, literal_ref, literal_text, nodes, MODIFIER_PERMISSIONS, validate_authority_definition)
+from .wiki_authority_definitions import (AUTHORITY_REGISTRY, atom, class_scope, clause_node, issued_tick,
+    literal_ref, literal_text, nodes, MODIFIER_PERMISSIONS, validate_authority_definition)
 from .wiki_authority_precedence import effective_clauses, PrecedenceProfileExceeded
+from .wiki_authority_profiles import (ADOPTION_VERSIONS, ENACTMENT_VERSIONS, SELECTION_VERSIONS, AUTHORITY_PROFILE,
+    AUTHORITY_TEMPORAL_PROFILE, AUTHORITY_INTENT_PROFILE, AUTHORITY_SELECTION_PROFILE, WORLD_LAW_PROFILE,
+    authority_capture_supported, shared_authority_capture)
 from .wiki_authority_revision_intent import logical_revisions
 from .wiki_expressions import InvalidExpression, UnsupportedCalculation, evaluate_expression
 from .wiki_fixed_temporal import capture_numeric_read, slot_has_history
@@ -40,8 +43,9 @@ class AuthorityContextRequired(Exception):
 
 
 class NeedAuthorityRead(Exception):
-    def __init__(self, key, subject, field, qualifier, tick):
+    def __init__(self, key, subject, field, qualifier, tick, *, member=None):
         self.key, self.subject, self.field, self.qualifier, self.tick = key, subject, field, qualifier, tick
+        self.member = member
 
 
 class NeedAdoptionChoice(Exception):
@@ -53,15 +57,11 @@ def _key(subject, field, qualifier, tick):
     return json.dumps([subject, field, qualifier, tick], sort_keys=True, separators=(",", ":"))
 
 
-def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, _adoptions=None,
+def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, temporal_before=None, _adoptions=None,
         _initial_anchors=None, _taught_journals=None, _opaque_power=None):
     """Use only the exact captured definitions, scope and field values."""
-    if (snapshot.get("kind") != "canonical_authority_question_snapshot" or
-            (snapshot.get("version"), snapshot.get("profile")) not in (
-                (1, AUTHORITY_PROFILE), (2, AUTHORITY_TEMPORAL_PROFILE), (3, AUTHORITY_INTENT_PROFILE), (4, AUTHORITY_ADOPTION_PROFILE), (5, AUTHORITY_ENACTMENT_PROFILE), (6, AUTHORITY_SELECTION_PROFILE))):
+    if not authority_capture_supported(snapshot):
         raise ValueError("Retain this authority question's compatible reader.")
-    if snapshot["version"] in (4, 5, 6) and type(snapshot.get("temporal")) is not bool:
-        raise ValueError("Retain the captured amendment placement mode.")
     definition, bindings = snapshot["definition"], snapshot["bindings"]
     if definition["registry"] != AUTHORITY_REGISTRY:
         raise ValueError("The authority capture requires its declared registry.")
@@ -80,11 +80,12 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
     enactment_evidence = {}
     selection_trace = {}
 
-    def reason(code, clause, evidence=(), actual=None, expected=None):
+    def reason(code, clause, evidence=(), actual=None, expected=None, *, refs=()):
         ids = sorted(set(evidence))
-        reasons.append({"id": str(uuid5(NAMESPACE_URL, clause + code + ":".join(ids))), "code": code,
+        reason_ids = sorted({*ids, *(ref["id"] for ref in refs)})
+        reasons.append({"id": str(uuid5(NAMESPACE_URL, clause + code + ":".join(reason_ids))), "code": code,
             "clause": clause, "actual": actual, "expected": expected,
-            "evidence": [{"id": identity, "kind": "definition_revision"} for identity in ids], "parents": []})
+            "evidence": [{"id": identity, "kind": "definition_revision"} for identity in ids] + list(refs), "parents": []})
 
     def pin(row):
         pins.add(row["id"])
@@ -93,17 +94,20 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             reason("RECORDED_CORRECTION_APPLIED", row["definition"]["expression"]["clause"],
                 [row["id"], *row["correction_path"]])
 
+    def read_value(subject, field, qualifier, tick, *, member=None):
+        key = _key(subject, field, {"member": member} if member is not None else qualifier, tick)
+        if key not in reads:
+            if temporal_read is not None:
+                value = temporal_read(key, subject, field, qualifier, tick)
+                if value is not None:
+                    return value
+            raise NeedAuthorityRead(key, subject, field, qualifier, tick, member=member)
+        value = reads[key]
+        return value["values"], value["evidence"], value["dependency"]
+
     def evaluate(node, tick, overrides=None, *, phase="effective", bound_roles=None):
         def read(subject, field, qualifier):
-            key = _key(subject, field, qualifier, tick)
-            if key not in reads:
-                if temporal_read is not None:
-                    value = temporal_read(key, subject, field, qualifier, tick)
-                    if value is not None:
-                        return value
-                raise NeedAuthorityRead(key, subject, field, qualifier, tick)
-            value = reads[key]
-            return value["values"], value["evidence"], value["dependency"]
+            return read_value(subject, field, qualifier, tick)
         def requirement(node, visit):
             if node.get("operator") != "O14.requirement":
                 return None
@@ -136,15 +140,32 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             return temporal_applicable(row["definition"], tick)
         return matches_rule_time(row["definition"]["effective"]["terms"], tick)
 
+    def class_applies(candidate, tick):
+        scope = class_scope(candidate)
+        if scope is None:
+            return True
+        field, target = scope
+        subject = bindings[next(iter(candidate["roles"]))]
+        member = target["id"] if field == "extra_class" else None
+        values, evidence, dependency = read_value(subject, field, None, tick, member=member)
+        dependencies.append(dependency)
+        actual = values[0] if len(values) == 1 and values[0]["kind"] == "ref" else None
+        applies = actual["ref"] == target if actual is not None else False if dependency.get("empty") else None
+        code = ("LAW_CLASS_SCOPE_UNRESOLVED" if applies is None else
+            "LAW_CLASS_SCOPE_MATCH" if applies else "LAW_CLASS_SCOPE_OUTSIDE")
+        reason(code, candidate["expression"]["clause"], actual=actual,
+            expected={"kind": "ref", "ref": target}, refs=evidence)
+        return applies
+
     def selected(family, tick, start=0, depth=0):
         nonlocal adoption_scope
         if depth > 32:
             raise AuthorityProfileExceeded("The scoped predecessor chain exceeds this 32-level enactment profile.")
         values = families.get(family, [])
         for index, row in enumerate(values[start:], start):
-            if snapshot["version"] == 6:
+            if snapshot["version"] in SELECTION_VERSIONS:
                 selection_trace.setdefault(family, {})[row["id"]] = row
-            enactment = row["definition"].get("enactment", {}) if snapshot["version"] in (5, 6) else {}
+            enactment = row["definition"].get("enactment", {}) if snapshot["version"] in ENACTMENT_VERSIONS else {}
             if enactment.get("kind") == "exact_scope" and enactment["bindings"] != bindings:
                 pin(row)
                 enactment_evidence[row["id"]] = {"scope": deepcopy(enactment), "issuance_path": [],
@@ -153,7 +174,7 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
                 continue
             if not applicable(row, tick):
                 continue
-            if snapshot["version"] not in (4, 5, 6) or row.get("logical_intent") != "amendment":
+            if snapshot["version"] not in ADOPTION_VERSIONS or row.get("logical_intent") != "amendment":
                 return row
             node, metadata = row["definition"]["expression"], row["definition"]["expression"]["bindings"]
             if node["operator"] not in MODIFIER_PERMISSIONS:
@@ -162,7 +183,7 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             target = rows.get(literal_ref(metadata["target"])["id"])
             path, state = [], None
             enactment_bindings = enactment.get("bindings")
-            if snapshot["version"] in (5, 6):
+            if snapshot["version"] in ENACTMENT_VERSIONS:
                 enactment_evidence[row["id"]] = {"scope": deepcopy(enactment), "issuance_path": path, "adopted": None}
             if target is not None:
                 adoption_scope += 1
@@ -173,7 +194,7 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
                 finally:
                     adoption_scope -= 1
             evidence = [row["id"], *path]
-            if snapshot["version"] in (5, 6):
+            if snapshot["version"] in ENACTMENT_VERSIONS:
                 enactment_evidence[row["id"]].update(issuance_path=list(path), adopted=state)
             if state is False:
                 reason("AUTHORITY_ADOPTION_REJECTED", node["clause"], evidence)
@@ -184,8 +205,8 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
                     raise NeedAdoptionChoice(row["id"])
                 if not _adoptions[row["id"]]:
                     continue
-            prior = selected(family, tick, index + 1, depth + 1) if snapshot["version"] in (5, 6) else next(iter(values[index + 1:]), None)
-            if snapshot["version"] in (5, 6):
+            prior = selected(family, tick, index + 1, depth + 1) if snapshot["version"] in ENACTMENT_VERSIONS else next(iter(values[index + 1:]), None)
+            if snapshot["version"] in ENACTMENT_VERSIONS:
                 enactment_evidence[row["id"]]["predecessor"] = prior["id"] if prior else None
                 if prior is not None:
                     pin(prior)
@@ -196,15 +217,16 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
         return None
 
     outside = False
+    scope_unresolved = False
     question_candidates = snapshot.get("definition_candidates", [])
-    if question_candidates and any(row["definition"].get("format_version") in (3, 4) for row in question_candidates):
+    if snapshot["version"] != 7 and question_candidates and any(row["definition"].get("format_version") in (3, 4) for row in question_candidates):
         logical = logical_revisions(question_candidates)
         chosen = next((row for row in logical if applicable(row, point)), None)
         outside = chosen is None
         if chosen:
             definition = chosen["definition"]
             pin(chosen)
-    elif question_candidates:
+    elif snapshot["version"] != 7 and question_candidates:
         by_id = {row["id"]: row for row in question_candidates}
         active = [row for row in question_candidates if applicable(row, point)]
         superseded = set()
@@ -304,6 +326,10 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
                 continue
             node = row["definition"]["expression"]
             metadata = node["bindings"]
+            if snapshot["version"] == 7 and permission == "enact" and node["operator"] in ("O14.root", "O14.delegation"):
+                if temporal_before(tick, issued_tick(metadata["issued_at"])):
+                    reason("LAW_POWER_NOT_YET_ISSUED", target_clause, [row["id"]])
+                    continue
             adopted = True
             continuing = True
             if node["operator"] == "O14.delegation":
@@ -342,7 +368,95 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
         possible.add(False)
         return resolve(possible), sorted(evidence)
 
-    if outside or not applicable({"definition": definition}, point):
+    def governing(rows_to_review, tick, *, enactment_target=None, depth=0):
+        nonlocal adoption_scope
+        if depth > 32:
+            raise AuthorityProfileExceeded("The scoped law predecessor chain exceeds this 32-level profile.")
+        for index, row in enumerate(rows_to_review):
+            charge_nodes()
+            current = row["definition"]
+            if not applicable(row, tick):
+                continue
+            metadata = current["expression"]["bindings"]
+            if enactment_target is None:
+                scope = class_applies(current, tick)
+                if scope is False:
+                    continue
+                if scope is None:
+                    return row, None
+            elif (class_scope(current) != class_scope(enactment_target)
+                    or not scope_matches(metadata, enactment_target["expression"]["bindings"])):
+                continue
+            if row.get("logical_intent", current.get("revision_intent", {}).get("kind")) != "amendment":
+                return row, True
+            if "adopted_at" not in metadata:
+                if current.get("format_version") == 6:
+                    raise AuthorityContextRequired("Retain the law amendment's independent adoption evidence.")
+                return row, True
+            if "id" not in row:
+                raise AuthorityContextRequired("Review enactment with its saved predecessor and independent issuing path.")
+            enacted_at = issued_tick(metadata["adopted_at"])
+            if temporal_before is None:
+                raise AuthorityTemporalInputRequired("Place the law and its adoption in the same authored history.")
+            if temporal_before(tick, enacted_at):
+                continue
+            target_id = literal_ref(metadata["adoption_target"], "definition_revision")["id"]
+            target = rows.get(target_id)
+            state, evidence = None, []
+            if target is not None:
+                earlier, known = governing(rows_to_review[index + 1:], enacted_at, enactment_target=target["definition"], depth=depth + 1)
+                state = False if earlier is None else None
+                clause = target["definition"]["expression"]["clause"]
+                if earlier is not None and known:
+                    pin(earlier)
+                    state = reference_state(target_id, earlier["definition"], clause) if target_id in (
+                        earlier["id"], *earlier.get("correction_path", [])) else False
+                    if state is True:
+                        arguments = (literal_ref(metadata["adoption_authority"], "definition_family")["id"],
+                            literal_ref(metadata["enacted_by"]), earlier["definition"], clause)
+                        adoption_scope += 1
+                        try:
+                            state, evidence = power(*arguments, enacted_at, (row["id"],), permission="enact")
+                            if state is not False and literal_text(metadata["adoption_policy"]) == "continuing":
+                                continuing, current_evidence = power(*arguments, tick, (row["id"],), permission="enact")
+                                evidence = sorted(set(evidence + current_evidence))
+                                state = False if continuing is False else None if continuing is None else state
+                        finally:
+                            adoption_scope -= 1
+            pin(row)
+            law_clause = current["expression"]["clause"]
+            records = [row["id"], target_id, *evidence]
+            if state is False:
+                reason("LAW_ADOPTION_REJECTED", law_clause, records)
+                continue
+            if state is None:
+                reason("LAW_ADOPTION_UNRESOLVED", law_clause, records)
+                if row["id"] not in (_adoptions or {}):
+                    raise NeedAdoptionChoice(row["id"])
+                if not _adoptions[row["id"]]:
+                    continue
+            else:
+                reason("LAW_ADOPTION_PROVEN", law_clause, records)
+            return row, True
+        return None, False
+
+    if snapshot["version"] == 7:
+        logical = logical_revisions(question_candidates) if question_candidates else [{"definition": definition}]
+        chosen, known = governing(logical, point)
+        outside = chosen is None
+        scope_unresolved = chosen is not None and known is None
+        if chosen is not None:
+            definition, question = chosen["definition"], chosen["definition"]["expression"]
+            if "id" in chosen:
+                pin(chosen)
+                if audit is not None:
+                    audit["governing_revision"] = {"id": chosen["id"], "clause": question["clause"]}
+
+    if scope_unresolved:
+        applicability = "undetermined"
+        outcome = {"type": definition["result_domain"],
+            "value": {"kind": "unknown", "reason": "The subject's membership in the governing Class is unresolved."}}
+    elif outside or not applicable({"definition": definition}, point):
         applicability, outcome = "outside", None
     else:
         applicability = "applies"
@@ -397,10 +511,10 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             # Retain the negative selection evidence only for a connected
             # modifier family, including records suppressed by a correction.
             family = row["definition"]["family"]
-            trace = selection_trace.get(family, {}).values() if snapshot["version"] == 6 else families[family]
+            trace = selection_trace.get(family, {}).values() if snapshot["version"] in SELECTION_VERSIONS else families[family]
             for candidate in trace:
                 pin(candidate)
-                if snapshot["version"] == 6 and not applicable(candidate, point):
+                if snapshot["version"] in SELECTION_VERSIONS and not applicable(candidate, point):
                     reason("INSTRUMENT_OUTSIDE_EFFECTIVE_TIME", clause, [candidate["id"]])
                 if snapshot["version"] != 6 and applicable(candidate, point):
                     break
@@ -410,7 +524,7 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
                 edges.append((key, destination, ()))
             # Old readers retain their exact fallback behavior. Current captures
             # keep negative linkage without applying a rejected/unselected row.
-            if snapshot["version"] == 6 and selected_rows[row["definition"]["family"]] is None:
+            if snapshot["version"] in SELECTION_VERSIONS and selected_rows[row["definition"]["family"]] is None:
                 continue
             if not applicable(row, point):
                 reason("INSTRUMENT_OUTSIDE_EFFECTIVE_TIME", clause, paths[key])
@@ -458,9 +572,9 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
             audit.update(profile="cgs.authority-precedence.v1", states=states,
                 edges=[[source, target, list(guards)] for source, target, guards in edges],
                 graph=graph, records={key: row["id"] for key, (row, unused) in linked.items()})
-            if snapshot["version"] in (4, 5, 6):
+            if snapshot["version"] in ADOPTION_VERSIONS:
                 audit["raw_value"] = raw
-            if snapshot["version"] in (5, 6):
+            if snapshot["version"] in ENACTMENT_VERSIONS:
                 audit["enactments"] = deepcopy(enactment_evidence)
         for key, (row, destination) in sorted(linked.items()):
             active = graph["effective"][key]
@@ -538,12 +652,12 @@ def _compute_authority_question(snapshot, *, audit=None, temporal_read=None, tem
     return result, dependencies
 
 
-def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None,
+def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, temporal_applicable=None, temporal_before=None,
         _initial_anchors=None, _taught_journals=None, _opaque_power=None):
     """Evaluate missing adoption evidence without selecting a convenient branch."""
-    if snapshot.get("version") not in (4, 5, 6):
+    if snapshot.get("version") not in ADOPTION_VERSIONS:
         return _compute_authority_question(snapshot, audit=audit, temporal_read=temporal_read,
-            temporal_applicable=temporal_applicable, _initial_anchors=_initial_anchors, _taught_journals=_taught_journals,
+            temporal_applicable=temporal_applicable, temporal_before=temporal_before, _initial_anchors=_initial_anchors, _taught_journals=_taught_journals,
             _opaque_power=_opaque_power)
     pending, completed = [{}], []
     while pending:
@@ -554,7 +668,7 @@ def resolve_authority_adoptions(snapshot, *, audit=None, temporal_read=None, tem
         details = {}
         try:
             result, dependencies = _compute_authority_question(snapshot, audit=details, temporal_read=temporal_read,
-                temporal_applicable=temporal_applicable, _adoptions=choices, _initial_anchors=_initial_anchors,
+                temporal_applicable=temporal_applicable, temporal_before=temporal_before, _adoptions=choices, _initial_anchors=_initial_anchors,
                 _taught_journals=_taught_journals, _opaque_power=_opaque_power)
         except NeedAdoptionChoice as request:
             pending.extend(({**choices, request.identity: False}, {**choices, request.identity: True}))
@@ -615,6 +729,10 @@ def _capture_authority_inputs(wiki, visible, definition, frame, capture, candida
         limit=MAX_AUTHORITY_REVISIONS, exceeded=AuthorityProfileExceeded)
     records = {row.pk: row for row in inventory}
     capture["revisions"] = [{"id": str(row.pk), "revision": row.revision, "definition": deepcopy(row.definition)} for row in records.values()]
+    world_law = definition.get("format_version") == 6 or any(
+        row.definition.get("format_version") == 6 for row in primary)
+    if world_law and not capture.get("query"):
+        capture["query"] = {"kind": "tick", "tick": frame["time"]["terms"][0]["tick"]}
     queries = {}
     if capture.get("query") is not None:
         queries[json.dumps(capture["query"], sort_keys=True)] = capture["query"]
@@ -628,6 +746,10 @@ def _capture_authority_inputs(wiki, visible, definition, frame, capture, candida
             query = issued_tick(metadata["issued_at"])
             if isinstance(query, dict):
                 queries[json.dumps(query, sort_keys=True)] = query
+        elif row.definition.get("format_version") == 6 and "adopted_at" in metadata:
+            query = issued_tick(metadata["adopted_at"])
+            query = query if isinstance(query, dict) else {"kind": "tick", "tick": query}
+            queries[json.dumps(query, sort_keys=True)] = query
     if queries:
         from .wiki_authority_temporal import capture_authority_position
         if not symbolic:
@@ -640,7 +762,9 @@ def _capture_authority_inputs(wiki, visible, definition, frame, capture, candida
             queries[json.dumps(query, sort_keys=True)] = query
         capture.update(version=2, profile=AUTHORITY_TEMPORAL_PROFILE)
         capture["positions"] = [capture_authority_position(wiki, visible, query) for query in queries.values()]
-    if any(row.definition.get("format_version") in (3, 4) for row in records.values()):
+    if world_law:
+        capture.update(temporal=True, version=7, profile=WORLD_LAW_PROFILE)
+    elif any(row.definition.get("format_version") in (3, 4) for row in records.values()):
         capture.update(temporal=shared_authority_capture(capture), version=6, profile=AUTHORITY_SELECTION_PROFILE)
     return capture
 
@@ -699,7 +823,7 @@ def authority_result(world_id, account_id, definition, bindings, frame, revision
                     audit = {}
                     result, dependencies = replay_authority_question(capture, audit=audit,
                         progress=_cache.progress() if _cache is not None else None)
-                    if capture["version"] not in (3, 4, 5, 6) and (capture["definition"].get("format_version") == 3 or
+                    if capture["version"] not in (3, *ADOPTION_VERSIONS) and (capture["definition"].get("format_version") == 3 or
                             any(row["id"] in result["revisions"] and row["definition"].get("format_version") == 3
                                 for row in capture["revisions"])):
                         capture.update(version=3, profile=AUTHORITY_INTENT_PROFILE)
@@ -725,14 +849,16 @@ def authority_result(world_id, account_id, definition, bindings, frame, revision
                         from .wiki_temporal_inventory import read_author_inherited_temporal_slot
                         _, captured = read_author_inherited_temporal_slot(world_id, account_id, entry.pk, request.field,
                             source_edit=frame["source_edit"], qualifier_id=request.qualifier["id"] if request.qualifier else None,
-                            tick=query.get("tick"), occurrence_id=query.get("id"), _unbound_query=query["kind"] == "range")
-                        if capture["version"] in (4, 5, 6):
+                            member_value=request.member, tick=query.get("tick"), occurrence_id=query.get("id"),
+                            _unbound_query=query["kind"] == "range")
+                        if capture["version"] in ADOPTION_VERSIONS:
                             capture["temporal"] = True
                         elif capture["version"] != 3:
                             capture.update(version=2, profile=AUTHORITY_TEMPORAL_PROFILE)
                         capture.setdefault("temporal_reads", []).append({"key": request.key,
                             "type": list(field_type(request.subject["kind"], request.field,
-                                ("ref", request.qualifier["kind"]) if request.qualifier else None, False)), "snapshot": captured})
+                                ("ref", request.qualifier["kind"]) if request.qualifier else None,
+                                request.member is not None)), "snapshot": captured})
                     else:
                         values, evidence, dependency = capture_numeric_read(entry, request.subject, request.field, request.qualifier, query["tick"])
                         capture["reads"].append({"key": request.key, "values": values, "evidence": evidence, "dependency": dependency})

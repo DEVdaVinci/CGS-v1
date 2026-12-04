@@ -103,9 +103,10 @@ def prepare_authority_grant_question(snapshot):
             result = value.details["result"]
             conclusion = result["outcome"]["value"]
             status = ("passed" if conclusion["value"] else "failed") if conclusion["kind"] == "boolean" and value.state == "value" else "unresolved"
-            rules.append({"revision_id": captured["selected_revisions"][-1], "status": status,
+            selected = value.details["precedence"].get("governing_revision")
+            rules.append({"revision_id": selected["id"] if selected else captured["selected_revisions"][-1], "status": status,
                 "rating_status": status, "quest_award": None, "mode": "authority",
-                "clause": captured["definition"]["expression"]["clause"], "checks": [],
+                "clause": selected["clause"] if selected else captured["definition"]["expression"]["clause"], "checks": [],
                 "authority": {"outcome": deepcopy(result["outcome"]), "reasons": deepcopy(result["reasons"]),
                     "revisions": list(result["revisions"]), "precedence": deepcopy(value.details["precedence"])}})
         packet = {"status": _status({row["status"] for row in rules}), "rules": rules}

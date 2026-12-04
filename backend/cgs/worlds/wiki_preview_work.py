@@ -289,15 +289,17 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
             from django.conf import settings
             from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
             from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE
-            from .wiki_authority_knowledge import ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE
-            purpose, registry, lesson_format, lesson_profile = lessons.filter(pk=selected.pk).values_list(
-                "snapshot__definition__purpose", "snapshot__definition__registry", "format_version", "snapshot__profile").get()
+            from .wiki_authority_knowledge import ACTOR_AUTHORITY_PROFILE, ACTOR_WORLD_LAW_PROFILE, AUTHORITY_LESSON_PROFILE
+            purpose, registry, lesson_format, lesson_profile, definition_format = lessons.filter(pk=selected.pk).values_list(
+                "snapshot__definition__purpose", "snapshot__definition__registry", "format_version", "snapshot__profile",
+                "snapshot__definition__format_version").get()
             authority_lesson = lesson_format == 5 and lesson_profile == AUTHORITY_LESSON_PROFILE
+            authority_profile = ACTOR_WORLD_LAW_PROFILE if definition_format == 6 else ACTOR_AUTHORITY_PROFILE
             if request.get("query_mode") and purpose != "response":
                 raise CgsError(422, "INVALID_ACTOR_QUERY_MODE", "Choose a taught response for this conditional response query.")
             response_profile = EFFECTIVE_PROPERTY_RESPONSE_PROFILE if settings.WIKI_PROPERTY_POLICY_WRITES else RESPONSE_PROFILE
             request = {**request, "_captured_at": captured,
-                "_actor_profile": ACTOR_AUTHORITY_PROFILE if authority_lesson else ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
+                "_actor_profile": authority_profile if authority_lesson else ACTOR_TEMPORAL_PROFILE if registry == TEMPORAL_REGISTRY_V1
                     else response_profile if purpose == "response" and request.get("query_mode") == "response"
                     else MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
                 "_belief_capture_version": 2}

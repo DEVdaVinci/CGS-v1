@@ -272,7 +272,8 @@ function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
 }
 export function RuleResult({ result, entries }: { result: WikiRuleResult; entries: WikiEntry[] }) {
   return <div aria-label="Rule result" role="region">
-    <p><strong>{result.applicability === 'outside' ? 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
+    <p><strong>{result.applicability === 'outside' ? result.reasons.some(reason => reason.code === 'LAW_SCOPE_OUTSIDE'
+      || reason.code === 'LAW_CLASS_SCOPE_OUTSIDE') ? 'Outside governing scope' : 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
       ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence'}</strong> · {result.outcome?.type} · Computation {result.computation}</p>
     <ul>{result.reasons.map(reason => <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
       {' · Actual '}{showValue(reason.actual, entries)}{' · Required '}{showValue(reason.expected, entries)}</li>)}</ul>

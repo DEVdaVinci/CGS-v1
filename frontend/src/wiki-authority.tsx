@@ -6,7 +6,7 @@ import { getWiki, getWikiAuthorityCatalog, getWikiAuthorityHistory, getWikiAutho
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
 
 export const authorityRegistry = '00000000-0000-4000-8000-000000000021'
-type AuthorityDraft = WikiAuthorityDefinition & { format_version: 3 | 4; revision_intent: NonNullable<WikiAuthorityDefinition['revision_intent']> }
+type AuthorityDraft = WikiAuthorityDefinition & { format_version: 3 | 4 | 6; revision_intent: NonNullable<WikiAuthorityDefinition['revision_intent']> }
 const constant = (value: Parameters<typeof valueNode>[0]) => valueNode(value)
 function valueNode(value: { kind: string; value?: string | boolean; ref?: { id: string; kind: string }; decimal?: string; unit?: string }): Expr { return { kind: 'const', value } }
 const text = (value: string) => constant({ kind: 'text', value })
@@ -16,6 +16,11 @@ const call = (operator: string, args: Expr[] = [], bindings: Record<string, Expr
 const asNode = (definition: WikiAuthorityDefinition) => definition.expression as unknown as Extract<Expr, { kind: 'call' }>
 const refId = (value?: Expr) => value?.kind === 'const' ? value.value.ref?.id ?? '' : ''
 const textValue = (value?: Expr) => value?.kind === 'const' ? String(value.value.value ?? '') : ''
+const tickValue = (value?: Expr) => value?.kind === 'const' ? value.value.decimal ?? '' : ''
+const tickNode = (value: string) => constant({ kind: 'quantity', decimal: value, unit: 'tick' })
+const lawAdoptionDraft = () => ({ enacted_by: reference('group', ''), adoption_target: reference('definition_revision', ''),
+  adoption_authority: reference('definition_family', ''), adopted_at: tickNode(''), adoption_policy: text('issuance') })
+const isWorldLaw = (definition: WikiAuthorityDefinition) => textValue(asNode(definition).bindings.governing_basis) === 'world_law'
 const instrumentNames: Record<string, string> = { 'O14.root': 'World-authored issuing power', 'O14.delegation': 'Delegated issuing power',
   'O14.waiver': 'Waive a named requirement or instrument', 'O14.replacement': 'Replace a named condition', 'O14.priority': 'Give a named clause priority' }
 
@@ -51,22 +56,28 @@ function initialDefinition(instrument: boolean): AuthorityDraft {
     }) as unknown as WikiAuthorityDefinition['expression'] }
 }
 
-export function AuthorityForm({ entries, fields, events, revisions, correctable, revision, instrument = false, entry, at, enactmentEnabled = false, ...actions }: FormActions & {
+export function AuthorityForm({ entries, fields, events, revisions, correctable, revision, instrument = false, entry, at, enactmentEnabled = false, worldLawEnabled = false, ...actions }: FormActions & {
   entries: WikiEntry[]; fields: WikiField[]; events: WikiEvent[]; revisions: WikiAuthorityRevision[]; correctable?: string[]; revision?: WikiAuthorityRevision; instrument?: boolean; entry?: WikiEntry; at: number | null
-  enactmentEnabled?: boolean
+  enactmentEnabled?: boolean; worldLawEnabled?: boolean
 }) {
   const [definition, setDefinition] = useState<AuthorityDraft>(() => revision ? { ...revision.definition,
-    format_version: revision.definition.format_version === 4 ? 4 : 3, revision_intent: { kind: 'amendment' } } : { ...initialDefinition(instrument), ...(entry ? { entry: entry.id } : {}),
+    ...(revision.definition.format_version === 6 ? { expression: { ...revision.definition.expression,
+      bindings: { ...revision.definition.expression.bindings, ...lawAdoptionDraft() } } } : {}),
+    format_version: revision.definition.format_version === 4 || revision.definition.format_version === 6 ? revision.definition.format_version : 3,
+    revision_intent: { kind: 'amendment' } } : { ...initialDefinition(instrument), ...(entry ? { entry: entry.id } : {}),
       ...(entry?.kind === 'ability' && !instrument ? { purpose: 'acquisition' as const, result_domain: 'eligibility' as const, roles: { holder: 'character' } } : {}) })
   const [policy, setPolicy] = useState<'strict' | 'flag'>('flag')
   const node = asNode(definition), isInstrument = definition.purpose === 'instrument'
+  const worldLaw = isWorldLaw(definition), lawScoped = definition.format_version === 6
   const role = Object.keys(definition.roles)[0], subjectKind = definition.roles[role]
   const parties = entries.filter(entry => ['person', 'organism', 'group'].includes(entry.kind))
   const update = (patch: Partial<AuthorityDraft>) => setDefinition(current => ({ ...current, ...patch }))
   const expression = (next: Expr) => update({ expression: next as unknown as WikiAuthorityDefinition['expression'] })
   const binding = (name: string, value: Expr) => expression({ ...node, bindings: { ...node.bindings, [name]: value } })
   const target = revisions.find(row => row.id === refId(node.bindings.target))
-  const clauses = target ? authorityClauses(asNode(target.definition)).filter(value => ['O14.requirement', 'O14.waiver', 'O14.replacement', 'O14.priority'].includes(value.operator)) : []
+  const lawmaking = textValue(node.bindings.permission) === 'enact'
+  const clauses = target ? lawmaking && target.definition.format_version === 6 ? [asNode(target.definition)]
+    : authorityClauses(asNode(target.definition)).filter(value => ['O14.requirement', 'O14.waiver', 'O14.replacement', 'O14.priority'].includes(value.operator)) : []
   const select = (label: string, value: string, choices: { id: string; name: string }[], change: (id: string) => void, disabled = false) =>
     <label className="field">{label}<select required disabled={disabled} value={value} onChange={event => change(event.currentTarget.value)}>
       <option value="">Choose {label.toLowerCase()}</option>{choices.map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
@@ -74,6 +85,13 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
   const entryBinding = (label: string, key: string, choices = entries) => select(label, refId(node.bindings[key]), choices,
     id => binding(key, reference(choices.find(entry => entry.id === id)?.kind ?? 'entity', id)))
   const revisionChoices = revisions.map(row => ({ id: row.id, name: `${entries.find(entry => entry.id === row.definition.entry)?.name ?? 'Captured definition'} · revision ${row.revision} · ${row.definition.purpose}` }))
+  const lawRevisions = new Set(revisions.filter(row => row.definition.format_version === 6).map(row => row.id))
+  const classScopeAllowed = ['person', 'organism', 'character'].includes(subjectKind)
+  const correct = (id: string) => {
+    const earlier = revisions.find(row => row.id === id)
+    update({ ...(lawScoped && earlier?.definition.format_version === 6 ? earlier.definition : {}),
+      format_version: definition.format_version, revision_intent: { kind: 'correction', corrects: id } })
+  }
   const title = `${revision ? 'Edit' : 'New'} ${isInstrument ? 'authority instrument' : 'authority question'}`
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault()
@@ -83,12 +101,15 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
     {select('Source', (definition.source[0] as { id?: string } | undefined)?.id ?? '', entries.filter(entry => entry.kind === 'source'),
       id => update({ source: [{ kind: 'source', id }, ...definition.source.slice(1)] }))}
     {revision && <>
-      <label className="field">Meaning of this edit<select value={definition.revision_intent.kind} onChange={event => update({ revision_intent: event.currentTarget.value === 'correction'
-        ? { kind: 'correction', corrects: revision.id } : { kind: 'amendment' } })}>
+      <label className="field">Meaning of this edit<select value={definition.revision_intent.kind} onChange={event => {
+        if (event.currentTarget.value === 'correction') correct(revision.id)
+        else update({ revision_intent: { kind: 'amendment' }, ...(lawScoped ? { expression: { ...revision.definition.expression,
+          bindings: { ...revision.definition.expression.bindings, ...lawAdoptionDraft() } } } : {}) })
+      }}>
         <option value="amendment">Prospective in-world amendment</option><option value="correction">Correct an erroneous recorded account</option></select></label>
       {definition.revision_intent.kind === 'correction' && select('Recorded revision being corrected', definition.revision_intent.corrects,
         revisionChoices.filter(choice => revisions.find(row => row.id === choice.id)?.definition.family === definition.family && (!correctable || correctable.includes(choice.id))),
-        corrects => update({ revision_intent: { kind: 'correction', corrects } }))}
+        correct)}
       <p>Corrections replace the named erroneous account. In-world amendments require independent authority; they do not establish their own right to govern.</p>
     </>}
     {revision && isInstrument && ['O14.waiver', 'O14.replacement', 'O14.priority'].includes(node.operator) && <fieldset disabled={!enactmentEnabled}>
@@ -116,7 +137,13 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
       update({ purpose, result_domain: ['acquisition', 'retention'].includes(purpose) ? 'eligibility' : purpose as 'compliance' | 'feasibility',
         roles: { [nextRole]: nextRole === 'holder' ? 'character' : 'person' }, expression: renameRole(node, role, nextRole) as unknown as WikiAuthorityDefinition['expression'] })
     }}><option value="compliance">Compliance</option><option value="feasibility">Feasibility</option><option value="acquisition">Acquisition</option><option value="retention">Retention</option></select></label>}
-    <label className="field">Bound subject kind<select required disabled={Boolean(revision) || ['acquisition', 'retention'].includes(definition.purpose)} value={subjectKind} onChange={event => update({ roles: { [role]: event.currentTarget.value } })}>
+    <label className="field">Bound subject kind<select required disabled={Boolean(revision) || ['acquisition', 'retention'].includes(definition.purpose)} value={subjectKind} onChange={event => {
+      const kind = event.currentTarget.value
+      if (node.bindings.scope_class && !['person', 'organism', 'character'].includes(kind)) {
+        const { scope_field: _field, scope_class: _class, ...remaining } = node.bindings
+        update({ roles: { [role]: kind }, format_version: worldLaw ? 6 : 3, expression: { ...node, bindings: remaining } })
+      } else update({ roles: { [role]: kind } })
+    }}>
       <option value="character">Character (person or organism)</option><option value="entity">Any entity</option>
       {[...new Set(entries.map(entry => entry.kind))].map(kind => <option key={kind} value={kind}>{kind.replaceAll('_', ' ')}</option>)}
     </select></label>
@@ -130,24 +157,70 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
       } }
       update({ expression: next as unknown as WikiAuthorityDefinition['expression'], result_domain: ['O14.root', 'O14.delegation'].includes(operator) ? 'issuing_authority' : operator.slice(4) as 'waiver' | 'replacement' | 'priority' })
     }}>{Object.entries(instrumentNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>}
-    {entryBinding('Issuer', 'issuer', parties)}{entryBinding('Jurisdiction or domain', 'jurisdiction')}
+    {!isInstrument && worldLawEnabled && <>
+      <label className="field">Governing source<select value={worldLaw ? 'world_law' : 'issuer'} disabled={Boolean(revision)} onChange={event => {
+        const { issuer: _issuer, governing_basis: _basis, ...remaining } = node.bindings
+        const impersonal = event.currentTarget.value === 'world_law'
+        update({ format_version: impersonal || remaining.scope_class ? 6 : 3, expression: { ...node,
+          bindings: { ...remaining, ...(impersonal ? { governing_basis: text('world_law') } : { issuer: reference('group', '') }) } } })
+      }}><option value="issuer">Issued requirement</option><option value="world_law">World law</option></select></label>
+      {classScopeAllowed && <label className="field">Class scope<select value={textValue(node.bindings.scope_field)}
+        disabled={Boolean(revision)} onChange={event => {
+          const { scope_field: _field, scope_class: _class, ...remaining } = node.bindings
+          const field = event.currentTarget.value
+          update({ format_version: worldLaw || field ? 6 : 3, expression: { ...node,
+            bindings: { ...remaining, ...(field ? { scope_field: text(field), scope_class: _class ?? reference('class', '') } : {}) } } })
+        }}><option value="">All declared subjects</option><option value="character_class">Members of a primary Class</option>
+        <option value="extra_class">Members of an additional Class</option></select></label>}
+      {node.bindings.scope_class && select('Governing Class', refId(node.bindings.scope_class), entries.filter(item => item.kind === 'class'),
+        id => binding('scope_class', reference('class', id)), Boolean(revision && definition.revision_intent.kind === 'amendment'))}
+    </>}
+    {!worldLaw && entryBinding('Issuer', 'issuer', parties)}{entryBinding('Jurisdiction or domain', 'jurisdiction')}
     <label className="field">Operation or phase<input required value={textValue(node.bindings.operation)} onChange={event => binding('operation', text(event.currentTarget.value))} /></label>
     {!isInstrument && <label className="field">Question occurrence (optional)<select value={refId(node.bindings.occurrence)} onChange={event => {
       const { occurrence: _occurrence, ...remaining } = node.bindings
       expression({ ...node, bindings: event.currentTarget.value ? { ...remaining, occurrence: reference('occurrence', event.currentTarget.value) } : remaining })
     }}><option value="">Choose an explicit evaluation time instead</option>{events.map(event => <option key={event.id} value={event.id}>{event.name}</option>)}</select></label>}
+    {!isInstrument && lawScoped && node.bindings.adopted_at && <fieldset disabled={!worldLawEnabled}>
+      <legend>Independent law adoption</legend>
+      {select('Earlier governing revision', refId(node.bindings.adoption_target), revisionChoices.filter(choice =>
+        lawRevisions.has(choice.id) && revisions.find(row => row.id === choice.id)?.definition.family === definition.family),
+      id => binding('adoption_target', reference('definition_revision', id)))}
+      {entryBinding('Acting lawmaker', 'enacted_by', parties)}
+      {select('Independent lawmaking power', refId(node.bindings.adoption_authority), revisions.filter(row =>
+        textValue(asNode(row.definition).bindings.permission) === 'enact'
+        && refId(asNode(row.definition).bindings.target) === refId(node.bindings.adoption_target))
+        .filter((row, index, rows) => rows.findIndex(candidate => candidate.definition.family === row.definition.family) === index)
+        .map(row => ({ id: row.definition.family, name: entries.find(item => item.id === row.definition.entry)?.name ?? 'Lawmaking power' })),
+      id => binding('adoption_authority', reference('definition_family', id)))}
+      <label className="field">Adoption timing<select value={node.bindings.adopted_at.kind === 'const' && node.bindings.adopted_at.value.kind === 'ref' ? 'occurrence' : 'tick'}
+        onChange={event => binding('adopted_at', event.currentTarget.value === 'occurrence' ? reference('occurrence', '') : tickNode(''))}>
+        <option value="tick">Exact time</option><option value="occurrence" disabled={events.length === 0}>Known occurrence</option></select></label>
+      {node.bindings.adopted_at.kind === 'const' && node.bindings.adopted_at.value.kind === 'ref'
+        ? select('Adopting occurrence', refId(node.bindings.adopted_at), events, id => binding('adopted_at', reference('occurrence', id)))
+        : <label className="field">Adopted at time<input required type="number" min="0" max={Number.MAX_SAFE_INTEGER} step="1"
+          value={tickValue(node.bindings.adopted_at)} onChange={event => binding('adopted_at', tickNode(event.currentTarget.value))} /></label>}
+      <label className="field">Lawmaking authority continuity<select value={textValue(node.bindings.adoption_policy)} onChange={event => binding('adoption_policy', text(event.currentTarget.value))}>
+        <option value="issuance">Authority at adoption</option><option value="continuing">Authority at adoption and while the law applies</option></select></label>
+    </fieldset>}
     {isInstrument && <>
-      {select('Target revision', refId(node.bindings.target), revisionChoices, id => {
+      {select('Target revision', refId(node.bindings.target), lawmaking ? revisionChoices.filter(choice => lawRevisions.has(choice.id)) : revisionChoices, id => {
         const selected = revisions.find(row => row.id === id)
         const next = { ...node, bindings: { ...node.bindings, target: reference('definition_revision', id), clause: reference('clause', '') } }
         update({ expression: (selected && !revision ? renameRole(next, role, Object.keys(selected.definition.roles)[0]) : next) as unknown as WikiAuthorityDefinition['expression'],
           ...(selected && !revision ? { roles: selected.definition.roles } : {}) })
       })}
-      {select('Target clause', refId(node.bindings.clause), clauses.map((clause, index) => ({ id: clause.clause, name: `Clause ${index + 1} · ${clauseSummary(clause, entries)}` })), id => binding('clause', reference('clause', id)))}
+      {select('Target clause', refId(node.bindings.clause), clauses.map((clause, index) => ({ id: clause.clause,
+        name: lawmaking ? 'Whole governing revision' : `Clause ${index + 1} · ${clauseSummary(clause, entries)}` })), id => binding('clause', reference('clause', id)))}
       {['O14.root', 'O14.delegation'].includes(node.operator) && <>
         {entryBinding('Recipient', 'recipient', parties)}
-        <label className="field">Issuing permission<select value={textValue(node.bindings.permission)} onChange={event => binding('permission', text(event.currentTarget.value))}>
-          <option value="waive">Issue a waiver</option><option value="replace">Issue a replacement</option><option value="priority">Issue priority</option></select></label>
+        <label className="field">Issuing permission<select value={textValue(node.bindings.permission)} onChange={event => {
+          const permission = event.currentTarget.value
+          expression({ ...node, bindings: { ...node.bindings, permission: text(permission),
+            ...(permission === 'enact' || lawmaking ? { clause: reference('clause', '') } : {}) } })
+        }}>
+          <option value="waive">Issue a waiver</option><option value="replace">Issue a replacement</option><option value="priority">Issue priority</option>
+          {(worldLawEnabled || lawmaking) && <option value="enact">Adopt amendments to a governing law</option>}</select></label>
         <label className="checkbox"><input type="checkbox" checked={textValue(node.bindings.can_delegate) === 'true'} onChange={event => binding('can_delegate', boolean(event.currentTarget.checked))} />May delegate this issuing permission</label>
       </>}
       {node.operator !== 'O14.root' && <>
@@ -211,22 +284,23 @@ function useAuthorityCatalogue(worldId: string, sourceEdit: number, entryId?: st
   return { rows, busy, error, next, more }
 }
 
-export function AuthorityPanel({ worldId, sourceEdit, entryId, entries, onEdit, onPreview, enactmentEnabled = false }: {
+export function AuthorityPanel({ worldId, sourceEdit, entryId, entries, onEdit, onPreview, enactmentEnabled = false, worldLawEnabled = false }: {
   worldId: string; sourceEdit: number; entryId?: string; entries: WikiEntry[]
-  enactmentEnabled?: boolean
+  enactmentEnabled?: boolean; worldLawEnabled?: boolean
   onEdit?: (instrument: boolean, revision?: WikiAuthorityRevision) => void; onPreview?: (revision: WikiAuthorityRevision) => void
 }) {
   const page = useAuthorityCatalogue(worldId, sourceEdit, entryId)
   return <section aria-label="Authority definitions">
     {page.busy && <p role="status">Reading authority definitions…</p>}{page.error && <p role="alert">{page.error}</p>}
-    {(page.rows.length > 0 || onEdit || !entryId) && <AuthorityDefinitions revisions={page.rows} entries={entries} onEdit={onEdit} onPreview={onPreview} enactmentEnabled={enactmentEnabled} />}
+    {(page.rows.length > 0 || onEdit || !entryId) && <AuthorityDefinitions revisions={page.rows} entries={entries} onEdit={onEdit} onPreview={onPreview}
+      enactmentEnabled={enactmentEnabled} worldLawEnabled={worldLawEnabled} />}
     {page.next && <button type="button" className="button secondary" disabled={page.busy} onClick={() => void page.more()}>Load more authority definitions</button>}
   </section>
 }
 
-export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision, instrument, entry, at, enactmentEnabled = false, ...actions }: FormActions & {
+export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision, instrument, entry, at, enactmentEnabled = false, worldLawEnabled = false, ...actions }: FormActions & {
   worldId: string; sourceEdit: number; entries: WikiEntry[]; fields: WikiField[]; revision?: WikiAuthorityRevision; instrument?: boolean; entry?: WikiEntry; at: number | null
-  enactmentEnabled?: boolean
+  enactmentEnabled?: boolean; worldLawEnabled?: boolean
 }) {
   const catalogue = useAuthorityCatalogue(worldId, sourceEdit)
   const [events, setEvents] = useState<WikiEvent[]>([]), [history, setHistory] = useState<(WikiAuthorityRevision & { correctable: boolean })[]>([])
@@ -237,12 +311,12 @@ export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision
     const controller = new AbortController(); active.current = controller
     setReady(false); setError(''); setHistory([]); setPinned([])
     async function prepare() {
-      const family = revision ? refId(asNode(revision.definition).bindings.authority) : ''
+      const family = revision ? refId(asNode(revision.definition).bindings.authority ?? asNode(revision.definition).bindings.adoption_authority) : ''
       const lineageRequest = revision ? getWikiAuthorityHistory(worldId, sourceEdit, revision.definition.family, controller.signal) : Promise.resolve(null)
       const [timeline, lineage, chain] = await Promise.all([getWiki(worldId, { at: null, viewAs: '', entryId: '', section: 'timeline' }, controller.signal),
         lineageRequest, family ? family === revision?.definition.family ? lineageRequest : getWikiAuthorityHistory(worldId, sourceEdit, family, controller.signal) : Promise.resolve(null)])
       if (timeline.edit_counter !== sourceEdit) throw new Error('The Wiki changed. Reopen it before editing this authority definition.')
-      const ids = revision ? ['target', 'preferred'].map(key => refId(asNode(revision.definition).bindings[key])).filter(Boolean) : []
+      const ids = revision ? ['target', 'preferred', 'adoption_target'].map(key => refId(asNode(revision.definition).bindings[key])).filter(Boolean) : []
       const targets = await Promise.all([...new Set(ids)].map(id => getWikiAuthorityRevision(worldId, id, controller.signal)))
       if (targets.some(row => row.definition.registry !== authorityRegistry)) throw new Error('A pinned target needs its compatible authority reader.')
       if (!controller.signal.aborted) {
@@ -269,7 +343,7 @@ export function AuthorityEditor({ worldId, sourceEdit, entries, fields, revision
     {catalogue.next && <button type="button" className="button secondary" disabled={catalogue.busy || actions.busy} onClick={() => void catalogue.more()}>Load more target definitions</button>}
     {before !== null && <button type="button" className="button secondary" disabled={reading || actions.busy} onClick={() => void older()}>Load earlier family revisions</button>}
     {ready && <AuthorityForm {...actions} entries={entries} fields={fields} events={events} revisions={revisions} revision={revision} instrument={instrument} entry={entry}
-      correctable={history.filter(row => row.correctable).map(row => row.id)} at={at} enactmentEnabled={enactmentEnabled} />}
+      correctable={history.filter(row => row.correctable).map(row => row.id)} at={at} enactmentEnabled={enactmentEnabled} worldLawEnabled={worldLawEnabled} />}
     {!ready && <button type="button" className="button secondary" onClick={actions.onCancel}>Close</button>}
   </section>
 }
@@ -294,10 +368,10 @@ function AuthorityEffectiveTerms({ value, events, onChange }: { value: WikiAutho
   </div>)}<button type="button" className="button secondary" onClick={() => onChange({ ...value, terms: [...value.terms, { kind: 'upper', tick: 0, inclusive: false }] })}>Add effective bound</button></fieldset>
 }
 
-export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview, enactmentEnabled = false }: {
+export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview, enactmentEnabled = false, worldLawEnabled = false }: {
   revisions: WikiAuthorityRevision[]; entries: WikiEntry[]; onEdit?: (instrument: boolean, revision?: WikiAuthorityRevision) => void
   onPreview?: (revision: WikiAuthorityRevision) => void
-  enactmentEnabled?: boolean
+  enactmentEnabled?: boolean; worldLawEnabled?: boolean
 }) {
   return <>{[false, true].map(instrument => <section key={String(instrument)} className="wiki-block" aria-label={instrument ? 'Issuing powers and modifiers' : 'Authority questions'}>
     <div className="wiki-card-heading"><h2>{instrument ? 'Issuing powers and modifiers' : 'Authority questions'}</h2>
@@ -307,11 +381,15 @@ export function AuthorityDefinitions({ revisions, entries, onEdit, onPreview, en
       <h3>{entries.find(entry => entry.id === row.definition.entry)?.name ?? 'Authority definition'}</h3>
       <p>{instrument ? instrumentNames[asNode(row.definition).operator] : row.definition.purpose} · revision {row.revision}
         {' · '}{textValue(asNode(row.definition).bindings.operation)}</p>
-      <p>Issuer: {entries.find(entry => entry.id === refId(asNode(row.definition).bindings.issuer))?.name ?? 'Recorded issuer'}
+      <p>{isWorldLaw(row.definition) ? 'World law' : `Issuer: ${entries.find(entry => entry.id === refId(asNode(row.definition).bindings.issuer))?.name ?? 'Recorded issuer'}`}
         {' · '}Jurisdiction or domain: {entries.find(entry => entry.id === refId(asNode(row.definition).bindings.jurisdiction))?.name ?? 'Recorded domain'}</p>
+      {asNode(row.definition).bindings.scope_class && <p>{textValue(asNode(row.definition).bindings.scope_field) === 'extra_class' ? 'Additional Class' : 'Primary Class'} scope · {entries.find(entry =>
+        entry.id === refId(asNode(row.definition).bindings.scope_class))?.name ?? 'Recorded Class'}</p>}
       {row.definition.enactment && <p>Reissue scope: {row.definition.enactment.kind === 'universal_scope' ? 'All beneficiaries under independently established scope'
         : Object.entries(row.definition.enactment.bindings).map(([role, party]) => `${role}: ${entries.find(entry => entry.id === party.id)?.name ?? 'Saved beneficiary'}`).join(', ')}</p>}
-      {onEdit && <button type="button" className="button secondary" disabled={row.definition.format_version === 4 && !enactmentEnabled} onClick={() => onEdit(instrument, row)}>Edit authority {instrument ? 'instrument' : 'question'}</button>}
+      {onEdit && <button type="button" className="button secondary" disabled={(row.definition.format_version === 4 && !enactmentEnabled)
+        || ((row.definition.format_version === 6 || textValue(asNode(row.definition).bindings.permission) === 'enact') && !worldLawEnabled)}
+        onClick={() => onEdit(instrument, row)}>Edit authority {instrument ? 'instrument' : 'question'}</button>}
       {!instrument && onPreview && <button type="button" className="button secondary" onClick={() => onPreview(row)}>Evaluate authority question</button>}
     </div>)}
   </section>)}</>
@@ -396,7 +474,10 @@ export function AuthorityPreview({ worldId, token, edit, revision, entries, at, 
       </details>) : evidence.section === 'revisions' ? (evidence.items as { id: string; revision: number; definition: WikiAuthorityDefinition }[]).map(row => <section key={row.id}>
         <h4>{entries.find(entry => entry.id === row.definition.entry)?.name ?? 'Captured definition'} · revision {row.revision}</h4>
         <p>{instrumentNames[asNode(row.definition).operator] ?? row.definition.purpose} · {textValue(asNode(row.definition).bindings.operation)}</p>
-        <p>Issuer: {name(refId(asNode(row.definition).bindings.issuer))} · Jurisdiction or domain: {name(refId(asNode(row.definition).bindings.jurisdiction))}</p>
+        <p>{isWorldLaw(row.definition) ? 'World law' : `Issuer: ${name(refId(asNode(row.definition).bindings.issuer))}`} · Jurisdiction or domain: {name(refId(asNode(row.definition).bindings.jurisdiction))}</p>
+        {asNode(row.definition).bindings.scope_class && <p>Governing Class · {name(refId(asNode(row.definition).bindings.scope_class))}</p>}
+        {asNode(row.definition).bindings.adopted_at && <p>Adoption by {name(refId(asNode(row.definition).bindings.enacted_by))} · {refId(asNode(row.definition).bindings.adopted_at)
+          ? point(refId(asNode(row.definition).bindings.adopted_at)) : tickValue(asNode(row.definition).bindings.adopted_at)}</p>}
         <p>Source: {row.definition.source.map(source => name((source as { id: string }).id)).join(', ')}</p>
         <p>Effective: {row.definition.effective.terms.map(term => term.kind === 'relative' ? `${term.order} ${point(term.event)}`
           : term.kind === 'exact' ? `at ${term.tick}` : `${term.kind === 'lower' ? term.inclusive ? 'from' : 'after' : term.inclusive ? 'through' : 'before'} ${term.tick}`).join('; ')}</p>

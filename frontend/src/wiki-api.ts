@@ -268,7 +268,7 @@ export type WikiRatingRule = {
 }
 export type WikiRuleRevision = { id: string; revision: number; definition: WikiRatingRule }
 export type WikiAuthorityDefinition = Omit<WikiRatingRule, 'format_version' | 'purpose' | 'result_domain' | 'effective'> & {
-  format_version?: 2 | 3 | 4
+  format_version?: 2 | 3 | 4 | 6
   enactment?: { kind: 'universal_scope' } | { kind: 'exact_scope'; bindings: Record<string, { id: string; kind: string }> }
   revision_intent?: { kind: 'initial' | 'amendment' } | { kind: 'correction'; corrects: string }
   purpose: 'compliance' | 'feasibility' | 'acquisition' | 'retention' | 'instrument'
@@ -291,6 +291,7 @@ export function getWikiAuthorityRevision(worldId: string, id: string, signal: Ab
 }
 export type WikiAuthorityPrecedence = {
   profile?: string
+  governing_revision?: { id: string; clause: string }
   raw_value?: boolean | null
   enactments?: Record<string, { scope: { kind?: 'exact_scope' | 'universal_scope'; bindings?: Record<string, { id: string; kind: string }> }; adopted: boolean | null; outside_scope?: boolean; issuance_path: string[]; predecessor?: string | null }>
   states?: Record<string, boolean | null>
@@ -447,6 +448,7 @@ export type WikiView = {
   read_version: typeof wikiReadVersion
   authority_authoring?: boolean
   authority_enactment_authoring?: boolean
+  world_law_authoring?: boolean
   authority_knowledge_authoring?: boolean
   history_authoring?: boolean
   mechanisms?: WikiRuleRevision[]

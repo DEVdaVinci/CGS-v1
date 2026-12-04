@@ -61,7 +61,9 @@ export function AuthorityLessonPicker({ worldId, token, sourceEdit, entries, onC
   const metadata = definition?.expression.bindings as Record<string, { value?: WikiRuleValue }> | undefined
   const labels: Record<string, string> = { issuer: 'Issuer', recipient: 'Recipient', operation: 'Operation or phase', permission: 'Permission',
     jurisdiction: 'Jurisdiction or domain', authority: 'Independent issuing family', target: 'Target revision', clause: 'Target clause',
-    issued_at: 'Issued at', chain_policy: 'Issuing chain policy', preferred: 'Preferred revision', preferred_clause: 'Preferred clause' }
+    issued_at: 'Issued at', chain_policy: 'Issuing chain policy', preferred: 'Preferred revision', preferred_clause: 'Preferred clause',
+    governing_basis: 'Governing source', scope_field: 'Class relationship', scope_class: 'Governing Class', enacted_by: 'Acting lawmaker',
+    adoption_target: 'Earlier governing revision', adoption_authority: 'Lawmaking power', adopted_at: 'Adopted at', adoption_policy: 'Lawmaking authority continuity' }
   function valueText(value?: WikiRuleValue) {
     return value?.kind === 'ref' ? name(value.ref!.id) : value?.kind === 'quantity' ? `${value.decimal} ${value.unit}`
       : value?.value !== undefined ? String(value.value) : 'See exact saved expression'
@@ -86,7 +88,10 @@ export function AuthorityLessonPicker({ worldId, token, sourceEdit, entries, onC
       {definition.revision_intent?.kind === 'amendment' && <p>Recorded intent: amendment.</p>}
       {!definition.revision_intent && review.disclosure.lineage.revision > 1 && <p>No named amendment or correction intent was stored for this earlier revision.</p>}
       {definition.revision_intent?.kind === 'correction' && <p>Correction of recorded revision {definition.revision_intent.corrects}. The erroneous account is replaced.</p>}
-      <dl>{Object.entries(metadata ?? {}).map(([key, node]) => <div key={key}><dt>{labels[key] ?? key}</dt><dd>{valueText(node.value)}</dd></div>)}</dl>
+      <dl>{Object.entries(metadata ?? {}).map(([key, node]) => <div key={key}><dt>{labels[key] ?? key}</dt><dd>{
+        key === 'governing_basis' && node.value?.value === 'world_law' ? 'World law' : key === 'scope_field' && node.value?.value === 'character_class'
+          ? 'Primary Class' : key === 'scope_field' && node.value?.value === 'extra_class' ? 'Additional Class' : valueText(node.value)
+      }</dd></div>)}</dl>
       <p>Effective: {definition.effective.terms.map(term => term.kind === 'relative' ? `${term.order} occurrence ${term.event}`
         : term.kind === 'exact' ? `at ${term.tick}` : `${term.kind === 'lower' ? term.inclusive ? 'from' : 'after' : term.inclusive ? 'through' : 'before'} ${term.tick}`).join('; ')}.</p>
       {definition.enactment && <p>Displacement scope: {definition.enactment.kind === 'universal_scope' ? 'all beneficiaries under independent scope'

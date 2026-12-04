@@ -14,9 +14,9 @@ from .wiki_authority import (AuthorityContextRequired, AuthorityProfileExceeded,
     MAX_AUTHORITY_READS, replay_authority_question)
 from .wiki_authority_definitions import AUTHORITY_REGISTRY, literal_ref, nodes
 from .wiki_authority_knowledge import (ACTOR_AUTHORITY_MIXED_WAIVER_PROFILE, ACTOR_AUTHORITY_OPAQUE_ISSUING_PROFILE, ACTOR_AUTHORITY_LINKED_JOURNAL_PROFILE, ACTOR_AUTHORITY_MULTIPLE_JOURNAL_PROFILE, ACTOR_AUTHORITY_PROFILES, DERIVED_LINEAGE_PROFILES, RELATIVE_GAP_PROFILES, JOURNAL_PROFILES,
-    LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE, SELECTED_QUESTION_PLACEMENT_PROFILES)
+    LEGACY_ACTOR_AUTHORITY_PROFILE, AUTHORITY_LESSON_PROFILE, SELECTED_QUESTION_PLACEMENT_PROFILES, ACTOR_WORLD_LAW_PROFILE)
 from .wiki_actor_authority_lineage import capture_derived_authority, derive_initial_anchors
-from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE
+from .wiki_authority_profiles import AUTHORITY_SELECTION_PROFILE, WORLD_LAW_PROFILE
 from .wiki_actor_authority_uncertainty import AuthorityKnowledgeCompletion, missing_waiver_completion
 from .wiki_actor_authority_temporal import TaughtAuthorityPositions
 from .wiki_expressions import InvalidExpression
@@ -24,7 +24,7 @@ from .wiki_rule_wire import actor_validator
 from .wiki_work_budget import charge_nodes
 
 
-def taught_inventory(lessons, selected, *, include_journal_targets=False):
+def taught_inventory(lessons, selected, *, include_journal_targets=False, include_world_law=False):
     """Follow taught references in SQL before limits; never query canon's graph."""
     eligible = lessons.filter(format_version=5, snapshot__profile=AUTHORITY_LESSON_PROFILE,
         snapshot__kind="definition_revision", snapshot__definition__registry=AUTHORITY_REGISTRY)
@@ -58,6 +58,9 @@ def taught_inventory(lessons, selected, *, include_journal_targets=False):
                     references.add(literal_ref(metadata[key])["id"])
             if "authority" in metadata:
                 families.add(literal_ref(metadata["authority"])["id"])
+            if include_world_law and "adoption_authority" in metadata:
+                families.add(literal_ref(metadata["adoption_authority"])["id"])
+                references.add(literal_ref(metadata["adoption_target"])["id"])
     return list(retained.values())
 
 
@@ -68,6 +71,7 @@ def evaluate_actor_authority(world_id, account_id, request):
         _scoped_read()
         actor, lessons, selected = actor_scope(world_id, account_id, request, full=True)
         profile = request.get("_actor_profile")
+        world_law = profile == ACTOR_WORLD_LAW_PROFILE
         if (profile not in ACTOR_AUTHORITY_PROFILES or selected.format_version != 5
                 or selected.snapshot.get("profile") != AUTHORITY_LESSON_PROFILE or "_authority_source_edit" not in request):
             raise CgsError(422, "COMPATIBLE_READER_REQUIRED", "Choose a reviewed authority lesson with its captured reader.")
@@ -82,7 +86,8 @@ def evaluate_actor_authority(world_id, account_id, request):
         positions = derived_lineage = journal = journal_proof = None
         entries = {str(actor.pk)}
         try:
-            inventory = taught_inventory(lessons, selected, include_journal_targets=profile in DERIVED_LINEAGE_PROFILES)
+            inventory = taught_inventory(lessons, selected, include_journal_targets=profile in DERIVED_LINEAGE_PROFILES,
+                include_world_law=world_law)
             candidates = {str(actor.pk), *(ref["id"] for ref in request["bindings"].values())}
             for lesson in inventory:
                 candidates.update(lesson.public_refs)
@@ -114,6 +119,8 @@ def evaluate_actor_authority(world_id, account_id, request):
                     raise InvalidExpression("The taught copies of this authority revision conflict.")
                 by_revision.setdefault(identity, {"record": record, "lessons": []})["lessons"].append(str(lesson.pk))
             definition = by_revision[selected.snapshot["revision"]]["record"]["definition"]
+            if world_law != (definition.get("format_version") == 6):
+                raise InvalidExpression("Choose the compatible taught reader for this governing law.")
             if profile != LEGACY_ACTOR_AUTHORITY_PROFILE and definition["purpose"] == "instrument":
                 raise InvalidExpression("Choose an authority question; an issuing instrument is supporting evidence.")
             roles, bindings = definition["roles"], request["bindings"]
@@ -198,7 +205,14 @@ def evaluate_actor_authority(world_id, account_id, request):
                 "temporal": False, "definition": deepcopy(definition), "bindings": deepcopy(bindings), "frame": frame,
                 "selected_revisions": [selected.snapshot["revision"]], "revisions": deepcopy(records), "reads": []}
             positions = TaughtAuthorityPositions(actor, request, lessons, captured, artifacts, entries, known)
-            placement = positions.positions(placement_records)
+            if world_law:
+                selected_record = by_revision[selected.snapshot["revision"]]["record"]
+                question_candidates = [row for row in records if row["definition"]["family"] == definition["family"]
+                    and row["revision"] <= selected_record["revision"]]
+                authority.update(temporal=True, version=7, profile=WORLD_LAW_PROFILE,
+                    source_edit=request["_authority_source_edit"], definition_candidates=question_candidates)
+                placement_records = [*question_candidates, *(row for row in records if row["definition"]["purpose"] == "instrument")]
+            placement = positions.positions(placement_records, world_law=world_law)
             if placement is not None:
                 authority.update(temporal=True, positions=placement, source_edit=request["_authority_source_edit"])
             while True:
@@ -221,7 +235,8 @@ def evaluate_actor_authority(world_id, account_id, request):
                         raise AuthorityProfileExceeded("The taught authority question exceeds its 64-field-read profile.")
                     if type(pending.tick) is int:
                         reader = readers.setdefault(pending.tick, ActorReader(actor, {**request, "tick": pending.tick}, known))
-                        values, evidence, dependency = reader.read(pending.subject, pending.field, pending.qualifier)
+                        values, evidence, dependency = reader.read(pending.subject, pending.field, pending.qualifier,
+                            **({"member": pending.member} if world_law else {}))
                     else:
                         values, evidence, dependency = positions.read_occurrence(pending)
                     authority["reads"].append({"key": pending.key, "values": values, "evidence": evidence, "dependency": dependency})

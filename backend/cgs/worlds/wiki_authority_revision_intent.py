@@ -14,7 +14,7 @@ def logical_revisions(rows, *, initial_anchors=None, _taught_order=None):
     for row in ordered:
         identity = row["id"]
         intent = row["definition"].get("revision_intent", {})
-        if row["definition"].get("format_version") in (3, 4) and intent.get("kind") == "correction":
+        if row["definition"].get("format_version") in (3, 4, 6) and intent.get("kind") == "correction":
             target = intent["corrects"]
             if target not in by_id:
                 fact = (initial_anchors or {}).get(target, {})

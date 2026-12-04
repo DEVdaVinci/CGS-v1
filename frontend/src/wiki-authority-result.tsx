@@ -15,6 +15,13 @@ export const authorityReasonLabels: Record<string, string> = {
   AUTHORITY_TEMPORAL_PROVEN: 'Authority conclusion determined across captured histories',
   AUTHORITY_TEMPORAL_UNDETERMINED: 'Authority conclusion depends on unresolved history',
   AUTHORITY_TEMPORAL_CONFLICT: 'Conflicting captured authority history',
+  LAW_CLASS_SCOPE_MATCH: 'Subject belongs to the governing Class', LAW_CLASS_SCOPE_OUTSIDE: 'Subject is outside the governing Class',
+  LAW_CLASS_SCOPE_UNRESOLVED: 'Membership in the governing Class needs evidence',
+  LAW_SCOPE_OUTSIDE: 'The subject is outside the governing scope in every captured history',
+  LAW_ADOPTION_PROVEN: 'Independent authority to adopt this law was established',
+  LAW_ADOPTION_REJECTED: 'The amendment lacks authority to displace the earlier governing law',
+  LAW_ADOPTION_UNRESOLVED: 'Adoption of the amendment needs independent evidence',
+  LAW_POWER_NOT_YET_ISSUED: 'The lawmaking power was first issued after this authority check',
 }
 
 export function AuthorityConclusion({ conclusion, entries, status }: { conclusion: WikiGrantAuthorityConclusion; entries: WikiEntry[]; status?: string }) {
@@ -34,6 +41,7 @@ export function AuthorityConclusion({ conclusion, entries, status }: { conclusio
       {(reason.actual || reason.expected) && <> · Actual {value(reason.actual)} · Required {value(reason.expected)}</>}
     </li>)}</ul>
     <details><summary>Captured issuing and precedence evidence</summary>
+      {conclusion.precedence.governing_revision && <p>Applicable governing revision {conclusion.precedence.governing_revision.id}</p>}
       {conclusion.precedence.enactments && <section aria-label="Captured enactment scope">
         {Object.entries(conclusion.precedence.enactments).map(([revision, enactment]) => <div key={revision}>
           <p>{enactment.scope.kind === 'exact_scope' ? 'Exact displacement scope: ' + Object.entries(enactment.scope.bindings ?? {}).map(([role, party]) =>

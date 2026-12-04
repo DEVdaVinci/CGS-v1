@@ -77,10 +77,14 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
-    if definition.get("format_version") in (3, 4):
+    if definition.get("format_version") in (3, 4, 6):
         from .wiki_authority_definitions import AUTHORITY_REGISTRY
         if definition["registry"] != AUTHORITY_REGISTRY or "outputs" in definition or definition.get("stages"):
             reject("UNSUPPORTED_DEFINITION_FORMAT", "Use the registered explicit revision-intent reader.")
+        if definition["format_version"] == 6:
+            from django.conf import settings
+            if not settings.WIKI_WORLD_LAW_WRITES:
+                raise CgsError(503, "WORLD_LAW_AUTHORING_UNAVAILABLE", "World law requires its compatible deployment and reader.")
     elif definition.get("format_version") == 5:
         from django.conf import settings
         if definition["purpose"] != "property" or "outputs" in definition or definition.get("stages"):
@@ -95,6 +99,12 @@ def save_rule_revision(wiki, command):
         from .wiki_authority_runtime import require_authority_runtime
         require_authority_runtime(command, force=True)
         validate_authority_definition(wiki, definition)
+        if definition["purpose"] == "instrument":
+            from django.conf import settings
+            from .wiki_authority_definitions import literal_text
+            permission = definition["expression"]["bindings"].get("permission")
+            if permission is not None and literal_text(permission) == "enact" and not settings.WIKI_WORLD_LAW_WRITES:
+                raise CgsError(503, "WORLD_LAW_AUTHORING_UNAVAILABLE", "Lawmaking powers require their compatible deployment.")
         if definition.get("format_version") == 4:
             from django.conf import settings
             if not getattr(settings, "WIKI_AUTHORITY_ENACTMENT_WRITES", False):
@@ -147,7 +157,7 @@ def save_rule_revision(wiki, command):
 
     if previous is not None and previous.definition.get("format_version", 1) >= 3 and definition.get("format_version", 1) < previous.definition["format_version"]:
         reject("RETAIN_REVISION_INTENT", "Keep the explicit amendment/correction reader and choose this edit's intent.")
-    if definition.get("format_version") in (3, 4):
+    if definition.get("format_version") in (3, 4, 6):
         if definition.get("format_version") == 4 and previous is None:
             reject("INVALID_ENACTMENT_REISSUE", "Choose the earlier instrument whose scoped force this reissue changes.")
         intent = definition["revision_intent"]
@@ -160,8 +170,13 @@ def save_rule_revision(wiki, command):
             if len(rows) > 512:
                 reject("REVISION_INTENT_LIMIT", "Use a compatible larger explicit revision reader.")
             current = logical_revisions(rows)
-            if intent["corrects"] not in {row["id"] for row in current}:
+            target = next((row for row in current if row["id"] == intent["corrects"]), None)
+            if target is None:
                 reject("INVALID_CORRECTION_TARGET", "Review the current earlier record in this family before correcting it.")
+            if definition["format_version"] == 6:
+                has_adoption = "adopted_at" in definition["expression"]["bindings"]
+                if has_adoption != (target["logical_intent"] == "amendment"):
+                    reject("INVALID_CORRECTION_INTENT", "Keep the corrected law's original adoption or initial record meaning.")
 
     revision = WikiRuleRevision.objects.create(
         family=family, revision=previous.revision + 1 if previous else 1,

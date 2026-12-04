@@ -12,7 +12,7 @@ LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v1"
 PREVIOUS_AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v2"
 RETAINED_AUTHOR_RETENTION_SOURCE_PROFILE_V3 = "cgs.retention-source-repair.v3"
 AUTHOR_RETENTION_SOURCE_PROFILE = "cgs.retention-source-repair.v4"
-PREVIEW_RUNTIME_EPOCH = "author-knowledge-v17"
+PREVIEW_RUNTIME_EPOCH = "author-knowledge-v18"
 
 
 def author_rating_request(kind, request):

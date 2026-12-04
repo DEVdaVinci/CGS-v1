@@ -691,7 +691,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         onEdit={edit && (revision => edit({ kind: 'operational-rule', revision }))}
         onPreview={preview && (revision => preview({ kind: 'operational-preview', revision }))} />}
       {!view.viewpoint && view.edit_counter !== undefined && <AuthorityPanel worldId={display.worldId} sourceEdit={view.edit_counter} entryId={article.entry.id} entries={view.entries}
-        enactmentEnabled={view.authority_enactment_authoring}
+        enactmentEnabled={view.authority_enactment_authoring} worldLawEnabled={view.world_law_authoring}
         onEdit={view.authority_authoring && edit ? (instrument, revision) => edit({ kind: 'authority-definition', instrument, revision }) : undefined}
         onPreview={preview && (revision => preview({ kind: 'authority-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
@@ -1664,7 +1664,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                     entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
                   {editing?.kind === 'authority-definition' && view.edit_counter !== undefined && <AuthorityEditor {...actions}
                     worldId={worldId} sourceEdit={view.edit_counter} entries={view.entries} fields={view.fields} entry={activeArticle?.entry}
-                    enactmentEnabled={view.authority_enactment_authoring}
+                    enactmentEnabled={view.authority_enactment_authoring} worldLawEnabled={view.world_law_authoring}
                     revision={editing.revision} instrument={editing.instrument} at={view.at} />}
                   {editing?.kind === 'authority-preview' && view.edit_counter !== undefined && <AuthorityPreview {...actions}
                     worldId={worldId} token={account.csrf_token} edit={view.edit_counter} entries={view.entries} revision={editing.revision} at={view.at} canSave={canBuild} />}
@@ -1776,7 +1776,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                       onPreview={canAnalyze && !navigationLocked ? revision => beginEdit({ kind: 'operational-preview', revision }) : undefined} />}
                   {!editing && !activeArticle && section === 'definitions' && !view.viewpoint && view.edit_counter !== undefined &&
                     <AuthorityPanel worldId={worldId} sourceEdit={view.edit_counter} entries={view.entries}
-                      enactmentEnabled={view.authority_enactment_authoring}
+                      enactmentEnabled={view.authority_enactment_authoring} worldLawEnabled={view.world_law_authoring}
                       onEdit={canBuild && view.authority_authoring ? (instrument, revision) => beginEdit({ kind: 'authority-definition', instrument, revision }) : undefined}
                       onPreview={canAnalyze && !navigationLocked ? revision => beginEdit({ kind: 'authority-preview', revision }) : undefined} />}
                   {!editing && <WikiDirectory key={section} section={section} entries={view.entries} currentId={entryId}

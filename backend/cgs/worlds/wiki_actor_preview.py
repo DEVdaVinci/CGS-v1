@@ -106,7 +106,7 @@ class ActorReader:
     def value_type(self, ref, key, qualifier):
         return field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None, FIELDS[key].many)
 
-    def read(self, ref, key, qualifier):
+    def read(self, ref, key, qualifier, *, member=None):
         identities = {ref["id"], *([qualifier["id"]] if qualifier else [])}
         if not identities <= self.known:
             raise resource_unavailable()
@@ -121,6 +121,9 @@ class ActorReader:
         observations = observations.only("id", "value", "recorded_unit", "about_tick", "learned_at")
         beliefs = permitted_beliefs(self.actor, self.request).filter(subject_id=ref["id"], field=key,
             qualifier_id=qualifier["id"] if qualifier else None).prefetch_related("additional_evidence").order_by("id")
+        if member is not None:
+            observations = observations.filter(value=member)
+            beliefs = beliefs.filter(value=member)
         rows = []
         for row in observations[:513]:
             charge_nodes()

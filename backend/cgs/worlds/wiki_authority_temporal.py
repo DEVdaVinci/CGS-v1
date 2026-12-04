@@ -2,7 +2,7 @@
 import json
 from uuid import NAMESPACE_URL, uuid5
 
-from .wiki_authority_definitions import AUTHORITY_TEMPORAL_PROFILE, AUTHORITY_INTENT_PROFILE, AUTHORITY_ADOPTION_PROFILE, AUTHORITY_ENACTMENT_PROFILE, AUTHORITY_SELECTION_PROFILE
+from .wiki_authority_profiles import authority_capture_supported, shared_authority_capture
 from .wiki_temporal import ZERO, SharedPlacement, UpperBound
 from .wiki_temporal_expressions import _atom, _point as _expression_point
 from .wiki_temporal_inventory import prepare_captured_temporal_slot
@@ -38,7 +38,7 @@ def capture_authority_position(wiki, visible, query):
 def prepare_temporal_authority(snapshot, *, _initial_anchors=None, _taught_journals=None, _opaque_power=None):
     """No SQL, live definitions, independent date choices or representative ticks."""
     from .wiki_authority import resolve_authority_adoptions
-    if (snapshot.get("version"), snapshot.get("profile")) not in ((2, AUTHORITY_TEMPORAL_PROFILE), (3, AUTHORITY_INTENT_PROFILE), (4, AUTHORITY_ADOPTION_PROFILE), (5, AUTHORITY_ENACTMENT_PROFILE), (6, AUTHORITY_SELECTION_PROFILE)):
+    if not authority_capture_supported(snapshot) or not shared_authority_capture(snapshot):
         raise ValueError("Retain the compatible shared authority reader.")
     points, constraints, readers = set(), {}, {}
     def merge(graph, query):
@@ -94,13 +94,22 @@ def prepare_temporal_authority(snapshot, *, _initial_anchors=None, _taught_journ
             point = _point(query)
             return all(region.test(UpperBound(point, term["event"], -1, (term["event"],))) if term["order"] == "before"
                 else region.test(UpperBound(term["event"], point, -1, (term["event"],))) for term in relative)
+
+        def before(first, second):
+            def position(value):
+                return (_point(value), 0) if isinstance(value, dict) else (ZERO, value)
+            left, left_offset = position(first)
+            right, right_offset = position(second)
+            evidence = tuple(sorted({value["id"] for value in (first, second)
+                if isinstance(value, dict) and value["kind"] == "occurrence"}))
+            return region.test(UpperBound(left, right, right_offset - left_offset - 1, evidence))
         if _opaque_power is not None and hasattr(_opaque_power, "resolve_in_region"):
             result, dependencies = _opaque_power.resolve_in_region(snapshot, region=region, audit=precedence,
                 temporal_read=read, temporal_applicable=applicable, _initial_anchors=_initial_anchors,
                 _taught_journals=_taught_journals)
         else:
             result, dependencies = resolve_authority_adoptions(snapshot, audit=precedence,
-                temporal_read=read, temporal_applicable=applicable, _initial_anchors=_initial_anchors,
+                temporal_read=read, temporal_applicable=applicable, temporal_before=before, _initial_anchors=_initial_anchors,
                 _taught_journals=_taught_journals, _opaque_power=_opaque_power)
         details = {"result": result, "dependencies": dependencies, "precedence": precedence}
         evidence = tuple(sorted({ref["id"] for reason in result["reasons"] for ref in reason["evidence"]}))
@@ -138,13 +147,16 @@ def replay_temporal_authority(snapshot, *, audit=None, progress=None, _initial_a
     inputs["revisions"] = [row for row in snapshot["revisions"] if row["id"] in result["revisions"]]
     identity = str(uuid5(NAMESPACE_URL, json.dumps(inputs, sort_keys=True, separators=(",", ":"))))
     evidence = [{"id": identity, "kind": "temporal_snapshot"}]
-    code = "AUTHORITY_TEMPORAL_CONFLICT" if resolution.state == "conflict" else "AUTHORITY_TEMPORAL_PROVEN" if resolution.state == "value" else "AUTHORITY_TEMPORAL_UNDETERMINED"
+    code = ("LAW_SCOPE_OUTSIDE" if snapshot["version"] == 7 and resolution.state == "absent" else
+        "AUTHORITY_TEMPORAL_CONFLICT" if resolution.state == "conflict" else
+        "AUTHORITY_TEMPORAL_PROVEN" if resolution.state == "value" else "AUTHORITY_TEMPORAL_UNDETERMINED")
     result["reasons"] = [{"id": str(uuid5(NAMESPACE_URL, identity + code)), "clause": snapshot["definition"]["expression"]["clause"],
         "code": code, "actual": result["outcome"]["value"] if result["outcome"] else None,
         "expected": None, "evidence": evidence, "parents": []}]
-    corrections = {reason["id"]: reason for row in diagnostics for reason in row["result"]["reasons"]
-        if reason["code"] == "RECORDED_CORRECTION_APPLIED"}
-    result["reasons"].extend(corrections.values())
+    findings = {reason["id"]: reason for row in diagnostics for reason in row["result"]["reasons"]
+        if reason["code"] == "RECORDED_CORRECTION_APPLIED" or snapshot["version"] == 7 and (
+            reason["code"].startswith(("LAW_CLASS_SCOPE_", "LAW_ADOPTION_")) or reason["code"] == "LAW_POWER_NOT_YET_ISSUED")}
+    result["reasons"].extend(findings.values())
     result["visible_dependencies"] = evidence
     dependencies = list({json.dumps(row, sort_keys=True): row for diagnostic in diagnostics for row in diagnostic["dependencies"]}.values())
     return result, dependencies

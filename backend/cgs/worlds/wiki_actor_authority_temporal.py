@@ -49,14 +49,16 @@ class TaughtAuthorityPositions:
         self.artifacts.add(identity)
         return public
 
-    def positions(self, records):
+    def positions(self, records, *, world_law=False):
         events, ticks = set(), {self.request["tick"]}
         for record in records:
             definition = record["definition"]
             events.update(term["event"] for term in definition["effective"]["terms"] if term["kind"] == "relative")
             metadata = definition["expression"].get("bindings", {})
-            if definition["purpose"] == "instrument":
-                query = issued_tick(metadata["issued_at"])
+            issued = metadata.get("issued_at") if definition["purpose"] == "instrument" else (
+                metadata.get("adopted_at") if world_law else None)
+            if issued is not None:
+                query = issued_tick(issued)
                 if isinstance(query, dict):
                     events.add(query["id"])
                 else:
@@ -112,8 +114,8 @@ class TaughtAuthorityPositions:
         from .wiki_actor_temporal import disclosed_temporal_state
         question = {"subject": pending.subject, "field": pending.field,
             "qualifier_id": pending.qualifier["id"] if pending.qualifier else None,
-            "member_value": None, "query": pending.tick}
-        packets = [packet for packet in self.packets.values() if packet["assessment"]["member_value"] is None]
+            "member_value": pending.member, "query": pending.tick}
+        packets = [packet for packet in self.packets.values() if packet["assessment"]["member_value"] == pending.member]
         answer = disclosed_temporal_state(packets, question)
         value = answer["value"] if answer["state"] == "value" else {
             "kind": "unknown", "reason": "Required permitted temporal evidence is unresolved."}
