@@ -34,15 +34,17 @@ def history_page(grant, base_edit, after=None, *, available=None, reader_version
         query = query.filter(Q(source_edit__lt=bookmark["source_edit"]) |
             Q(source_edit=bookmark["source_edit"], pk__lt=bookmark["pk"]))
     rows = list(query.order_by("-source_edit", "-pk").annotate(goal=F("before_state__0__goal"),
-        wire_version=F("before_state__0__version")).values(
+        wire_version=F("before_state__0__version"), replacement_checks=F("before_state__-1__checks")).values(
         "id", "source_edit", "receipt_id", "base_evaluation_id", "successor_evaluation_id", "source_id",
-        "from_tick", "until_tick", "edits", "policy", "goal", "wire_version")[:PAGE_SIZE + 1])
-    if any((row["wire_version"] or 1) not in (1, 2) or (row["wire_version"] or 1) > reader_version for row in rows):
+        "from_tick", "until_tick", "edits", "policy", "goal", "wire_version", "replacement_checks")[:PAGE_SIZE + 1])
+    if any((row["wire_version"] or 1) not in (1, 2, 3) or (row["wire_version"] or 1) > reader_version for row in rows):
         return {"state": "compatible_reader_required", "base_edit": base_edit, "repairs": [], "next": None}
     page = rows[:PAGE_SIZE]
     records = []
     for row in page:
         version = row.pop("wire_version") or 1
+        if version < 3:
+            row.pop("replacement_checks")
         records.append({key: str(value) if key in ("id", "receipt_id", "base_evaluation_id", "successor_evaluation_id", "source_id") and value is not None
             else value for key, value in row.items()})
         records[-1]["goal"] = records[-1]["goal"] or "continuing_eligibility"

@@ -111,6 +111,53 @@ class RepairRangeTests(TransactionTestCase):
         self.assertEqual(learned["evaluations"][0]["status"], "passed")
         self.assertIn(original, learned["evaluations"])
 
+    def test_joint_edits_reach_one_compliance_check_by_both_rating_paths(self):
+        from .models import WikiRuleRevision
+        ability, holder, a, b, source, _, _, _ = self._repair_fixture()
+        revision = WikiRuleRevision.objects.get(family__entry_id=ability, definition__purpose="acquisition")
+        definition = deepcopy(revision.definition)
+        definition["expression"]["args"][0]["args"][1]["value"]["decimal"] = "10"
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": str(revision.pk),
+            "definition": definition, "policy": "flag"})
+        _, checked = self.constraint(holder, b, call("O03.LE", call("O09", self.rating(a), self.rating(b)),
+            quantity("15", "rating_level")), source, purpose="compliance")
+        original = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
+        tree = self.preview(original)
+        option = tree["options"][0]
+        self.assertEqual(len(option["edits"]), 2)
+        self.assertEqual(len(option["downstream_issue_ids"]), 1)
+        issue = next(row for row in tree["issues"] if row["id"] == option["downstream_issue_ids"][0])
+        reasons = [row for row in tree["reasons"] if row["id"] in issue["reason_ids"]]
+        self.assertIn(checked, str(reasons))
+        self.assertEqual({ref["id"] for row in reasons for ref in row["evidence"] if ref["kind"] == "trait"}, {a, b})
+        self.assertEqual(option["cost"]["minimum"], "incomplete")
+
+    def test_both_alternatives_prove_one_edit_only_in_the_declared_rating_scope(self):
+        from .models import WikiRuleRevision
+        ability, holder, a, b, source, _, _, _ = self._repair_fixture()
+        revision = WikiRuleRevision.objects.get(family__entry_id=ability, definition__purpose="acquisition")
+        definition = deepcopy(revision.definition)
+        definition["expression"]["operator"] = "O05"
+        for node in definition["expression"]["args"]:
+            node["args"][1]["value"]["decimal"] = "10"
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": str(revision.pk),
+            "definition": definition, "policy": "flag"})
+        original = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "operational_goals": "[]"}
+        tree = self.browser.get(path, params).json()
+        self.assertEqual({row["edits"][0]["qualifier"]["id"] for row in tree["options"]}, {a, b})
+        for option in tree["options"]:
+            self.assertEqual(option["cost"]["minimum"], "proved")
+            self.assertIn("exact-time rating", str(option["cost"]["assumptions"]))
+        with_access = self.browser.get(path, {**params, "keep_access": False}).json()
+        self.assertTrue(all(row["cost"]["minimum"] == "incomplete" for row in with_access["options"]))
+        self.constraint(holder, b, call("O03.LE", call("O09", self.rating(a), self.rating(b)),
+            quantity("14", "rating_level")), source, purpose="compliance")
+        blocked = self.browser.get(path, {**params, "base_edit": self.edit}).json()
+        self.assertTrue(all(row["downstream_issue_ids"] and row["cost"]["minimum"] == "incomplete"
+                            for row in blocked["options"]))
+
     def test_joint_alternatives_stop_at_a_bounded_prefix_without_a_minimum_claim(self):
         from .models import WikiRuleRevision
         ability, holder, _, _, _, _, _, _ = self._repair_fixture()
@@ -171,6 +218,132 @@ class RepairRangeTests(TransactionTestCase):
         self.assertEqual(option["edits"][0]["value"]["decimal"], "10")
         self.assertTrue(option["downstream_issue_ids"])
         self.assertTrue(any(reason["code"] == "DEPENDENT_COMPLIANCE_UNRESOLVED" for reason in tree["reasons"]))
+
+    def test_selected_operational_goal_changes_the_joint_range_and_reopens_both_results(self):
+        _, holder, _, trait, source, _, original, command = self._repair_fixture()
+        _, checked = self.constraint(holder, trait, call("O03.GE", self.rating(trait), quantity("12", "rating_level")),
+            source, purpose="compliance", policy="flag")
+        prior = WikiRuleEvaluation.objects.get(pk=checked)
+        self.assertEqual(self.article(holder, 2)["rule_evaluations"][0]["repair_traits"], [trait])
+        self.assertNotIn("rule_evaluations", self.article(holder, 2, observer=holder))
+        self.assertEqual(self.preview(original)["options"][0]["edits"][0]["value"]["decimal"], "10")
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "route_page": 1,
+            "operational_goals": json.dumps([checked])}
+        response = self.browser.get(path, params)
+        self.assertEqual(response.status_code, 200, response.json())
+        option = response.json()["options"][0]
+        self.assertEqual(Decimal(option["edits"][0]["value"]["decimal"]), Decimal("12"))
+        self.assertFalse(option["downstream_issue_ids"])
+        self.assertIn(checked, str(option["requirements"]))
+        selected = {**command, "version": 2, "operational_goals": [checked]}
+        before = self.edit, MutationReceipt.objects.filter(world_id=self.world).count()
+        rejected = self.post(selected, expected=self.edit)
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        self.assertEqual(before, (WikiWorld.objects.get(pk=self.world).edit_counter, MutationReceipt.objects.filter(world_id=self.world).count()))
+        saved = self.apply({**selected, "edits": option["edits"]})
+        current = WikiRuleEvaluation.objects.filter(check_id=prior.check_id).latest("source_edit")
+        self.assertNotEqual(current.pk, prior.pk)
+        self.assertTrue(current.result["outcome"]["value"]["value"])
+        self.assertFalse(WikiRuleEvaluation.objects.get(pk=prior.pk).result["outcome"]["value"]["value"])
+        grant = self.article(holder, 2)["learned_abilities"][0]
+        repair = next(row for row in grant["repairs"] if row["id"] == saved)
+        self.assertEqual(repair["operational_goals"], [{"before": checked, "after": str(current.pk), "status": "passed"}])
+        self.assertNotIn("repair_traits", next(row for row in self.article(holder, 2)["rule_evaluations"] if row["id"] == checked))
+        restricted = self.article(holder, 2, observer=holder)
+        for hidden in (checked, str(current.pk), saved, "operational_goals"):
+            self.assertNotIn(hidden, str(restricted))
+
+    def test_joint_repair_rechecks_a_previously_missing_rating_and_preserves_the_unknown(self):
+        from .models import WikiRuleRevision
+        ability, holder, _, _, source, _, _, command = self._repair_fixture()
+        missing = self.entry("Standing", "trait")
+        revision = WikiRuleRevision.objects.get(family__entry_id=ability, definition__purpose="acquisition")
+        extra = deepcopy(revision.definition)
+        extra["family"] = str(uuid4())
+        extra["expression"] = deepcopy(extra["expression"]["args"][1])
+        extra["expression"]["args"][0]["bindings"]["qualifier"]["value"]["ref"]["id"] = missing
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None, "definition": extra, "policy": "flag"})
+        _, checked = self.constraint(holder, missing, call("O03.GE", self.rating(missing), quantity("12", "rating_level")),
+            source, purpose="compliance", policy="flag")
+        article = self.article(holder, 2)
+        self.assertEqual(article["rule_evaluations"][0]["status"], "unresolved")
+        original = article["learned_abilities"][0]["evaluations"][0]
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        result = self.browser.get(path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
+            "operational_goals": json.dumps([checked])})
+        self.assertEqual(result.status_code, 200, result.json())
+        plan = result.json()["options"][0]
+        self.assertEqual(len(plan["edits"]), 2)
+        self.assertEqual(plan["cost"]["minimum"], "proved")
+        self.apply({**command, "base_evaluation": original["id"], "version": 2, "operational_goals": [checked],
+            "edits": plan["edits"]})
+        reopened = self.article(holder, 2)
+        self.assertEqual([row["status"] for row in reopened["rule_evaluations"]], ["passed", "unresolved"])
+        self.assertEqual(reopened["learned_abilities"][0]["evaluations"][0]["status"], "passed")
+        self.assertFalse(WikiAssertion.objects.filter(entry_id=holder, qualifier_id=missing, from_tick__lt=2).exists())
+
+    def test_ending_access_cannot_silently_resolve_a_selected_check(self):
+        _, holder, _, trait, source, _, original, command = self._repair_fixture()
+        _, checked = self.constraint(holder, trait, call("O03.GE", self.rating(trait), quantity("12", "rating_level")),
+            source, purpose="compliance", policy="flag")
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": False}
+        legacy = self.browser.get(path, {**params, "route_page": 1}).json()
+        self.assertNotIn("AVAILABLE_COMPLIANCE_GOAL", str(legacy))
+        available = self.browser.get(path, {**params, "operational_goals": "[]"}).json()
+        self.assertIn("AVAILABLE_COMPLIANCE_GOAL", str(available))
+        tree = self.browser.get(path, {**params, "operational_goals": json.dumps([checked])}).json()
+        end = next(row for row in tree["options"] if row["description"].startswith("End access"))
+        self.assertTrue(end["downstream_issue_ids"])
+        selected = {**command, "version": 2, "operational_goals": [checked], "edits": end["edits"]}
+        before = self.edit, MutationReceipt.objects.filter(world_id=self.world).count()
+        rejected = self.post(selected, expected=self.edit)
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        self.assertIn("OPERATIONAL_GOAL_UNRESOLVED", str(rejected.json()))
+        self.assertEqual(before, (WikiWorld.objects.get(pk=self.world).edit_counter, MutationReceipt.objects.filter(world_id=self.world).count()))
+        self.assertIsNone(self.article(holder, 2)["learned_abilities"][0]["ended_at"])
+        saved = self.apply({**selected, "policy": "flag"})
+        grant = self.article(holder, 2)["learned_abilities"][0]
+        self.assertEqual(grant["ended_at"], 2)
+        repair = next(row for row in grant["repairs"] if row["id"] == saved)
+        self.assertEqual(repair["operational_goals"], [{"before": checked, "after": checked, "status": "failed"}])
+
+    def test_superseded_compliance_cannot_enter_a_current_plan(self):
+        _, holder, _, trait, source, _, _, command = self._repair_fixture()
+        _, checked = self.constraint(holder, trait, call("O03.GE", self.rating(trait), quantity("12", "rating_level")),
+            source, purpose="compliance", policy="flag")
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        fact = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=trait)
+        self.apply({"op": "correct_fact", "assertion_id": str(fact.pk), "value": "6"})
+        current = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
+        successor = WikiRuleEvaluation.objects.get(pk=checked).check_id
+        latest = WikiRuleEvaluation.objects.filter(check_id=successor).latest("source_edit")
+        self.assertNotEqual(str(latest.pk), checked)
+        path = self.path + "/grant-evaluations/" + current["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
+        self.assertEqual(self.browser.get(path, {**params, "operational_goals": json.dumps([checked])}).status_code, 404)
+        selected = {**command, "version": 2, "base_evaluation": current["id"], "operational_goals": [checked]}
+        self.assertEqual(self.post(selected, expected=self.edit).status_code, 404)
+        outside, token = self.sign_in(fixtures.provision("outside-selected-goals"))
+        params["operational_goals"] = json.dumps([str(latest.pk)])
+        self.assertEqual(outside.get(path, params).status_code, 404)
+        self.assertEqual(self.post({**selected, "operational_goals": [str(latest.pk)]}, browser=outside, token=token).status_code, 404)
+        self.assertEqual(self.browser.get(path, params).status_code, 200)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+
+    def test_unrelated_checks_cannot_enter_a_reviewed_plan(self):
+        _, holder, _, trait, source, _, original, command = self._repair_fixture()
+        expression = call("O03.GE", self.rating(trait), quantity("12", "rating_level"))
+        _, checked = self.constraint(holder, trait, expression, source, purpose="compliance", policy="flag", tick=3)
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
+        self.assertEqual(self.browser.get(path, {**params, "operational_goals": json.dumps([checked])}).status_code, 404)
+        self.assertEqual(self.browser.get(path, {**params, "operational_goals": json.dumps([checked, checked])}).status_code, 400)
+        for version, expected in ((1, 400), (2, 404)):
+            result = self.post({**command, "version": version, "operational_goals": [checked]}, expected=self.edit)
+            self.assertEqual(result.status_code, expected, result.json())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
 
     def test_a_general_predicate_is_checked_without_fabricating_an_independent_interval(self):
         _, holder, _, trait, source, _, original, _ = self._repair_fixture()

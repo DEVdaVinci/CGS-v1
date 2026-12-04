@@ -2,6 +2,18 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError } from './api'
 import { getWikiRetentionRepairHistory, wikiHref, type WikiEntry, type WikiRetentionRepairHistory } from './wiki-api'
 import { RepairEditScope } from './wiki-repair-scope'
+import type { SavedReplacementCheck } from './wiki-api'
+
+export function ReplacementHistory({ checks, worldId }: { checks?: SavedReplacementCheck[]; worldId: string }) {
+  return <>{checks?.map(row => {
+    const view = { entryId: row.holder, at: row.tick, history: true }
+    return <span key={[row.assignment, row.role, row.evaluation].join('.')}>
+      {' · '}Replacement {row.role} at time {row.tick}{' · '}
+      <a href={wikiHref(worldId, view, '#wiki-rule-check-' + row.evaluation)}>Original check</a>
+      {' → '}<a href={wikiHref(worldId, view, '#wiki-rule-check-' + row.after)}>Reviewed {row.role} · {row.status}</a>
+    </span>
+  })}</>
+}
 
 export function RetentionRepairHistory({ initial, worldId, grantId, holderId, entries }: {
   initial: WikiRetentionRepairHistory; worldId: string; grantId: string; holderId: string; entries: WikiEntry[]
@@ -46,6 +58,7 @@ export function RetentionRepairHistory({ initial, worldId, grantId, holderId, en
         {' · from time '}{repair.from_tick}{repair.until_tick === null ? ' onward' : ` until time ${repair.until_tick} exclusive`}</p>
       <p><a href={wikiHref(worldId, { entryId: holderId, at: repair.from_tick, history: true }, '#wiki-grant-evaluation-' + repair.base_evaluation_id)}>Original continuing finding</a>
         {repair.source_id && <> · <a href={wikiHref(worldId, { entryId: repair.source_id })}>{entries.find(entry => entry.id === repair.source_id)?.name ?? 'Repair source'}</a></>}</p>
+      <ReplacementHistory checks={repair.replacement_checks} worldId={worldId} />
       <details><summary>Saved continuing repair changes</summary><ul>{repair.edits.map((edit, index) => <li key={index}>
         {edit.field === 'actual_rating' ? `Set ${entries.find(entry => entry.id === edit.qualifier?.id)?.name ?? 'rating'} to ${edit.value?.decimal ?? 'the reviewed value'}`
           : { ability_access: 'End ability access', assigned_grant: 'Reassign planned assignment', assignment: 'Cancel planned assignment' }[edit.field] ?? 'Reviewed change'}

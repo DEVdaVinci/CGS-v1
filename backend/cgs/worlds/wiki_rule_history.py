@@ -99,7 +99,20 @@ def operational_article_history(entry, base_edit):
         lambda row: {"id": str(row.pk)}, base_edit)
     page_ids = [row["id"] for row in page["history"]]
     query = scoped.filter(Q(pk__in=Subquery(current)) | Q(pk__in=page_ids)).select_related("revision__family").order_by("-source_edit", "id")
-    return [describe_check(row) for row in operational_evidence_query(query)], {key: value for key, value in page.items() if key != "history"}
+    output = []
+    seen = set()
+    for row in operational_evidence_query(query):
+        check = describe_check(row)
+        if (row.check_id not in seen and row.subject_id == entry.pk and row.tick is not None
+                and row.result.get("applicability") == "applies" and row.revision.definition.get("purpose") == "compliance"):
+            traits = {item["qualifier"]["id"] for item in row.dependencies
+                      if item.get("field") == "actual_rating" and item.get("subject", {}).get("id") == str(entry.pk)
+                      and (item.get("qualifier") or {}).get("kind") == "trait"}
+            if traits:
+                check["repair_traits"] = sorted(traits)
+        seen.add(row.check_id)
+        output.append(check)
+    return output, {key: value for key, value in page.items() if key != "history"}
 
 
 def operational_history_page(entry, base_edit, after=None, focus=None):

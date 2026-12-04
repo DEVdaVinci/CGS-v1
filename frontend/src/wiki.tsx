@@ -14,7 +14,7 @@ import { AcquisitionRuleForm, AcquisitionRules } from './wiki-rating-rules'
 import { ActivationPreview, ActivationRuleForm } from './wiki-activation'
 import { ComposedActivationForm, StatusSupportEnabled } from './wiki-action-composition'
 import { GrantRepairReview } from './wiki-repairs'
-import { RetentionRepairHistory } from './wiki-retention-repair-history'
+import { ReplacementHistory, RetentionRepairHistory } from './wiki-retention-repair-history'
 import { OperationalChecks, OperationalPreview, OperationalRuleForm, OperationalRules } from './wiki-operational-rules'
 import { LibraryDefinitionForm, PropertyModifierForm, PropertyValueForm, SharedLibraryPanel, SharedResponsePreview } from './wiki-shared-responses'
 import { DiscoveryScopeForm, DiscoveryScopes, RuleDiscoveryReview } from './wiki-rule-discovery'
@@ -79,7 +79,7 @@ type RuleEdit =
   | { kind: 'acquisition-rule'; revision?: WikiRuleRevision; purpose?: 'acquisition' | 'retention' }
   | { kind: 'activation-rule'; revision?: WikiRuleRevision }
   | { kind: 'activation-preview'; revision: WikiRuleRevision }
-  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string;
+  | { kind: 'grant-repairs'; evaluation: WikiGrantEvaluation; holder: string; initialGoal?: string;
       retention?: { from_tick: number; until_tick: number | null; goal: WikiRetentionRepairGoal } }
 type RulePreview = Extract<RuleEdit, { kind: 'mechanism-preview' | 'activation-preview' | 'operational-preview' | 'authority-preview' | 'shared-preview' | 'grant-repairs' }>
 type WikiEdit = ArticleEdit | TimelineEdit | LayoutEdit | RuleEdit
@@ -696,6 +696,15 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
         onEdit={view.authority_authoring && edit ? (instrument, revision) => edit({ kind: 'authority-definition', instrument, revision }) : undefined}
         onPreview={preview && (revision => preview({ kind: 'authority-preview', revision }))} />}
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
+        repairActions={preview && (check => article.learned_abilities?.map(grant => {
+          const evaluation = grant.evaluations?.[0]
+          if (!evaluation || grant.learned_at !== check.tick || !['failed', 'unresolved'].includes(evaluation.status)
+            || !evaluation.rules.some(rule => rule.checks.some(item => check.repair_traits?.includes(item.trait_id)))) return null
+          return <button key={grant.id} className="button secondary" type="button"
+            onClick={() => preview({ kind: 'grant-repairs', holder: article.entry.id, evaluation, initialGoal: check.id })}>
+            Review with {view.entries.find(item => item.id === grant.ability_id)?.name ?? 'ability'} acquisition at time {grant.learned_at}
+          </button>
+        }))}
         entries={view.entries} entryHref={display.entryHref} onOccurrence={onTimeline} />}
       {!view.viewpoint && <DiscoveryScopes rules={[...(article.operational_rules ?? []), ...(article.acquisition_rules ?? []),
         ...(article.retention_rules ?? []), ...(article.activation_rules ?? [])]} scopes={article.discovery_scopes ?? []} entries={view.entries}
@@ -910,6 +919,13 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                         {learned.repairs?.map(repair => <p key={repair.id}>
                           Reviewed repair saved · revision {repair.source_edit}{' · '}
                           <a href={'#wiki-grant-evaluation-' + repair.base_evaluation_id}>Original finding</a>
+                          <ReplacementHistory checks={repair.replacement_checks} worldId={display.worldId} />
+                          {repair.operational_goals?.map(goal => <span key={goal.before}>
+                            {' · '}<a href={wikiHref(display.worldId, { entryId: article.entry.id, at: learned.learned_at, history: true },
+                              '#wiki-rule-check-' + goal.before)}>Original compliance check</a>
+                            {' → '}<a href={wikiHref(display.worldId, { entryId: article.entry.id, at: learned.learned_at, history: true },
+                              '#wiki-rule-check-' + goal.after)}>Reviewed check · {goal.status}</a>
+                          </span>)}
                           {repair.source_id && <> · <EntryReference {...display} id={repair.source_id} at={null} /></>}
                         </p>)}
                         {learned.assignments?.map(assignment => <p key={assignment.id}>
@@ -1711,7 +1727,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         <ActivationPreview revision={editing.revision} worldId={worldId} token={account.csrf_token}
                           edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at} onCancel={actions.onCancel} />}
                       {editing?.kind === 'grant-repairs' && view.edit_counter !== undefined &&
-                        <GrantRepairReview key={worldId + '.' + editing.evaluation.id} {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
+                        <GrantRepairReview key={[worldId, editing.evaluation.id, editing.initialGoal].join('.')} initialGoal={editing.initialGoal} {...actions} canSave={canBuild} evaluation={editing.evaluation} worldId={worldId} entries={view.entries}
                           token={account.csrf_token} baseEdit={view.edit_counter} at={view.at} holderId={editing.holder} retention={editing.retention} onClose={actions.onCancel} />}
                       {editing && !isLayoutEdit(editing) && editing.kind !== 'new-event' && editing.kind !== 'new-group'
                         && editing.kind !== 'acquisition-rule' && editing.kind !== 'activation-rule'

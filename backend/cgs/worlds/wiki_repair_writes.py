@@ -22,7 +22,9 @@ def canonical_repair_time(effective):
 
 
 def logical_edit_key(edit):
-    return (edit["subject"]["id"], edit["field"], digest_json(edit["qualifier"]),
+    # Reassigning and cancelling change the same scheduled commitment.
+    field = "assignment" if edit["field"] == "assigned_grant" else edit["field"]
+    return (edit["subject"]["id"], field, digest_json(edit["qualifier"]),
         digest_json(canonical_repair_time(edit["effective"])))
 
 
@@ -154,6 +156,17 @@ def apply_reviewed_repair(wiki, command, account_id=None):
     if len(edits) > 128:
         reject("REPAIR_EDIT_LIMIT", "Apply no more than 128 explicit edits together.")
     before, affected, seen = [], set(), set()
+    if command.get("operational_goals"):
+        from .models import WikiRuleRevision
+        from .wiki_repair_conditions import FixedRatingConstraints
+        from .wiki_rule_eligibility import compile_rating_requirements
+        revisions = WikiRuleRevision.objects.filter(family__entry_id=evaluation.grant.ability_id,
+            pk__in=[row["revision_id"] for row in evaluation.rules])
+        traits = {condition.trait_id for revision in revisions
+                  for condition in compile_rating_requirements(revision.definition["expression"]).conditions}
+        fixed = FixedRatingConstraints(evaluation, traits, wiki.edit_counter, command["operational_goals"])
+        before.append({"kind": "operational_goals", "version": 2, "checks": [
+            {"before": identity, "check": str(fixed.available[identity].check_id)} for identity in sorted(fixed.selected)]})
     grant = evaluation.grant
     for edit in edits:
         identity = logical_edit_key(edit)
@@ -167,6 +180,8 @@ def apply_reviewed_repair(wiki, command, account_id=None):
         else:
             apply_access_assignment_edit(wiki, grant, edit, account_id, before)
     validate_access_assignment_goals(grant, command["policy"], before)
+    from .wiki_repair_context import capture_replacement_checks
+    capture_replacement_checks(wiki, command, before)
     application = WikiRepairApplication.objects.create(base_evaluation=evaluation, source=source,
         source_edit=wiki.edit_counter + 1, edits=edits, before_state=before, policy=command["policy"])
     return application.pk, affected
@@ -179,7 +194,26 @@ def finalize_repair(wiki, application_id):
     if application.policy == "strict" and grant.ended_at is None and latest.status != "passed":
         reject("REPAIR_GOAL_UNRESOLVED", "This plan still leaves the acquisition finding unresolved.")
     application.successor_evaluation = latest
-    application.save(update_fields=["successor_evaluation"])
+    fields = ["successor_evaluation"]
+    if application.before_state and application.before_state[0]["kind"] == "operational_goals":
+        from .models import WikiRuleEvaluation
+        from .wiki_operational_rules import check_status
+        goals = application.before_state[0]["checks"]
+        rows = WikiRuleEvaluation.objects.filter(check_id__in=[goal["check"] for goal in goals],
+            subject_id=grant.character_id, tick=grant.learned_at, source_edit__lte=application.source_edit
+        ).order_by("check_id", "-source_edit", "id").distinct("check_id")
+        current = {str(row.check_id): row for row in rows}
+        for goal in goals:
+            row = current.get(goal["check"])
+            if row is None:
+                raise resource_unavailable()
+            goal.update(after=str(row.pk), status=check_status(row.result))
+            if application.policy == "strict" and goal["status"] != "passed":
+                reject("OPERATIONAL_GOAL_UNRESOLVED", "The selected compliance check still needs a passing result.")
+        fields.append("before_state")
+    from .wiki_repair_context import finish_replacement_checks
+    finish_replacement_checks(application, fields)
+    application.save(update_fields=fields)
 
 
 def attach_repair_receipt(operation, identity, receipt):

@@ -11,7 +11,7 @@ from .wiki_reads import read_wiki, read_wiki_home, search_wiki
 from .wiki import wiki_access
 from .wiki_read_contract import project_wiki_read, require_compatible_reader
 from .wiki_rule_revisions import read_rule_revision
-from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, WikiAuthorQuery, WikiGrantRepairQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
+from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, SelectedGrantRepairQuery, WikiAuthorQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
 from .wiki_discovery import read_event_discovery
 from .wiki_schema import DiscoveryPageQuery
 from .wiki_writes import save_wiki_change
@@ -350,12 +350,13 @@ class WikiOperationalHistoryView(CgsView):
 
 class WikiGrantRepairView(CgsView):
     def get(self, request, world_id, evaluation_id):
-        query = WikiGrantRepairQuery(data=request.query_params.dict())
+        query = SelectedGrantRepairQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         options = query.validated_data
         return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
             {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
                 "start": options["from_tick"], "keep_access": options["keep_access"],
+                **({"operational_goals": options["operational_goals"]} if "operational_goals" in options else {}),
                 **({"route_page": options["route_page"]} if "route_page" in options else {}),
                 **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})}, options["base_edit"], _preview_key(request)))
 

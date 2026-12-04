@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { expect, test, type Page, type Locator } from '@playwright/test'
 
 test.use({ trace: 'retain-on-failure' })
-function fixture(mode: 'routes' | 'finite' | 'missing' | 'followup' | 'actor' | 'audit', data: object = {}) {
+function fixture(mode: 'goals' | 'routes' | 'finite' | 'missing' | 'followup' | 'actor' | 'audit', data: object = {}) {
   const container = process.env.CGS_E2E_QUEUE_CONTAINER
   if (!container?.startsWith('cgs-w2-') || !process.env.CGS_E2E_URL?.includes(':8076')) throw new Error('Use disposable W2 only')
   if (mode === 'finite' && process.env.CGS_E2E_RETENTION_WORLD) {
@@ -69,6 +69,56 @@ async function apply(page: Page, review: Locator, source: string, policy: 'stric
   expect(reply.status(), await reply.text()).toBe(200)
   await expect(review).toHaveCount(0)
 }
+test('satisfies a selected compliance check and reopens both saved findings', async ({ page }, info) => {
+  test.setTimeout(240_000)
+  const data = fixture('goals')
+  const audit = () => fixture('audit', { mode: data.mode, world: data.world, grant: data.grant })
+  await openWorld(page, data)
+  await time(page, 2)
+  const grant = page.locator('#wiki-grant-' + data.grant)
+  await grant.getByRole('button', { name: 'Review repairs', exact: true }).click()
+  const review = page.getByRole('region', { name: 'Review repairs', exact: true })
+  const check = review.getByRole('checkbox', { name: /Rating constraint.*failed at time 2/ })
+  await expect(check).toBeVisible({ timeout: 90_000 })
+  await expect(review.getByRole('link', { name: 'Review saved check' })).toHaveAttribute('href', new RegExp(data.check + '$'))
+  await check.check()
+  await expect(review.getByText('Update the repair preview to check the selected goals together.')).toBeVisible()
+  await review.getByRole('button', { name: 'Update repair preview' }).click()
+  const route = await choose(review, /numeric range.*12/)
+  await expect(check).toBeChecked()
+  await expect(route).toContainText('Fewest rating changes for these checks')
+  await route.screenshot({ path: info.outputPath('selected-goal.png') })
+  await review.getByRole('button', { name: 'Close repair review' }).click()
+  await page.locator('#wiki-rule-check-' + data.check).getByRole('button', { name: 'Review with Ward Step acquisition at time 2' }).click()
+  await expect(check).toBeChecked({ timeout: 90_000 })
+  await choose(review, /numeric range.*12/)
+  expect(audit().head).toBe(data.before.head)
+  await apply(page, review, data.source)
+  await page.reload()
+  const prior = grant.getByRole('link', { name: 'Original compliance check' })
+  const current = grant.getByRole('link', { name: 'Reviewed check · passed' })
+  await expect(current).toBeVisible({ timeout: 30_000 })
+  const saved = audit()
+  expect(saved.head).toBe(data.before.head + 1)
+  expect(saved.receipts).toBe(data.before.receipts + 1)
+  expect(saved.grant_repairs).toHaveLength(1)
+  const repair = saved.grant_repairs[0]
+  expect(repair.receipt_id).toBeTruthy()
+  expect(Number(repair.edits[0].value.decimal)).toBe(12)
+  const goal = repair.before_state[0].checks[0]
+  expect(goal).toMatchObject({ before: data.check, status: 'passed' })
+  expect(saved.operational).toContainEqual(data.before.operational[0])
+  expect(saved.operational).toContainEqual(expect.objectContaining({ id: goal.after, check_id: goal.check,
+    result: expect.objectContaining({ outcome: expect.objectContaining({ value: expect.objectContaining({ value: true }) }) }) }))
+  await grant.screenshot({ path: info.outputPath('reopened-goal.png') })
+  for (const [link, id] of [[prior, goal.before], [current, goal.after]] as const) {
+    await link.click()
+    await expect(page.locator('#wiki-rule-check-' + id)).toBeVisible()
+    await expect(page).toHaveURL(new RegExp('#wiki-rule-check-' + id + '$'))
+  }
+  console.log('W2_SELECTED_GOAL', JSON.stringify({ world: data.world, application: repair.id, receipt: repair.receipt_id, goal }))
+})
+
 test('continues a joint repair beyond 32 combinations and returns to the same pinned choices', async ({ page }, info) => {
   test.setTimeout(360_000)
   const data = fixture('routes')
@@ -92,6 +142,8 @@ test('continues a joint repair beyond 32 combinations and returns to the same pi
   await expect(nav).toContainText('1–32 of 64', { timeout: 90_000 })
   expect(await rows.allTextContents()).toEqual(first)
   const after = fixture('audit', data)
+  expect(after.route_work.map((row: { page: number }) => row.page)).toEqual([1, 2])
+  await expect(review).toContainText('Returned to a previously checked plan')
   for (const key of ['head', 'receipts', 'grant', 'acquisition', 'facts', 'assignments', 'events'])
     expect(after[key]).toEqual(data.before[key])
   writeFileSync(info.outputPath('route-choices.json'), JSON.stringify({ world: data.world, first, second, after }, null, 2))
@@ -152,6 +204,10 @@ for (const mode of ['finite', 'missing', 'followup'] as const) {
       const finalPlan = review.getByRole('form', { name: 'Apply reviewed repair', exact: true })
       await expect(finalPlan).toContainText('1 distinct change in the selected plan.')
       await expect(finalPlan).not.toContainText('Cancel planned assignment')
+      const evidence = finalPlan.getByRole('group', { name: 'Replacement checks at time 4' })
+      await expect(evidence.getByRole('link')).toHaveAttribute('href', new RegExp(data.availability + '$'))
+      await evidence.getByRole('checkbox', { name: 'Require for availability' }).check()
+      await evidence.screenshot({ path: info.outputPath('replacement-check.png') })
       await apply(page, review, data.source)
       const final = fixture('audit', data)
       expect(final.head).toBe(after.head + 1); expect(final.receipts).toBe(after.receipts + 1)
@@ -161,10 +217,18 @@ for (const mode of ['finite', 'missing', 'followup'] as const) {
       expect(final.applications).toHaveLength(2)
       expect(final.applications[1].before_state[0].goal).toBe('access_dependents')
       expect(final.applications[1].edits).toEqual([expect.objectContaining({ field: 'assigned_grant' })])
+      expect(final.applications[1].before_state.at(-1).checks).toEqual([expect.objectContaining({
+        evaluation: data.availability, after: data.availability, holder: data.replacement_holder,
+        status: 'passed', role: 'availability', tick: 4,
+      })])
       after = final
       await page.reload()
       await expect(grant.getByRole('region', { name: 'Continuing repair history' })).toContainText('Assignment follow-up saved')
       await expect(grant.getByRole('button', { name: 'Review remaining assignments', exact: true })).toHaveCount(0)
+      const reviewed = grant.getByRole('link', { name: 'Reviewed availability · passed' })
+      await expect(reviewed).toHaveAttribute('href', new RegExp(data.availability + '$'))
+      await reviewed.click()
+      await expect(page.locator('#wiki-rule-check-' + data.availability)).toBeVisible()
       await character(page, 'Sora'); await time(page, 4)
       await expect(page.locator('#wiki-grant-' + data.replacement)).toContainText('Required continuing practice')
     } else {

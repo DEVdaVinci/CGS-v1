@@ -167,6 +167,8 @@ export type WikiLearnedAbility = {
   evaluation_history_pages?: { acquisition: WikiHistoryPageInfo; retention: WikiHistoryPageInfo }
   ended_at?: number | null
   repairs?: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;
+    operational_goals?: { before: string; after: string; status: string }[]
+    replacement_checks?: SavedReplacementCheck[]
     source_id: string | null; edits: WikiRepairEdit[]; policy: 'strict' | 'flag' }[]
   retention_evaluations?: (Omit<WikiGrantEvaluation, 'learned_at' | 'source'> & { from_tick: number; until_tick: number | null })[]
   assignments?: { id: string; name: string; tick: number; required: boolean; cancelled?: boolean }[]
@@ -377,6 +379,7 @@ export type WikiContinuity = {
     destination_permitted: boolean | null; use: boolean | null }[] }
 }
 export type WikiOperationalCheck = {
+  repair_traits?: string[]
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
   status: 'passed' | 'failed' | 'unresolved' | 'outside'; result: WikiRuleResult
   snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef | WikiContinuity)[]
@@ -540,7 +543,8 @@ export type WikiCommand =
   | { op: 'record_response_evidence'; emission_revision: string; targets: string[]; tick: number; expected_edit: number; invocation_id: string }
   | { op: 'set_rule_policy'; policy: 'strict' | 'flag' }
   | { op: 'apply_repair'; version: 1; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
-  | { op: 'apply_retention_repair'; version: 1 | 2; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
+  | { op: 'apply_repair'; version: 2; operational_goals?: string[]; replacement_checks?: ReplacementCheck[]; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag'; source?: { id: string; kind: 'source' } }
+  | { op: 'apply_retention_repair'; version: 1 | 2 | 3; replacement_checks?: ReplacementCheck[]; base_evaluation: string; edits: WikiRepairEdit[]; policy: 'strict' | 'flag';
       goal: WikiRetentionRepairGoal; source?: { id: string; kind: 'source' } }
   | ({ op: 'record_rule_evaluation'; revision_id: string; subject_id: string; policy: 'strict' | 'flag'; bindings?: Record<string, { kind: string; id: string }> }
       & ({ tick: number; occurrence_id?: never } | { tick?: never; occurrence_id: string }))
@@ -615,6 +619,8 @@ export type WikiSourceRecordScope = {
   applied_end: { id: string; applied_event: WikiSourceEventScope; next_producer_id: string;
     boundary_event: WikiSourceEventScope | null; source_edit: number; profile: string; capture_digest: string } | null
 }
+export type ReplacementCheck = { assignment: string; grant: string; evaluation: string; role: 'authorization' | 'availability' }
+export type SavedReplacementCheck = ReplacementCheck & { check: string; after: string; status: string; tick: number; holder: string }
 export type WikiRepairEdit = {
   subject: { id: string; kind: string }; field: string; qualifier: { id: string; kind: string } | null
   action: 'set' | 'add' | 'end' | 'remove' | 'correct_source'; value: WikiRuleValue | null
@@ -635,7 +641,7 @@ export type WikiRepairPreview = {
     fixed_issue_ids: string[]
     requirements: { clause: string; subject: { id: string; kind: string }; condition: WikiRepairCondition;
       evidence: { id: string; kind: string }[] }[]
-    cost: { distinct_edits: number; assumptions: string[] }; unexamined: string[]
+    cost: { distinct_edits: number; minimum?: 'proved' | 'best_found' | 'incomplete'; assumptions: string[] }; unexamined: string[]
   }[]
 }
 export type WikiRepairCondition = { kind: string; operator?: string; args?: WikiRepairCondition[];
@@ -644,7 +650,8 @@ export type WikiRepairCondition = { kind: string; operator?: string; args?: Wiki
 export type WikiRetentionRepairGoal = 'continuing_eligibility' | 'access_dependents'
 export type WikiRetentionRepairHistory = {
   state: 'ready' | 'compatible_reader_required'; base_edit: number; next: string | null
-  repairs: { id: string; version?: 1 | 2; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string | null;
+  repairs: { id: string; version?: 1 | 2 | 3; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string | null;
+    replacement_checks?: SavedReplacementCheck[]
     source_id: string | null; from_tick: number; until_tick: number | null; edits: WikiRepairEdit[];
     policy: 'strict' | 'flag'; goal: WikiRetentionRepairGoal }[]
 }
@@ -659,13 +666,14 @@ export function getWikiRetentionRepairs(worldId: string, evaluation: string, bas
 }
 
 export function getWikiRetentionRepairHistory(worldId: string, grant: string, baseEdit: number, after: string | undefined, signal: AbortSignal) {
-  const params = new URLSearchParams({ base_edit: String(baseEdit), reader_version: '2' })
+  const params = new URLSearchParams({ base_edit: String(baseEdit), reader_version: '3' })
   if (after) params.set('after', after)
   return request<WikiRetentionRepairHistory>(wikiPath(worldId) + '/grants/' + encodeURIComponent(grant) + '/retention-repairs?' + params, { signal })
 }
 
-export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>, routePage?: number) {
+export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>, routePage?: number, operationalGoals?: string[]) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })
+  if (operationalGoals) params.set('operational_goals', JSON.stringify(operationalGoals))
   if (routePage) params.set('route_page', String(routePage))
   if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
   return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,

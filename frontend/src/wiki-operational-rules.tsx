@@ -320,7 +320,8 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
 
 import { ContinuityRecord } from './wiki-continuity'
 
-export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref, onOccurrence }: {
+export function OperationalChecks({ worldId, entryId, checks, historyPage, entries, entryHref, onOccurrence, repairActions }: {
+  repairActions?: (check: WikiOperationalCheck) => React.ReactNode
   worldId: string; entryId: string; checks: WikiOperationalCheck[]; historyPage?: WikiHistoryPageInfo; entries: WikiEntry[];
   entryHref: (id: string, at: number | null) => string; onOccurrence?: (id: string) => void }) {
   const history = useEvaluationHistory(worldId + '.' + entryId, checks, historyPage,
@@ -336,6 +337,7 @@ export function OperationalChecks({ worldId, entryId, checks, historyPage, entri
         <p>Rule <a href={entryHref(check.entry_id, null)}>{entries.find(item => item.id === check.entry_id)?.name}</a>
           {' · Subject '}<a href={entryHref(check.subject_id, check.tick)}>{entries.find(item => item.id === check.subject_id)?.name}</a></p>
         <RuleResult result={check.result} entries={entries} />
+        {!archived && check.repair_traits && repairActions?.(check)}
         {check.snapshots.filter(fact => fact.kind === 'continuity_assessment').map(capture =>
           <ContinuityRecord key={capture.occurrence} record={capture} entries={entries} />)}
         {check.snapshots.filter(fact => fact.kind === 'canonical_temporal_expression_snapshot').map(capture =>

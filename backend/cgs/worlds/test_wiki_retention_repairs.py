@@ -391,6 +391,36 @@ class RetentionRepairTests(TransactionTestCase):
         self.assertEqual(grant.retention_evaluations.filter(pk=base.pk).values().get(), original)
         self.assertEqual(WikiRetentionRepairApplication.objects.get(pk=identity).successor_evaluation.status, "outside")
 
+    def test_flagged_replacement_evidence_requires_a_compatible_history_reader(self):
+        from .models import WikiLearnedAbility
+        from .test_wiki_repair_ranges import RepairRangeTests, call, quantity
+        grant, base, source, replacement, assignment = self.ending_case()
+        who = str(WikiLearnedAbility.objects.get(pk=replacement).character_id)
+        trait = self.entry("Available hours", "trait")
+        self.fact(who, "actual_rating", "0", qualifier_id=trait)
+        _, check = RepairRangeTests.constraint(self, who, trait, call("O03.GE", RepairRangeTests.rating(self, trait),
+            quantity("1", "rating_level")), source, purpose="compliance", policy="flag", tick=4)
+        option = next(row for row in self.retention_tree(base)["options"] if row["description"] == "Reassign to Sora")
+        command = {"op": "apply_retention_repair", "version": 3, "base_evaluation": str(base.pk),
+            "edits": option["edits"], "policy": "strict", "replacement_checks": [
+                {"assignment": assignment, "grant": replacement, "evaluation": check, "role": "availability"}]}
+        self.assertEqual(self.post({**command, "version": 2}).status_code, 400)
+        result = self.post(command)
+        self.assertEqual(result.status_code, 422, result.json())
+        grant.refresh_from_db()
+        self.assertIsNone(grant.ended_at)
+        saved = self.apply({**command, "policy": "flag"})
+        path = self.path + "/grants/" + str(grant.pk) + "/retention-repairs"
+        for reader in (1, 2):
+            page = self.browser.get(path, {"base_edit": self.edit, "reader_version": reader}).json()
+            self.assertEqual(page["state"], "compatible_reader_required")
+            self.assertEqual(page["repairs"], [])
+        page = self.browser.get(path, {"base_edit": self.edit, "reader_version": 3}).json()
+        repair = page["repairs"][0]
+        self.assertEqual((repair["id"], repair["version"]), (saved, 3))
+        self.assertEqual(repair["replacement_checks"][0]["status"], "failed")
+        self.assertEqual(repair["replacement_checks"][0]["after"], check)
+
     def test_flagged_retention_cancellation_reopens_a_distinct_current_dependents_goal(self):
         from .models import WikiAbilityAssignment, WikiRetentionRepairApplication
         grant, base, source, replacement, assignment = self.ending_case()

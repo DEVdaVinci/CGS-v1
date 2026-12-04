@@ -572,6 +572,9 @@ a { color: var(--accent); }
 
 .wiki-form { display: grid; gap: 0.9rem; max-width: 38rem; }
 .wiki-repair-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-block-start: 0.5rem; }
+.wiki-replacement-check { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding-block: 0.6rem; border-top: 1px solid var(--line); }
+.wiki-replacement-check > a { flex-basis: 100%; overflow-wrap: anywhere; }
+.wiki-replacement-check > label { display: inline-flex; align-items: center; gap: 0.3rem; }
 .wiki-repair-option { border-top: 1px solid var(--line); padding-block: 0.65rem; overflow-wrap: anywhere; }
 .wiki-repair-option > summary { cursor: pointer; }
 .wiki-repair-option > p { margin-block: 0.5rem; }

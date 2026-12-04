@@ -46,20 +46,20 @@ def apply_retention_repair(wiki, command, account_id=None):
     if len(command["edits"]) > 128:
         reject("REPAIR_EDIT_LIMIT", "Apply no more than 128 explicit edits together.")
     metadata = {"kind": "retention_repair_goal", "goal": goal}
-    if command["version"] == 2:
-        metadata["version"] = 2
+    if command["version"] >= 2:
+        metadata["version"] = command["version"]
     before, affected, seen = [metadata], set(), set()
     for edit in command["edits"]:
         source_edit = edit["effective"].get("kind") == "source_record"
         identity = ("source_record", edit["effective"]["record"]["id"]) if source_edit else logical_edit_key(edit)
         if identity in seen:
-            reject("DUPLICATE_REPAIR_EDIT", "Choose one final value for each rating over the reviewed interval.")
+            reject("DUPLICATE_REPAIR_EDIT", "Choose one final value for each rating or assignment over the reviewed interval.")
         seen.add(identity)
         if edit["field"] == "actual_rating":
             if source_edit:
                 if goal != "continuing_eligibility":
                     reject("INVALID_REPAIR_SUBJECT", "Review original-record corrections for a continuing-eligibility goal.")
-                if command["version"] != 2:
+                if command["version"] < 2:
                     reject("RETENTION_SOURCE_READER_REQUIRED", "Use the source-record repair contract before correcting an original record.")
                 from .wiki_retention_source_writes import write_source_rating
                 affected.update(write_source_rating(wiki, edit, source, before))
@@ -70,6 +70,8 @@ def apply_retention_repair(wiki, command, account_id=None):
         else:
             apply_access_assignment_edit(wiki, evaluation.grant, edit, account_id, before)
     validate_access_assignment_goals(evaluation.grant, command["policy"], before)
+    from .wiki_repair_context import capture_replacement_checks
+    capture_replacement_checks(wiki, command, before)
     if goal == "access_dependents" and command["policy"] == "strict" and access_dependents(evaluation.grant).exists():
         reject("DEPENDENT_ASSIGNMENT_UNRESOLVED", "Resolve every remaining assignment or required commitment after access ended.")
     application = WikiRetentionRepairApplication.objects.create(base_evaluation=evaluation, source=source,
@@ -99,4 +101,7 @@ def finalize_retention_repair(wiki, identity):
     if application.policy == "strict" and not complete:
         reject("RETENTION_REPAIR_GOAL_UNRESOLVED", "This plan does not establish continuing eligibility over the whole reviewed interval.")
     application.successor_evaluation = rows[0] if rows else None
-    application.save(update_fields=["successor_evaluation"])
+    from .wiki_repair_context import finish_replacement_checks
+    fields = ["successor_evaluation"]
+    finish_replacement_checks(application, fields)
+    application.save(update_fields=fields)

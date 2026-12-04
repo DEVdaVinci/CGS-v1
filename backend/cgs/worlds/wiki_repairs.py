@@ -89,7 +89,28 @@ def _joint_routes(groups, start, stop):
         yield tuple(chain.from_iterable(reversed(parts)))
 
 
-def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None, route_page=None):
+def _mark_rating_minima(tree, root, evaluation, groups, total):
+    """Every passing overlay must cover one route in each unmet rule."""
+    from .wiki_temporal_grants import grant_needs_history
+    options = tree.data["options"]
+    if (not total or total > 32 or not options or tree.limit_issue or any(row["unexamined"] for row in options)
+            or grant_needs_history(evaluation.grant, "acquisition", evaluation.learned_at)):
+        return
+    lower = min(len({item.trait_id for item in route}) for route in _joint_routes(groups, 0, total))
+    if not lower:
+        return
+    for option in options:
+        if (root["id"] in option["fixed_issue_ids"] and not option["downstream_issue_ids"]
+                and len(option["edits"]) == lower):
+            option["cost"]["minimum"] = "proved"
+            option["cost"]["assumptions"].append(
+                f"Every passing route needs at least {lower} distinct exact-time rating "
+                f"{'change' if lower == 1 else 'changes'} for this holder. Compared {total} acquisition "
+                f"{'combination' if total == 1 else 'combinations'} with access, rules and awards fixed. "
+                "This minimum covers the displayed checks only. Evidence and save validation are still required.")
+
+
+def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None, route_page=None, operational_goals=None, compare_cost=False):
     pinned = {item["revision_id"] for item in evaluation.rules}
     revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
     if route_page is not None:
@@ -107,7 +128,14 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
     ).values_list("pk", "name"))
     names = {str(key): value for key, value in names.items()}
     from .wiki_repair_conditions import FixedRatingConstraints
-    fixed = FixedRatingConstraints(evaluation, traits, tree.data["base_edit"]) if fixed_constraints else None
+    fixed = FixedRatingConstraints(evaluation, traits, tree.data["base_edit"], operational_goals or ()) if fixed_constraints else None
+    if fixed and purpose == "acquisition" and operational_goals is not None:
+        from .wiki_operational_rules import check_status
+        for identity, row in fixed.available.items():
+            tree.data["reasons"].append({"id": str(uuid4()), "code": "SELECTED_COMPLIANCE_GOAL" if identity in fixed.selected else "AVAILABLE_COMPLIANCE_GOAL",
+                "actual": {"kind": "text", "value": f"{row.revision.family.entry.name} · {check_status(row.result)} at time {row.tick}"},
+                "clause": None, "expected": None, "parents": [], "evidence": [_ref(identity, "operational_evaluation"),
+                    _ref(row.revision_id, "definition_revision")]})
     groups = []
     for plan, award in plans:
         result = check_ratings(plan, ratings.get, award)
@@ -191,7 +219,7 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
             if fixed and changes:
                 from .wiki_operational_rules import evaluate_operational
                 for check, reads in fixed.dependents:
-                    if not reads & changes.keys():
+                    if not reads & changes.keys() and str(check.pk) not in fixed.selected:
                         continue
                     if not remaining_checks():
                         children.append(tree.issue("REPAIR_CHECK_SCOPE_UNFINISHED", "Dependent rating checks remain unexamined in this bounded preview."))
@@ -201,12 +229,14 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                             check.revision.definition, {"subject": {"id": str(evaluation.grant.character_id),
                                 "kind": check.revision.definition["roles"]["subject"]}}, evaluation.learned_at,
                             tree.data["base_edit"], rating_overlay=overlay)
-                    if applicability == "applies" and result != {"kind": "boolean", "value": True}:
+                    if (applicability == "applies" and result != {"kind": "boolean", "value": True}
+                            or applicability != "applies" and str(check.pk) in fixed.selected):
                         feasibility = check.revision.definition["purpose"] == "feasibility"
                         children.append(tree.issue("FIXED_FEASIBILITY_UNRESOLVED" if feasibility else "DEPENDENT_COMPLIANCE_UNRESOLVED",
                             "A fixed feasibility condition would fail or remain unresolved." if feasibility
                             else "A dependent compliance finding would fail or remain unresolved.",
-                            _ref(check.pk, "operational_evaluation"), _ref(check.revision_id, "definition_revision")))
+                            _ref(check.pk, "operational_evaluation"), _ref(check.revision_id, "definition_revision"),
+                            *(_ref(trait, "trait") for trait in sorted(reads & changes.keys()))))
             description = " · ".join(labels)
             if fixed_constraints and len(minima) > 1:
                 description = "All required · " + description
@@ -224,7 +254,7 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                              else ("All recorded acquisition rules pass with these proposed values." if purpose == "acquisition"
                                    else "The recorded continuing-eligibility rules pass with these interval values.")]
             if fixed_conditions:
-                assumptions.append("The listed feasibility conditions are fixed at the grant date; the numeric region is conditional on the other proposed ratings." if purpose == "acquisition"
+                assumptions.append("The listed checks are fixed at the grant date. The numeric region depends on the other proposed ratings." if purpose == "acquisition"
                     else "The listed feasibility conditions and numeric regions are checked at the interval start; their other dates still need review.")
             if fixed:
                 assumptions.append("Saved ratings permit at most 15 digits before the decimal point and 9 after it. Proposed values still require evidence.")
@@ -240,6 +270,8 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
             for option in tree.data["options"][first_option:]:
                 option["unexamined"].append("Other joint combinations are outside this page." if start else
                     "Additional joint rating combinations remain outside the first 32 explored combinations.")
+    if compare_cost and fixed and fixed.complete and groups:
+        _mark_rating_minima(tree, root, evaluation, groups, total)
 
 
 def _replacement_grants(grant, tick):
@@ -294,9 +326,10 @@ def _end_access(tree, root, evaluation, start):
     if len(assignments) > 16:
         option["unexamined"].append("More assignments may depend on this grant after the first sixteen.")
     annotate_replacements(tree, contexts)
+    return option
 
 
-def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None, route_page=None):
+def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None, route_page=None, operational_goals=None):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -320,7 +353,17 @@ def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, st
             _ref(evaluation.grant_id, "grant"),
         )
         tree.data["root_issue_ids"].append(root["id"])
-        _rating_repairs(tree, root, evaluation, fixed_constraints, account_id, proposed_ratings, route_page=route_page)
+        _rating_repairs(tree, root, evaluation, fixed_constraints, account_id, proposed_ratings,
+            route_page=route_page, operational_goals=operational_goals,
+            compare_cost=keep_access and operational_goals is not None)
         if not keep_access:
-            _end_access(tree, root, evaluation, max(start, evaluation.grant.learned_at))
+            ending = _end_access(tree, root, evaluation, max(start, evaluation.grant.learned_at))
+            if operational_goals:
+                from .wiki_operational_rules import check_status
+                from .models import WikiRuleEvaluation
+                for check in WikiRuleEvaluation.objects.filter(pk__in=operational_goals):
+                    if check_status(check.result) != "passed":
+                        child = tree.issue("SELECTED_COMPLIANCE_UNRESOLVED",
+                            "Ending access does not correct this selected rating check.", _ref(check.pk, "operational_evaluation"))
+                        ending["downstream_issue_ids"].append(child["id"])
         return tree.data

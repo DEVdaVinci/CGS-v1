@@ -8,7 +8,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from cgs.worlds.models import (MutationReceipt, WikiAbilityAssignment, WikiAssertion, WikiEvent, WikiLearnedAbility,
     WikiRetentionRepairApplication, WikiRuleWork, WikiWorld, World, WikiAssertionEventBoundary,
-    WikiAppliedTransitionEnd, WikiGrantTemporalProof, WikiRuleEvaluation)
+    WikiAppliedTransitionEnd, WikiGrantTemporalProof, WikiRuleEvaluation, WikiRepairApplication)
 from cgs.worlds.services import create_world
 from cgs.worlds.test_wiki_retention_repairs import RetentionRepairTests
 from cgs.worlds.test_wiki_retention_source_repairs import RetentionSourceRepairTests
@@ -40,6 +40,11 @@ def audit(data):
     grant = WikiLearnedAbility.objects.get(pk=data['grant'], character__wiki_id=world.pk)
     peer = WikiLearnedAbility.objects.get(pk=data['peer_grant'], character__wiki_id=world.pk) if data.get('peer_grant') else None
     return {'head': WikiWorld.objects.get(pk=world.pk).edit_counter,
+        **({'route_work': [{'page': row.payload['request']['route_page'], 'id': str(row.pk), 'state': row.state}
+             for row in WikiRuleWork.objects.filter(wiki_id=world.pk, principal=owner, kind='preview_repair_ranges')
+             .order_by('created_at')]} if data.get('mode') == 'routes' else {}),
+        **({'grant_repairs': list(WikiRepairApplication.objects.filter(base_evaluation__grant=grant).values())}
+           if data.get('mode') == 'goals' else {}),
         'receipts': MutationReceipt.objects.filter(world=world).count(),
         'grant': WikiLearnedAbility.objects.filter(pk=grant.pk).values().get(),
         'acquisition': list(grant.evaluations.order_by('pk').values()),
@@ -68,7 +73,7 @@ if mode == 'audit':
     data = json.loads(os.environ['CGS_E2E_RETENTION_DATA'])
     print('CGS_RETENTION_REPAIR=' + json.dumps(audit(data), default=str), flush=True)
 else:
-    assert mode in ('routes', 'finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled', 'source-root', 'source-root-preserve')
+    assert mode in ('goals', 'routes', 'finite', 'missing', 'followup', 'actor', 'source-single', 'source-pair', 'source-flag', 'source-actor', 'inherited-combined', 'inherited-flag', 'inherited-actor', 'inherited-coupled', 'source-root', 'source-root-preserve')
     title = 'Continuing repairs ' + mode + ' ' + uuid4().hex[:8]
     unused, created = create_world(owner.pk, uuid4(), title)
     fixture = ActorActivationTests() if mode in ('actor', 'source-actor', 'inherited-actor') else CoupledSourceRepairTests() if mode == 'inherited-coupled' else InheritedSourceRepairTests() if mode.startswith('inherited-') else RootSourceRepairTests() if mode == 'source-root-preserve' else RetentionSourceRepairTests() if mode.startswith('source-') else RetentionRepairTests()
@@ -78,7 +83,7 @@ else:
     fixture.browser.force_login(owner)
     fixture.token = fixture.browser.get('/api/v1/session').json()['csrf_token']
     data = {'mode': mode, 'title': title, 'world': fixture.world, 'assignments': []}
-    if mode == 'routes':
+    if mode in ('routes', 'goals'):
         from cgs.worlds.models import WikiRuleRevision
         from types import MethodType
         def settle(self, command):
@@ -91,9 +96,14 @@ else:
                     return response.json()['record_id']
             raise AssertionError('Route fixture did not settle')
         fixture.apply = MethodType(settle, fixture)
-        ability, holder, _, _, source, grant_id, _, _ = fixture._repair_fixture()
+        ability, holder, _, trait, source, grant_id, _, _ = fixture._repair_fixture()
+        if mode == 'goals':
+            from cgs.worlds.test_wiki_repair_ranges import RepairRangeTests
+            _, data['check'] = RepairRangeTests.constraint(fixture, holder, trait,
+                call('O03.GE', RepairRangeTests.rating(fixture, trait), quantity('12', 'rating_level')),
+                source, purpose='compliance', policy='flag')
         original = WikiRuleRevision.objects.get(family__entry_id=ability, definition__purpose='acquisition')
-        for group in range(6):
+        for group in range(6 if mode == 'routes' else 0):
             definition = deepcopy(original.definition)
             definition['family'] = str(uuid4())
             definition['expression']['operator'] = 'O05'
@@ -153,10 +163,17 @@ else:
             peer_grant=str(grants[1].pk), peer_fact=str(WikiAssertion.objects.get(entry_id=peer_holder, field='actual_rating').pk), threshold='10')
     elif mode == 'followup':
         grant, base, source, replacement, assignment = fixture.ending_case()
+        from cgs.worlds.test_wiki_repair_ranges import RepairRangeTests
+        who = str(WikiLearnedAbility.objects.get(pk=replacement).character_id)
+        capacity = fixture.entry('Available hours', 'trait')
+        fixture.fact(who, 'actual_rating', '1', qualifier_id=capacity)
+        _, data['availability'] = RepairRangeTests.constraint(fixture, who, capacity,
+            call('O03.GE', RepairRangeTests.rating(fixture, capacity), quantity('1', 'rating_level')),
+            source, purpose='compliance', tick=4)
         event = fixture.apply({'op': 'record_event', 'name': 'Earlier witnessed Ward Step', 'tick': 2,
             'ability_use': {'ability_id': str(grant.ability_id), 'actor_id': str(grant.character_id)}})
         data.update(holder=str(grant.character_id), holder_name='Tarin', source=source, replacement=replacement,
-            replacement_holder=str(WikiLearnedAbility.objects.get(pk=replacement).character_id),
+            replacement_holder=who,
             assignments=[assignment], event=event, threshold='1')
     elif mode == 'source-root-preserve':
         grant, base, earlier, later = fixture.higher_passed_case()

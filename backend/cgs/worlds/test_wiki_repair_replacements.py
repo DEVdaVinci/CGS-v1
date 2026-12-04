@@ -79,6 +79,52 @@ class RepairReplacementTests(TransactionTestCase):
         self.assertEqual(len(choices), 1)
         return choices[0]
 
+    def test_cancellation_and_reassignment_are_one_final_slot_even_with_a_flag(self):
+        case = self.replacement_case()
+        tree = self.preview(case)
+        ending, target = self.reassign(case, tree)["edits"]
+        cancel = next(row for row in tree["options"] if row["description"] == "Cancel assignment")["edits"][-1]
+        before = self.state(case)
+        for edits in ([ending, cancel, target], [ending, target, cancel]):
+            result = self.post({**case["command"], "edits": edits, "policy": "flag"})
+            self.assertEqual(result.status_code, 422, result.json())
+            self.assertIn("DUPLICATE_REPAIR_EDIT", str(result.json()))
+            self.assertEqual(self.state(case), before)
+
+    def test_reassignment_uses_only_current_selected_checks_for_the_replacement_and_time(self):
+        from .test_wiki_repair_ranges import RepairRangeTests
+        case = self.replacement_case()
+        who = str(case["candidate"].character_id)
+        trait = self.entry("Roster capacity", "trait")
+        self.fact(who, "actual_rating", "1", qualifier_id=trait)
+        def assessment(threshold, tick=4):
+            return RepairRangeTests.constraint(self, who, trait, call("O03.GE", RepairRangeTests.rating(self, trait),
+                quantity(threshold, "rating_level")), case["source"], purpose="compliance", policy="flag", tick=tick)[1]
+        available, authorized, failed, wrong_time = assessment("1"), assessment("0"), assessment("2"), assessment("1", 5)
+        tree = self.preview(case)
+        choice = self.reassign(case, tree)
+        self.assertIn(available, str(tree["reasons"]))
+        self.assertNotIn(wrong_time, str(tree))
+        target = {"assignment": case["assignments"][0], "grant": str(case["candidate"].pk)}
+        def plan(check):
+            return {**case["command"], "version": 2, "edits": choice["edits"],
+                "replacement_checks": [{**target, "role": "availability", "evaluation": check},
+                    {**target, "role": "authorization", "evaluation": authorized}]}
+        before = self.state(case)
+        for check, expected in ((wrong_time, 404), (failed, 422)):
+            result = self.post(plan(check))
+            self.assertEqual(result.status_code, expected, result.json())
+            self.assertEqual(self.state(case), before)
+        mismatch = plan(available)
+        mismatch["replacement_checks"][0]["grant"] = case["grant"]
+        self.assertEqual(self.post(mismatch).status_code, 422)
+        self.assertEqual(self.state(case), before)
+        saved = self.apply(plan(available))
+        repair = next(row for row in self.article(case["holder"], 4)["learned_abilities"][0]["repairs"] if row["id"] == saved)
+        self.assertEqual({(row["role"], row["after"], row["status"]) for row in repair["replacement_checks"]},
+            {("availability", available, "passed"), ("authorization", authorized, "passed")})
+        self.assertEqual(str(WikiAbilityAssignment.objects.get(pk=case["assignments"][0]).grant_id), target["grant"])
+
     def test_failed_retention_does_not_redefine_an_active_access_assignment(self):
         self.assert_active_reassignment("failed")
 

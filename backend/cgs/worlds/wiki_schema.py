@@ -522,6 +522,18 @@ class WikiGrantRepairQuery(StrictSerializer):
         return result
 
 
+class SelectedGrantRepairQuery(WikiGrantRepairQuery):
+    operational_goals = serializers.JSONField(required=False, binary=True)
+
+    def validate_operational_goals(self, value):
+        if not isinstance(value, list) or len(value) > 64:
+            raise serializers.ValidationError("Select up to 64 saved operational checks.")
+        identities = [str(WikiRef().run_validation(item)) for item in value]
+        if len(set(identities)) != len(identities):
+            raise serializers.ValidationError("Select each check once.")
+        return sorted(identities)
+
+
 class WikiRetentionRepairQuery(WikiGrantRepairQuery):
     goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
     repair_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
@@ -530,7 +542,7 @@ class WikiRetentionRepairQuery(WikiGrantRepairQuery):
 class WikiRetentionRepairHistoryQuery(StrictSerializer):
     base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
     after = WikiRef(required=False)
-    reader_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
+    reader_version = serializers.IntegerField(min_value=1, max_value=3, default=1)
 
 
 class WikiSearchQuery(StrictSerializer):
@@ -1294,15 +1306,22 @@ class ApplyRetentionRepair(StrictSerializer):
     version = serializers.JSONField()
     base_evaluation = WikiRef()
     edits = serializers.JSONField()
+    replacement_checks = serializers.JSONField(required=False)
     source = serializers.JSONField(required=False)
     policy = serializers.ChoiceField(choices=("strict", "flag"))
     goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
     branch = WikiRef(required=False)
 
     def validate(self, value):
-        from .wiki_rule_wire import retention_repair_validator, within_rule_shape_limits
+        from .wiki_rule_wire import retention_repair_validator, rule_validator, within_rule_shape_limits
         shape = {"expected_edit": 0, "command": value}
         version = value["version"]
+        if version == 3:
+            # Version 3 adds dated checks to the exact v2 edit vocabulary.
+            if not within_rule_shape_limits(shape) or not rule_validator("ReplacementChecks").is_valid(value.get("replacement_checks")):
+                raise serializers.ValidationError("Choose the replacement checks for this assignment.")
+            shape["command"] = {key: item for key, item in value.items() if key != "replacement_checks"}
+            shape["command"]["version"] = version = 2
         message = "RetentionRepairSaveV2" if version == 2 else "RetentionRepairSave"
         if version not in (1, 2) or not within_rule_shape_limits(shape) or not retention_repair_validator(message, version).is_valid(shape):
             raise serializers.ValidationError("Provide a supported versioned continuing-eligibility repair with typed edits.")

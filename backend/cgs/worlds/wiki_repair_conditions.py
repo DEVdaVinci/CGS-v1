@@ -176,18 +176,24 @@ def region_label(region):
 
 
 class FixedRatingConstraints:
-    def __init__(self, evaluation, traits, base_edit):
+    def __init__(self, evaluation, traits, base_edit, operational_goals=()):
         self.holder = str(evaluation.grant.character_id)
         query = WikiRuleEvaluation.objects.filter(subject_id=self.holder, tick=evaluation.learned_at,
             source_edit__lte=base_edit, revision__family__entry__wiki_id=evaluation.grant.character.wiki_id)
         latest = query.order_by("check_id", "-source_edit", "id").distinct("check_id").values("pk")
         candidates = query.filter(pk__in=Subquery(latest), revision__definition__purpose__in=("feasibility", "compliance"),
             result__applicability="applies", dependencies__contains=[{"subject": {"id": self.holder}, "field": "actual_rating"}])
-        rows = list(candidates.select_related("revision__family").order_by("id")[:65])
+        rows = list(candidates.select_related("revision__family__entry").order_by("id")[:65])
         self.complete = len(rows) <= 64
         self.dependents = [(row, read_traits(row.revision.definition["expression"], self.holder)) for row in rows[:64]]
         self.dependents = [(row, reads) for row, reads in self.dependents if reads & traits]
-        self.rows = [(row, reads) for row, reads in self.dependents if row.revision.definition["purpose"] == "feasibility"]
+        self.selected = set(operational_goals)
+        self.available = {str(row.pk): row for row, _ in self.dependents if row.revision.definition["purpose"] == "compliance"}
+        if not self.selected <= self.available.keys():
+            from cgs.api import resource_unavailable
+            raise resource_unavailable()
+        self.rows = [(row, reads) for row, reads in self.dependents
+                     if row.revision.definition["purpose"] == "feasibility" or str(row.pk) in self.selected]
 
     def requirements(self, traits=None):
         result = []
