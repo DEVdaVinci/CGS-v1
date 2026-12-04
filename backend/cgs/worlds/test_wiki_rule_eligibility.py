@@ -64,6 +64,15 @@ class RatingEligibilityTests(TestCase):
                 self.assertEqual(result.status, expected)
                 self.assertEqual([check.actual for check in result.checks], [ratings[a], ratings[b]])
 
+    def test_intentional_trait_reuse_remains_valid_for_two_distinct_clauses(self):
+        expression = ward_step_expression()
+        first, second = [term["args"][0]["bindings"]["qualifier"]["value"]["ref"] for term in expression["args"]]
+        second["id"] = first["id"]
+        result = evaluate_rating_requirements(expression, {first["id"]: Decimal(10)}.__getitem__)
+        self.assertEqual(result.status, "passed")
+        self.assertEqual([check.actual for check in result.checks], [Decimal(10), Decimal(10)])
+        self.assertEqual(len({check.requirement.clause for check in result.checks}), 2)
+
     def test_incompatible_threshold_stops_before_rating_reads(self):
         expression = ward_step_expression()
         expression["args"][1]["args"][1]["value"]["unit"] = "Focus"

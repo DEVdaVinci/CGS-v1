@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { Actions, type FormActions } from './wiki-forms'
 import { ExpressionEditor, RuleResult, type Expr } from './wiki-operational-rules'
 import { inputNode } from './wiki-mechanism-types'
-import { canPerformEvent, getWikiEventRules, isWikiActor, type WikiEntry, type WikiEvent, type WikiField, type WikiRatingRule, type WikiRuleCandidate, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
+import { canPerformEvent, getWikiAssociationReview, getWikiEventRules, isWikiActor, type WikiAssociationReview, type WikiEntry, type WikiEvent, type WikiField, type WikiRatingRule, type WikiRuleCandidate, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
 
 const eventRoles = { performer: 'Performer', participant: 'Participant', target: 'Target', place: 'Place', item: 'Item',
   behavior: 'Recorded behavior', purpose: 'Purpose', fulfillment: 'Fulfillment', backstory: 'Backstory', era: 'Era', used_ability: 'Used ability', ability_actor: 'Ability performer' }
@@ -174,6 +174,27 @@ function TypedInputs({ values, entries }: { values?: Record<string, WikiRuleValu
   return <>{Object.entries(values ?? {}).map(([name, value]) => <span key={name}>{name}: {show(value)} </span>)}</>
 }
 
+function AmendmentEvidence({ worldId, reviewId, entries }: { worldId: string; reviewId: string; entries: WikiEntry[] }) {
+  const [review, setReview] = useState<WikiAssociationReview>()
+  const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  async function open() {
+    setStatus('loading')
+    try {
+      setReview(await getWikiAssociationReview(worldId, reviewId))
+      setStatus('idle')
+    } catch {
+      setStatus('failed')
+    }
+  }
+  if (review) return <p>Originally proposed <Binding values={review.proposal?.bindings} entries={entries} /></p>
+  return <>
+    <button type="button" className="button secondary" disabled={status === 'loading'} onClick={() => { void open() }}>
+      {status === 'loading' ? 'Loading original proposal' : 'View original proposal'}
+    </button>
+    {status === 'failed' && <p role="alert">Could not load the original proposal. Try again.</p>}
+  </>
+}
+
 export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worldId: string; event: WikiEvent; entries: WikiEntry[];
   onReview?: (candidate?: WikiRuleCandidate) => void }) {
   const [data, setData] = useState(event.rule_discovery)
@@ -218,6 +239,7 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
     {!!data.reviews.length && <details><summary>Rule review history</summary>{data.reviews.map(review => <div key={review.id}>
       <p>{review.decision} · Revision {review.source_edit} · {review.rationale}</p>
       <p>Before <Binding values={review.before.bindings} entries={entries} /><TypedInputs values={review.before.inputs} entries={entries} /> → After <Binding values={review.after.bindings} entries={entries} /><TypedInputs values={review.after.inputs} entries={entries} /></p>
+      {review.decision === 'amend' && <AmendmentEvidence worldId={worldId} reviewId={review.id} entries={entries} />}
     </div>)}{(data.review_offset ?? 0) > 0 && <button type="button" className="button secondary" disabled={paging}
       onClick={() => { void loadPage(offset, Math.max(0, (data.review_offset ?? 0) - 100)) }}>Newer decisions</button>}
     {data.more_reviews && <button type="button" className="button secondary" disabled={paging}
@@ -226,15 +248,27 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
 }
 
 export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: FormActions & { event: WikiEvent; candidate?: WikiRuleCandidate; entries: WikiEntry[] }) {
-  const [decision, setDecision] = useState<'accept' | 'reject' | 'independent'>(candidate && ['add', 'correct', 'remove'].includes(candidate.action) ? 'accept' : 'reject')
+  const [decision, setDecision] = useState<'accept' | 'reject' | 'independent' | 'amend'>(candidate && ['add', 'correct', 'remove'].includes(candidate.action) ? 'accept' : 'reject')
+  const [amendedId, setAmendedId] = useState('')
+  const alternatives = candidate ? event.rule_discovery?.candidates.filter(proposal =>
+    proposal.id !== candidate.id && proposal.rule.id === candidate.rule.id &&
+    proposal.before.id === candidate.before.id && ['add', 'correct'].includes(proposal.action)) ?? [] : []
+  const amended = alternatives.find(proposal => proposal.id === amendedId)
   const canKeepBoth = candidate?.action === 'correct' && candidate.evidence.ambiguous &&
     Object.entries(candidate.bindings).some(([role, value]) => candidate.before.bindings?.[role]?.id !== value.id)
   const [restart, setRestart] = useState(false)
   return <form className="wiki-form" aria-label="Review discovered rule" onSubmit={eventForm => {
     eventForm.preventDefault()
-    if (candidate) actions.onSave({ op: 'review_rule_candidate', candidate_id: candidate.id,
-      ...(decision === 'independent' ? { decision: 'accept' as const, independent: true } : { decision }),
-      rationale: String(new FormData(eventForm.currentTarget).get('rationale') ?? '') })
+    const rationale = String(new FormData(eventForm.currentTarget).get('rationale') ?? '')
+    if (candidate) {
+      if (decision === 'amend') {
+        if (amended) actions.onSave({ op: 'review_association', version: 1, proposal: candidate.id, decision,
+          bindings: amended.bindings, reason: rationale })
+      } else {
+        actions.onSave({ op: 'review_rule_candidate', candidate_id: candidate.id,
+          ...(decision === 'independent' ? { decision: 'accept' as const, independent: true } : { decision }), rationale })
+      }
+    }
     else if (restart) actions.onSave({ op: 'restart_rule_discovery', event_id: event.id })
     else if (event.rule_discovery?.run) actions.onSave({ op: 'continue_rule_discovery', run_id: event.rule_discovery.run.id })
   }}><h2>{candidate ? 'Review discovered rule' : 'Continue event discovery'}</h2><p>{event.name}</p>
@@ -250,10 +284,21 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
       <label className="field">Review decision<select value={decision} disabled={actions.busy} onChange={event => setDecision(event.currentTarget.value as typeof decision)}>
         {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">{canKeepBoth ? 'Replace the saved binding' : 'Accept proposed association'}</option>}
         {canKeepBoth && <option value="independent">Keep both as independent applications</option>}
+        {!!alternatives.length && <option value="amend">Amend to another assignment</option>}
         <option value="reject">Reject suggestion</option>
       </select></label>
       {decision === 'independent' && <p>Explain why the rule applies separately to both. Each will keep its own finding.</p>}
-      <label className="field">Review reason<textarea name="rationale" required={decision === 'independent'} maxLength={1000} /></label>
+      {decision === 'amend' && <><label className="field">Amended assignment<select required value={amendedId}
+        disabled={actions.busy} onChange={change => setAmendedId(change.currentTarget.value)}>
+        <option value="">Choose an eligible assignment</option>
+        {alternatives.map(proposal => <option key={proposal.id} value={proposal.id}>
+          {Object.entries(proposal.bindings).map(([role, value]) => role + ': ' +
+            (entries.find(entry => entry.id === value.id)?.name ?? 'Record')).join(', ')}
+        </option>)}
+      </select></label>
+      {amended?.evidence.result && <RuleResult result={amended.evidence.result} entries={entries} />}</>}
+      <label className="field">Review reason<textarea name="rationale" required={decision === 'independent' || decision === 'amend'}
+        maxLength={decision === 'amend' ? 2048 : 1000} /></label>
     </> : <><p>The next bounded batch resumes against the same source. Choose a new analysis when the source changed; earlier evidence stays in History.</p>
       <label className="field">Discovery source<select value={restart ? 'new' : 'existing'} disabled={actions.busy} onChange={change => setRestart(change.currentTarget.value === 'new')}>
         <option value="existing">Resume the existing source</option><option value="new">Start a new analysis from the current source</option>

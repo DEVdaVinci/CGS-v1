@@ -810,7 +810,7 @@ class WikiRuleAssociationReview(CreatedRecord):
     candidate = models.ForeignKey(WikiRuleCandidate, on_delete=models.RESTRICT, null=True, related_name="reviews")
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.RESTRICT)
     decision = models.CharField(max_length=8)
-    rationale = models.CharField(max_length=1000, blank=True)
+    rationale = models.CharField(max_length=2048, blank=True)
     source_edit = models.PositiveBigIntegerField()
     before = models.JSONField()
     after = models.JSONField()

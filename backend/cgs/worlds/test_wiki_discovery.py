@@ -133,8 +133,15 @@ class DiscoveryTests(TransactionTestCase):
         evaluations = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
         self.assertFalse(evaluations.filter(subject_id=unrelated).exists())
         for item, passed in ((over, False), (exact, True)):
-            result = evaluations.filter(subject_id=item).latest("source_edit").result
-            self.assertEqual(result["outcome"]["value"], {"kind": "boolean", "value": passed})
+            saved = evaluations.filter(subject_id=item).latest("source_edit")
+            self.assertEqual(saved.result["outcome"]["value"], {"kind": "boolean", "value": passed})
+            lookup = self.browser.get(self.path + "/evaluations/" + str(saved.pk))
+            self.assertEqual(lookup.status_code, 200, lookup.json())
+            self.assertEqual(lookup.json()["evaluation"]["result"], saved.result)
+            self.assertEqual(lookup.json()["purpose"], "operational")
+            outsider, _ = self.sign_in(fixtures.provision("evaluation-outsider-" + str(passed)))
+            unavailable = outsider.get(self.path + "/evaluations/" + str(saved.pk))
+            self.assertEqual(unavailable.status_code, 404, unavailable.json())
 
     @override_settings(WIKI_VALIDATION_BATCH=1)
     def test_direct_scope_work_retains_cursor_and_publishes_only_when_complete(self):
@@ -150,6 +157,13 @@ class DiscoveryTests(TransactionTestCase):
         self.assertEqual(response.status_code, 202, response.json())
         job = response.json()["record_id"]
         receipt = response.json()["receipt_id"]
+        work_url = self.path + "/rule-work/" + job
+        status = self.browser.get(work_url)
+        self.assertEqual(status.status_code, 200, status.json())
+        self.assertEqual(status.json()["receipt"], receipt)
+        self.assertEqual(status.json()["source_edit"], head)
+        outsider, _ = self.sign_in(fixtures.provision("direct-work-outsider"))
+        self.assertEqual(outsider.get(work_url).status_code, 404)
         saw_direct_checkpoint = False
         for _ in range(20):
             self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
@@ -586,7 +600,7 @@ class DiscoveryTests(TransactionTestCase):
 
         owner_settings = dict(connection.settings_dict)
         old = [("worlds", "0072_signal_delivery")]
-        current = [("worlds", "0073_rule_applications")]
+        current = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
         with AuthorityPreviewTests.runtime(self) as (admin, _, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=owner_settings["NAME"])
             runtime_settings = dict(connection.settings_dict)
@@ -639,9 +653,12 @@ class DiscoveryTests(TransactionTestCase):
                 plural = stored(event)
                 self.assertEqual(len(plural[0]), 2)
                 with schema_owner():
+                    application_schema = [("worlds", "0073_rule_applications")]
+                    MigrationExecutor(connection).migrate(application_schema)
                     with self.assertRaisesMessage(RuntimeError, "Multiple rule applications"):
                         MigrationExecutor(connection).migrate(old)
-                    self.assertFalse(MigrationExecutor(connection).migration_plan(current))
+                    self.assertFalse(MigrationExecutor(connection).migration_plan(application_schema))
+                    MigrationExecutor(connection).migrate(current)
                 self.assertEqual(stored(event), plural)
                 reopened = self.browser.get(self.path + "/timeline")
                 self.assertEqual(reopened.status_code, 200, reopened.json())
@@ -669,6 +686,74 @@ class DiscoveryTests(TransactionTestCase):
         self.assertEqual(self.post(command, browser=browser, token=token).status_code, 404)
         self.assertEqual(WikiRuleAssociationReview.objects.filter(candidate=candidate).count(), 1)
         self.assertEqual(WikiEvent.objects.get(pk=event).name, "Untagged crossing")
+
+    def test_v1_association_amendment_preserves_original_proposal_and_replays_receipt(self):
+        from .wiki_schema import WikiWriteInput
+
+        original = {"expected_edit": 18, "command": {"op": "review_association", "version": 1,
+            "proposal": "00000000-0000-4000-8000-000000000023", "decision": "amend",
+            "bindings": {"traveler": {"id": "00000000-0000-4000-8000-000000000003", "kind": "character"}},
+            "reason": "Event identifies the traveler."}}
+        self.assertTrue(rule_validator("Save").is_valid(original))
+        writer = WikiWriteInput(data=original)
+        self.assertTrue(writer.is_valid(), writer.errors)
+
+        self.setup_crossing()
+        event = self.crossing_event(performer_ids=[self.traveler, self.teller], manual_rules=[])
+        while self.edit < 18:
+            self.entry(f"Evidence ledger {self.edit}", "source")
+        self.assertEqual(self.edit, 18)
+        missing = self.post(original["command"], expected=18)
+        self.assertEqual(missing.status_code, 404, missing.json())
+        run = WikiDiscoveryRun.objects.filter(event_id=event).latest("source_edit")
+        proposals = run.candidates.filter(rule_revision__family_id=self.b[1]["family"])
+        proposed = proposals.get(bindings__subject__id=self.teller)
+        chosen = proposals.get(bindings__subject__id=self.traveler)
+        invalid = {**original["command"], "proposal": str(proposed.pk),
+            "bindings": {"subject": {"id": self.border, "kind": "character"}}}
+        self.assertEqual(self.post(invalid, expected=18).status_code, 422)
+        self.assertFalse(WikiEventRuleAssociation.objects.filter(event_id=event).exists())
+        command = {**original["command"], "proposal": str(proposed.pk), "bindings": chosen.bindings,
+            "reason": (original["command"]["reason"] + " ") * 50, "branch": self.world}
+        self.assertGreater(len(command["reason"]), 1000)
+        self.assertEqual(self.post({**command, "branch": str(uuid4())}, expected=18).status_code, 404)
+        key = uuid4()
+        accepted = self.post(command, expected=18, key=key)
+        self.assertEqual(accepted.status_code, 200, accepted.json())
+        self.assertEqual(self.post(command, expected=18, key=key).json(), accepted.json())
+        self.assertEqual(self.post(command, expected=18).status_code, 409)
+        self.assertEqual(self.post({**command, "version": 2}, expected=19).status_code, 400)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, 19)
+        review = WikiRuleAssociationReview.objects.get(pk=accepted.json()["record_id"])
+        self.assertEqual(review.decision, "amend")
+        self.assertEqual(review.candidate_id, proposed.pk)
+        self.assertEqual(review.after["amended_proposal_id"], str(chosen.pk))
+        self.assertEqual(review.after["bindings"], chosen.bindings)
+        self.assertEqual(review.after["revision_id"], str(chosen.rule_revision_id))
+        self.assertEqual(review.rationale, command["reason"])
+        self.assertEqual(str(review.receipt_id), accepted.json()["receipt_id"])
+        self.assertEqual(WikiRuleAssociationReview.objects.filter(event_id=event).count(), 1)
+        url = self.path + "/association-reviews/" + str(review.pk)
+        read = self.browser.get(url)
+        self.assertEqual(read.status_code, 200, read.json())
+        self.assertEqual(read.json()["proposal"]["bindings"], proposed.bindings)
+        self.assertEqual(read.json()["after"]["bindings"], chosen.bindings)
+        self.assertEqual(read.json()["author_id"], str(self.owner.pk))
+        self.assertEqual(read.json()["receipt_id"], accepted.json()["receipt_id"])
+        revision = self.browser.get(self.path + f"/definitions/revisions/{chosen.rule_revision_id}")
+        pinned_url = self.path + f"/definitions/{self.b[1]['family']}/revisions/{chosen.rule_revision_id}"
+        self.assertEqual(revision.status_code, 200, revision.json())
+        self.assertEqual(self.browser.get(pinned_url).json(), revision.json())
+        other_family = pinned_url.replace(self.b[1]["family"], self.n[1]["family"])
+        self.assertEqual(self.browser.get(other_family).status_code, 404)
+        outsider, _ = self.sign_in(fixtures.provision("review-outsider"))
+        denied = outsider.get(url)
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(denied.json(), outsider.get(self.path + "/association-reviews/" + str(uuid4())).json())
+        application_schema = [("worlds", "0073_rule_applications")]
+        with self.assertRaisesMessage(RuntimeError, "Saved review reasons exceed the older length limit"):
+            MigrationExecutor(connection).migrate(application_schema)
+        self.assertEqual(WikiRuleAssociationReview.objects.get(pk=review.pk).rationale, command["reason"])
 
     def test_missing_scope_input_rechecks_and_keeps_original_result(self):
         self.setup_crossing()

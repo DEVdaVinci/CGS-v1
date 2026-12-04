@@ -567,6 +567,8 @@ export type WikiCommand =
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
   | { op: 'restart_rule_discovery'; event_id: string }
   | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string; independent?: boolean }
+  | { op: 'review_association'; version: 1; proposal: string; decision: 'amend';
+      bindings: WikiRuleCandidate['bindings']; reason: string }
   | { op: 'continue_rule_discovery'; run_id: string }
   | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
   | { op: 'record_property_modifier'; subject_id: string; property_id: string; operation: WikiPropertyModifier['operation'];
@@ -1034,6 +1036,14 @@ export type WikiEventDiscovery = { associations: WikiEventAssociation[];
     before: Partial<WikiEventAssociation>; after: Partial<WikiEventAssociation>; source_edit: number; receipt_id: string | null }[] }
 export function getWikiEventRules(worldId: string, eventId: string, offset = 0, reviewOffset = 0) {
   return request<WikiEventDiscovery>(wikiPath(worldId) + `/events/${encodeURIComponent(eventId)}/rules?offset=${offset}&review_offset=${reviewOffset}`)
+}
+export type WikiAssociationReview = WikiEventDiscovery['reviews'][number] & {
+  kind: 'association_review'; version: 1; author_id: string; event_id: string;
+  proposal: { bindings: WikiRuleCandidate['bindings']; revision_id: string; scope_revision_id: string } | null
+}
+export function getWikiAssociationReview(worldId: string, reviewId: string) {
+  return request<WikiAssociationReview>(wikiPath(worldId) + '/association-reviews/' + encodeURIComponent(reviewId),
+    { headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export type WikiPropertyRecord = { id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null;
   source_id: string; author_only: boolean; supersedes: string | null; replaced: boolean }

@@ -213,7 +213,7 @@ def save_rule_revision(wiki, command):
     return revision.pk, set()
 
 
-def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None):
+def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None, family_id=None):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -222,6 +222,8 @@ def read_rule_revision(world_id, account_id, revision_id, *, source_edit=None):
         revisions = WikiRuleRevision.objects.filter(
             pk=revision_id, family__entry__wiki_id=world_id,
         )
+        if family_id is not None:
+            revisions = revisions.filter(family_id=family_id)
         if source_edit is not None:
             revisions = revisions.filter(source_edit__lte=source_edit)
         revision = revisions.first()

@@ -7,6 +7,8 @@ from cgs.web import world_library
 from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftView
 from cgs.worlds.wiki_views import (
+    WikiAssociationReviewView,
+    WikiSavedEvaluationView,
     WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView, WikiGrantTemporalProofView, WikiWorkingHistoryView, WikiAuthorityEvidenceView, WikiAuthorityCatalogView, WikiResponseTemporalHistoryView, WikiResponsePreviewKeyView,
     WikiEventDiscoveryView, WikiResponsePreviewView, WikiResponseHistoryView, WikiGrantHistoryView, WikiOperationalHistoryView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
@@ -55,6 +57,8 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/operational-history", WikiOperationalHistoryView.as_view(), name="wiki-operational-history"),
     path("api/v1/worlds/<str:world_id>/wiki/grants/<str:grant_id>/history", WikiGrantHistoryView.as_view(), name="wiki-grant-history"),
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),
+    path("api/v1/worlds/<str:world_id>/wiki/association-reviews/<str:review_id>", WikiAssociationReviewView.as_view(), name="wiki-association-review"),
+    path("api/v1/worlds/<str:world_id>/wiki/evaluations/<str:evaluation_id>", WikiSavedEvaluationView.as_view(), name="wiki-saved-evaluation"),
     path("api/v1/worlds/<str:world_id>/wiki/grant-evaluations/<str:evaluation_id>/repairs",
          WikiGrantRepairView.as_view(), name="wiki-grant-repairs"),
     path("api/v1/worlds/<str:world_id>/wiki/retention-evaluations/<str:evaluation_id>/repairs",
@@ -63,6 +67,8 @@ urlpatterns = [
          WikiRetentionRepairHistoryView.as_view(), name="wiki-retention-repair-history"),
     path("api/v1/worlds/<str:world_id>/wiki/definitions/revisions/<str:revision_id>",
          WikiRuleRevisionView.as_view(), name="wiki-rule-revision"),
+    path("api/v1/worlds/<str:world_id>/wiki/definitions/<str:family_id>/revisions/<str:revision_id>",
+         WikiRuleRevisionView.as_view(), name="wiki-rule-family-revision"),
     path("api/v1/worlds/<str:world_id>/wiki/maps/uploads", WikiMapUploadView.as_view(), name="wiki-map-upload"),
     path("api/v1/worlds/<str:world_id>/wiki/maps/<str:map_id>/image", WikiMapImageView.as_view(), name="wiki-map-image"),
 ]

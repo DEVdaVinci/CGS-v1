@@ -227,6 +227,37 @@ test('discovers a missing event rule and repairs its actor binding through revie
   await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
   await expect(confirmed).toHaveCount(2)
   await plural.screenshot({ path: info.outputPath('reopened-scope-reconciliation.png') })
+
+  edit = (await (await page.request.get(wiki)).json()).edit_counter
+  const amendedId = await write({ op: 'record_event', name: 'Disputed traveler', tick: 0,
+    performer_ids: [ids.Attendant, ids.Traveler], behavior_ids: [ids['Controlled crossing']] })
+  await page.reload()
+  await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
+  const disputed = page.getByRole('article', { name: 'Disputed traveler', exact: true })
+  const initial = disputed.getByRole('region', { name: 'Missing rule for Border permit', exact: true })
+    .filter({ hasText: 'Proposed subject: Attendant' })
+  await initial.getByRole('button', { name: 'Review discovery', exact: true }).click()
+  const amend = page.getByRole('form', { name: 'Review discovered rule', exact: true })
+  await amend.getByRole('combobox', { name: 'Review decision', exact: true }).selectOption('amend')
+  await amend.getByRole('combobox', { name: 'Amended assignment', exact: true }).selectOption({ label: 'subject: Traveler' })
+  await amend.getByLabel('Review reason', { exact: true }).fill('The ledger identifies the traveler.')
+  await amend.getByRole('button', { name: 'Save rule review', exact: true }).click()
+  await expect(amend).toHaveCount(0)
+  await page.reload()
+  await expect(disputed.getByRole('region', { name: 'Association confirmed for Border permit', exact: true })).toHaveCount(1)
+  await disputed.getByRole('link', { name: 'Traveler', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
+  await disputed.getByText('Rule review history', { exact: true }).click()
+  await expect(disputed).toContainText('The ledger identifies the traveler.')
+  await disputed.getByRole('button', { name: 'View original proposal', exact: true }).click()
+  await expect(disputed).toContainText('Originally proposed subject: Attendant')
+  await expect(disputed).toContainText('After subject: Traveler')
+  await disputed.screenshot({ path: info.outputPath('reopened-amended-association.png') })
+  const historical = (await (await page.request.get(wiki + '/timeline')).json()) as WikiView
+  const amended = historical.timeline!.find(row => row.id === amendedId)!.rule_discovery!
+  expect(amended.associations).toHaveLength(1)
+  expect(amended.associations[0].bindings.subject.id).toBe(ids.Traveler)
+  expect(amended.reviews.find(row => row.decision === 'amend')?.receipt_id).toBeTruthy()
 })
 
 test('resumes bounded discovery and pages every inspected binding in the browser', async ({ page }, info) => {

@@ -12,7 +12,7 @@ from .wiki import wiki_access
 from .wiki_read_contract import project_wiki_read, require_compatible_reader
 from .wiki_rule_revisions import read_rule_revision
 from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, SelectedGrantRepairQuery, WikiAuthorQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
-from .wiki_discovery import read_event_discovery
+from .wiki_discovery import read_event_discovery, read_rule_review
 from .wiki_schema import DiscoveryPageQuery
 from .wiki_writes import save_wiki_change
 from .wiki_preview_work import start_preview, preview_result, resume_preview
@@ -421,11 +421,31 @@ class WikiEventDiscoveryView(CgsView):
             parse_id(event_id, "event_id"), **query.validated_data))
 
 
+class WikiSavedEvaluationView(CgsView):
+    def get(self, request, world_id, evaluation_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        _author_query(request)
+        from .wiki_rule_history import read_saved_evaluation
+        return Response(read_saved_evaluation(world_id, request.user.pk, parse_id(evaluation_id, "evaluation_id")))
+
+
+class WikiAssociationReviewView(CgsView):
+    def get(self, request, world_id, review_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        _author_query(request)
+        return Response(read_rule_review(world_id, request.user.pk, parse_id(review_id, "review_id")))
+
+
 class WikiRuleRevisionView(CgsView):
-    def get(self, request, world_id, revision_id):
+    def get(self, request, world_id, revision_id, family_id=None):
         _author_query(request)
         return Response(read_rule_revision(
             parse_id(world_id, "world_id"), request.user.pk, parse_id(revision_id, "revision_id"),
+            family_id=parse_id(family_id, "family_id") if family_id is not None else None,
         ))
 
 

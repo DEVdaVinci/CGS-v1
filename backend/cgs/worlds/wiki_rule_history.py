@@ -122,6 +122,36 @@ def operational_history_page(entry, base_edit, after=None, focus=None):
     return _page(operational_evidence_query(query), describe_check, base_edit, after, focus=focus)
 
 
+def read_saved_evaluation(world_id, account_id, evaluation_id):
+    from .wiki_authority_evidence import operational_evidence_query
+    from .wiki_operational_rules import describe_check
+    from .wiki_retention import describe_retention
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        source = WikiWorld.objects.filter(pk=world_id).values_list("edit_counter", flat=True).first()
+        if source is None:
+            raise resource_unavailable()
+        choices = (
+            ("operational", operational_evidence_query(WikiRuleEvaluation.objects.filter(
+                subject__wiki_id=world_id, revision__family__entry__wiki_id=world_id).select_related("revision__family")), describe_check),
+            ("acquisition", WikiGrantEvaluation.objects.filter(grant__character__wiki_id=world_id, grant__ability__wiki_id=world_id),
+                lambda row: {"id": str(row.pk), "source_edit": row.source_edit, "learned_at": row.learned_at,
+                    "source": row.source, "status": row.status, "rules": row.rules,
+                    "temporal_proof_id": str(row.temporal_proof_id) if row.temporal_proof_id else None}),
+            ("retention", WikiRetentionEvaluation.objects.filter(grant__character__wiki_id=world_id, grant__ability__wiki_id=world_id),
+                describe_retention),
+            ("response", WikiResponseEvaluation.objects.filter(emission__family__entry__wiki_id=world_id),
+                lambda row: {"id": str(row.pk), "check_id": str(row.check_id), "source_edit": row.source_edit,
+                    "tick": row.tick, "resource": row.result}),
+        )
+        for purpose, query, describe in choices:
+            rows = _page(query.filter(pk=evaluation_id, source_edit__lte=source), describe, source)["history"]
+            if rows:
+                return {"kind": "saved_evaluation", "version": 1, "purpose": purpose, "evaluation": rows[0]}
+        raise resource_unavailable()
+
+
 def _source(world_id, account_id, base_edit):
     wiki_access(world_id, account_id)
     wiki = WikiWorld.objects.get(pk=world_id)

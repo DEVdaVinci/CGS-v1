@@ -464,6 +464,8 @@ def refresh_event_discovery(wiki, command, record_id, account_id, impact=None):
 
 
 def review_rule_candidate(wiki, command, account_id):
+    if "review_branch" in command and command["review_branch"] != str(wiki.pk):
+        raise resource_unavailable()
     candidate = WikiRuleCandidate.objects.select_related("run__event", "rule_revision__family").filter(pk=command["candidate_id"], run__event__wiki=wiki).first()
     if candidate is None:
         raise resource_unavailable()
@@ -480,6 +482,21 @@ def review_rule_candidate(wiki, command, account_id):
     if _association(row) != candidate.before:
         raise CgsError(409, "STALE_RULE_BINDING", "The saved rule binding changed. Reopen the event.")
     before = _association(row)
+    applied = candidate
+    if command.get("review_version") == 1:
+        if not command["rationale"].strip():
+            reject("EMPTY_REVIEW_REASON", "Explain the review decision.")
+        requested = command["review_bindings"]
+        if command["decision"] == "amend":
+            eligible = [pk for pk, resolution in decisions.items() if resolution[0] in ("add", "correct")]
+            applied = run.candidates.filter(pk__in=eligible, bindings=requested, before=before).exclude(pk=candidate.pk).first()
+            if applied is None or applied.reviews.exists():
+                reject("INVALID_REVIEW_AMENDMENT", "Choose a different eligible assignment for this proposal.")
+            applied.action = decisions[applied.pk][0]
+        elif command["decision"] == "accept" and requested != candidate.bindings:
+            reject("INVALID_REVIEW_BINDING", "Accept the stored assignment or submit an explicit amendment.")
+        elif command["decision"] == "reject" and requested not in ({}, candidate.bindings):
+            reject("INVALID_REVIEW_BINDING", "Reject the stored assignment without changing its binding.")
     if command.get("independent"):
         if (command["decision"] != "accept" or candidate.action != "correct" or not row
                 or row.bindings == candidate.bindings or not candidate.evidence["ambiguous"]
@@ -487,18 +504,21 @@ def review_rule_candidate(wiki, command, account_id):
             reject("INVALID_INDEPENDENT_RULE", "Choose a different eligible participant and explain why both apply.")
         row = None
         before = {}
-    if command["decision"] == "accept":
-        if candidate.action not in ("add", "correct", "remove"):
+    if command["decision"] in ("accept", "amend"):
+        if applied.action not in ("add", "correct", "remove"):
             reject("UNRESOLVED_RULE_CANDIDATE", "Resolve the scope and binding before accepting this proposal.")
         row = row or WikiEventRuleAssociation(event=event, family=candidate.rule_revision.family)
-        if candidate.action != "remove":
-            row.revision, row.bindings, row.inputs = candidate.rule_revision, candidate.bindings, candidate.inputs
+        if applied.action != "remove":
+            row.revision, row.bindings, row.inputs = applied.rule_revision, applied.bindings, applied.inputs
         row.source_edit = wiki.edit_counter + 1
-        row.active = candidate.action != "remove"
+        row.active = applied.action != "remove"
         row.save()
+    after = _association(row)
+    if applied.pk != candidate.pk:
+        after["amended_proposal_id"] = str(applied.pk)
     review = WikiRuleAssociationReview.objects.create(event=event, candidate=candidate, author_id=account_id,
         decision=command["decision"], rationale=command["rationale"], source_edit=wiki.edit_counter + 1,
-        before=before, after=_association(row))
+        before=before, after=after)
     return review.pk, set()
 
 
@@ -596,10 +616,29 @@ def describe_event_discovery(event, offset=0, review_offset=0):
     return {"associations": associations, "run": {"id": str(run.pk), "source_edit": run.source_edit, "complete": run.complete,
         "checked": run.checked, "projected": len(candidates), "more_candidates": len(ordered) > offset + 100}, "candidates": candidates,
         "review_offset": review_offset, "more_reviews": event.rule_reviews.count() > review_offset + 100,
-        "reviews": [{"id": str(row.pk), "candidate_id": str(row.candidate_id) if row.candidate_id else None,
-            "decision": row.decision, "rationale": row.rationale, "before": row.before, "after": row.after,
-            "source_edit": row.source_edit, "receipt_id": str(row.receipt_id) if row.receipt_id else None}
+        "reviews": [describe_rule_review(row)
             for row in event.rule_reviews.order_by("-source_edit", "id")[review_offset:review_offset + 100]]}
+
+
+def describe_rule_review(row):
+    return {"id": str(row.pk), "candidate_id": str(row.candidate_id) if row.candidate_id else None,
+        "decision": row.decision, "rationale": row.rationale, "before": row.before, "after": row.after,
+        "source_edit": row.source_edit, "receipt_id": str(row.receipt_id) if row.receipt_id else None}
+
+
+def read_rule_review(world_id, account_id, review_id):
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        row = WikiRuleAssociationReview.objects.select_related("candidate").filter(
+            pk=review_id, event__wiki_id=world_id).first()
+        if row is None:
+            raise resource_unavailable()
+        proposal = row.candidate
+        return {"kind": "association_review", "version": 1, **describe_rule_review(row),
+            "author_id": str(row.author_id), "event_id": str(row.event_id),
+            "proposal": None if proposal is None else {"bindings": proposal.bindings, "before": proposal.before,
+                "revision_id": str(proposal.rule_revision_id), "scope_revision_id": str(proposal.scope_revision_id)}}
 
 
 def read_event_discovery(world_id, account_id, event_id, offset=0, review_offset=0):
