@@ -885,6 +885,7 @@ class SetRulePolicy(StrictSerializer):
 
 class ReviewRuleCandidate(StrictSerializer):
     op = serializers.ChoiceField(choices=("review_rule_candidate",))
+    independent = serializers.BooleanField(required=False)
     candidate_id = WikiRef()
     decision = serializers.ChoiceField(choices=("accept", "reject"))
     rationale = TextField(max_length=1000, allow_blank=True, default="")

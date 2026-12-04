@@ -180,7 +180,11 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
       <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>
       <p><TypedInputs values={candidate.inputs} entries={entries} /></p>
       {candidate.before.bindings && <p>Saved <Binding values={candidate.before.bindings} entries={entries} /></p>}
-      {candidate.evidence.ambiguous && <p role="status">Several actors fit this event role. This is one possible binding; review the alternatives.</p>}
+      {candidate.action === 'keep' && candidate.evidence.result && <details>
+        <summary>Finding for this application</summary>
+        <RuleResult result={candidate.evidence.result} entries={entries} />
+      </details>}
+      {candidate.evidence.ambiguous && candidate.action !== 'keep' && <p role="status">Several actors fit this event role. This is one possible binding; review the alternatives.</p>}
       {candidate.previous_decision && <p>Earlier decision: {candidate.previous_decision}. Objective applicability was checked again.</p>}
       {onReview && candidate.action !== 'keep' && <button type="button" className="button secondary" onClick={() => onReview(candidate)}>Review discovery</button>}
     </div>)}
@@ -200,11 +204,15 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
 }
 
 export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: FormActions & { event: WikiEvent; candidate?: WikiRuleCandidate; entries: WikiEntry[] }) {
-  const [decision, setDecision] = useState<'accept' | 'reject'>(candidate && ['add', 'correct', 'remove'].includes(candidate.action) ? 'accept' : 'reject')
+  const [decision, setDecision] = useState<'accept' | 'reject' | 'independent'>(candidate && ['add', 'correct', 'remove'].includes(candidate.action) ? 'accept' : 'reject')
+  const canKeepBoth = candidate?.action === 'correct' && candidate.evidence.ambiguous &&
+    Object.entries(candidate.bindings).some(([role, value]) => candidate.before.bindings?.[role]?.id !== value.id)
   const [restart, setRestart] = useState(false)
   return <form className="wiki-form" aria-label="Review discovered rule" onSubmit={eventForm => {
     eventForm.preventDefault()
-    if (candidate) actions.onSave({ op: 'review_rule_candidate', candidate_id: candidate.id, decision, rationale: String(new FormData(eventForm.currentTarget).get('rationale') ?? '') })
+    if (candidate) actions.onSave({ op: 'review_rule_candidate', candidate_id: candidate.id,
+      ...(decision === 'independent' ? { decision: 'accept' as const, independent: true } : { decision }),
+      rationale: String(new FormData(eventForm.currentTarget).get('rationale') ?? '') })
     else if (restart) actions.onSave({ op: 'restart_rule_discovery', event_id: event.id })
     else if (event.rule_discovery?.run) actions.onSave({ op: 'continue_rule_discovery', run_id: event.rule_discovery.run.id })
   }}><h2>{candidate ? 'Review discovered rule' : 'Continue event discovery'}</h2><p>{event.name}</p>
@@ -218,9 +226,12 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
       <ul>{candidate.evidence.snapshots.map((input, index) => <li key={input.id + index}>Captured {input.value} · {input.source || 'No source text'}{input.citation_id && ' · ' + entries.find(entry => entry.id === input.citation_id)?.name}</li>)}</ul>
       <p>Accepting changes the event's rule association. The recorded occurrence and its state changes remain intact.</p>
       <label className="field">Review decision<select value={decision} disabled={actions.busy} onChange={event => setDecision(event.currentTarget.value as typeof decision)}>
-        {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">Accept proposed association</option>}<option value="reject">Reject suggestion</option>
+        {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">{canKeepBoth ? 'Replace the saved binding' : 'Accept proposed association'}</option>}
+        {canKeepBoth && <option value="independent">Keep both as independent applications</option>}
+        <option value="reject">Reject suggestion</option>
       </select></label>
-      <label className="field">Review reason<textarea name="rationale" maxLength={1000} /></label>
+      {decision === 'independent' && <p>Explain why the rule applies separately to both. Each will keep its own finding.</p>}
+      <label className="field">Review reason<textarea name="rationale" required={decision === 'independent'} maxLength={1000} /></label>
     </> : <><p>The next bounded batch resumes against the same source. Choose a new analysis when the source changed; earlier evidence stays in History.</p>
       <label className="field">Discovery source<select value={restart ? 'new' : 'existing'} disabled={actions.busy} onChange={change => setRestart(change.currentTarget.value === 'new')}>
         <option value="existing">Resume the existing source</option><option value="new">Start a new analysis from the current source</option>

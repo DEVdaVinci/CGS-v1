@@ -263,6 +263,27 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         self.assertEqual(saved["associations"][0]["inputs_version"], 1)
         self.assertEqual(saved["associations"][0]["inputs"], first.inputs)
 
+    def test_incompatible_inputs_from_two_applicable_scopes_require_review(self):
+        holder, ability, resource, movement, _, rule, initial_scope, event = self.typed_use()
+        original = self.candidate(event, rule)
+        self.apply({"op": "review_rule_candidate", "candidate_id": str(original.pk),
+            "decision": "accept", "rationale": "The recorded movement is the fee."})
+        self.lifecycle_scope(rule, {"holder": "ability_actor"}, {"used_ability": (ability, "ability")},
+            inputs={"fee": quantity("6", resource), "witnesses": literal("collection", members=[
+                {"kind": "ref", "ref": {"id": holder, "kind": "character"}}])})
+        self.apply({"op": "edit_event", "event_id": event, "name": "Conflicting fees",
+            "target_ids": [movement], "ability_use": {"ability_id": ability, "actor_id": holder}})
+        response = self.browser.get(self.path + "/timeline")
+        self.assertEqual(response.status_code, 200, response.json())
+        discovery = next(row for row in response.json()["timeline"] if row["id"] == event)["rule_discovery"]
+        self.assertEqual([row["action"] for row in discovery["candidates"]], ["unresolved"])
+        candidate = discovery["candidates"][0]
+        self.assertIn("conflicting typed inputs", candidate["evidence"]["explanation"])
+        self.assertIn(initial_scope[0], candidate["evidence"]["scope_revisions"])
+        response = self.post({"op": "review_rule_candidate", "candidate_id": candidate["id"], "decision": "accept"})
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(WikiEventRuleAssociation.objects.get(event_id=event).inputs, original.inputs)
+
     def test_typed_input_rollback_preserves_values_and_requires_compatible_review(self):
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor

@@ -565,7 +565,7 @@ export type WikiCommand =
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
   | { op: 'restart_rule_discovery'; event_id: string }
-  | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string }
+  | { op: 'review_rule_candidate'; candidate_id: string; decision: 'accept' | 'reject'; rationale: string; independent?: boolean }
   | { op: 'continue_rule_discovery'; run_id: string }
   | { op: 'record_property_value'; subject_id: string; property_id: string; value: WikiRuleValue; from_tick: number; until_tick: number | null; source_id: string; author_only: boolean; supersedes: string | null }
   | { op: 'record_property_modifier'; subject_id: string; property_id: string; operation: WikiPropertyModifier['operation'];

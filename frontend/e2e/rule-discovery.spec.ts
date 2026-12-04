@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { WikiEvent, WikiView } from '../src/wiki-api'
 
 test('discovers a missing event rule and repairs its actor binding through reviewed saves', async ({ page }, info) => {
-  test.setTimeout(150_000)
+  test.setTimeout(210_000)
   page.setDefaultTimeout(10_000)
   await page.goto('/')
   await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
@@ -149,6 +149,84 @@ test('discovers a missing event rule and repairs its actor binding through revie
   await alternate.getByText('Rule review history', { exact: true }).click()
   await expect(alternate).toContainText('Reviewed again from the traveler history article.')
   await alternate.screenshot({ path: info.outputPath('article-rule-review.png') })
+
+  // Compare the same rule under a second, explicitly independent application.
+  edit = (await (await page.request.get(wiki)).json()).edit_counter
+  await write({ op: 'record_fact', entry_id: ids.Attendant, field: 'status', value: 'Denied', from_tick: 0,
+    citation_id: ids['Scope ledger'] })
+  const pluralId = await write({ op: 'record_event', name: 'Two independent crossings', tick: 0,
+    performer_ids: [ids.Attendant, ids.Traveler], behavior_ids: [ids['Controlled crossing']],
+    manual_rules: [{ family_id: families['Border permit'], subject_id: ids.Traveler }] })
+  const readDiscovery = async () => {
+    const response = await page.request.get(wiki + '/timeline')
+    expect(response.ok()).toBeTruthy()
+    const view = await response.json() as WikiView
+    return view.timeline!.find(row => row.id === pluralId)!.rule_discovery!
+  }
+  const original = (await readDiscovery()).associations[0]
+  await page.reload()
+  await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
+  const plural = page.getByRole('article', { name: 'Two independent crossings', exact: true })
+  const proposal = plural.getByRole('region', { name: 'Binding correction for Border permit', exact: true })
+  await proposal.getByRole('button', { name: 'Review discovery', exact: true }).click()
+  const reviewForm = page.getByRole('form', { name: 'Review discovered rule', exact: true })
+  await expect(reviewForm).toContainText('Before subject: Traveler')
+  await expect(reviewForm).toContainText('Proposed subject: Attendant')
+  await reviewForm.getByLabel('Review decision').selectOption('independent')
+  await reviewForm.getByLabel('Review reason').fill('Each performer crossed independently.')
+  await reviewForm.getByRole('button', { name: 'Save rule review' }).click()
+  await expect(reviewForm).toHaveCount(0)
+
+  const confirmed = plural.getByRole('region', { name: 'Association confirmed for Border permit', exact: true })
+  await page.reload()
+  await expect(confirmed).toHaveCount(2)
+  const persisted = await readDiscovery()
+  expect(persisted.associations).toHaveLength(2)
+  expect(persisted.associations).toContainEqual(original)
+  expect(persisted.candidates.filter(row => row.rule.definition.family === families['Border permit']).map(row => ({
+    person: row.bindings.subject.id, value: row.evidence.result?.outcome?.value,
+  }))).toEqual(expect.arrayContaining([
+    { person: ids.Traveler, value: { kind: 'boolean', value: true } },
+    { person: ids.Attendant, value: { kind: 'boolean', value: false } },
+  ]))
+  expect(persisted.reviews.find(row => row.rationale === 'Each performer crossed independently.')?.receipt_id).toBeTruthy()
+  await plural.getByRole('link', { name: 'Traveler', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
+  await expect(confirmed).toHaveCount(2)
+  for (const [performer, verdict] of [['Traveler', 'Passed'], ['Attendant', 'Failed']]) {
+    const application = confirmed.filter({ hasText: 'Proposed subject: ' + performer })
+    await application.getByText('Finding for this application', { exact: true }).click()
+    await expect(application.getByRole('region', { name: 'Rule result', exact: true })).toContainText(verdict)
+  }
+  await plural.getByText('Rule review history', { exact: true }).click()
+  await expect(plural).toContainText('Each performer crossed independently.')
+  await plural.screenshot({ path: info.outputPath('article-independent-rule-applications.png') })
+
+  await page.getByRole('link', { name: 'Definitions', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Border permit Requirement', exact: true }).click()
+  await page.getByRole('button', { name: 'New event discovery scope', exact: true }).click()
+  const outsideScope = page.getByRole('form', { name: 'New event discovery scope', exact: true })
+  await outsideScope.getByRole('button', { name: 'Require event facet' }).click()
+  await outsideScope.getByRole('listbox', { name: 'Required linked entries', exact: true }).selectOption([ids['Controlled crossing']])
+  await outsideScope.getByRole('combobox', { name: 'Boolean value', exact: true }).selectOption('false')
+  await outsideScope.getByRole('combobox', { name: 'Scope source', exact: true }).selectOption({ label: 'Scope ledger' })
+  await outsideScope.getByRole('button', { name: 'Save event scope', exact: true }).click()
+  await expect(outsideScope).toHaveCount(0)
+  edit = (await (await page.request.get(wiki)).json()).edit_counter
+  await write({ op: 'edit_event', event_id: pluralId, name: 'Two independent crossings', description: 'Retain both crossings.' })
+  await page.reload()
+  await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
+  await expect(confirmed).toHaveCount(2)
+  await expect(plural.getByRole('region', { name: 'Review stale association for Border permit', exact: true })).toHaveCount(0)
+  const reconciled = await readDiscovery()
+  expect(reconciled.associations).toEqual(expect.arrayContaining(persisted.associations))
+  expect(reconciled.associations).toHaveLength(2)
+  expect(reconciled.candidates.filter(row => row.rule.definition.family === families['Border permit']).map(row => row.action)).toEqual(['keep', 'keep'])
+  expect(reconciled.reviews).toEqual(persisted.reviews)
+  await plural.getByRole('link', { name: 'Traveler', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
+  await expect(confirmed).toHaveCount(2)
+  await plural.screenshot({ path: info.outputPath('reopened-scope-reconciliation.png') })
 })
 
 test('resumes bounded discovery and pages every inspected binding in the browser', async ({ page }, info) => {

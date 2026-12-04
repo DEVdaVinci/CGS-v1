@@ -2925,6 +2925,8 @@ The corrected 778-check command starts at 08:34:18 UTC after the intended-role a
 
 ## Current W2 inventory
 
+Package 2 · F07 and F02 have disposable acceptance evidence. Independent acceptance retains distinct association IDs and verdicts. The populated role-separated recovery preserves the legacy revision and receipt. Scope reconciliation retains independently supported links, rejects suppressed removals by ID and preserves history across rechecks and reviewed withdrawal. The remediation register records the Chrome build, Timeline and article entry points, service and storage proof, first results and material rework. Next is F03 first-time direct discovery, followed by F04 integration contracts. Packages 3 and 4, the seven final W2 journeys, final delivery and installed verification remain open. No account-wide usage change was observable.
+
 Remediation package 1 · F01/F05/F12 have disposable evidence in W2-remediation.md. FR-11a and RULE-02 use the existing G4 candidate selector from the mounted editor. The author can return to the draft, refresh stale source data and deliberately save without replacing a concurrent revision. See F12 for Chrome builds, service and PostgreSQL comparisons and recovery timing. The older closeout below remains historical. F07/F02/F03/F04, F06/F08, F09/F10/F11 and final W2-01–07 verification remain open. F13 is optional.
 
 F05-2 · Actor v2 limits each result to 100 reasons. In Check actor knowledge, keep the conclusion and evidence version fixed while loading additional permitted reasons. Reauthorize each page against the captured work. Never return private capture inputs or a canonical edit number. Verify hidden versus explicitly learned evidence, replay and denied access.

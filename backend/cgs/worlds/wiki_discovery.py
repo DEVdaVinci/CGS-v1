@@ -1,5 +1,6 @@
 """Independent, reviewed event associations over authored typed scopes."""
 
+from collections import Counter
 from copy import deepcopy
 from contextlib import closing
 from math import prod
@@ -143,13 +144,26 @@ def _association(row):
         **({"inputs_version": 1, "inputs": row.inputs} if row.inputs else {})} if row else {})
 
 
+def _application(event, family, bindings):
+    # Preserve singular corrections. Never choose between multiple saved actors by row order.
+    rows = event.rule_associations.filter(family=family, active=True)
+    exact = rows.filter(bindings=bindings).first()
+    if exact:
+        return exact
+    alternatives = list(rows[:2])
+    return alternatives[0] if len(alternatives) == 1 else None
+
+
 def manual_associations(wiki, event, values, account_id):
     seen = set()
+    retained = set()
+    requested = Counter(str(item["family_id"]) for item in values)
     for value in values:
         family_id = value["family_id"]
-        if family_id in seen:
-            reject("DUPLICATE_EVENT_RULE", "Choose each operational rule once.")
-        seen.add(family_id)
+        key = (str(family_id), str(value["subject_id"]))
+        if key in seen:
+            reject("DUPLICATE_EVENT_RULE", "Choose each rule and subject pair once.")
+        seen.add(key)
         family = WikiRuleFamily.objects.filter(pk=family_id, entry__wiki=wiki).first()
         rule = _applicable(family, event.tick) if family else None
         if rule is None or rule.definition["purpose"] not in ("compliance", "feasibility"):
@@ -158,16 +172,22 @@ def manual_associations(wiki, event, values, account_id):
         kind = rule.definition["roles"]["subject"]
         if subject.kind not in entry_kinds(kind):
             reject("INVALID_RULE_BINDING", "Choose the rule's declared subject type.")
-        previous = WikiEventRuleAssociation.objects.filter(event=event, family=family).first()
+        bindings = {"subject": {"id": str(subject.pk), "kind": kind}}
+        previous = _application(event, family, bindings)
+        if previous and previous.bindings != bindings and requested[str(family_id)] > 1:
+            previous = None
         before = _association(previous)
-        row, _ = WikiEventRuleAssociation.objects.update_or_create(event=event, family=family, defaults={
-            "revision": rule, "bindings": {"subject": {"id": str(subject.pk), "kind": kind}},
-            "source_edit": wiki.edit_counter + 1, "active": True})
+        row = previous or WikiEventRuleAssociation(event=event, family=family)
+        if not previous or previous.bindings != bindings:
+            row.revision, row.bindings, row.inputs = rule, bindings, {}
+            row.source_edit = wiki.edit_counter + 1
+            row.save()
+        retained.add(row.pk)
         if before != _association(row):
             WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
                 source_edit=wiki.edit_counter + 1, before=before, after=_association(row))
     # Omitted rows on an explicit full-list save end the association, retaining history.
-    for row in event.rule_associations.filter(active=True).exclude(family_id__in=seen):
+    for row in event.rule_associations.filter(active=True).exclude(pk__in=retained):
         before = _association(row)
         row.active = False; row.source_edit = wiki.edit_counter + 1; row.save(update_fields=["active", "source_edit"])
         WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
@@ -286,13 +306,13 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
     if applicable and any(value["kind"] == "unknown" for value in typed_inputs.values()):
         applicable = False
         reason = "A required typed rule input is unresolved."
-    old = run.event.rule_associations.filter(family=rule.family, active=True).first()
+    old = _application(run.event, rule.family, target_bindings)
     before = _association(old)
     binding = target_bindings
     scope_value = (scope.get("outcome") or {}).get("value", {})
     outside |= scope_value == {"kind": "boolean", "value": False} or scope["applicability"] == "outside"
     action = ("add" if old is None else "correct" if old.bindings != binding or old.inputs != typed_inputs or old.revision_id != rule.pk else "keep") if applicable else (
-        "remove" if old and outside else "outside" if outside else "unresolved")
+        "remove" if old and old.bindings == binding and outside else "outside" if outside else "unresolved")
     evidence = {"scope": scope, "result": result, "snapshots": snapshots, "dependencies": dependencies,
         "event_roles": {role: [{"id": str(entry.pk), "kind": entry.kind} for entry in entries] for role, entries in roles.items()},
         "scope_bindings": bindings, "ambiguous": any(len(role_choices.get(name, [])) > 1 for name in rule.definition["roles"]),
@@ -442,16 +462,31 @@ def review_rule_candidate(wiki, command, account_id):
     head = event.discovery_runs.order_by("-source_edit", "-created_at").first()
     if head.pk != run.pk or candidate.reviews.exists():
         raise CgsError(409, "STALE_RULE_CANDIDATE", "Reopen the event's current rule review.")
-    row = event.rule_associations.filter(family=candidate.rule_revision.family, active=True).first()
+    decisions = discovery_decisions(run, revision=candidate.rule_revision_id)
+    decision = decisions.get(candidate.pk)
+    if decision is None:
+        raise CgsError(409, "STALE_RULE_CANDIDATE", "Reopen the event's current rule review.")
+    candidate.action, _, _ = decision
+    row = _application(event, candidate.rule_revision.family, candidate.bindings)
     if _association(row) != candidate.before:
         raise CgsError(409, "STALE_RULE_BINDING", "The saved rule binding changed. Reopen the event.")
     before = _association(row)
+    if command.get("independent"):
+        if (command["decision"] != "accept" or candidate.action != "correct" or not row
+                or row.bindings == candidate.bindings or not candidate.evidence["ambiguous"]
+                or not command["rationale"].strip()):
+            reject("INVALID_INDEPENDENT_RULE", "Choose a different eligible participant and explain why both apply.")
+        row = None
+        before = {}
     if command["decision"] == "accept":
         if candidate.action not in ("add", "correct", "remove"):
             reject("UNRESOLVED_RULE_CANDIDATE", "Resolve the scope and binding before accepting this proposal.")
-        row, _ = WikiEventRuleAssociation.objects.update_or_create(event=event, family=candidate.rule_revision.family, defaults={
-            "revision": candidate.rule_revision, "bindings": candidate.bindings, "inputs": candidate.inputs, "source_edit": wiki.edit_counter + 1,
-            "active": candidate.action != "remove"})
+        row = row or WikiEventRuleAssociation(event=event, family=candidate.rule_revision.family)
+        if candidate.action != "remove":
+            row.revision, row.bindings, row.inputs = candidate.rule_revision, candidate.bindings, candidate.inputs
+        row.source_edit = wiki.edit_counter + 1
+        row.active = candidate.action != "remove"
+        row.save()
     review = WikiRuleAssociationReview.objects.create(event=event, candidate=candidate, author_id=account_id,
         decision=command["decision"], rationale=command["rationale"], source_edit=wiki.edit_counter + 1,
         before=before, after=_association(row))
@@ -488,20 +523,69 @@ def restart_rule_discovery(wiki, command, account_id):
     return run.pk, set()
 
 
+def discovery_decisions(run, *, revision=None):
+    """Resolve all checked scopes for each rule and complete reference assignment."""
+    groups = {}
+    fields = ("pk", "rule_revision_id", "bindings", "action", "inputs", "scope_revision_id")
+    candidates = run.candidates.all()
+    if revision:
+        candidates = candidates.filter(rule_revision_id=revision)
+    for pk, rule, bindings, action, inputs, scope in candidates.order_by("scope_revision_id", "id").values_list(*fields).iterator():
+        group = groups.setdefault((rule, digest_json(bindings)), [])
+        group.append((pk, action, inputs, scope, bindings))
+
+    decisions = {}
+    unknown_bindings = {}
+    for (rule, _), group in groups.items():
+        unknown_bindings.setdefault(rule, []).extend(row for row in group if row[1] == "unresolved")
+    for (rule, _), group in groups.items():
+        supported = [row for row in group if row[1] in ("add", "correct", "keep")]
+        unknown = [row for row in group if row[1] == "unresolved"]
+        removals = [row for row in group if row[1] == "remove"]
+        selected = (supported or unknown or removals or group)[0]
+        action = selected[1]
+        explanation = None
+        if len({digest_json(row[2]) for row in supported}) > 1:
+            action = "unresolved"
+            explanation = "The applicable scopes supply conflicting typed inputs. Review the scopes before saving a binding."
+        elif action == "remove" and not run.complete:
+            action = "unresolved"
+            explanation = "Finish discovery before deciding whether the saved application lost all support."
+        contributing = group
+        if action == "remove":
+            bindings = selected[4]
+            incomplete = [row for row in unknown_bindings[rule]
+                if all(bindings.get(role) == value for role, value in row[4].items())]
+            if incomplete:
+                action = "unresolved"
+                explanation = "Another scope lacks evidence for this application. Removal requires a definite determination."
+                contributing = [*group, *incomplete]
+        decisions[selected[0]] = (action, explanation, [str(row[3]) for row in contributing])
+    return decisions
+
+
 def describe_event_discovery(event, offset=0, review_offset=0):
     run = event.discovery_runs.order_by("-source_edit", "-created_at").first()
     associations = [_association(row) for row in event.rule_associations.filter(active=True)]
     if run is None:
         return {"associations": associations, "run": None, "candidates": [], "reviews": []}
+    decisions = discovery_decisions(run)
+    ordered = sorted(decisions, key=lambda pk: (decisions[pk][0], pk))
+    page = ordered[offset:offset + 100]
+    rows = run.candidates.select_related("rule_revision__family", "scope_revision").in_bulk(page)
     candidates = []
-    for row in run.candidates.select_related("rule_revision__family", "scope_revision").order_by("action", "id")[offset:offset + 100]:
+    for pk in page:
+        row = rows[pk]
+        action, explanation, scopes = decisions[pk]
         previous = WikiRuleAssociationReview.objects.filter(candidate__fingerprint=row.fingerprint, event=event).order_by("-source_edit").first()
-        candidates.append({"id": str(row.pk), "action": row.action, "rule": describe_rule_revision(row.rule_revision, event.wiki_id),
+        candidates.append({"id": str(row.pk), "action": action, "rule": describe_rule_revision(row.rule_revision, event.wiki_id),
             "scope_revision": str(row.scope_revision_id), "bindings": row.bindings,
-            **({"inputs_version": 1, "inputs": row.inputs} if row.inputs else {}), "before": row.before, "evidence": row.evidence,
+            **({"inputs_version": 1, "inputs": row.inputs} if row.inputs else {}), "before": row.before,
+            "evidence": {**row.evidence, **({"explanation": explanation} if explanation else {}),
+                **({"scope_revisions": sorted(set(scopes))} if len(scopes) > 1 else {})},
             "previous_decision": previous.decision if previous else None})
     return {"associations": associations, "run": {"id": str(run.pk), "source_edit": run.source_edit, "complete": run.complete,
-        "checked": run.checked, "projected": len(candidates), "more_candidates": run.candidates.count() > offset + 100}, "candidates": candidates,
+        "checked": run.checked, "projected": len(candidates), "more_candidates": len(ordered) > offset + 100}, "candidates": candidates,
         "review_offset": review_offset, "more_reviews": event.rule_reviews.count() > review_offset + 100,
         "reviews": [{"id": str(row.pk), "candidate_id": str(row.candidate_id) if row.candidate_id else None,
             "decision": row.decision, "rationale": row.rationale, "before": row.before, "after": row.after,

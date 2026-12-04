@@ -663,14 +663,15 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
   const [nextId, setNextId] = useState(1)
   const [ability, setAbility] = useState(event?.ability_use?.ability_id ?? '')
   const [precision, setPrecision] = useState<EventDatePrecision>(event?.date_precision ?? 'exact')
-  const [manualRules, setManualRules] = useState(() => event?.rule_discovery?.associations.map(row => ({ family_id: row.family_id, subject_id: row.bindings.subject?.id ?? '' })) ?? [])
+  const [initialManualRules] = useState(() => event?.rule_discovery?.associations.map(row => ({ family_id: row.family_id, subject_id: row.bindings.subject?.id ?? '' })) ?? [])
+  const [manualRules, setManualRules] = useState(initialManualRules)
   const canChangePrecision = !entry && !event?.changes.some(change => change.intent !== 'canonical_history')
   const title = event ? 'Edit event details' : entry ? 'Record dated change' : action ? 'Record action' : 'New event'
   function submit(submission: FormEvent<HTMLFormElement>) {
     submission.preventDefault()
     const values = new FormData(submission.currentTarget)
     const details = {
-      ...(ruleOptions.length ? { manual_rules: manualRules } : {}),
+      ...(ruleOptions.length && manualRules !== initialManualRules ? { manual_rules: manualRules } : {}),
       ...readEventContext(values), name: String(values.get('name')), source: String(values.get('source') ?? ''),
       citation_id: String(values.get('citation_id') ?? '') || null,
       description: String(values.get('description') ?? ''),

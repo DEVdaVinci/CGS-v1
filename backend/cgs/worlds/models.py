@@ -771,7 +771,8 @@ class WikiEventRuleAssociation(CreatedRecord):
     active = models.BooleanField(default=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["event", "family"], name="wiki_event_rule_family")]
+        constraints = [models.UniqueConstraint(fields=["event", "family", "bindings"],
+            condition=models.Q(active=True), name="wiki_active_rule_tuple")]
 
 
 class WikiDiscoveryRun(PublishedRecord):
