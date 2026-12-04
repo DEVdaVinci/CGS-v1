@@ -225,6 +225,189 @@ class DiscoveryTests(TransactionTestCase):
         initial.refresh_from_db()
         self.assertEqual(check_status(initial.result), "failed")
 
+    def test_typed_rank_classification_returns_named_rank_without_assigning_it(self):
+        from .models import WikiAssertion
+
+        charter = self.entry("Survey certification", "requirement")
+        surveyor = self.entry("Surveyor", "person")
+        trait = self.entry("Survey proficiency", "trait")
+        ranks = [self.entry(name, "role") for name in ("Apprentice surveyor", "Qualified surveyor")]
+        for rank in ranks:
+            self.fact(rank, "role_category", "Rank")
+        self.fact(surveyor, "actual_rating", "5", qualifier_id=trait)
+        subject = {"id": surveyor, "kind": "character"}
+        condition = call("O03.GE", call("O02", subject={"kind": "role", "name": "subject"},
+            field=literal("text", value="actual_rating"), qualifier=literal("ref", ref={"id": trait, "kind": "trait"})),
+            quantity("5", "rating_level"))
+        expression = call("O15", condition, *(literal("ref", ref={"id": rank, "kind": "role"}) for rank in reversed(ranks)))
+        revision, _ = self.declaration(charter, "classification", expression, {"subject": "character"})
+        article = self.browser.get(self.path + "/entries/" + charter, {"overview": 1})
+        self.assertEqual(article.status_code, 200, article.json())
+        self.assertIn(revision, [row["id"] for row in article.json()["article"]["operational_rules"]])
+        source = self.edit
+        request = {"kind": "preview", "version": 1, "purpose": "classification", "subject": subject,
+            "bindings": {"subject": subject}, "definition": {"kind": "saved", "revision": revision},
+            "frame": {"world": self.world, "branch": self.world, "source_edit": source,
+                "perspective": {"kind": "canon"}, "time": {"kind": "constraints",
+                    "terms": [{"kind": "exact", "tick": 0}]}}, "overlay": []}
+        result = self.browser.post(self.path + "/evaluations/preview", request, content_type="application/json",
+            headers={"X-CSRFToken": self.token})
+        self.assertEqual(result.status_code, 200, result.json())
+        self.assertEqual(result.json()["outcome"], {"type": "classification",
+            "value": {"kind": "ref", "ref": {"id": ranks[1], "kind": "role"}}})
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, source)
+        recorded = self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": surveyor,
+            "tick": 0, "policy": "strict"})
+        reopened = self.browser.get(self.path + "/evaluations/" + recorded)
+        self.assertEqual(reopened.status_code, 200, reopened.json())
+        self.assertEqual(reopened.json()["evaluation"]["status"], "classified")
+        self.assertEqual(reopened.json()["evaluation"]["result"]["outcome"], result.json()["outcome"])
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=surveyor).values_list("field", flat=True)), ["actual_rating"])
+
+    def test_progression_pins_qualification_and_quantity_to_the_recorded_occurrence(self):
+        from .models import WikiRuleEvaluation
+        from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+
+        ability = self.entry("Instrument survey", "ability")
+        actor = self.entry("Survey apprentice", "person")
+        trait = self.entry("Survey accuracy", "trait")
+        early = self.fact(actor, "actual_rating", "5", start=4, until_tick=20, qualifier_id=trait)
+        self.fact(actor, "actual_rating", "4", start=20, qualifier_id=trait)
+        completed = self.apply({"op": "record_event", "name": "Qualified survey", "tick": 10, "performer_ids": [actor]})
+        practice = self.apply({"op": "record_event", "name": "Nonqualifying practice", "tick": 20, "performer_ids": [actor]})
+        unknown = self.apply({"op": "record_event", "name": "Undated survey", "tick": None, "date_precision": "unknown",
+            "performer_ids": [actor]})
+        subject = {"id": actor, "kind": "character"}
+        input_value = call("O02", subject={"kind": "role", "name": "subject"},
+            field=literal("text", value="actual_rating"), qualifier=literal("ref", ref={"id": trait, "kind": "trait"}))
+        qualification = call("O03.GE", deepcopy(input_value), quantity("5", "rating_level"))
+        qualification["args"][0]["clause"] = str(uuid4())
+        definition = {"family": str(uuid4()), "entry": ability, "purpose": "progression", "result_domain": "progression",
+            "roles": {"subject": "character", "occurrence": "occurrence"}, "registry": TEMPORAL_REGISTRY_V1, "source": [],
+            "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 4, "inclusive": True}]},
+            "expression": call("O13", call("O09", input_value, quantity("1", "rating_level")),
+                occurrence={"kind": "role", "name": "occurrence"}, qualification=qualification)}
+        save_rule = {"op": "save_definition_revision", "version": 1, "definition": definition, "supersedes": None, "policy": "flag"}
+        revision = self.apply(save_rule)
+
+        def bind(event):
+            return {"subject": subject, "occurrence": {"id": event, "kind": "occurrence"}}
+
+        def command(event):
+            return {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": actor, "occurrence_id": event,
+                "bindings": bind(event), "policy": "flag"}
+
+        for tick, expected in ((9, "outside"), (10, "applies"), (11, "applies")):
+            request = {"kind": "preview", "version": 1, "purpose": "progression", "subject": subject,
+                "bindings": bind(completed), "definition": {"kind": "saved", "revision": revision}, "overlay": [],
+                "frame": {"world": self.world, "branch": self.world, "source_edit": self.edit,
+                    "perspective": {"kind": "canon"}, "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": tick}]}}}
+            response = self.browser.post(self.path + "/evaluations/preview", request,
+                content_type="application/json", headers={"X-CSRFToken": self.token})
+            self.assertEqual(response.status_code, 200, response.json())
+            self.assertEqual(response.json()["applicability"], expected, response.json())
+        saved = WikiRuleEvaluation.objects.get(pk=self.apply(command(completed)))
+        self.assertEqual(saved.result["outcome"], {"type": "progression",
+            "value": {"kind": "quantity", "decimal": "6", "unit": "rating_level"}})
+        from .wiki_temporal_expressions import EXPRESSION_PROFILE, PROGRESSION_PROFILE, replay_temporal_expression
+        capture = saved.snapshots[0]
+        self.assertEqual((capture["version"], capture["profile"]), (3, PROGRESSION_PROFILE))
+        self.assertEqual(replay_temporal_expression(deepcopy(capture))[1], "applies")
+        with self.assertRaisesMessage(ValueError, "Retain the compatible temporal expression provider."):
+            replay_temporal_expression({**capture, "version": 1, "profile": EXPRESSION_PROFILE})
+        self.assertEqual(self.apply(command(completed)), str(saved.pk))
+        self.assertEqual(WikiRuleEvaluation.objects.filter(check_id=saved.check_id).count(), 1)
+        nonqualifying = WikiRuleEvaluation.objects.get(pk=self.apply(command(practice)))
+        self.assertEqual(nonqualifying.result["applicability"], "outside")
+        missing = WikiRuleEvaluation.objects.get(pk=self.apply(command(unknown)))
+        self.assertNotEqual(missing.result["applicability"], "applies")
+        new_rule = deepcopy(definition)
+        new_rule["effective"]["terms"][0]["tick"] = 14
+        new_rule["expression"]["args"][0]["args"][1] = quantity("2", "rating_level")
+        self.apply({**save_rule, "definition": new_rule, "supersedes": revision})
+        self.assertEqual(WikiRuleEvaluation.objects.filter(check_id=saved.check_id).latest("source_edit").result["outcome"], saved.result["outcome"])
+        self.apply({"op": "correct_fact", "assertion_id": early, "value": "6"})
+        updated = WikiRuleEvaluation.objects.filter(check_id=saved.check_id).latest("source_edit")
+        self.assertEqual(updated.result["outcome"]["value"], {"kind": "quantity", "decimal": "7", "unit": "rating_level"})
+        saved.refresh_from_db()
+        self.assertEqual(saved.result["outcome"]["value"]["decimal"], "6")
+        self.assertEqual(str(saved.occurrence_id), completed)
+
+    def test_item_classification_keeps_missing_and_conflicting_measurements_unresolved(self):
+        from .models import WikiRuleEvaluation
+
+        owner = self.entry("Parcel handling classes", "requirement")
+        parcel = self.entry("Unlisted parcel", "item")
+        light, heavy = [self.entry(label, "status_def") for label in ("Hand carry", "Machine carry")]
+        mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        branch = call("O03.LE", mass, quantity("25", "kg"))
+        expression = call("O15", branch,
+            literal("ref", ref={"id": light, "kind": "status_def"}),
+            literal("ref", ref={"id": heavy, "kind": "status_def"}))
+        revision, _ = self.declaration(owner, "classification", expression, {"subject": "item"})
+        reference = self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": parcel,
+            "tick": 0, "policy": "flag"})
+        initial = WikiRuleEvaluation.objects.get(pk=reference)
+        self.assertEqual(initial.result["outcome"]["value"]["kind"], "unknown")
+        self.fact(parcel, "mass_kg", "25")
+        history = WikiRuleEvaluation.objects.filter(check_id=initial.check_id)
+        known = history.latest("source_edit")
+        self.assertEqual(known.result["outcome"]["value"], {"kind": "ref", "ref": {"id": light, "kind": "status_def"}})
+        self.fact(parcel, "mass_kg", "26")
+        conflict = history.latest("source_edit")
+        self.assertEqual(conflict.result["outcome"]["value"]["kind"], "unknown")
+        self.assertGreaterEqual(len({ref["id"] for ref in conflict.result["visible_dependencies"]}), 2)
+        known.refresh_from_db()
+        self.assertEqual(known.result["outcome"]["value"]["ref"]["id"], light)
+
+    def test_quantity_formula_retains_a_new_input_citation_without_rewriting_its_history(self):
+        from .models import WikiRuleEvaluation
+
+        owner = self.entry("Cargo measurement", "requirement")
+        parcel = self.entry("Reported parcel", "item")
+        first, second = [self.entry(name, "source") for name in ("Scale ledger", "Audit ledger")]
+        mass = self.fact(parcel, "mass_kg", "25", citation_id=first)
+        node = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": "formula", "result_domain": "quantity",
+            "roles": {"subject": "item"}, "registry": RATING_REGISTRY_V1, "source": [{"kind": "source", "id": first}],
+            "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]}, "expression": node}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "definition": definition,
+            "supersedes": None, "policy": "flag"})
+        saved = self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": parcel,
+            "tick": 0, "policy": "strict"})
+        original = WikiRuleEvaluation.objects.get(pk=saved)
+        self.assertEqual(original.snapshots[0]["citation_id"], first)
+        self.apply({"op": "correct_fact", "assertion_id": mass, "value": "25", "citation_id": second})
+        newer = WikiRuleEvaluation.objects.filter(check_id=original.check_id).latest("source_edit")
+        self.assertEqual(newer.result["outcome"], original.result["outcome"])
+        self.assertEqual(newer.snapshots[0]["citation_id"], second)
+        original.refresh_from_db()
+        self.assertEqual(original.snapshots[0]["citation_id"], first)
+
+    def test_equipment_calibration_progression_does_not_write_a_measurement(self):
+        from .models import WikiAssertion, WikiRuleEvaluation
+        from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+
+        charter = self.entry("Calibration procedure", "requirement")
+        gauge = self.entry("Workshop gauge", "item")
+        existing = self.fact(gauge, "mass_kg", "10")
+        event = self.apply({"op": "record_event", "name": "Calibration complete", "tick": 5, "target_ids": [gauge]})
+        read = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        definition = {"family": str(uuid4()), "entry": charter, "purpose": "progression", "result_domain": "progression",
+            "roles": {"subject": "item", "occurrence": "occurrence"}, "registry": TEMPORAL_REGISTRY_V1, "source": [],
+            "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]},
+            "expression": call("O13", call("O09", read, quantity("2", "kg")),
+                occurrence={"kind": "role", "name": "occurrence"}, qualification=literal("boolean", value=True))}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "definition": definition,
+            "supersedes": None, "policy": "flag"})
+        record = self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": gauge,
+            "occurrence_id": event, "policy": "strict", "bindings": {
+                "subject": {"kind": "item", "id": gauge}, "occurrence": {"kind": "occurrence", "id": event}}})
+        self.assertEqual(WikiRuleEvaluation.objects.get(pk=record).result["outcome"],
+            {"type": "progression", "value": {"kind": "quantity", "decimal": "12", "unit": "kg"}})
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=gauge).values_list("id", "value")),
+            [(WikiAssertion.objects.get(pk=existing).pk, "10")])
+
     def test_direct_scope_crosses_256_checks_without_publishing_partial_strict_save(self):
         from .models import WikiAssertion, WikiRuleEvaluation, WikiRuleRevision, WikiRuleWork
         from .wiki import typed_value

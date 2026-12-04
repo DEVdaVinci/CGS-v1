@@ -194,7 +194,7 @@ def validate_authority_definition(wiki, definition):
             qualification = definition["purpose"] in ("acquisition", "retention")
             if qualification:
                 entry_for(wiki, definition["entry"], "ability")
-            if (definition["purpose"] not in ("compliance", "feasibility", "acquisition", "retention")
+            if (definition["purpose"] not in ("compliance", "feasibility", "decision", "acquisition", "retention")
                     or definition.get("result_domain") != ("eligibility" if qualification else definition["purpose"])
                     or (qualification and definition["roles"] != {"holder": "character"})
                     or (not qualification and set(definition["roles"]) != {"subject"})

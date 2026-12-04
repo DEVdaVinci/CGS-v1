@@ -132,11 +132,11 @@ export function AuthorityForm({ entries, fields, events, revisions, correctable,
       {!enactmentEnabled && <p>Explicit enactment authoring requires its compatible deployment.</p>}
     </fieldset>}
     {!isInstrument && <label className="field">Question phase<select value={definition.purpose} disabled={Boolean(revision)} onChange={event => {
-      const purpose = event.currentTarget.value as 'compliance' | 'feasibility' | 'acquisition' | 'retention'
+      const purpose = event.currentTarget.value as 'compliance' | 'feasibility' | 'decision' | 'acquisition' | 'retention'
       const nextRole = ['acquisition', 'retention'].includes(purpose) ? 'holder' : 'subject'
-      update({ purpose, result_domain: ['acquisition', 'retention'].includes(purpose) ? 'eligibility' : purpose as 'compliance' | 'feasibility',
+      update({ purpose, result_domain: purpose === 'acquisition' || purpose === 'retention' ? 'eligibility' : purpose,
         roles: { [nextRole]: nextRole === 'holder' ? 'character' : 'person' }, expression: renameRole(node, role, nextRole) as unknown as WikiAuthorityDefinition['expression'] })
-    }}><option value="compliance">Compliance</option><option value="feasibility">Feasibility</option><option value="acquisition">Acquisition</option><option value="retention">Retention</option></select></label>}
+    }}><option value="compliance">Compliance</option><option value="feasibility">Feasibility</option><option value="decision">Permission decision</option><option value="acquisition">Acquisition</option><option value="retention">Retention</option></select></label>}
     <label className="field">Bound subject kind<select required disabled={Boolean(revision) || ['acquisition', 'retention'].includes(definition.purpose)} value={subjectKind} onChange={event => {
       const kind = event.currentTarget.value
       if (node.bindings.scope_class && !['person', 'organism', 'character'].includes(kind)) {
@@ -488,7 +488,7 @@ export function AuthorityPreview({ worldId, token, edit, revision, entries, at, 
       </section>) : null}
       {evidence.next_offset !== null && <button type="button" className="button secondary" disabled={busy} onClick={() => void read(evidence.section, evidence.next_offset!, true)}>Next captured {evidence.section}</button>}
     </section>}
-    {canSave && ['compliance', 'feasibility'].includes(revision.definition.purpose) && <>
+    {canSave && ['compliance', 'feasibility', 'decision'].includes(revision.definition.purpose) && <>
       <label className="field">Finding policy<select value={policy} disabled={busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
         <option value="flag">Save with reviewable findings</option><option value="strict">Block unresolved or contradictory findings</option></select></label>
       <button type="button" className="button primary" disabled={busy || !subject} onClick={event => {

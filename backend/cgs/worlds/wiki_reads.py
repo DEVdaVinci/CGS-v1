@@ -14,6 +14,7 @@ from .wiki import at_tick, can_edit, value_slot, visible_unit, wiki_access
 from .wiki_events import event_bounds
 from .wiki_layouts import place_layout, position_authoring, route_choices
 from .wiki_maps import describe_image_map
+from .wiki_operational_rules import OPERATIONAL_PURPOSES
 from .wiki_rule_revisions import latest_ability_rules
 from .wiki_retention import describe_retention
 from .wiki_responses import describe_library
@@ -574,7 +575,7 @@ def _author_article_body(entry, at, identity, account_id):
         article["acquisition_rules"] = latest_ability_rules(entry, "acquisition")
         article["retention_rules"] = latest_ability_rules(entry, "retention")
         article["activation_rules"] = latest_ability_rules(entry, "use")
-    article["operational_rules"] = latest_ability_rules(entry, "compliance") + latest_ability_rules(entry, "feasibility")
+    article["operational_rules"] = [revision for purpose in OPERATIONAL_PURPOSES for revision in latest_ability_rules(entry, purpose)]
     article["mechanism_rules"] = latest_ability_rules(entry, "mechanism")
     if entry.kind in ACTORS:
         lessons = WikiArtifactObservation.objects.filter(observer=entry).order_by("learned_at", "id")
@@ -786,7 +787,7 @@ def read_wiki(world_id, account_id, at, observer_id=None, entry_id=None, *, time
                 operational_rules=[
                     {"id": str(row.pk), "revision": row.revision, "definition": row.definition}
                     for row in WikiRuleRevision.objects.filter(family__entry__wiki_id=world_id,
-                        definition__purpose__in=("compliance", "feasibility"))
+                        definition__purpose__in=OPERATIONAL_PURPOSES)
                     .order_by("family_id", "-revision").distinct("family_id")
                 ],
             )

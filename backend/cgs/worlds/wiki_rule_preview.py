@@ -85,7 +85,7 @@ def preview_rating_candidate(world_id, account_id, request, *, author_rating_pro
     if definition["registry"] == AUTHORITY_REGISTRY:
         if authority_work_scope is False or author_rating_profile not in (None, AUTHOR_AUTHORITY_PROFILE):
             raise CgsError(409, "PREVIEW_PROVIDER_UNAVAILABLE", "This authority preview requires its explicit compatible provider.")
-        if request["purpose"] != definition["purpose"] or definition["purpose"] not in ("compliance", "feasibility", "acquisition", "retention"):
+        if request["purpose"] != definition["purpose"] or definition["purpose"] not in ("compliance", "feasibility", "decision", "acquisition", "retention"):
             return unsupported("UNSUPPORTED_AUTHORITY_PREVIEW")
         qualification = definition["purpose"] in ("acquisition", "retention")
         if request["bindings"].get("holder" if qualification else "subject") != request["subject"]:
@@ -100,7 +100,7 @@ def preview_rating_candidate(world_id, account_id, request, *, author_rating_pro
         if (frame["time"]["kind"] != "undefined" and
                 (len(terms) != 1 or terms[0]["kind"] != "exact")):
             return unsupported("UNSUPPORTED_PREVIEW_FRAME")
-        if (request["purpose"] not in ("compliance", "feasibility") or definition["purpose"] != request["purpose"]
+        if (request["purpose"] not in ("compliance", "feasibility", "progression") or definition["purpose"] != request["purpose"]
                 or request["bindings"].get("subject") != request["subject"] or request.get("inputs")):
             return unsupported("UNSUPPORTED_PREVIEW_BINDING")
         return temporal_operational_result(world_id, account_id, definition, request["bindings"], frame, revisions)[0]
@@ -111,8 +111,8 @@ def preview_rating_candidate(world_id, account_id, request, *, author_rating_pro
     if request["purpose"] == definition["purpose"] == "mechanism":
         from .wiki_mechanisms import mechanism_preview
         return mechanism_preview(world_id, account_id, definition, request, revisions, provider_profile=author_rating_profile)
-    if request["purpose"] in ("compliance", "feasibility") and definition["purpose"] == request["purpose"]:
-        from .wiki_operational_rules import operational_result
+    from .wiki_operational_rules import OPERATIONAL_PURPOSES, operational_result
+    if request["purpose"] in OPERATIONAL_PURPOSES and definition["purpose"] == request["purpose"]:
         if request["bindings"].get("subject") != request["subject"]:
             return unsupported("UNSUPPORTED_PREVIEW_BINDING")
         return operational_result(world_id, account_id, definition, request["bindings"], frame, revisions)[0]

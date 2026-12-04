@@ -1688,7 +1688,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'calendar' && <WikiCalendarForm {...actions} daysPerYear={view.days_per_year ?? null} />}
                   {editing?.kind === 'rule-review' && <RuleDiscoveryReview {...actions} event={editing.event} candidate={editing.candidate} entries={view.entries} />}
                   {(editing?.kind === 'new-event' || (editing?.kind === 'edit-event' && editing.event.node_kind !== 'group')) && (
-                    <WikiEventForm {...actions} worldId={worldId} fields={view.fields} entries={view.entries} ruleOptions={view.operational_rules}
+                    <WikiEventForm {...actions} worldId={worldId} fields={view.fields} entries={view.entries} ruleOptions={view.operational_rules?.filter(rule => ['compliance', 'feasibility'].includes(rule.definition.purpose))}
                       at={editing.kind === 'edit-event' ? view.at : null} events={view.timeline}
                       event={editing.kind === 'edit-event' ? editing.event : undefined}
                       parents={view.timeline?.filter((event) => event.node_kind === 'group')}
@@ -1792,7 +1792,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                         && editing.kind !== 'discovery-scope' && editing.kind !== 'rule-review'
                         && editing.kind !== 'organize' && editing.kind !== 'calendar' && activeArticle && (
                         <WikiEditForm edit={editing} {...actions} worldId={worldId} entry={activeArticle.entry} fields={view.fields}
-                          ruleOptions={view.operational_rules}
+                          ruleOptions={view.operational_rules?.filter(rule => ['compliance', 'feasibility'].includes(rule.definition.purpose))}
                           entries={view.entries} at={view.at} overview={activeArticle.overview} sections={activeArticle.sections}
                           observations={activeArticle.observations} propositions={activeArticle.propositions} relatedEvents={activeArticle.events} />
                       )}

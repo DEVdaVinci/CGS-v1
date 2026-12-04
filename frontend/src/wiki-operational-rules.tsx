@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { getWikiOperationalRevision } from './wiki-api'
+import { getWiki, getWikiOperationalRevision, type WikiEvent } from './wiki-api'
 import { ruleDates } from './wiki-rating-rules'
 import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
@@ -203,9 +203,18 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
   entries: WikiEntry[]; fields: WikiField[]; entry?: WikiEntry; revision?: WikiRuleRevision; at: number | null
 }) {
   const [owner, setOwner] = useState(revision?.definition.entry ?? entry?.id ?? '')
-  const [purpose, setPurpose] = useState<'compliance' | 'feasibility'>(revision?.definition.purpose === 'compliance' ? 'compliance' : 'feasibility')
+  const savedPurpose = revision?.definition.purpose
+  const [purpose, setPurpose] = useState<'compliance' | 'feasibility' | 'classification' | 'formula' | 'progression'>(
+    savedPurpose === 'compliance' || savedPurpose === 'classification' || savedPurpose === 'formula' || savedPurpose === 'progression'
+      ? savedPurpose : 'feasibility',
+  )
   const [subjectKind, setSubjectKind] = useState(revision?.definition.roles.subject ?? 'item')
-  const [expression, setExpression] = useState<Expr>(() => revision ? revision.definition.expression as unknown as Expr : fresh('O03.LE'))
+  const savedExpression = revision?.definition.expression as unknown as Expr | undefined
+  const savedScope = savedPurpose === 'progression' && savedExpression?.kind === 'call' ? savedExpression : undefined
+  const [expression, setExpression] = useState<Expr>(() => savedScope?.args[0] ?? savedExpression ?? fresh('O03.LE'))
+  const [qualification, setQualification] = useState<Expr>(() => savedScope?.bindings.qualification ?? fresh('boolean'))
+  const [scopeClause] = useState(() => savedScope?.clause ?? crypto.randomUUID())
+  const progression = purpose === 'progression'
   const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
   const frame = useRuleFrame(revision?.definition, at)
   const title = revision ? 'Edit operational rule' : 'New operational rule'
@@ -214,10 +223,12 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
     const values = new FormData(event.currentTarget)
     submitDefinition(event, actions, { op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
       policy: String(values.get('policy')) as 'strict' | 'flag', definition: {
-        ...revision?.definition, ...frame.fields, family, entry: owner, purpose, result_domain: purpose,
-        roles: { ...revision?.definition.roles, subject: subjectKind },
-        expression: expression as unknown as WikiRatingRule['expression'],
-        registry: revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
+        ...revision?.definition, ...frame.fields, family, entry: owner, purpose, result_domain: purpose === 'formula' ? 'quantity' : purpose,
+        roles: progression ? { subject: subjectKind, occurrence: 'occurrence' } : { ...revision?.definition.roles, subject: subjectKind },
+        expression: (progression ? { kind: 'call', operator: 'O13', clause: scopeClause, args: [expression],
+          bindings: { occurrence: { kind: 'role', name: 'occurrence' }, qualification } } : expression) as WikiRatingRule['expression'],
+        registry: progression ? '00000000-0000-4000-8000-000000000020' :
+          revision?.definition.registry ?? '00000000-0000-4000-8000-000000000019',
       } })
   }}>
     <h2>{title}</h2>
@@ -227,13 +238,19 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
     <label className="field">Result meaning<select value={purpose} disabled={!!revision || actions.busy}
       onChange={event => setPurpose(event.currentTarget.value as typeof purpose)}>
       <option value="feasibility">Feasibility — possible under this constraint</option>
-      <option value="compliance">Compliance — permitted under this rule</option></select></label>
+      <option value="compliance">Compliance — permitted under this rule</option>
+      <option value="classification">Classification — named result for this subject</option>
+      <option value="formula">Quantity formula</option>
+      <option value="progression">Proficiency at a qualifying occurrence</option></select></label>
     <label className="field">Subject type<select value={subjectKind} disabled={actions.busy}
       onChange={event => setSubjectKind(event.currentTarget.value)}>
       {['character', ...new Set(entries.map(item => item.kind))].map(kind => <option key={kind} value={kind}>{kind}</option>)}
     </select></label>
     <RuleFrame frame={frame} entries={entries} disabled={actions.busy} />
-    <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={subjectKind} disabled={actions.busy} />
+    {progression && <ExpressionEditor node={qualification} onChange={setQualification} entries={entries}
+      fields={fields} subjectKind={subjectKind} disabled={actions.busy} label="Qualifies when" />}
+    <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={subjectKind}
+      disabled={actions.busy} label={progression ? 'Proficiency result' : 'Condition'} />
     <label className="field">Save policy<select name="policy" disabled={actions.busy}><option value="strict">Block contradictions and incomplete validation</option>
       <option value="flag">Save and flag affected checks</option></select></label>
     <Actions {...actions} submit="Save operational rule" />
@@ -258,6 +275,7 @@ const codes: Record<string, string> = {
   CONTINUITY_DISTINCT: 'Distinct subject derived from the original',
   CONDITION_MET: 'Condition met', CONDITION_UNMET: 'Condition unmet', INPUT_UNRESOLVED: 'Needs evidence',
   TEMPORAL_VALUE_PROVEN: 'Conclusion determined across captured histories',
+  PROGRESSION_OUTSIDE: 'Progression does not apply at this time',
   TEMPORAL_VALUE_UNDETERMINED: 'Conclusion remains undetermined',
   TEMPORAL_INPUT_CONFLICT: 'Inconsistent temporal evidence',
   TEMPORAL_CONDITIONAL_CONFLICT: 'Conflicting evidence in a possible history',
@@ -279,9 +297,15 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
     exhausted: 'Calculation incomplete', error: 'Calculation failed',
   }
   return <div aria-label="Rule result" role="region">
-    <p><strong>{unfinished[result.computation] ?? (result.applicability === 'outside' ? result.reasons.some(reason => reason.code === 'LAW_SCOPE_OUTSIDE'
+    <p><strong>{unfinished[result.computation] ?? (result.applicability === 'outside' ? result.reasons.some(reason => reason.code === 'PROGRESSION_OUTSIDE')
+      ? codes.PROGRESSION_OUTSIDE : result.reasons.some(reason => reason.code === 'LAW_SCOPE_OUTSIDE'
       || reason.code === 'LAW_CLASS_SCOPE_OUTSIDE') ? 'Outside governing scope' : 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
-      ? result.outcome.value.value ? 'Passed' : 'Failed' : 'Needs evidence')}</strong>{result.outcome && ' · ' + result.outcome.type} · Computation {result.computation}</p>
+      ? result.outcome.type === 'decision' ? result.outcome.value.value ? 'Permitted' : 'Forbidden' :
+        result.outcome.value.value ? 'Passed' : 'Failed' :
+        result.outcome?.type === 'classification' && result.outcome.value.kind === 'ref' ? showValue(result.outcome.value, entries) :
+        (result.outcome?.type === 'quantity' || result.outcome?.type === 'progression') && result.outcome.value.kind === 'quantity' ?
+          showValue(result.outcome.value, entries) :
+        'Needs evidence')}</strong>{result.outcome && ' · ' + result.outcome.type} · Computation {result.computation}</p>
     {result.outstanding?.map((message, index) => <p key={index}>{message}</p>)}
     {result.reasons.length > 100 && <div className="form-actions">
       <button type="button" className="button secondary" disabled={!start}
@@ -304,6 +328,18 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
 }) {
   const [subject, setSubject] = useState('')
   const [tick, setTick] = useState(String(at ?? 0))
+  const progression = revision.definition.purpose === 'progression'
+  const [occurrences, setOccurrences] = useState<WikiEvent[]>()
+  const [occurrence, setOccurrence] = useState('')
+  const [occurrenceError, setOccurrenceError] = useState(false)
+  useEffect(() => {
+    if (!progression) return
+    const controller = new AbortController()
+    getWiki(worldId, { at: null, viewAs: '', entryId: '', section: 'timeline' }, controller.signal)
+      .then(view => setOccurrences((view.timeline ?? []).filter(event => event.node_kind !== 'group')))
+      .catch(() => { if (!controller.signal.aborted) setOccurrenceError(true) })
+    return () => controller.abort()
+  }, [worldId, progression])
   const preview = usePreviewWork<WikiRuleResult>(worldId, undefined, false, onStale)
   const resetDraft = preview.reset
   useLayoutEffect(() => { if (onStale) resetDraft() }, [edit, onStale, resetDraft])
@@ -313,23 +349,38 @@ export function OperationalPreview({ revision, entries, worldId, token, edit, at
     ? ['person', 'organism'].includes(entry.kind) : entry.kind === revision.definition.roles.subject)
   return <form className="wiki-form" aria-label="Evaluate operational rule" onSubmit={async event => {
     event.preventDefault()
-    await preview.run((key, signal) => previewWikiOperational(worldId, token, edit, revision, subject, Number(tick), { key, signal }))
+    await preview.run((key, signal) => previewWikiOperational(worldId, token, edit, revision, subject,
+      progression && tick === '' ? null : Number(tick), { key, signal }, progression ? occurrence : undefined))
   }}>
     <h2>Evaluate operational rule</h2>
     <label className="field">Subject<select required value={subject} disabled={pending || actions.busy} onChange={event => { setSubject(event.currentTarget.value); preview.reset() }}>
       <option value="">Choose a subject</option>{choices.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
     </select></label>
-    <label className="field">Evaluate at time<input required type="number" min="0" max={Number.MAX_SAFE_INTEGER}
+    {progression && <label className="field">Qualifying occurrence<select required value={occurrence}
+      disabled={pending || actions.busy || !occurrences} onChange={event => {
+        const id = event.currentTarget.value
+        setOccurrence(id)
+        const selected = occurrences?.find(row => row.id === id)
+        setTick(selected?.tick != null ? String(selected.tick) : '')
+        preview.reset()
+      }}>
+      <option value="">{occurrences ? 'Choose an occurrence' : 'Loading occurrences'}</option>
+      {occurrences?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+    </select></label>}
+    {occurrenceError && <p role="alert">The timeline could not be loaded. Reopen this evaluation to try again.</p>}
+    <label className="field">{progression ? 'Inspect at time (optional)' : 'Evaluate at time'}<input required={!progression} type="number" min="0" max={Number.MAX_SAFE_INTEGER}
       disabled={pending || actions.busy}
       value={tick} onChange={event => { setTick(event.currentTarget.value); preview.reset() }} /></label>
-    <button className="button secondary" type="submit" disabled={pending || actions.busy || Boolean(preview.work)}>Preview rule</button>
+    <button className="button secondary" type="submit" disabled={pending || actions.busy || Boolean(preview.work) || (progression && !occurrence)}>Preview rule</button>
     <PreviewProgress work={preview.work} busy={pending} onContinue={() => preview.resume(token)} onRestart={preview.reset} />
     {error && <p role="alert">{error}</p>}{result && <RuleResult result={result} entries={entries} />}
     {canSave && revision.id && <><label className="field">Save policy<select value={policy} disabled={pending || actions.busy} onChange={event => setPolicy(event.currentTarget.value as typeof policy)}>
       <option value="strict">Block contradictions and incomplete validation</option><option value="flag">Save and flag</option></select></label>
-    <button className="button primary" type="button" disabled={!subject || pending || actions.busy} onClick={event => {
+    <button className="button primary" type="button" disabled={!subject || pending || actions.busy || (progression && !occurrence)} onClick={event => {
       if (event.currentTarget.form?.reportValidity()) actions.onSave({
-        op: 'record_rule_evaluation', revision_id: revision.id!, subject_id: subject, tick: Number(tick), policy,
+        op: 'record_rule_evaluation', revision_id: revision.id!, subject_id: subject, policy,
+        ...(progression ? { occurrence_id: occurrence, bindings: { subject: { id: subject, kind: revision.definition.roles.subject },
+          occurrence: { id: occurrence, kind: 'occurrence' } } } : { tick: Number(tick) }),
       })
     }}>Save finding</button></>}
     <button className="button secondary" type="button" onClick={() => {

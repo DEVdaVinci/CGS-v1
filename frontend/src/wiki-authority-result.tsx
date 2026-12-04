@@ -34,9 +34,12 @@ export function AuthorityConclusion({ conclusion, entries, status }: { conclusio
     return String(item.value)
   }
   const result = conclusion.outcome?.value
+  const disposition = conclusion.outcome?.type === 'decision' && result?.kind === 'boolean'
+    ? result.value ? 'permitted' : 'forbidden'
+    : status ?? (result?.kind === 'boolean' ? result.value ? 'passed' : 'failed' : 'unresolved')
   return <section aria-label="Captured authority conclusion">
     {'raw_value' in conclusion.precedence && <p>Combined raw criterion: {conclusion.precedence.raw_value === true ? 'satisfied' : conclusion.precedence.raw_value === false ? 'not satisfied' : 'unresolved'}.</p>}
-    <p>Effective authority disposition: <strong>{status ?? (result?.kind === 'boolean' ? result.value ? 'passed' : 'failed' : 'unresolved')}</strong>.</p>
+    <p>Effective authority disposition: <strong>{disposition}</strong>.</p>
     <ul>{conclusion.reasons.map(reason => <li key={reason.id}>{authorityReasonLabels[reason.code] ?? reason.code.replaceAll('_', ' ').toLowerCase()}
       {(reason.actual || reason.expected) && <> · Actual {value(reason.actual)} · Required {value(reason.expected)}</>}
     </li>)}</ul>

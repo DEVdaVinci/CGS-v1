@@ -42,6 +42,40 @@ class ActorPreviewTests(TransactionTestCase):
             actor_validator("ActorResult").validate(response.json())
         return response.json()
 
+    def test_classification_uses_dated_permitted_evidence_without_revealing_private_rating(self):
+        from .test_wiki_expressions import call, literal, quantity
+        self.setup_audience()
+        trait = self.entry("Survey proficiency", "trait")
+        qualified = self.entry("Qualified surveyor", "role")
+        apprentice = self.entry("Apprentice surveyor", "role")
+        for entry in (trait, qualified, apprentice):
+            self.discover(entry, self.holder)
+        subject = {"id": self.holder, "kind": "character"}
+        read = call("O02", subject={"kind": "role", "name": "subject"},
+            field=literal("text", value="actual_rating"), qualifier=literal("ref", ref={"id": trait, "kind": "trait"}))
+        expression = call("O15", call("O03.GE", read, quantity("5", "rating_level")),
+            literal("ref", ref={"id": qualified, "kind": "role"}), literal("ref", ref={"id": apprentice, "kind": "role"}))
+        definition = {"family": str(uuid4()), "entry": self.ability, "purpose": "classification",
+            "result_domain": "classification", "roles": {"subject": "character"}, "registry": self.definition["registry"],
+            "source": [], "effective": self.definition["effective"], "expression": expression}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+            "policy": "strict", "definition": definition})
+        self.lesson = self.teach("definition_revision", revision)
+        request = self.request(bindings={"subject": subject})
+        before = self.preview(request)
+        self.assertEqual(before["outcome"]["value"]["kind"], "unknown")
+        secret = self.fact(self.holder, "actual_rating", "99", qualifier_id=trait, author_only=True)
+        self.assertEqual(self.preview(request), before)
+        rated = self.fact(self.holder, "actual_rating", "5", qualifier_id=trait)
+        learned = self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+            "source_id": rated, "learned_at": 7, "about_tick": 0})
+        self.assertEqual(self.preview(request), before)
+        permitted = self.preview({**request, "learned_by": 7})
+        self.assertEqual(permitted["outcome"], {"type": "classification",
+            "value": {"kind": "ref", "ref": {"id": qualified, "kind": "role"}}})
+        self.assertIn({"id": learned, "kind": "observation"}, permitted["visible_dependencies"])
+        self.assertNotIn(secret, str(permitted))
+
     def test_restricted_reader_reopens_every_reason_at_display_boundaries(self):
         from .test_wiki_expressions import call, quantity
         from .tests import provision

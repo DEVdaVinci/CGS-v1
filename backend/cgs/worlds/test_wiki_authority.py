@@ -51,7 +51,7 @@ class AuthorityTests(TransactionTestCase):
             "supersedes": None, "definition": definition, "policy": policy})
         return revision, definition
 
-    def corpus(self, *, waiver_effective=None):
+    def corpus(self, *, waiver_effective=None, purpose="compliance"):
         self.source = self.entry("Public charter", "source")
         self.government = self.entry("Regional authority", "group")
         self.bank = self.entry("Local bank", "group")
@@ -65,9 +65,9 @@ class AuthorityTests(TransactionTestCase):
                 field=text("actual_rating"), qualifier=ref("trait", trait)), quantity(minimum, "rating_level")),
                 when_waived=literal("boolean", value=True))
         self.a_clause, self.b_clause = threshold(self.a, "5"), threshold(self.b, "10")
-        self.rule, self.rule_definition = self.definition(self.site, "compliance", call("O14.governed",
+        self.rule, self.rule_definition = self.definition(self.site, purpose, call("O14.governed",
             call("O04", self.a_clause, self.b_clause), issuer=ref("group", self.government),
-            jurisdiction=ref("place", self.site), operation=text("entry")), result_domain="compliance")
+            jurisdiction=ref("place", self.site), operation=text("entry")), result_domain=purpose)
         target = {"target": ref("definition_revision", self.rule), "clause": ref("clause", self.b_clause["clause"]),
             "jurisdiction": ref("place", self.site), "operation": text("entry")}
         law = self.entry("Bank issuing power", "source")
@@ -137,6 +137,35 @@ class AuthorityTests(TransactionTestCase):
         self.assertIn("INSTRUMENT_UNAUTHORIZED", [row["code"] for row in current.result["reasons"]])
         original.refresh_from_db()
         self.assertEqual(original.result, artifact)
+
+    def test_permission_decision_rechecks_authority_separately_from_possible_occurrence(self):
+        from .models import WikiEvent
+        from .wiki_rule_eligibility import RATING_REGISTRY_V1
+
+        self.corpus(purpose="decision")
+        self.correct_a()
+        permitted = self.check()
+        self.assertEqual(permitted.result["outcome"], {"type": "decision", "value": {"kind": "boolean", "value": True}})
+        self.assertIn("CLAUSE_WAIVED", [row["code"] for row in permitted.result["reasons"]])
+        self.revoke_power()
+        forbidden = WikiRuleEvaluation.objects.filter(check_id=permitted.check_id).latest("source_edit")
+        self.assertEqual(forbidden.result["outcome"], {"type": "decision", "value": {"kind": "boolean", "value": False}})
+        self.assertIn("INSTRUMENT_UNAUTHORIZED", [row["code"] for row in forbidden.result["reasons"]])
+        possible, unused = self.definition(self.site, "feasibility",
+            call("O03.GE", call("O02", subject={"kind": "role", "name": "subject"}, field=text("actual_rating"),
+                qualifier=ref("trait", self.a)), quantity("5", "rating_level")), policy="flag",
+            registry=RATING_REGISTRY_V1, result_domain="feasibility")
+        observed = self.apply({"op": "record_rule_evaluation", "revision_id": possible,
+            "subject_id": self.holder, "tick": 7, "policy": "strict"})
+        self.assertEqual(WikiRuleEvaluation.objects.get(pk=observed).result["outcome"],
+            {"type": "feasibility", "value": {"kind": "boolean", "value": True}})
+        self.assertFalse(WikiEvent.objects.filter(wiki_id=self.world).exists())
+        occurrence = self.apply({"op": "record_event", "name": "Unwitnessed gate crossing", "tick": 7,
+            "performer_ids": [self.holder], "place_ids": [self.site]})
+        self.assertEqual(list(WikiEvent.objects.filter(wiki_id=self.world).values_list("pk", flat=True)),
+            [WikiEvent.objects.get(pk=occurrence).pk])
+        self.assertEqual(self.browser.get(self.path + "/evaluations/" + str(permitted.pk)).json()
+            ["evaluation"]["result"]["outcome"]["value"], {"kind": "boolean", "value": True})
 
     def test_explicit_issuance_only_policy_preserves_valid_award_after_power_revocation(self):
         self.corpus()

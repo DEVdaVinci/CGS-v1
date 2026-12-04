@@ -300,8 +300,10 @@ def evaluate_actor(world_id, account_id, request):
                             "code": "DISCLOSED_AWARD_MET" if disclosed else "AWARD_KNOWLEDGE_UNRESOLVED", "clause": expression["clause"],
                             "actual": quest, "expected": None, "evidence": [{"id": str(row.pk), "kind": "artifact_observation"} for row in disclosed], "parents": []})
                         expression = expression["args"][0]
-                elif definition["purpose"] not in ("compliance", "feasibility", "mechanism"):
-                    raise InvalidExpression("This purpose needs its registered actor execution profile.")
+                else:
+                    from .wiki_operational_rules import FIXED_OPERATIONAL_PURPOSES
+                    if definition["purpose"] not in (*FIXED_OPERATIONAL_PURPOSES, "mechanism"):
+                        raise InvalidExpression("This purpose needs its registered actor execution profile.")
                 validate_expression(expression, field_type, definition["roles"])
                 # Positive observed links can be established. Absence needs independent
                 # complete coverage, which ordinary observations do not supply.

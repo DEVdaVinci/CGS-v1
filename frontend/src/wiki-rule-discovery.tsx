@@ -148,7 +148,7 @@ export function DiscoveryScopes({ rules, scopes, entries, onEdit }: { rules: Wik
   onEdit?: (rule: WikiRuleRevision, scope?: WikiRuleRevision, direct?: boolean) => void }) {
   if (!rules.length) return null
   return <section className="wiki-block" aria-label="Rule discovery scopes"><h2>Rule discovery scopes</h2>
-    {rules.map(rule => <div key={rule.id}><p>{entries.find(entry => entry.id === rule.definition.entry)?.name} · Rule revision {rule.revision}</p>
+    {rules.filter(rule => ['compliance', 'feasibility', 'acquisition', 'retention', 'use'].includes(rule.definition.purpose)).map(rule => <div key={rule.id}><p>{entries.find(entry => entry.id === rule.definition.entry)?.name} · Rule revision {rule.revision}</p>
       {onEdit && <button type="button" className="button secondary" onClick={() => onEdit(rule)}>New event discovery scope</button>}
       {onEdit && canScopeDirectly(rule) && <button type="button" className="button secondary" onClick={() => onEdit(rule, undefined, true)}>New direct-entry scope</button>}
       {scopes.filter(scope => (scope.definition.expression.bindings.rule_family as { value: { ref: { id: string } } }).value.ref.id === rule.definition.family).map(scope =>

@@ -127,7 +127,7 @@ def save_rule_revision(wiki, command):
     elif definition["purpose"] in ("property", "stimulus", "response", "emission", "interception"):
         from .wiki_responses import validate_library_definition
         validate_library_definition(wiki, definition)
-    elif definition["purpose"] in ("compliance", "feasibility"):
+    elif definition["purpose"] in ("compliance", "feasibility", "classification", "formula", "decision", "progression"):
         from .wiki_operational_rules import validate_operational_definition
         validate_operational_definition(wiki, definition)
     else:

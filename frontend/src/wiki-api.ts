@@ -260,9 +260,9 @@ export type WikiRatingRule = {
   stages?: WikiStage[]
   family: string
   entry: string
-  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | 'discovery' | 'mechanism' | WikiLibraryPurpose
+  purpose: 'acquisition' | 'retention' | 'use' | 'compliance' | 'feasibility' | 'decision' | 'classification' | 'formula' | 'progression' | 'discovery' | 'mechanism' | WikiLibraryPurpose
   roles: Record<string, string>
-  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility' | 'applicability' | WikiLibraryPurpose
+  result_domain?: 'proposed_effects' | 'compliance' | 'feasibility' | 'decision' | 'classification' | 'quantity' | 'progression' | 'applicability' | WikiLibraryPurpose
   effective: { kind: 'constraints'; terms: ({ kind: 'exact'; tick: number } | { kind: 'lower' | 'upper'; tick: number; inclusive: boolean })[] }
   expression: {
     kind: 'call'
@@ -283,8 +283,8 @@ export type WikiAuthorityDefinition = Omit<WikiRatingRule, 'format_version' | 'p
   format_version?: 2 | 3 | 4 | 6
   enactment?: { kind: 'universal_scope' } | { kind: 'exact_scope'; bindings: Record<string, { id: string; kind: string }> }
   revision_intent?: { kind: 'initial' | 'amendment' } | { kind: 'correction'; corrects: string }
-  purpose: 'compliance' | 'feasibility' | 'acquisition' | 'retention' | 'instrument'
-  result_domain: 'compliance' | 'feasibility' | 'eligibility' | 'issuing_authority' | 'waiver' | 'replacement' | 'priority'
+  purpose: 'compliance' | 'feasibility' | 'decision' | 'acquisition' | 'retention' | 'instrument'
+  result_domain: 'compliance' | 'feasibility' | 'decision' | 'eligibility' | 'issuing_authority' | 'waiver' | 'replacement' | 'priority'
   effective: { kind: 'constraints'; terms: (WikiRatingRule['effective']['terms'][number] | { kind: 'relative'; order: 'before' | 'after'; event: string })[] }
 }
 export type WikiAuthorityRevision = { id: string; revision: number; definition: WikiAuthorityDefinition }
@@ -339,7 +339,7 @@ export type WikiRuleResult = {
   reasons: { id: string; code: string; clause: string; actual: WikiRuleValue | null; expected: WikiRuleValue | null; evidence: { id: string; kind: string }[] }[]
 }
 export type WikiTemporalEvidence = {
-  kind: 'canonical_temporal_expression_snapshot'; version: 1 | 2; id: string
+  kind: 'canonical_temporal_expression_snapshot'; version: 1 | 2 | 3; id: string
   regions: { state: string }[]
   fixed_reads?: { key: string; values: WikiRuleValue[]; search_disposition: string;
     dependency: { subject: { id: string }; field: string; tick: number; empty: boolean };
@@ -394,7 +394,7 @@ export type WikiContinuity = {
 export type WikiOperationalCheck = {
   repair_traits?: string[]
   id: string; check_id: string; revision_id: string; entry_id: string; subject_id: string; tick: number | null; occurrence_id?: string; source_edit: number
-  status: 'passed' | 'failed' | 'unresolved' | 'outside'; result: WikiRuleResult
+  status: 'passed' | 'failed' | 'unresolved' | 'outside' | 'classified' | 'calculated' | 'assessed'; result: WikiRuleResult
   snapshots: (WikiOperationalFactSnapshot | WikiTemporalEvidence | WikiAuthorityEvidenceRef | WikiContinuity |
     { kind: 'direct_rule_scope'; version: 1; scope_revisions?: string[]; sources?: string[] })[]
 }
@@ -989,15 +989,15 @@ export function previewWikiMechanism(worldId: string, token: string, edit: numbe
   })
 }
 
-export function previewWikiOperational(worldId: string, token: string, edit: number, revision: PreviewDefinition, subjectId: string, tick: number, options: PreviewOptions = {}) {
+export function previewWikiOperational(worldId: string, token: string, edit: number, revision: PreviewDefinition, subjectId: string, tick: number | null, options: PreviewOptions = {}, occurrenceId?: string) {
   const subject = { id: subjectId, kind: revision.definition.roles.subject }
   return request<PreviewReply<WikiRuleResult>>(wikiPath(worldId) + '/evaluations/preview', {
     method: 'POST', headers: previewHeaders(token, options), signal: options.signal,
     body: JSON.stringify({
       kind: 'preview', version: 1, purpose: revision.definition.purpose, subject,
-      definition: previewSelection(revision), bindings: { subject }, overlay: [],
+      definition: previewSelection(revision), bindings: { subject, ...(occurrenceId ? { occurrence: { kind: 'occurrence', id: occurrenceId } } : {}) }, overlay: [],
       frame: { world: worldId, branch: worldId, source_edit: edit, perspective: { kind: 'canon' },
-        time: { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
+        time: tick === null ? { kind: 'undefined' } : { kind: 'constraints', terms: [{ kind: 'exact', tick }] } },
     }),
   })
 }

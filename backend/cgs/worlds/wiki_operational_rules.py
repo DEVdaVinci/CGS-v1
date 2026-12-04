@@ -13,6 +13,12 @@ from .wiki_schema import ACTORS, ENTITY_KINDS, FIELDS, MEASURED_FIELDS
 
 
 FIXED_UNITS = {"mass_kg": "kg", "height_cm": "cm", "width_cm": "cm", "length_cm": "cm", "actual_rating": "rating_level"}
+FIXED_OPERATIONAL_PURPOSES = ("compliance", "feasibility", "classification", "formula")
+OPERATIONAL_PURPOSES = (*FIXED_OPERATIONAL_PURPOSES, "decision", "progression")
+
+
+def operational_domain(purpose):
+    return "quantity" if purpose == "formula" else purpose
 
 
 def entry_kinds(kind):
@@ -63,11 +69,11 @@ def validate_operational_definition(wiki, definition):
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         return validate_temporal_definition(wiki, definition)
     if (definition["registry"] != RATING_REGISTRY_V1 or definition.get("stages")
-        or definition.get("result_domain") != definition["purpose"]
-        or definition["purpose"] not in ("compliance", "feasibility")
+        or definition.get("result_domain") != operational_domain(definition["purpose"])
+        or definition["purpose"] not in FIXED_OPERATIONAL_PURPOSES
         or set(definition["roles"]) != {"subject"}
         or definition["roles"]["subject"] not in (*ENTITY_KINDS, "character")):
-        reject("INVALID_OPERATIONAL_RULE", "Choose one typed subject and a feasibility or compliance result.")
+        reject("INVALID_OPERATIONAL_RULE", "Choose one typed subject and a supported operational result.")
     effective = definition["effective"]
     if effective["kind"] != "constraints" or any(term["kind"] not in ("exact", "lower", "upper") for term in effective.get("terms", [])):
         reject("UNSUPPORTED_EFFECTIVE_TIME", "Choose supported effective time bounds.")
@@ -91,13 +97,20 @@ def validate_operational_definition(wiki, definition):
             pending.extend(node["bindings"].values())
     try:
         result = validate_expression(definition["expression"], field_type, definition["roles"])
-        if result != ("boolean", None):
+        if definition["purpose"] == "classification":
+            if result[0] != "ref":
+                raise InvalidExpression("A classification must return a typed classification entry.")
+        elif definition["purpose"] == "formula":
+            if result[0] != "quantity":
+                raise InvalidExpression("A quantity formula must return a quantity with a unit.")
+        elif result != ("boolean", None):
             raise InvalidExpression("A compliance or feasibility rule must return a predicate.")
     except InvalidExpression as error:
         reject("INVALID_TYPED_EXPRESSION", str(error))
 
 
-def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit, *, rating_overlay=None, replan_temporal=False):
+def evaluate_operational(world_id, account_id, definition, bindings, tick, expected_edit, *,
+                         rating_overlay=None, replan_temporal=False, captured_reads=None):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -131,7 +144,10 @@ def evaluate_operational(world_id, account_id, definition, bindings, tick, expec
                     classified[key] = slot_has_history(wiki, entry, field_key, key[2], tick=tick)
                 if classified[key]:
                     raise NeedsJointFixedRead()
-            return capture_numeric_read(entry, ref, field_key, qualifier, tick)
+            atoms, evidence, dependency = capture_numeric_read(entry, ref, field_key, qualifier, tick)
+            if captured_reads is not None:
+                captured_reads.update((item["id"], item) for item in evidence)
+            return atoms, evidence, dependency
 
         if not matches_rule_time(definition["effective"]["terms"], tick):
             return None, [], [], "outside"
@@ -156,12 +172,16 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions)
     from .wiki_fixed_temporal import NeedsJointFixedRead
+    captured_reads = {} if definition["purpose"] == "formula" else None
     try:
         value, reasons, dependencies, applicability = evaluate_operational(
-            world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"], replan_temporal=True)
+            world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"],
+            replan_temporal=True, captured_reads=captured_reads)
     except NeedsJointFixedRead:
         return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions, fixed_registry=True)
     snapshots = {item["id"]: item for reason in reasons for item in reason["evidence"]}
+    if captured_reads:
+        snapshots.update(captured_reads)
     for reason in reasons:
         reason["evidence"] = [{"id": identity, "kind": "assertion"}
                               for identity in dict.fromkeys(item["id"] for item in reason["evidence"])]
@@ -170,7 +190,7 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
     return {
         "kind": "result", "version": 1, "frame": frame, "revisions": revisions,
         "applicability": applicability, "computation": "exhausted" if exhausted else "complete",
-        "outcome": {"type": definition["purpose"], "value": value} if value and not exhausted else None,
+        "outcome": {"type": operational_domain(definition["purpose"]), "value": value} if value and not exhausted else None,
         "reasons": reasons[:512], "effects": [], "coverage": "partial" if exhausted else "complete",
         "outstanding": ["Diagnostic or evidence projection limit reached."] if exhausted else [],
         "visible_dependencies": [{"id": identity, "kind": "assertion"} for identity in list(snapshots)[:512]],
@@ -181,12 +201,18 @@ def check_status(result):
     if result["applicability"] == "outside":
         return "outside"
     value = (result.get("outcome") or {}).get("value", {})
+    if (result.get("outcome") or {}).get("type") == "classification" and value.get("kind") == "ref":
+        return "classified"
+    if (result.get("outcome") or {}).get("type") == "quantity" and value.get("kind") == "quantity":
+        return "calculated"
+    if (result.get("outcome") or {}).get("type") == "progression" and value.get("kind") == "quantity":
+        return "assessed"
     return ("passed" if value["value"] else "failed") if value.get("kind") == "boolean" else "unresolved"
 
 
 def record_operational_check(wiki, command, account_id):
     revision = WikiRuleRevision.objects.filter(pk=command["revision_id"], family__entry__wiki=wiki).first()
-    if revision is None or revision.definition["purpose"] not in ("compliance", "feasibility"):
+    if revision is None or revision.definition["purpose"] not in OPERATIONAL_PURPOSES:
         raise resource_unavailable()
     subject = entry_for(wiki, command["subject_id"])
     from .wiki_continuity import REGISTRY
@@ -198,25 +224,41 @@ def record_operational_check(wiki, command, account_id):
     from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
     from .wiki_temporal_work import preparing_temporal
     from .wiki_fixed_temporal import world_has_history
+    check_id = None
+    if revision.definition["purpose"] == "progression":
+        from uuid import uuid5
+        from .models import WikiEvent
+        occurrence_id = command.get("occurrence_id")
+        if not occurrence_id or not WikiEvent.objects.filter(pk=occurrence_id, wiki=wiki).exclude(node_kind="group").exists():
+            reject("INVALID_PROGRESSION_OCCURRENCE", "Choose the recorded occurrence for this progression assessment.")
+        expected = {"subject": {"id": str(subject.pk), "kind": revision.definition["roles"]["subject"]},
+            "occurrence": {"id": str(occurrence_id), "kind": "occurrence"}}
+        if command.get("bindings") != expected:
+            reject("INVALID_PROGRESSION_BINDING", "Bind the subject and the selected occurrence.")
+        check_id = uuid5(wiki.pk, f"progression:{revision.family_id}:{subject.pk}:{occurrence_id}")
+        previous = WikiRuleEvaluation.objects.filter(check_id=check_id).order_by("-source_edit").first()
+        if previous:
+            return previous.pk, set()
+    identity = {"check_id": check_id} if check_id else {}
     if preparing_temporal() == "candidate" and (revision.definition["registry"] in (TEMPORAL_REGISTRY_V1, REGISTRY) or world_has_history(wiki)):
         row = WikiRuleEvaluation.objects.create(revision=revision, subject=subject, tick=command.get("tick"),
             occurrence_id=command.get("occurrence_id"), source_edit=wiki.edit_counter + 1, result={},
-            snapshots=[{"kind": "temporal_check_inputs", "version": 1, "bindings": command.get("bindings")}])
+            snapshots=[{"kind": "temporal_check_inputs", "version": 1, "bindings": command.get("bindings")}], **identity)
         return row.pk, set()
     evaluation = _save_check(wiki, revision, subject, command.get("tick"), command["policy"], account_id,
-        occurrence_id=command.get("occurrence_id"), bindings=command.get("bindings"))
+        occurrence_id=command.get("occurrence_id"), bindings=command.get("bindings"), check_id=check_id)
     return evaluation.pk, set()
 
 
-def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None, *, occurrence_id=None, bindings=None):
+def _save_check(wiki, revision, subject, tick, policy, account_id, previous=None, *, occurrence_id=None, bindings=None, check_id=None):
     result = _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous,
-        occurrence_id=occurrence_id, bindings=bindings)
+        occurrence_id=occurrence_id, bindings=bindings, check_id=check_id)
     from .wiki_analysis_indexes import publish_context
     publish_context(wiki, "operational", result)
     return result
 
 
-def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous=None, *, occurrence_id=None, bindings=None):
+def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, previous=None, *, occurrence_id=None, bindings=None, check_id=None):
     definition = revision.definition
     binding = {"id": str(subject.pk), "kind": definition["roles"]["subject"]}
     frame = {"world": str(wiki.pk), "branch": str(wiki.pk), "source_edit": wiki.edit_counter,
@@ -267,6 +309,8 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
         "canonical_temporal_expression_snapshot", "canonical_authority_question_snapshot", "continuity_assessment")
     if (temporal or joint_capture) and previous and not root_placeholder:
         unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
+    elif unchanged and definition["purpose"] == "formula":
+        unchanged = previous.snapshots == snapshots
     if unchanged:
         return previous
     missing_evidence = (
@@ -281,7 +325,8 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
         previous.result, previous.snapshots, previous.dependencies = result, snapshots, dependencies
         previous.save(update_fields=["result", "snapshots", "dependencies"])
         return previous
-    arguments = {"check_id": previous.check_id} if previous else {}
+    stable_id = previous.check_id if previous else check_id
+    arguments = {"check_id": stable_id} if stable_id else {}
     return WikiRuleEvaluation.objects.create(
         revision=revision, subject=subject, tick=tick, occurrence_id=occurrence_id, source_edit=wiki.edit_counter + 1,
         result=result, snapshots=snapshots, dependencies=dependencies, **arguments,

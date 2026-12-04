@@ -30,6 +30,7 @@ from .wiki_work_budget import WorkBudget, candidate_check, charge_nodes, profile
 
 TEMPORAL_REGISTRY_V1 = "00000000-0000-4000-8000-000000000020"
 EXPRESSION_PROFILE = "cgs.shared-temporal-expression.v1"
+PROGRESSION_PROFILE = "cgs.occurrence-progression.v1"
 MAX_READS = 64
 
 
@@ -37,21 +38,25 @@ def _scope(node):
     return node.get("kind") == "call" and node.get("operator") == "O13"
 
 
-def _scope_type(node, visit):
+def _scope_type(node, visit, *, qualification=False):
     if not _scope(node):
         return None
-    if len(node["args"]) != 1 or set(node["bindings"]) != {"occurrence"}:
+    keys = {"occurrence", "qualification"} if qualification else {"occurrence"}
+    if len(node["args"]) != 1 or set(node["bindings"]) != keys:
         raise InvalidExpression("An occurrence scope needs one lazy child and one occurrence binding.")
     operand = node["bindings"]["occurrence"]
     if operand["kind"] not in ("role", "const") or visit(operand) != ("ref", "occurrence"):
         raise InvalidExpression("Bind an explicitly declared occurrence reference.")
+    if qualification and visit(node["bindings"]["qualification"]) != ("boolean", None):
+        raise InvalidExpression("The progression qualification must return a Boolean.")
     return visit(node["args"][0])
 
 
 def validate_temporal_definition(wiki, definition):
     roles = definition["roles"]
+    progression = definition["purpose"] == "progression"
     if (definition["registry"] != TEMPORAL_REGISTRY_V1 or definition.get("stages") or definition.get("outputs")
-            or definition["purpose"] not in ("compliance", "feasibility")
+            or definition["purpose"] not in ("compliance", "feasibility", "progression")
             or definition.get("result_domain") != definition["purpose"]
             or "subject" not in roles or roles["subject"] not in (*ENTITY_KINDS, "character")
             or any(kind not in (*ENTITY_KINDS, "character", "occurrence") for kind in roles.values())):
@@ -66,7 +71,11 @@ def validate_temporal_definition(wiki, definition):
         if source["kind"] != "source":
             reject("INVALID_RULE_SOURCE", "Choose a Source record for rule provenance.")
         entry_for(wiki, source["id"], "source")
-    pending = [definition["expression"]]
+    root = definition["expression"]
+    if progression and (not _scope(root) or set(roles) != {"subject", "occurrence"}
+            or roles["occurrence"] != "occurrence" or root["bindings"].get("occurrence") != {"kind": "role", "name": "occurrence"}):
+        reject("INVALID_PROGRESSION_SCOPE", "Bind one subject and the qualifying occurrence at the root of the progression rule.")
+    pending = [root]
     while pending:
         node = pending.pop()
         if node["kind"] == "const" and node["value"]["kind"] == "ref":
@@ -79,7 +88,11 @@ def validate_temporal_definition(wiki, definition):
         if node["kind"] == "call":
             pending.extend((*node["args"], *node["bindings"].values()))
     try:
-        if validate_expression(definition["expression"], field_type, roles, special_type=_scope_type) != ("boolean", None):
+        signature = validate_expression(root, field_type, roles,
+            special_type=lambda node, visit: _scope_type(node, visit, qualification=progression and node is root))
+        if progression and signature[0] != "quantity":
+            raise InvalidExpression("A progression assessment must return a quantity.")
+        if not progression and signature != ("boolean", None):
             raise InvalidExpression("A temporal operational rule must return a predicate.")
     except InvalidExpression as error:
         reject("INVALID_TYPED_EXPRESSION", str(error))
@@ -126,9 +139,11 @@ def replay_temporal_expression(snapshot, *, progress=None):
     from .wiki_rule_eligibility import RATING_REGISTRY_V1
     variant = snapshot.get("version"), snapshot.get("profile"), snapshot.get("definition", {}).get("registry")
     fixed = variant == (2, FIXED_EXPRESSION_PROFILE, RATING_REGISTRY_V1)
+    progression_capture = variant == (3, PROGRESSION_PROFILE, TEMPORAL_REGISTRY_V1)
     if (snapshot.get("kind") != "canonical_temporal_expression_snapshot" or
-            variant not in ((1, EXPRESSION_PROFILE, TEMPORAL_REGISTRY_V1), (2, FIXED_EXPRESSION_PROFILE, RATING_REGISTRY_V1))
-            or (fixed and snapshot["frame"]["time"]["kind"] != "constraints")):
+            not (fixed or progression_capture or variant == (1, EXPRESSION_PROFILE, TEMPORAL_REGISTRY_V1))
+            or (fixed and snapshot["frame"]["time"]["kind"] != "constraints")
+            or progression_capture != (snapshot["definition"]["purpose"] == "progression")):
         raise ValueError("Retain the compatible temporal expression provider.")
     points, constraints, readers = set(), {}, {}
     fixed_reads = {row["key"]: row for row in snapshot.get("fixed_reads", [])} if fixed else {}
@@ -163,11 +178,15 @@ def replay_temporal_expression(snapshot, *, progress=None):
 
     outer = snapshot["frame"]["time"]
     query = ({"kind": "tick", "tick": outer["terms"][0]["tick"]} if outer["kind"] == "constraints" else None)
-    governing = query if query is not None else scope_query(definition["expression"]) if _scope(definition["expression"]) else None
+    progression = definition["purpose"] == "progression"
+    governing = (scope_query(definition["expression"]) if progression else query if query is not None else
+        scope_query(definition["expression"]) if _scope(definition["expression"]) else None)
 
     def evaluate(frame):
         conflicts = []
         selected = definition
+        if progression and query is not None and not frame.test(UpperBound(_point(governing), _point(query), 0)):
+            return RegionalValue("absent", details={"applicability": "outside"})
         candidates = snapshot.get("revision_candidates", [])
         if candidates:
             by_id = {row["id"]: row for row in candidates}
@@ -256,7 +275,20 @@ def replay_temporal_expression(snapshot, *, progress=None):
             if not applies:
                 return RegionalValue("absent", details={"applicability": "outside"})
         lookup_traces = []
-        value, reasons, dependencies = expression(selected["expression"], query)
+        root = selected["expression"]
+        if progression:
+            qualified, reasons, dependencies = expression(root["bindings"]["qualification"], governing)
+            if qualified != {"kind": "boolean", "value": True}:
+                applicability = "outside" if qualified == {"kind": "boolean", "value": False} else "undetermined"
+                evidence = tuple(sorted({ref["id"] for reason in reasons for ref in reason["evidence"]}))
+                return RegionalValue("absent" if applicability == "outside" else "undetermined", evidence=evidence,
+                    details={"applicability": applicability, "reasons": reasons, "dependencies": dependencies,
+                        "conditions": [_term(term) for term in frame.conditions], "conflicts": conflicts})
+            value, outputs, reads = expression(root["args"][0], governing)
+            reasons.extend(outputs)
+            dependencies.extend(reads)
+        else:
+            value, reasons, dependencies = expression(root, query)
         evidence = tuple(sorted({ref["id"] for reason in reasons for ref in reason["evidence"]}))
         details = {"applicability": "applies", "conditions": [_term(term) for term in frame.conditions],
                    "reasons": reasons, "dependencies": dependencies, "conflicts": conflicts}
@@ -315,8 +347,9 @@ def temporal_operational_result(world_id, account_id, definition, bindings, fram
                 elif entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
                     raise resource_unavailable()
             visible = temporal_visible_source(world_id, frame["source_edit"], nested=nested)
-            snapshot = {"kind": "canonical_temporal_expression_snapshot", "version": 2 if fixed_registry else 1,
-                "profile": FIXED_EXPRESSION_PROFILE if fixed_registry else EXPRESSION_PROFILE,
+            progression = definition["purpose"] == "progression"
+            snapshot = {"kind": "canonical_temporal_expression_snapshot", "version": 3 if progression else 2 if fixed_registry else 1,
+                "profile": PROGRESSION_PROFILE if progression else FIXED_EXPRESSION_PROFILE if fixed_registry else EXPRESSION_PROFILE,
                 "source_edit": visible, "definition": definition, "bindings": bindings, "frame": frame, "reads": [], "positions": [],
                 "revision_candidates": list(revision_candidates), "field_catalog": {}}
             if fixed_registry:
@@ -403,7 +436,8 @@ def _project(snapshot, resolution, applicability, diagnostics, revisions):
         "kind": "unknown", "reason": "Conflicting temporal evidence." if resolution.state == "conflict" else "Required temporal evidence is unresolved."}
     identity = str(uuid5(NAMESPACE_URL, json.dumps(snapshot, sort_keys=True, separators=(",", ":"))))
     evidence = [{"id": identity, "kind": "temporal_snapshot"}]
-    code = ("TEMPORAL_INPUT_CONFLICT" if resolution.state == "conflict" else
+    code = ("PROGRESSION_OUTSIDE" if snapshot["definition"]["purpose"] == "progression" and applicability == "outside" else
+            "TEMPORAL_INPUT_CONFLICT" if resolution.state == "conflict" else
             "TEMPORAL_CONDITIONAL_CONFLICT" if any(leaf.value.state == "conflict" for leaf in resolution.alternatives) else
             "TEMPORAL_VALUE_PROVEN" if resolution.state == "value" else "TEMPORAL_VALUE_UNDETERMINED")
     clause = snapshot["definition"]["expression"].get("clause")

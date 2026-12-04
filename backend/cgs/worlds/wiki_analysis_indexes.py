@@ -239,7 +239,7 @@ def _operational_dependencies(deps, check):
     from .wiki_temporal_dependencies import captured_addresses
     for snapshot in check.snapshots:
         if snapshot.get("kind") == "canonical_temporal_expression_snapshot":
-            if snapshot.get("version") not in (1, 2):
+            if snapshot.get("version") not in (1, 2, 3):
                 raise ValueError("Retain the compatible temporal dependency reader.")
             captured_addresses(deps, snapshot)
             bindings.update({key: [value["id"]] for key, value in snapshot.get("bindings", {}).items()

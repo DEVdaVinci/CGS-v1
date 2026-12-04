@@ -72,6 +72,30 @@ class ActorAuthorityTests(TransactionTestCase):
         self.amend(private_revision, power_definition)
         self.assertEqual(evaluate_actor(self.world, self.owner.pk, self.actor_request(lesson, 9))["public"], permitted)
 
+    def test_permission_decision_requires_permitted_facts_and_issuing_evidence(self):
+        from .wiki_actor_preview import evaluate_actor
+        self.corpus(purpose="decision")
+        self.correct_a()
+        lesson = self.teach(self.rule)
+        def evaluate(learned):
+            request = self.actor_request(lesson, learned)
+            request["bindings"] = {"subject": {"kind": "person", "id": self.holder}}
+            return evaluate_actor(self.world, self.owner.pk, request)["public"]
+        hidden = evaluate(8)
+        self.assertEqual(hidden["outcome"]["type"], "decision")
+        self.assertEqual(hidden["outcome"]["value"]["kind"], "unknown")
+        for qualifier in (self.a, self.b):
+            fact = WikiAssertion.objects.get(entry_id=self.holder, field="actual_rating", qualifier_id=qualifier)
+            self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+                "source_id": str(fact.pk), "about_tick": 7, "learned_at": 9})
+        disclosed = [self.teach(revision, learned=9) for revision in (self.power, self.waiver)]
+        self.assertEqual(evaluate(8), hidden)
+        decision = evaluate(9)
+        self.assertEqual(decision["outcome"], {"type": "decision", "value": {"kind": "boolean", "value": True}})
+        for lesson_id in disclosed:
+            self.assertIn({"kind": "artifact_observation", "id": lesson_id}, decision["visible_dependencies"])
+        self.assertNotIn("source_edit", str(decision))
+
     def test_instrument_lesson_cannot_be_selected_as_an_independent_question(self):
         from .wiki_actor_preview import evaluate_actor
         unused, unused, power, unused, unused = self.qualification_corpus(retention=False)
