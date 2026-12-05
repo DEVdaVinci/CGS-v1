@@ -10,6 +10,7 @@ from time import monotonic, sleep
 from django.db import connection, transaction
 from django.utils import timezone
 from cgs.api import CgsError
+from cgs.performance import child_output, enabled, measure, record
 from .models import MutationReceipt, WikiRuleWork, WikiWorkProcessAttempt
 from .wiki import wiki_access
 from .wiki_work_queue import SaveClaim, claim_save_receipt
@@ -30,7 +31,8 @@ def receipt_result(receipt_id):
 
 
 def execute_claim(claim):
-    with process_slot() as slot:
+    with measure("worker_attempt", count_sql=False, work_id=str(claim.work_id),
+                 generation=claim.generation), process_slot() as slot:
         return _execute_claim(claim, slot)
 
 
@@ -44,7 +46,14 @@ def _execute_claim(claim, slot):
             return
         if not sys.platform.startswith("linux") or not hasattr(os, "wait4"):
             raise CgsError(503, "WORK_PROCESS_UNAVAILABLE", "Isolated analysis requires the configured Linux worker.")
-        work = WikiRuleWork.objects.only("state", "lease_generation").get(pk=claim.work_id)
+        fields = ["state", "lease_generation"]
+        if enabled():
+            fields.extend(("kind", "available_at", "created_at"))
+        work = WikiRuleWork.objects.only(*fields).get(pk=claim.work_id)
+        if enabled():
+            record(work_kind=work.kind,
+                   ready_wait_ms=max(0, (attempt.created_at - work.available_at).total_seconds() * 1000),
+                   age_at_claim_ms=max(0, (attempt.created_at - work.created_at).total_seconds() * 1000))
         if work.state != "running" or work.lease_generation != claim.generation:
             boundary = "lost_lease"
             return
@@ -52,10 +61,11 @@ def _execute_claim(claim, slot):
         # Use the actual selected database, including an isolated test clone.
         for name in ("NAME", "HOST", "PORT", "USER", "PASSWORD"):
             env["CGS_DB_" + name] = str(connection.settings_dict.get(name) or "")
-        process = subprocess.Popen([sys.executable, "-m", "cgs.worlds.wiki_work_child", str(attempt.pk),
-            str(attempt.profile["memory_bytes"]), str(attempt.profile["seconds"]), str(os.getpid())],
-            cwd=Path(__file__).resolve().parents[2], env=env, start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with child_output(env) as pass_fds:
+            process = subprocess.Popen([sys.executable, "-m", "cgs.worlds.wiki_work_child", str(attempt.pk),
+                str(attempt.profile["memory_bytes"]), str(attempt.profile["seconds"]), str(os.getpid())],
+                cwd=Path(__file__).resolve().parents[2], env=env, start_new_session=True, pass_fds=pass_fds,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         WikiWorkProcessAttempt.objects.filter(pk=attempt.pk).update(pid=process.pid)
         while True:
             pid, status, usage = os.wait4(process.pid, os.WNOHANG)
@@ -102,6 +112,7 @@ def _execute_claim(claim, slot):
                 else boundary or ("checkpointed" if progressed else "unfinished"))
             WikiWorkProcessAttempt.objects.filter(pk=attempt.pk).update(outcome=outcome, return_code=code,
                 peak_memory_bytes=peak, elapsed_seconds=monotonic() - started, finished_at=timezone.now())
+        record(outcome=outcome, contexts_processed=work.processed, peak_memory_bytes=peak)
 
 
 def resume_isolated_save(receipt_id):

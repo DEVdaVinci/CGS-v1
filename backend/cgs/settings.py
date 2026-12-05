@@ -20,6 +20,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "cgs.performance.PerformanceMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -81,6 +82,10 @@ FRONTEND_BUILD_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 STATICFILES_DIRS = [("cgs", FRONTEND_BUILD_DIR)] if FRONTEND_BUILD_DIR.is_dir() else []
 MEDIA_ROOT = Path(os.environ.get("CGS_MEDIA_ROOT", Path(__file__).resolve().parents[1] / "media"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+CGS_PERFORMANCE_LOG = os.environ.get("CGS_PERFORMANCE_LOG", "0") == "1"
+CGS_PERFORMANCE_BUILD = os.environ.get("CGS_PERFORMANCE_BUILD", "local")[:80]
+CGS_PERFORMANCE_ENVIRONMENT = os.environ.get("CGS_PERFORMANCE_ENVIRONMENT", "local")[:80]
 
 # Initial analysis-process trial profile; new jobs pin these server values.
 WIKI_RULE_WORK_MEMORY_BYTES = int(os.environ.get("CGS_RULE_WORK_MEMORY_BYTES", str(512 * 1024 * 1024)))

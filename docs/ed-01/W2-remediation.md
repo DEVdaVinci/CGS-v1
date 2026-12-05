@@ -2,7 +2,7 @@
 
 The owner-authorized remediation supersedes the W2 closeout at ec9bd3d. W3 remains blocked. Product baseline aa1c4bb, delivery ec9bd3d, v119. Prior demonstrations are controls only. All entries start open except optional F13. Each result must identify the correction or existing route, build, environment, first result, evidence and residual limits. Recheck all seven original journeys on the final candidate.
 
-**Current release decision.** Port 8000 serves the owner-approved `164ed87` frontend. The exact backend passed all 871 tests. The earlier installed `fb86f77` thermal journey exposed a moving pointer target. The corrected frontend passed the held-response check and the affected Chrome journeys on disposable 8108 and installed 8000. All seven original W2 checks have acceptance evidence. The two mandatory criteria still open are the owner’s F10 performance decision and the resulting operating-envelope acceptance. See the [remaining release checks](#release-checks-that-still-affect-acceptance).
+**Current release decision.** Port 8000 serves the owner-approved `164ed87` frontend. The exact installed backend passed all 871 tests. All seven original W2 checks have acceptance evidence, including the held-response check and affected Chrome journeys on disposable 8108 and installed 8000. The owner subsequently requested F10 measurement, logging, diagnosis, and visualization. That implementation passed on disposable 8111 and awaits separate installed rollout approval. The original numerical limits remain unapproved and unverified. See the [remaining release checks](#release-checks-that-still-affect-acceptance).
 
 ## Independent challenges and expected outcomes
 
@@ -298,6 +298,17 @@ Evidence. The retained medians were 373 ms for one correction, 369 ms with 2,000
 
 **Owner priority guidance.** Prioritize performance work that prevents a workflow from becoming unusable or yields a substantial improvement for reasonable effort. A few seconds of convenience alone does not justify another multi-hour optimization session. Evaluate easy improvements against their verification cost, preserve correctness and future capability, and investigate very long waits when a realistic workload demonstrates them. The 256-check examples below finished in roughly one to two minutes on this host. They do not establish a maximum for larger worlds. The owner has not approved numerical limits or adjudicated the open F10 criteria.
 
+**Subsequent owner direction.** The owner requested measurement, logging, diagnosis, and visualization instead of performance tuning. The prior numerical criteria below remain as historical acceptance items without approved limits. The new diagnostics have disposable browser and storage evidence. The installed app remains at the previously approved release.
+
+**Collecting and viewing performance evidence.** Set `CGS_PERFORMANCE_LOG=1` for the API and worker in the environment being measured. Set `CGS_PERFORMANCE_BUILD` and `CGS_PERFORMANCE_ENVIRONMENT` so captures from different environments can be compared. With Compose, set these in the environment used to run the measured services. Use a bounded window from their logs and render it from the checkout root.
+
+```powershell
+docker compose logs --no-color --since 24h api rule-worker |
+    python tools/render_performance_dashboard.py -o frontend/test-results/performance-dashboard.html
+```
+
+Open the report in a browser. Select a run for its timeline or compare similar operations by affected contexts, request SQL calls, or completed interactive checks. The report distinguishes request duration, measured validation time, and known publication time. Worker intervals can overlap child stages. SQL time is included in stage duration. A queue gap is the interval between observed events and can include time before a job is ready again. Only ready wait measures the interval from eligibility to claim. Sample counts and the availability of each factor indicate where comparisons are possible. Log events include operation and route names, durations, workload counts, statuses, and opaque work IDs for correlation. Request content, raw paths, and SQL text are excluded.
+
 - [ ] F10-1 Before candidate runs, record agreed ceilings for interactive p95, time to visible pending state, queue completion, peak memory and acceptable review burden by workload. Name the target machine and data sizes. If ceilings remain unset, report timings and leave performance acceptance open.
 - [x] F10-2 Repeat the original one/four affected and 2,000 unrelated cells. Add 255/256/257 matching checks, deep history, overlapping scope paths, response fan-out, sparse versus dense relations and repeated edits with two or more writers. Include a cold start and matched warm runs. Use at least 100 warm samples for comparable interactive cells or explain the sampling limit.
 - [x] F10-3 Record median, p95, p99 with sample size, query count, lock delay, queue age, worker restarts, memory before and after interruption, stale work discarded, remaining scope and reviewer actions. Compare authorized, canonical and historical readers against their respective expected evidence. No incorrect result, missed binding, false removal or partial strict write is acceptable.
@@ -483,5 +494,5 @@ The strongest contrary evidence was the installed thermal failure after 40 succe
 
 - W2-01 has final design evidence. W2-02 through W2-07 have installed browser, service and storage evidence. The frontend correction affected the authority catalogue on Definitions and author articles. Final targeted journeys covered that catalogue, operational findings, both thermal ability histories, and discovery through Timeline and the participant article. The backend and wire contracts were byte-identical across the two releases.
 - The installed migration and postflight preserved the original world heads and media. The fresh backup was restored and upgraded independently. Populated downgrade guards protect newer records that v119 could not preserve. Recovery after new writes requires a compatible build or a separately approved restore.
-- F10-1 and F10-4 stay open by the owner’s instruction. The observed 255–257 feedback discontinuity, small stress samples and shared-host timings limit any operating-envelope conclusion.
+- F10 now has verified disposable instrumentation and a dashboard. The numerical acceptance criteria remain unverified, and the diagnostics require separate authorization for installed rollout. The small samples and shared-host timings limit capacity conclusions.
 - F13 stays optional. W3 is on hold until mandatory flags and the owner’s release decision are resolved.

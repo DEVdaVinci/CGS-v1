@@ -5,6 +5,7 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 
 from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
+from cgs.performance import record, stage
 
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
@@ -110,11 +111,15 @@ class WikiChangeView(CgsView):
         from .wiki_rule_wire import within_rule_shape_limits
         if not within_rule_shape_limits(payload):
             raise CgsError(422, "VALIDATION_FAILED", "The Wiki change exceeds the supported nesting or element limit.")
-        form = WikiWriteInput(data=payload)
-        form.is_valid(raise_exception=True)
+        with stage("validate_request"):
+            form = WikiWriteInput(data=payload)
+            form.is_valid(raise_exception=True)
+        record(operation=form.validated_data["command"]["op"])
         result = save_wiki_change(
             parse_id(world_id, "world_id"), request.user.pk, request_key, form.validated_data,
         )
+        if pending := result.get("pending"):
+            record(work_id=pending["id"])
         return Response(result, status=202 if "pending" in result else 200)
 
 

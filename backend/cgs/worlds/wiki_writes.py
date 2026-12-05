@@ -6,6 +6,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from cgs.api import CgsError, resource_unavailable
+from cgs.performance import record, stage
 
 from .drafts import _scoped_read
 from .models import (
@@ -980,17 +981,24 @@ def save_wiki_change(world_id, account_id, request_key, payload):
     from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
     from .wiki_temporal import TemporalProfileExceeded
     from .wiki_temporal_work import profile_error
-    pending = existing_pending_save(world_id, account_id, request_key, payload)
+    with stage("check_existing_receipt"):
+        pending = existing_pending_save(world_id, account_id, request_key, payload)
     if pending is not None:
+        record(save_path="existing_receipt")
         return pending
     seed = uuid4()
+    budget = WorkBudget(profile())
     try:
-        with candidate_ids(seed), work_budget(WorkBudget(profile())):
+        with candidate_ids(seed), work_budget(budget):
             return _save_immediate(world_id, account_id, request_key, payload)
     except TemporalProfileExceeded as error:
         raise profile_error(error) from error
-    except (NeedsValidation, WorkBudgetExceeded):
-        return reserve_pending_save(world_id, account_id, request_key, payload, seed)
+    except (NeedsValidation, WorkBudgetExceeded) as error:
+        record(save_path="queue", queue_reason=error.boundary if isinstance(error, WorkBudgetExceeded) else "scope")
+        with stage("reserve_queue"):
+            return reserve_pending_save(world_id, account_id, request_key, payload, seed)
+    finally:
+        record(interactive_checks=budget.completed_checks)
 
 
 def _save_immediate(world_id, account_id, request_key, payload):
@@ -1000,7 +1008,8 @@ def _save_immediate(world_id, account_id, request_key, payload):
         "scope_key": f"wiki:{world_id}", "request_key": request_key,
     }
     with transaction.atomic():
-        world = World.objects.select_for_update().filter(pk=world_id).first()
+        with stage("acquire_world"):
+            world = World.objects.select_for_update().filter(pk=world_id).first()
         if world is None:
             raise resource_unavailable()
         wiki_access(world_id, account_id, writing=True)
@@ -1016,23 +1025,31 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 selected_policy = command.get("policy", wiki.rule_policy)
                 prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
                                      .values_list("pk", flat=True)) if selected_policy == "strict" else set()
-                record_id, affected = apply_candidate(wiki, command, account_id)
+                with stage("apply_candidate"):
+                    record_id, affected = apply_candidate(wiki, command, account_id)
                 impact = Impact(wiki, command, affected, record_id, before)
                 from .wiki_pending_saves import require_interactive_scope
                 from .wiki_direct_discovery import direct_contexts, evaluate_direct
-                direct = require_interactive_scope(wiki, command, affected, record_id, impact,
-                    direct_contexts(wiki, command, affected, before))
-                refresh_grant_evaluations(wiki, command, affected, impact, account_id=account_id)
-                refresh_operational_checks(wiki, command, account_id, impact)
-                refresh_response_evidence(wiki, command, account_id, impact)
-                refresh_event_discovery(wiki, command, record_id, account_id, impact)
-                for context in direct:
-                    evaluate_direct(wiki, command, context, account_id)
+                with stage("find_affected_contexts"):
+                    direct = require_interactive_scope(wiki, command, affected, record_id, impact,
+                        direct_contexts(wiki, command, affected, before))
+                with stage("validate_grants"):
+                    refresh_grant_evaluations(wiki, command, affected, impact, account_id=account_id)
+                with stage("validate_operational"):
+                    refresh_operational_checks(wiki, command, account_id, impact)
+                with stage("validate_responses"):
+                    refresh_response_evidence(wiki, command, account_id, impact)
+                with stage("validate_events"):
+                    refresh_event_discovery(wiki, command, record_id, account_id, impact)
+                with stage("validate_direct"):
+                    for context in direct:
+                        evaluate_direct(wiki, command, context, account_id)
                 from .wiki_pending_saves import capture_outputs
                 from .wiki_work_budget import retain_output
                 from .wiki_pending_saves import output_queries
-                retain_output(capture_outputs(wiki, [set()] * len(output_queries(wiki))))
-                finish_candidate(wiki, command, record_id, affected, prior_findings)
+                with stage("finalize_save"):
+                    retain_output(capture_outputs(wiki, [set()] * len(output_queries(wiki))))
+                    finish_candidate(wiki, command, record_id, affected, prior_findings)
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},

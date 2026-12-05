@@ -10,6 +10,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.utils import timezone
 from cgs.api import CgsError
+from cgs.performance import record, stage
 from .models import (MutationReceipt, WikiAnalysisContext, WikiAnalysisDependency,
     WikiDiscoveryRun, WikiGrantEvaluation, WikiGrantTemporalProof, WikiRetentionEvaluation,
     WikiResponseEvaluation, WikiResponseTemporalProof, WikiRuleCandidate, WikiRuleEvaluation, WikiRuleWork,
@@ -58,13 +59,15 @@ def scopes(wiki, command, affected, record_id, impact):
 
 
 def require_interactive_scope(wiki, command, affected, record_id, impact, direct):
-    remaining = batch_size()
+    limit = remaining = batch_size()
     selected = scopes(wiki, command, affected, record_id, impact)
     for query, _ in selected:
         remaining -= query.count()
+        record(contexts_found=limit - remaining, context_count_complete=False)
         if remaining < 0:
             raise NeedsValidation()
     direct = list(islice(direct, remaining + 1))
+    record(contexts_found=limit - remaining + len(direct), context_count_complete=len(direct) <= remaining)
     if len(direct) > remaining:
         raise NeedsValidation()
     # Count a bounded prefix of known retention frames before evaluating them.
@@ -419,25 +422,32 @@ def run_claimed_save(claim):
     work = WikiRuleWork.objects.get(pk=claim.work_id)
     receipt = MutationReceipt.objects.get(pk=claim.receipt_id, world_id=work.wiki_id, principal_id=work.principal_id)
     generation = claim.generation
+    record(operation=work.payload["request"]["command"]["op"])
     try:
         _guard(work, work.wiki, generation)
         if work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("direct_pending"):
-            outputs, cursor, consumed, complete = collect_validation_batch(work.pk, generation)
-            store_validation_batch(work.pk, generation, receipt.pk, outputs, cursor, consumed, complete)
+            with stage("validate_batch"):
+                outputs, cursor, consumed, complete = collect_validation_batch(work.pk, generation)
+            record(contexts_in_batch=consumed, checks_in_batch=outputs["checked"])
+            with stage("checkpoint_validation"):
+                store_validation_batch(work.pk, generation, receipt.pk, outputs, cursor, consumed, complete)
             work.refresh_from_db()
             if not complete:
                 return pending_result(work, receipt)
             # Retain this process's exact lease across the final chain. The
             # completed validation slice is durable before preparation begins.
         if "publication_header" not in work.payload:
-            ensure_publication_header(work.pk, generation)
+            with stage("prepare_publication_header"):
+                ensure_publication_header(work.pk, generation)
             work.refresh_from_db()
         if not work.cursor.get("publication", {}).get("complete"):
-            complete = prepare_publication_batch(work.pk, generation, True)
+            with stage("prepare_publication"):
+                complete = prepare_publication_batch(work.pk, generation, True)
             work.refresh_from_db()
             if not complete:
                 return pending_result(work, receipt)
-        return publish_pending_save(work.pk, generation, receipt.pk)
+        with stage("publish"):
+            return publish_pending_save(work.pk, generation, receipt.pk)
     except WorkBudgetExceeded as error:
         WikiRuleWork.objects.filter(pk=work.pk, lease_generation=generation, state="running").update(
             result={"outstanding": str(error)}, state="pending", lease_until=None)
