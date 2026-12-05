@@ -285,7 +285,7 @@ from .wiki_work_budget import candidate_check, candidate_scope, remaining_checks
 
 @candidate_check
 def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id, *,
-             departed=None, excluded=False, successor=None):
+             departed=None, exclusion=None, successor=None):
     definition = plan.revision.definition
     target_bindings = {name: bindings[name] for name, kind in rule.definition["roles"].items()
         if domain_type(kind)[0] == "ref" and bindings.get(name)}
@@ -298,10 +298,9 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id, *
         # A saved tuple absent from the current product is evidence to review,
         # never a hypothetical roster on which to evaluate the rule.
         target_bindings = departed.bindings
-        if excluded and run.event.tick is not None:
+        if exclusion and run.event.tick is not None:
             outside = True
-            reason = ("The revised scope no longer targets this event rule." if successor else
-                      "The saved assignment no longer matches the participants in this scope's event roles.")
+            reason = exclusion
     scope = _unknown_result(wiki, run, plan.revision, reason, outside)
     if successor:
         scope["revisions"].append(str(successor.pk))
@@ -390,6 +389,28 @@ def _evaluate(wiki, run, revision, definition, bindings, frame, account_id, inpu
         return result, [], []
 
 
+def _departures(saved_rows, rule, scope, choices, superseded):
+    """Compare complete reference signatures, then the current role product."""
+    required = {name: kind for name, kind in rule.definition["roles"].items() if domain_type(kind)[0] == "ref"}
+    eligible = {name: {str(entry.pk) for entry in entries} for name, entries in choices.items()}
+    mapped = all(scope["roles"].get(name) == kind for name, kind in required.items())
+    for saved in saved_rows:
+        signature = {name: value["kind"] for name, value in saved.bindings.items()}
+        absent = [name for name, value in saved.bindings.items() if value["id"] not in eligible.get(name, ())]
+        if superseded:
+            yield saved, "The revised scope no longer targets this event rule."
+        elif signature != required:
+            # A scope that has not yet supplied a newly required role is
+            # incomplete. A fully mapped new signature excludes the old one.
+            complete = mapped and all(eligible.get(name) for name in required)
+            yield saved, "The rule now requires a different set of typed roles." if complete else None
+        elif absent:
+            # An empty required role alone is unknown. A populated role
+            # that excludes this assignment is a definite mismatch.
+            mismatch = any(eligible.get(name) for name in absent)
+            yield saved, "The saved assignment no longer matches the participants in this scope's event roles." if mismatch and mapped else None
+
+
 def discovery_steps(wiki, run, account_id, limit=BATCH):
     """Yield completed native steps; callers decide when their cursor is durable."""
     event = run.event
@@ -427,21 +448,14 @@ def discovery_steps(wiki, run, account_id, limit=BATCH):
         total = 0 if superseded else prod(widths)
         # Appending the difference to this plan's product keeps the same cursor,
         # private checkpoints and publication boundary as ordinary candidates.
-        eligible = {name: {str(entry.pk) for entry in entries} for name, entries in choices.items()}
-        departed = []
-        for saved in saved_rows:
-            absent = [name for name, value in saved.bindings.items() if value["id"] not in eligible.get(name, ())]
-            if superseded or absent:
-                # An empty required role alone is unknown. A populated role
-                # that excludes this assignment is a definite mismatch.
-                departed.append((saved, superseded or any(eligible.get(name) for name in absent)))
+        departed = list(_departures(saved_rows, rule, plan.revision.definition, choices, superseded))
         count = total + len(departed)
         offset = cursor.get("offset", 0)
         while offset < count and consumed < limit:
             if offset >= total:
-                saved, excluded = departed[offset - total]
+                saved, exclusion = departed[offset - total]
                 candidate = _inspect(wiki, run, plan, rule, {}, choices, roles, account_id,
-                    departed=saved, excluded=excluded, successor=scope_revision if superseded else None)
+                    departed=saved, exclusion=exclusion, successor=scope_revision if superseded else None)
             else:
                 index, bindings = offset, {}
                 for name, width in reversed(list(zip(names, widths))):
@@ -471,7 +485,11 @@ def event_recheck_scope(wiki, command, record_id, impact=None):
     if op == "record_artifact_observation":
         return WikiEvent.objects.none()
     if op in ("record_event", "edit_event", "correct_event_date"):
-        events = WikiEvent.objects.filter(wiki=wiki, pk=command.get("event_id", record_id)).exclude(node_kind="group")
+        # Impact includes the edited occurrence and every other event whose
+        # evidence depends on this occurrence or the facts it opens or closes.
+        events = WikiEvent.objects.filter(wiki=wiki).exclude(node_kind="group")
+        if impact is None or not WikiEventRulePlan.objects.filter(wiki=wiki).exists():
+            events = events.filter(pk=command.get("event_id", record_id))
     elif op == "review_rule_candidate":
         events = WikiEvent.objects.filter(rule_reviews__pk=record_id)
     elif op in ("continue_rule_discovery", "restart_rule_discovery"):

@@ -293,6 +293,28 @@ class DiscoveryTests(TransactionTestCase):
         check([(family, "remove")])
         self.apply({"op": "correct_fact", "assertion_id": link, "value": lift})
         check([(family, "keep")])
+        # A different event changes the relationship at the inspection date.
+        # Moving that boundary past the inspection restores the original link.
+        move = self.apply({"op": "record_event", "name": "Transfer", "tick": 2,
+            "changes": [{"entry_id": crate, "field": "item_container", "value": other}]})
+        loss = check([(family, "remove")])
+        command = {"op": "correct_event_date", "event_id": move, "tick": 4}
+        key = uuid4()
+        with override_settings(WIKI_VALIDATION_BATCH=1):
+            response = self.post(command, key=key)
+            self.assertEqual(response.status_code, 202, response.json())
+            receipt = response.json()["receipt_id"]
+            for _ in range(10):
+                if response.status_code != 202:
+                    break
+                self.assertEqual(response.json()["receipt_id"], receipt)
+                self.assertEqual(check([(family, "remove")])["id"], loss["id"])
+                response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.edit = response.json()["edit_counter"]
+        check([(family, "keep")])
+        self.assertEqual(self.post({"op": "review_rule_candidate", "candidate_id": loss["id"],
+            "decision": "accept"}).status_code, 409)
         replacement = self.declaration(rule["entry"], "compliance", rule["expression"], rule["roles"])
         successor, _ = self.scope(replacement, [], predicate, roles=mapping, previous=old, family=scope["family"])
         loss = check([(family, "remove"), (replacement[1]["family"], "add")])

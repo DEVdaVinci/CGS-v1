@@ -25,7 +25,7 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         return self.apply({"op": "save_definition_revision", "version": 1, "definition": definition,
             "supersedes": previous, "policy": "flag"}), definition
 
-    def lifecycle_scope(self, rule, mapping, facets, *, predicate=None, inputs=None, context=None):
+    def lifecycle_scope(self, rule, mapping, facets, *, predicate=None, inputs=None, context=None, prior=None):
         _, definition = rule
         return self.declaration(definition["entry"], "discovery", call("O24", predicate or literal("boolean", value=True),
             rule_family=ref("rule_family", definition["family"]),
@@ -34,7 +34,8 @@ class LifecycleDiscoveryTests(TransactionTestCase):
             **{"input_" + name: value for name, value in (inputs or {}).items()},
             **{"match_" + source: literal("collection", members=[{"kind": "ref", "ref": {"id": identity, "kind": kind}}
                 for identity, kind in (values if isinstance(values, list) else [values])]) for source, values in facets.items()}),
-            {name: (context or {}).get(name, definition["roles"].get(name)) for name in mapping})
+            {name: (context or {}).get(name, definition["roles"].get(name)) for name in mapping},
+            previous=prior[0] if prior else None, family=prior[1]["family"] if prior else None)
 
     def candidate(self, event, rule):
         return WikiDiscoveryRun.objects.filter(event_id=event).latest("source_edit").candidates.get(rule_revision__family_id=rule[1]["family"])
@@ -249,6 +250,46 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         self.apply({"op": "edit_event", "event_id": event_id, "name": "Handoff", "target_ids": [c]})
         check([(a, b, "remove"), (a, c, "unresolved")])
         self.assertEqual(event.rule_reviews.count(), 1)
+
+    def test_saved_roles_follow_narrower_and_wider_use_signatures_without_rewriting_history(self):
+        from .models import WikiEvent
+        from .wiki_discovery import describe_event_discovery
+
+        a, b, c = [self.entry(name, "person") for name in ("Pilot", "First", "Second")]
+        resource = self.entry("Flight energy", "resource")
+        ability = self.entry("Carry", "ability")
+        cost = call("O16", resource=ref("resource", resource), amount=quantity("1", resource))
+        pair = {"holder": "character", "recipient": "character"}
+        mapping = {"holder": "performer", "recipient": "target"}
+        rule = self.declaration(ability, "use", cost, pair)
+        scope = self.lifecycle_scope(rule, mapping, {})
+        event = WikiEvent.objects.get(pk=self.apply({"op": "record_event", "name": "Flight", "tick": 2,
+            "performer_ids": [a], "target_ids": [b, c]}))
+
+        def current():
+            data = describe_event_discovery(event)
+            self.assertEqual(data["run"]["source_edit"], self.edit)
+            return {row["bindings"].get("recipient", {}).get("id"): row for row in data["candidates"]}
+
+        def accept(person, independent=False):
+            self.apply({"op": "review_rule_candidate", "candidate_id": current()[person]["id"], "decision": "accept",
+                "independent": independent, "rationale": "Review this assignment."})
+
+        accept(b)
+        accept(c, True)
+        single = self.declaration(ability, "use", cost, {"holder": "character"}, previous=rule[0], family=rule[1]["family"])
+        self.assertEqual({p: r["action"] for p, r in current().items()}, {b: "remove", c: "remove", None: "add"})
+        revised = self.lifecycle_scope(single, {"holder": "performer"}, {}, prior=scope)
+        self.assertEqual({p: r["action"] for p, r in current().items()}, {b: "remove", c: "remove", None: "add"})
+        accept(None)
+        accept(b)
+        accept(c)
+        wider = self.declaration(ability, "use", cost, pair, previous=single[0], family=single[1]["family"])
+        self.assertEqual(current()[None]["action"], "unresolved")
+        self.lifecycle_scope(wider, mapping, {}, prior=revised)
+        self.assertEqual({p: r["action"] for p, r in current().items()}, {b: "correct", c: "correct", None: "remove"})
+        self.assertEqual(event.rule_associations.filter(active=True).count(), 1)
+        self.assertEqual(event.rule_reviews.count(), 5)
 
     def typed_use(self):
         holder = self.entry("Recipient", "person")
