@@ -287,7 +287,7 @@ test('discovers a missing event rule and repairs its actor binding through revie
 })
 
 test('resumes bounded discovery and pages every inspected binding in the browser', async ({ page }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(300_000)
   page.setDefaultTimeout(15_000)
   await page.goto('/')
   await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
@@ -331,7 +331,11 @@ test('resumes bounded discovery and pages every inspected binding in the browser
   const definition = { entry: owner, registry: '00000000-0000-4000-8000-000000000019', source: [],
     effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] } }
   await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
-    ...definition, family, purpose: 'compliance', result_domain: 'compliance', roles: { subject: 'character' }, expression: c({ kind: 'boolean', value: true }),
+    // Both axes must be rule inputs. A context-only site correctly
+    // reconciles to 17 subjects, which cannot exercise three pages.
+    ...definition, family, registry: '00000000-0000-4000-8000-000000000020',
+    purpose: 'compliance', result_domain: 'compliance', roles: { subject: 'character', site: 'place' },
+    expression: c({ kind: 'boolean', value: true }),
   } })
   await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
     ...definition, family: crypto.randomUUID(), purpose: 'discovery', result_domain: 'applicability', roles: { subject: 'character', site: 'place' },
@@ -341,7 +345,7 @@ test('resumes bounded discovery and pages every inspected binding in the browser
       role_subject: c({ kind: 'text', value: 'performer' }), role_site: c({ kind: 'text', value: 'place' }),
     } },
   } })
-  await write({ op: 'record_event', name: 'Many typed bindings', tick: 0, performer_ids: people, place_ids: places })
+  const eventId = await write({ op: 'record_event', name: 'Many typed bindings', tick: 0, performer_ids: people, place_ids: places })
   await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
   const event = page.getByRole('article', { name: 'Many typed bindings', exact: true })
   const panel = event.getByRole('region', { name: 'Event rule discovery', exact: true })
@@ -359,19 +363,28 @@ test('resumes bounded discovery and pages every inspected binding in the browser
   await expect(page.getByRole('alert')).toContainText('source changed')
   await continuation.getByRole('combobox', { name: 'Discovery source', exact: true }).selectOption('new')
   const restarted = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST'
-    && response.request().postDataJSON().command.op === 'restart_rule_discovery')
+    && response.request().postDataJSON().command.op === 'restart_rule_discovery', { timeout: 60_000 })
   await continuation.getByRole('button', { name: 'Continue discovery', exact: true }).click()
   const restartResponse = await restarted
   expect(restartResponse.ok(), await restartResponse.text()).toBeTruthy()
-  await expect(continuation).toHaveCount(0)
+  // A 202 restart must publish via the normal worker and browser polling.
+  await expect(continuation).toHaveCount(0, { timeout: 120_000 })
   await expect(panel).toContainText('Discovery unfinished · 256 contexts inspected')
   await panel.getByRole('button', { name: 'Continue discovery', exact: true }).click()
   await continuation.getByRole('button', { name: 'Continue discovery', exact: true }).click()
-  await expect(continuation).toHaveCount(0)
+  await expect(continuation).toHaveCount(0, { timeout: 60_000 })
   await expect(panel).toContainText('Discovery batch complete · 289 contexts inspected')
   await panel.getByRole('button', { name: 'More discoveries', exact: true }).click()
   await expect(panel).toContainText('Candidate page 2')
   await panel.getByRole('button', { name: 'More discoveries', exact: true }).click()
   await expect(panel.getByRole('region', { name: 'Missing rule for Broad check', exact: true })).toHaveCount(89)
+  const pairs: string[] = []
+  for (const offset of [0, 100, 200]) {
+    const response = await page.request.get(wiki + '/events/' + eventId + '/rules?offset=' + offset)
+    expect(response.status()).toBe(200)
+    const result = await response.json() as NonNullable<WikiEvent['rule_discovery']>
+    for (const row of result.candidates) pairs.push(row.bindings.subject.id + '/' + row.bindings.site.id)
+  }
+  expect(pairs.sort()).toEqual(people.flatMap(person => places.map(place => person + '/' + place)).sort())
   await panel.screenshot({ path: info.outputPath('continued-discovery.png') })
 })
