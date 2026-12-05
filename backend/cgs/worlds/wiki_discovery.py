@@ -391,7 +391,8 @@ def _evaluate(wiki, run, revision, definition, bindings, frame, account_id, inpu
 
 def _departures(saved_rows, rule, scope, choices, superseded):
     """Compare complete reference signatures, then the current role product."""
-    required = {name: kind for name, kind in rule.definition["roles"].items() if domain_type(kind)[0] == "ref"}
+    domains = {name: domain_type(kind) for name, kind in rule.definition["roles"].items()}
+    required = {name: kind for name, (category, kind) in domains.items() if category == "ref"}
     eligible = {name: {str(entry.pk) for entry in entries} for name, entries in choices.items()}
     mapped = all(scope["roles"].get(name) == kind for name, kind in required.items())
     for saved in saved_rows:

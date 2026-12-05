@@ -217,17 +217,25 @@ class LifecycleDiscoveryTests(TransactionTestCase):
             self.assertEqual(checked.action, "outside")
 
     def test_saved_pair_loses_only_its_exact_support_and_recovers_on_fact_correction(self):
+        self.check_pair("character")
+
+    def test_explicit_reference_domain_has_the_same_departure_and_recovery_as_shorthand(self):
+        self.check_pair("ref:character")
+
+    def check_pair(self, recipient):
         from .wiki_discovery import describe_event_discovery
 
         a, b, c = [self.entry(name, "person") for name in ("Sender", "Recipient", "Alternate")]
         from .models import WikiEvent
         resource = self.entry("Handoff energy", "resource")
-        roles = {"holder": "character", "recipient": "character"}
+        roles = {"holder": "character", "recipient": recipient}
         rule = self.declaration(self.entry("Register handoff", "ability"), "use",
-            call("O16", resource=ref("resource", resource), amount=quantity("1", resource)), roles)
+            call("O16", resource=ref("resource", resource), amount=quantity("1", resource)), roles,
+            typed=recipient.startswith("ref:"))
         predicate = call("O03.EQ", call("O02", subject={"kind": "role", "name": "recipient"},
             field=literal("text", value="status")), literal("text", value="Open"))
-        self.lifecycle_scope(rule, {"holder": "performer", "recipient": "target"}, {}, predicate=predicate)
+        self.lifecycle_scope(rule, {"holder": "performer", "recipient": "target"}, {}, predicate=predicate,
+            context={"recipient": "character"})
         event_id = self.apply({"op": "record_event", "name": "Handoff", "tick": 2, "performer_ids": [a], "target_ids": [b]})
         event = WikiEvent.objects.get(pk=event_id)
 
