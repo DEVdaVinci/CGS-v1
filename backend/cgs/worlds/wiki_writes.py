@@ -1032,7 +1032,7 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 from .wiki_direct_discovery import direct_contexts, evaluate_direct
                 with stage("find_affected_contexts"):
                     direct = require_interactive_scope(wiki, command, affected, record_id, impact,
-                        direct_contexts(wiki, command, affected, before))
+                        direct_contexts(wiki, command, affected, before, record_id=record_id))
                 with stage("validate_grants"):
                     refresh_grant_evaluations(wiki, command, affected, impact, account_id=account_id)
                 with stage("validate_operational"):

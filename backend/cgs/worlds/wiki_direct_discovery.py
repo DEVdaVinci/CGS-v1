@@ -79,6 +79,9 @@ def _necessary_link(node):
     operands = node["bindings"]
     if node["operator"] != "O07" or operands["subject"] != {"kind": "role", "name": "subject"}:
         return None
+    # Absence only rules out membership with an unconditional coverage certificate.
+    if operands["coverage"] != {"kind": "const", "value": APPLYING}:
+        return None
     target = operands["target"]
     if target["kind"] != "const" or target["value"]["kind"] != "ref":
         return None
@@ -99,10 +102,14 @@ def _revision_ticks(scopes, revisions):
     return ticks
 
 
-def direct_contexts(wiki, command, affected, before, after=None, *, source_edit=None):
-    if not affected and command["op"] not in ("save_definition_revision", "correct_event_date"):
+def direct_contexts(wiki, command, affected, before, after=None, *, source_edit=None, record_id=None):
+    created = command["op"] == "create_entry"
+    if not affected and not created and command["op"] not in ("save_definition_revision", "correct_event_date"):
         return
     changed_entries = {str(entry) for entry, _ in affected}
+    if created:
+        # Candidate identity is stable across validation batches, even without a fact slot.
+        changed_entries.add(str(record_id))
     changed_entries.update(before.get("entries", ()))
     definition = command.get("definition") if command["op"] == "save_definition_revision" else None
     families = direct_inventory(wiki)

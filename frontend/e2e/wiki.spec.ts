@@ -6262,3 +6262,224 @@ test('reopens dated visual descriptions across all supported Wiki types', async 
     await expect(facts).not.toContainText(appearance)
   }
 })
+
+
+async function discoveryWriter(page: Page) {
+  const api = wikiApi(page)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(api + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  return write
+}
+
+test('preserves intersecting direct scope terms on an unchanged edit', async ({ page }) => {
+  test.setTimeout(130_000)
+  page.setDefaultTimeout(10_000)
+  await openWiki(page, 'Direct entry discovery')
+  const write = await discoveryWriter(page)
+  const charter = await write({ op: 'create_entry', kind: 'requirement', name: 'Lift charter' })
+  await write({ op: 'create_entry', kind: 'item', name: 'Cargo lift' })
+  await write({ op: 'create_entry', kind: 'item', name: 'Cargo crate' })
+  const source = await write({ op: 'create_entry', kind: 'source', name: 'Lift inspection' })
+  const family = crypto.randomUUID()
+  const constant = (value: object) => ({ kind: 'const', value })
+  await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+    entry: charter, family, purpose: 'compliance', result_domain: 'compliance', roles: { subject: 'item' },
+    registry: '00000000-0000-4000-8000-000000000019', source: [{ id: source, kind: 'source' }],
+    effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+    expression: { kind: 'call', operator: 'O03.LE', clause: crypto.randomUUID(), args: [
+      { kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+        subject: { kind: 'role', name: 'subject' }, field: constant({ kind: 'text', value: 'mass_kg' }),
+      } }, constant({ kind: 'quantity', decimal: '0.5', unit: 'tonne' }),
+    ], bindings: {} },
+  } })
+  const terms = [{ kind: 'lower', tick: 0, inclusive: true }, { kind: 'lower', tick: 8, inclusive: false },
+    { kind: 'upper', tick: 15, inclusive: false }]
+  const definition = {
+    entry: charter, family: crypto.randomUUID(), purpose: 'discovery', result_domain: 'applicability',
+    roles: { subject: 'item' }, registry: '00000000-0000-4000-8000-000000000019',
+    source: [{ id: source, kind: 'source' }], effective: { kind: 'constraints', terms },
+    expression: { kind: 'call', operator: 'O24', clause: crypto.randomUUID(),
+      args: [constant({ kind: 'boolean', value: true })], bindings: {
+        rule_family: constant({ kind: 'ref', ref: { id: family, kind: 'rule_family' } }),
+        role_subject: constant({ kind: 'text', value: 'subject' }),
+        node_kinds: constant({ kind: 'collection', members: [{ kind: 'text', value: 'entry' }] }),
+      } },
+  }
+  await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition })
+  await page.reload()
+  await page.getByRole('link', { name: 'Definitions', exact: true }).first().click()
+  await openEntry(page, 'Lift charter', 'Requirement')
+  await page.getByRole('button', { name: 'Edit direct-entry scope', exact: true }).click()
+  const reply = page.waitForResponse(r => r.url().endsWith('/changes') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Save direct-entry scope', exact: true }).click()
+  const response = await reply
+  expect(response.status(), await response.text()).toBe(200)
+  expect(response.request().postDataJSON().command.definition).toEqual(definition)
+  await page.reload()
+  await page.getByRole('button', { name: 'Edit direct-entry scope', exact: true }).click()
+  const form = page.getByRole('form', { name: 'Edit direct-entry scope' })
+  await expect(form).toContainText('Effective from tick 9 through 14')
+  const lower = form.getByLabel('Effective from', { exact: true })
+  await expect(lower).toHaveCount(2)
+  await expect(lower.nth(1)).toHaveValue('8')
+  await lower.nth(1).fill('15')
+  await form.getByRole('button', { name: 'Save direct-entry scope' }).press('Enter')
+  await expect(form.getByRole('alert')).toContainText('do not overlap')
+  await expect(lower.nth(1)).toHaveValue('15')
+  await lower.nth(1).fill('10')
+  await expect(form).toContainText('Effective from tick 11 through 14')
+  const updated = page.waitForResponse(r => r.url().endsWith('/changes') && r.request().method() === 'POST')
+  await form.getByRole('button', { name: 'Save direct-entry scope' }).press('Enter')
+  const changed = await updated
+  expect(changed.status(), await changed.text()).toBe(200)
+  terms[1].tick = 10
+  expect(changed.request().postDataJSON().command.definition).toEqual(definition)
+})
+
+for (const kind of ['item', 'character'] as const) {
+  test('checks a new blank ' + kind + ' against a universal scope', async ({ page }, info) => {
+    test.setTimeout(120_000)
+    await openWiki(page, 'Seal register')
+    const write = await discoveryWriter(page)
+    const entry = await write({ op: 'create_entry', kind: 'requirement', name: 'Seal required' })
+    const type = kind === 'item' ? 'item' : 'person'
+    await write({ op: 'create_entry', kind: type, name: 'Before the charter' })
+    const family = crypto.randomUUID()
+    const constant = (value: object) => ({ kind: 'const', value })
+    const rule = { entry, family, roles: { subject: kind }, registry: '00000000-0000-4000-8000-000000000019',
+      source: [], effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] } }
+    await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+      ...rule, purpose: 'compliance', result_domain: 'compliance',
+      expression: { kind: 'call', operator: 'O03.EQ', clause: crypto.randomUUID(), bindings: {},
+        args: ['open', 'sealed'].map(value => constant({ kind: 'text', value })) },
+    } })
+    await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+      ...rule, family: crypto.randomUUID(), purpose: 'discovery', result_domain: 'applicability',
+      expression: { kind: 'call', operator: 'O24', clause: crypto.randomUUID(),
+        args: [constant({ kind: 'boolean', value: true })], bindings: {
+          rule_family: constant({ kind: 'ref', ref: { id: family, kind: 'rule_family' } }),
+          role_subject: constant({ kind: 'text', value: 'subject' }),
+          node_kinds: constant({ kind: 'collection', members: [{ kind: 'text', value: 'entry' }] }),
+        } },
+    } })
+    if (kind === 'item') {
+      await write({ op: 'set_rule_policy', policy: 'strict' })
+      await page.reload()
+      await page.getByRole('link', { name: 'Items', exact: true }).first().click()
+      await page.getByRole('button', { name: 'New item', exact: true }).first().click()
+      const form = page.getByRole('form', { name: 'New item' })
+      await form.getByLabel('Entry name').fill('After the charter')
+      const rejected = page.waitForResponse(r => r.url().endsWith('/changes') && r.request().method() === 'POST')
+      await form.getByRole('button', { name: 'Save entry' }).click()
+      expect((await rejected).status()).toBe(422)
+      await expect(form.getByLabel('Entry name')).toHaveValue('After the charter')
+      await expect(page.getByText(/Resolve the scoped rule finding/).first()).toBeVisible()
+      await form.screenshot({ path: info.outputPath('blocked-entry.png') })
+      await form.getByRole('button', { name: 'Cancel' }).click()
+    }
+    await write({ op: 'set_rule_policy', policy: 'flag' })
+    await write({ op: 'create_entry', kind: type, name: 'After the charter' })
+    await page.reload()
+    await page.getByRole('link', { name: kind === 'item' ? 'Items' : 'Characters', exact: true }).first().click()
+    for (const name of ['Before the charter', 'After the charter']) {
+      await openEntry(page, name, kind === 'item' ? 'Item' : 'Character')
+      await page.reload()
+      const findings = page.getByRole('region', { name: 'Operational findings', exact: true })
+      await expect(findings.getByRole('region', { name: 'Rule result', exact: true })).toContainText('Failed')
+    }
+  })
+}
+
+test('retains separate performer and target findings after event scope editing', async ({ page }, info) => {
+  test.setTimeout(150_000)
+  page.setDefaultTimeout(12_000)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openWiki(page, 'Harbor register')
+  const write = await discoveryWriter(page)
+  const create = (name: string, kind: string) => write({ op: 'create_entry', name, kind })
+  const performer = await create('Eider', 'person')
+  const target = await create('Sol', 'person')
+  const entry = await create('Registration', 'requirement')
+  const source = [{ id: await create('Ledger', 'source'), kind: 'source' },
+    { id: await create('Register', 'source'), kind: 'source' }]
+  for (const [entry_id, value] of [[performer, 'Cleared'], [target, 'Denied']]) {
+    await write({ op: 'record_fact', entry_id, field: 'status', value, from_tick: 0 })
+  }
+  const family = crypto.randomUUID()
+  const c = (value: object) => ({ kind: 'const', value })
+  const terms = [{ kind: 'lower', tick: 8, inclusive: false }, { kind: 'lower', tick: 0, inclusive: true },
+    { kind: 'upper', tick: 15, inclusive: false }, { kind: 'upper', tick: 20, inclusive: true }]
+  const base = { entry, roles: { subject: 'character' }, registry: '00000000-0000-4000-8000-000000000019',
+    source, effective: { kind: 'constraints', terms } }
+  const save = (definition: object) => write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition })
+  await save({ ...base, family, purpose: 'compliance', result_domain: 'compliance',
+    expression: { kind: 'call', operator: 'O03.EQ', clause: crypto.randomUUID(), bindings: {}, args: [
+      { kind: 'call', operator: 'O02', clause: crypto.randomUUID(), args: [], bindings: {
+        subject: { kind: 'role', name: 'subject' }, field: c({ kind: 'text', value: 'status' }) } },
+      c({ kind: 'text', value: 'Cleared' }),
+    ] } })
+  const scopes = ['performer', 'target'].map(value => ({ ...base, family: crypto.randomUUID(),
+    purpose: 'discovery', result_domain: 'applicability',
+    expression: { kind: 'call', operator: 'O24', clause: crypto.randomUUID(), args: [c({ kind: 'boolean', value: true })],
+      bindings: { rule_family: c({ kind: 'ref', ref: { id: family, kind: 'rule_family' } }),
+        match_performer: c({ kind: 'collection', members: [{ kind: 'ref', ref: { id: performer, kind: 'character' } }] }),
+        role_subject: c({ kind: 'text', value }), node_kinds: c({ kind: 'collection', members: [{ kind: 'text', value: 'occurrence' }] }) } },
+  }))
+  for (const scope of scopes) await save(scope)
+  const eventId = await write({ op: 'record_event', name: 'Harbor exchange', tick: 10,
+    performer_ids: [performer], target_ids: [target] })
+  await page.reload()
+  await page.getByRole('button', { name: 'Menu', exact: true }).click()
+  await page.getByRole('link', { name: 'Definitions', exact: true }).first().click()
+  await openEntry(page, 'Registration', 'Requirement')
+  await page.getByRole('button', { name: 'Edit event discovery scope', exact: true }).first().click()
+  const editor = page.getByRole('form', { name: 'Edit event discovery scope' })
+  await expect(editor).toContainText('Effective from tick 9 through 14')
+  await expect(editor.getByLabel('Scope source 2')).toHaveValue(source[1].id)
+  await editor.screenshot({ path: info.outputPath('narrow-event-scope.png') })
+  const reply = page.waitForResponse(r => r.url().endsWith('/changes') && r.request().method() === 'POST')
+  await editor.getByRole('button', { name: 'Save event scope' }).press('Enter')
+  const response = await reply
+  expect(response.status(), await response.text()).toBe(200)
+  expect(scopes).toContainEqual(response.request().postDataJSON().command.definition)
+  await expect(editor).toHaveCount(0)
+  await page.getByRole('button', { name: 'Menu', exact: true }).click()
+  await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
+  const event = page.getByRole('article', { name: 'Harbor exchange', exact: true })
+  const review = page.getByRole('form', { name: 'Review discovered rule' })
+  for (const name of ['Eider', 'Sol']) {
+    const proposal = event.getByRole('region', { name: /^(Missing rule|Binding correction) for Registration$/ })
+      .filter({ hasText: 'Proposed subject: ' + name })
+    await proposal.getByRole('button', { name: 'Review discovery' }).click()
+    if (name === 'Sol') {
+      await expect(review).toContainText('Both assignments have support')
+      await expect(review).toContainText('Passed')
+      await expect(review).toContainText('Failed')
+      await review.getByLabel('Review decision').selectOption('independent')
+      await review.screenshot({ path: info.outputPath('two-supported-roles.png') })
+    }
+    await review.getByLabel('Review reason').fill(name + ' needs separate registration.')
+    await review.getByRole('button', { name: 'Save rule review' }).click()
+    await expect(review).toHaveCount(0)
+  }
+  await page.reload()
+  const confirmed = event.getByRole('region', { name: 'Association confirmed for Registration' })
+  await expect(confirmed).toHaveCount(2)
+  const view = await (await page.request.get(wikiApi(page) + '/timeline')).json() as WikiView
+  const saved = view.timeline!.find(row => row.id === eventId)!.rule_discovery!
+  expect(saved.associations.map(row => row.bindings.subject.id).sort()).toEqual([performer, target].sort())
+  expect(saved.reviews.filter(row => row.receipt_id)).toHaveLength(2)
+  await event.getByRole('link', { name: 'Eider', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History' }).click()
+  await expect(confirmed).toHaveCount(2)
+  await event.getByText('Rule review history', { exact: true }).click()
+  await expect(event).toContainText('Sol needs separate registration.')
+})

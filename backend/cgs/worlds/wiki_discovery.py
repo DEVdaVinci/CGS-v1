@@ -477,7 +477,7 @@ def review_rule_candidate(wiki, command, account_id):
     decision = decisions.get(candidate.pk)
     if decision is None:
         raise CgsError(409, "STALE_RULE_CANDIDATE", "Reopen the event's current rule review.")
-    candidate.action, _, _ = decision
+    candidate.action, _, _, retained = decision
     row = _application(event, candidate.rule_revision.family, candidate.bindings)
     if _association(row) != candidate.before:
         raise CgsError(409, "STALE_RULE_BINDING", "The saved rule binding changed. Reopen the event.")
@@ -499,7 +499,7 @@ def review_rule_candidate(wiki, command, account_id):
             reject("INVALID_REVIEW_BINDING", "Reject the stored assignment without changing its binding.")
     if command.get("independent"):
         if (command["decision"] != "accept" or candidate.action != "correct" or not row
-                or row.bindings == candidate.bindings or not candidate.evidence["ambiguous"]
+                or row.bindings == candidate.bindings or retained is None
                 or not command["rationale"].strip()):
             reject("INVALID_INDEPENDENT_RULE", "Choose a different eligible participant and explain why both apply.")
         row = None
@@ -555,15 +555,17 @@ def restart_rule_discovery(wiki, command, account_id):
 def discovery_decisions(run, *, revision=None):
     """Resolve all checked scopes for each rule and complete reference assignment."""
     groups = {}
-    fields = ("pk", "rule_revision_id", "bindings", "action", "inputs", "scope_revision_id")
+    fields = ("pk", "rule_revision_id", "bindings", "action", "inputs", "scope_revision_id", "before")
     candidates = run.candidates.all()
     if revision:
         candidates = candidates.filter(rule_revision_id=revision)
-    for pk, rule, bindings, action, inputs, scope in candidates.order_by("scope_revision_id", "id").values_list(*fields).iterator():
+    for pk, rule, bindings, action, inputs, scope, before in candidates.order_by("scope_revision_id", "id").values_list(*fields).iterator():
         group = groups.setdefault((rule, digest_json(bindings)), [])
-        group.append((pk, action, inputs, scope, bindings))
+        group.append((pk, action, inputs, scope, bindings, before))
 
     decisions = {}
+    kept = {}
+    replacements = {}
     unknown_bindings = {}
     for (rule, _), group in groups.items():
         unknown_bindings.setdefault(rule, []).extend(row for row in group if row[1] == "unresolved")
@@ -589,7 +591,17 @@ def discovery_decisions(run, *, revision=None):
                 action = "unresolved"
                 explanation = "Another scope lacks evidence for this application. Removal requires a definite determination."
                 contributing = [*group, *incomplete]
-        decisions[selected[0]] = (action, explanation, [str(row[3]) for row in contributing])
+        decisions[selected[0]] = (action, explanation, [str(row[3]) for row in contributing], None)
+        before = selected[5]
+        if action == "keep":
+            kept[before["id"]] = selected[0]
+        elif action == "correct" and selected[4] != before.get("bindings"):
+            replacements[selected[0]] = before["id"]
+    # A reconciled keep proves support for the exact saved revision, tuple and inputs.
+    # Resolve across the whole run, including candidates outside the displayed page.
+    if run.complete:
+        for pk, association in replacements.items():
+            decisions[pk] = (*decisions[pk][:3], kept.get(association))
     return decisions
 
 
@@ -601,13 +613,16 @@ def describe_event_discovery(event, offset=0, review_offset=0):
     decisions = discovery_decisions(run)
     ordered = sorted(decisions, key=lambda pk: (decisions[pk][0], pk))
     page = ordered[offset:offset + 100]
-    rows = run.candidates.select_related("rule_revision__family", "scope_revision").in_bulk(page)
+    retained_ids = [decisions[pk][3] for pk in page if decisions[pk][3] is not None]
+    rows = run.candidates.select_related("rule_revision__family", "scope_revision").in_bulk([*page, *retained_ids])
     candidates = []
     for pk in page:
         row = rows[pk]
-        action, explanation, scopes = decisions[pk]
+        action, explanation, scopes, retained = decisions[pk]
         previous = WikiRuleAssociationReview.objects.filter(candidate__fingerprint=row.fingerprint, event=event).order_by("-source_edit").first()
         candidates.append({"id": str(row.pk), "action": action, "rule": describe_rule_revision(row.rule_revision, event.wiki_id),
+            **({"independent_support": {"candidate": str(retained), "result": rows[retained].evidence["result"]}}
+                if retained is not None else {}),
             "scope_revision": str(row.scope_revision_id), "bindings": row.bindings,
             **({"inputs_version": 1, "inputs": row.inputs} if row.inputs else {}), "before": row.before,
             "evidence": {**row.evidence, **({"explanation": explanation} if explanation else {}),

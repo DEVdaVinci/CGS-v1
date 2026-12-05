@@ -1043,6 +1043,7 @@ export type WikiEventAssociation = { id: string; family_id: string; revision_id:
 export type WikiAnalysisIndexes = { ready: boolean; contexts: number; fallbacks: number;
   work: { id: string; source_edit: number; state: string; lease_generation: number; processed: number; phase: string; fallback_count: number } | null }
 export type WikiRuleCandidate = { id: string; action: string; rule: WikiRuleRevision; scope_revision: string;
+  independent_support?: { candidate: string; result: WikiRuleResult | null }
   inputs_version?: 1; inputs?: Record<string, WikiRuleValue>;
   bindings: Record<string, { id: string; kind: string }>; before: Partial<WikiEventAssociation>;
   evidence: { explanation: string; ambiguous: boolean; scope: WikiRuleResult; result: WikiRuleResult | null;

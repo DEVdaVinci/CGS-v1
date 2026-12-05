@@ -218,7 +218,7 @@ def collect_validation_batch(work_id, generation):
                         break
                     phase += 1; after = None
                 if phase == len(PHASES):
-                    for context in direct_contexts(wiki, command, affected, before, after=direct_after):
+                    for context in direct_contexts(wiki, command, affected, before, after=direct_after, record_id=record_id):
                         if consumed == batch_size():
                             break
                         before_checks = budget.completed_checks

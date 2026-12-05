@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Actions, type FormActions } from './wiki-forms'
 import { ExpressionEditor, RuleResult, type Expr } from './wiki-operational-rules'
 import { inputNode } from './wiki-mechanism-types'
+import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 import { canPerformEvent, getWikiAssociationReview, getWikiEventRules, isWikiActor, type WikiAssociationReview, type WikiEntry, type WikiEvent, type WikiField, type WikiRatingRule, type WikiRuleCandidate, type WikiRuleRevision, type WikiRuleValue } from './wiki-api'
 
 const eventRoles = { performer: 'Performer', participant: 'Participant', target: 'Target', place: 'Place', item: 'Item',
@@ -40,6 +41,14 @@ export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope),
 }) {
   const primary = ['acquisition', 'retention', 'use'].includes(rule.definition.purpose) ? 'holder' : 'subject'
   const [family] = useState(scope?.definition.family ?? crypto.randomUUID())
+  const frame = useRuleFrame(scope?.definition, at)
+  const start = Math.max(0, ...frame.terms.map(term => term.kind === 'upper' ? 0 :
+    term.tick + Number(term.kind === 'lower' && !term.inclusive)))
+  const end = Math.min(Number.MAX_SAFE_INTEGER, ...frame.terms.map(term => term.kind === 'lower' ? Number.MAX_SAFE_INTEGER :
+    term.tick - Number(term.kind === 'upper' && !term.inclusive)))
+  const dateError = !frame.terms.length ? 'Add an effective date.' :
+    !frame.terms.every(term => Number.isSafeInteger(term.tick) && term.tick >= 0) ? 'Enter a valid whole tick for each date.' :
+    start > end ? 'The effective dates do not overlap. Check the bounds and which endpoints are included.' : ''
   const [clause] = useState(scope?.definition.expression.clause ?? crypto.randomUUID())
   const [roles, setRoles] = useState(() => Object.entries(scope?.definition.roles ?? rule.definition.roles).filter(([, kind]) => referenceKind(kind))
     .sort(([left], [right]) => left === primary ? -1 : right === primary ? 1 : left.localeCompare(right)).map(([name, kind]) =>
@@ -73,25 +82,24 @@ export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope),
   const title = (scope ? 'Edit ' : 'New ') + (direct ? 'direct-entry scope' : 'event discovery scope')
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault(); const values = new FormData(event.currentTarget)
+    if (dateError) return
     if (new Set(roles.map(role => role.name)).size !== roles.length) { setInputError('Choose a distinct name for every input role.'); return }
     setInputError('')
     const matches: Record<string, string[]> = {}
     for (const facet of facets) matches[facet.role] = [...new Set([...(matches[facet.role] ?? []), ...facet.ids])]
-    const source = String(values.get('source') ?? '')
     actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: scope?.id ?? null,
       policy: direct && values.get('policy') === 'strict' ? 'strict' : 'flag', definition: {
-      family, entry: rule.definition.entry, purpose: 'discovery', result_domain: 'applicability',
+      family, entry: scope?.definition.entry ?? rule.definition.entry, purpose: 'discovery', result_domain: 'applicability',
       roles: Object.fromEntries(roles.map(role => [role.name, role.kind])), registry: '00000000-0000-4000-8000-000000000019',
-      source: [...(source ? [{ id: source, kind: 'source' }] : []), ...(scope?.definition.source.slice(1) ?? [])],
-      effective: scope ? { ...scope.definition.effective, terms: scope.definition.effective.terms.map(term => term.kind === 'lower' ? { ...term, tick: Number(values.get('start')) } : term) }
-        : { kind: 'constraints', terms: [{ kind: 'lower', tick: Number(values.get('start')), inclusive: true }] },
+      ...frame.fields,
       expression: { kind: 'call', operator: 'O24', clause, args: [expression], bindings: {
         rule_family: constant({ kind: 'ref', ref: { id: rule.definition.family, kind: 'rule_family' } }),
         node_kinds: constant({ kind: 'collection', members: kinds.map(value => ({ kind: 'text', value })) }),
         ...Object.fromEntries(roles.map(role => ['role_' + role.name, text(role.from)])),
         ...Object.fromEntries(Object.entries(inputs).map(([name, value]) => ['input_' + name, value])),
         ...Object.fromEntries(Object.entries(matches).map(([role, ids]) => ['match_' + role, constant({ kind: 'collection', members: ids.map(id =>
-          ({ kind: 'ref', ref: { id, kind: entries.find(entry => entry.id === id)!.kind } })) })])),
+          meta(scope, 'match_' + role)?.members?.find(member => member.ref?.id === id) ??
+          { kind: 'ref', ref: { id, kind: entries.find(entry => entry.id === id)!.kind } }) })])),
       } } as unknown as WikiRatingRule['expression'],
     } })
   }}><h2>{title}</h2><p>Rule: {entries.find(entry => entry.id === rule.definition.entry)?.name} · {rule.definition.purpose}</p>
@@ -132,10 +140,9 @@ export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope),
         subjectKind={referenceKind(rule.definition.roles[primary])!} roles={roles.map(role => ({ name: role.name, label: role.name }))}
         roleKinds={Object.fromEntries(roles.map(role => [role.name, role.kind]))} unitChoices={units} disabled={actions.busy} label={'Value for ' + name} />
     </fieldset>)}
-    {(!scope || scope.definition.effective.terms.some(term => term.kind === 'lower')) && <label className="field">Effective from<input name="start" type="number" min="0" max={Number.MAX_SAFE_INTEGER} required defaultValue={scope?.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0} /></label>}
-    <label className="field">Scope source<select name="source" defaultValue={(scope?.definition.source[0] as { id?: string } | undefined)?.id ?? ''}>
-      <option value="">No source selected</option>{entries.filter(entry => entry.kind === 'source').map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-    </select></label>
+    <RuleFrame frame={frame} entries={entries} disabled={actions.busy} sourceLabel="Scope source" />
+    {dateError ? <p role="alert">{dateError}</p> : <p role="status">{start === end ? `Effective at tick ${start} only`
+      : end === Number.MAX_SAFE_INTEGER ? `Effective from tick ${start} onward` : `Effective from tick ${start} through ${end}`}</p>}
     {direct && <label className="field">Save policy<select name="policy" defaultValue={policy} disabled={actions.busy}>
       <option value="strict">Strict · block failed requirements</option>
       <option value="flag">Flag · save with findings</option>
@@ -254,8 +261,7 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
     proposal.id !== candidate.id && proposal.rule.id === candidate.rule.id &&
     proposal.before.id === candidate.before.id && ['add', 'correct'].includes(proposal.action)) ?? [] : []
   const amended = alternatives.find(proposal => proposal.id === amendedId)
-  const canKeepBoth = candidate?.action === 'correct' && candidate.evidence.ambiguous &&
-    Object.entries(candidate.bindings).some(([role, value]) => candidate.before.bindings?.[role]?.id !== value.id)
+  const canKeepBoth = candidate?.action === 'correct' && !!candidate.independent_support
   const [restart, setRestart] = useState(false)
   return <form className="wiki-form" aria-label="Review discovered rule" onSubmit={eventForm => {
     eventForm.preventDefault()
@@ -274,7 +280,13 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
   }}><h2>{candidate ? 'Review discovered rule' : 'Continue event discovery'}</h2><p>{event.name}</p>
     {candidate ? <>
       <p>{candidate.evidence.explanation}</p><p>Before <Binding values={candidate.before.bindings} entries={entries} /></p>
+      {candidate.independent_support?.result && <><h3>Saved application finding</h3>
+        <RuleResult result={candidate.independent_support.result} entries={entries} /></>}
       <p>Proposed <Binding values={candidate.bindings} entries={entries} /><TypedInputs values={candidate.inputs} entries={entries} /></p>
+      {canKeepBoth && <p>Both assignments have support. Replacing removes the saved assignment from this event.
+        Keeping both adds a separate finding. Rejecting leaves the saved assignment unchanged.</p>}
+      {candidate.action === 'correct' && !canKeepBoth && candidate.before.bindings &&
+        <p>Keeping both requires a completed check supporting two distinct assignments with their current inputs.</p>}
       <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>
       {candidate.evidence.ambiguous && <p>Several actors fit this role. Accepting selects this exact binding.</p>}
       <h3>Scope evidence</h3><RuleResult result={candidate.evidence.scope} entries={entries} />
@@ -283,7 +295,7 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
       <p>Accepting changes the event's rule association. The recorded occurrence and its state changes remain intact.</p>
       <label className="field">Review decision<select value={decision} disabled={actions.busy} onChange={event => setDecision(event.currentTarget.value as typeof decision)}>
         {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">{canKeepBoth ? 'Replace the saved binding' : 'Accept proposed association'}</option>}
-        {canKeepBoth && <option value="independent">Keep both as independent applications</option>}
+        {canKeepBoth && <option value="independent">Keep both independently</option>}
         {!!alternatives.length && <option value="amend">Amend to another assignment</option>}
         <option value="reject">Reject suggestion</option>
       </select></label>

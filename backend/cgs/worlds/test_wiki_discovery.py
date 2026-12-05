@@ -111,6 +111,91 @@ class DiscoveryTests(TransactionTestCase):
                 "expression": scope}}
         return lift, rule, command
 
+    def test_blank_subject_strict_and_flag(self):
+        from .models import WikiRuleEvaluation
+
+        first = self.entry("Old compass", "item")
+        _, rule = self.declaration(self.entry("Seal", "requirement"), "compliance",
+            call("O03.EQ", literal("text", value="open"), literal("text", value="sealed")), {"subject": "item"})
+        self.declaration(rule["entry"], "discovery", call("O24", literal("boolean", value=True),
+            rule_family=literal("ref", ref={"id": rule["family"], "kind": "rule_family"}),
+            node_kinds=literal("collection", members=[{"kind": "text", "value": "entry"}]),
+            role_subject=literal("text", value="subject")), rule["roles"])
+        rows = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
+        self.assertFalse(rows.get(subject_id=first).result["outcome"]["value"]["value"])
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        command = {"op": "create_entry", "kind": "item", "name": "New compass"}
+        key = uuid4()
+        for _ in range(2):
+            rejected = self.post(command, key=key)
+            self.assertEqual(rejected.status_code, 422, rejected.json())
+            self.assertFalse(WikiEntry.objects.filter(name=command["name"]).exists())
+            self.assertEqual(rows.count(), 1)
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        second = self.apply(command)
+        self.assertFalse(rows.get(subject_id=second).result["outcome"]["value"]["value"])
+
+    def test_blank_subject_queued_across_effective_dates(self):
+        from .models import WikiRuleEvaluation
+        from .wiki_operational_rules import check_status
+
+        _, rule, scope = self.direct_limit()
+        scope["definition"]["expression"]["args"][0] = literal("boolean", value=True)
+        self.apply(scope)
+        self.apply({**scope, "definition": {**scope["definition"], "family": str(uuid4()),
+            "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 9}]}}})
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        command = {"op": "create_entry", "name": "Empty ballast", "kind": "item"}
+        key, head = uuid4(), self.edit
+        with override_settings(WIKI_VALIDATION_BATCH=1):
+            response = self.post(command, key=key)
+            self.assertEqual(response.status_code, 202, response.json())
+            for _ in range(32):
+                self.assertFalse(WikiEntry.objects.filter(name=command["name"]).exists())
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
+                response = self.post(command, key=key)
+                if response.status_code != 202:
+                    break
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(self.post(command, key=key).json(), response.json())
+        subject = response.json()["record_id"]
+        rows = WikiRuleEvaluation.objects.filter(subject_id=subject, revision__family_id=rule["family"])
+        self.assertCountEqual([(r.tick, check_status(r.result)) for r in rows],
+            [(0, "unresolved"), (9, "unresolved"), (10, "unresolved")])
+        self.edit = head + 1
+        self.fact(subject, "mass_kg", "500")
+        self.assertEqual([check_status(r.result) for r in rows.filter(source_edit=self.edit)], ["passed"] * 3)
+
+    def test_incomplete_relationship_keeps_missing_membership_unknown(self):
+        from .models import WikiRuleEvaluation
+
+        lift, rule, scope = self.direct_limit()
+        scope["definition"]["expression"]["args"][0]["bindings"]["coverage"] = literal("boolean", value=False)
+        self.apply(scope)
+        subject = self.entry("Unassigned beacon", "item")
+        rows = WikiRuleEvaluation.objects.filter(subject_id=subject, revision__family_id=rule["family"])
+        missing = rows.get()
+        self.assertEqual(missing.result["applicability"], "undetermined")
+        self.assertEqual(missing.dependencies[0]["evidence"], [])
+        self.fact(subject, "item_container", lift)
+        self.assertEqual(rows.latest("source_edit").result["applicability"], "applies")
+
+    def test_independent_performer_and_target(self):
+        self.setup_crossing()
+        self.fact(self.teller, "status", "Denied")
+        self.scope(self.b, [self.crossing], roles={"subject": ("character", "target")})
+        family = self.b[1]["family"]
+        for first, second in ((self.traveler, self.teller), (self.teller, self.traveler)):
+            event = self.crossing_event(target_ids=[self.teller], participant_ids=[], manual_rules=[])
+            for person in (first, second):
+                run = WikiDiscoveryRun.objects.filter(event_id=event).latest("source_edit")
+                proposal = run.candidates.get(rule_revision__family_id=family, bindings__subject__id=person)
+                self.apply({"op": "review_rule_candidate", "candidate_id": str(proposal.pk),
+                    "decision": "accept", "independent": person == second, "rationale": "Each role needs registration."})
+            rows = WikiEventRuleAssociation.objects.filter(event_id=event, family_id=family, active=True)
+            self.assertCountEqual([r.bindings["subject"]["id"] for r in rows], [first, second])
+
+
     def test_first_direct_relationship_match_enforces_rule_without_manual_check(self):
         from .models import WikiRuleEvaluation
 
