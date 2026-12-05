@@ -1019,8 +1019,17 @@ class DiscoveryTests(TransactionTestCase):
         self.assertEqual(denied.status_code, 404)
         self.assertEqual(denied.json(), outsider.get(self.path + "/association-reviews/" + str(uuid4())).json())
         application_schema = [("worlds", "0073_rule_applications")]
-        with self.assertRaisesMessage(RuntimeError, "Saved review reasons exceed the older length limit"):
-            MigrationExecutor(connection).migrate(application_schema)
+        current = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
+        try:
+            with self.assertRaisesMessage(RuntimeError, "Saved review reasons exceed the older length limit"):
+                MigrationExecutor(connection).migrate(application_schema)
+        finally:
+            # Each reverse migration commits separately. The 0074 guard can fire
+            # after 0075 has already removed the empty repair table.
+            MigrationExecutor(connection).migrate(current)
+        self.assertFalse(MigrationExecutor(connection).migration_plan(current))
+        from .models import WikiOperationalRepairApplication
+        self.assertIn(WikiOperationalRepairApplication._meta.db_table, connection.introspection.table_names())
         self.assertEqual(WikiRuleAssociationReview.objects.get(pk=review.pk).rationale, command["reason"])
 
     def test_missing_scope_input_rechecks_and_keeps_original_result(self):

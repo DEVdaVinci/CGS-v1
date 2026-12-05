@@ -165,6 +165,8 @@ test('native lifecycle scopes retain acquisition and use meanings through review
   const second = updatedScope.getByRole('group', { name: /^Rule input second_reading/ })
   await expect(second.getByRole('combobox', { name: 'Unit', exact: true })).toHaveValue('mark')
   await second.getByLabel('Amount', { exact: true }).fill('9')
+  await expect(updatedScope).toContainText('New inputs: second_reading')
+  await updatedScope.getByRole('checkbox', { name: /I reviewed the input changes/ }).check()
   await updatedScope.getByRole('button', { name: 'Save event scope', exact: true }).click()
   await expect(updatedScope).toHaveCount(0)
   await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
