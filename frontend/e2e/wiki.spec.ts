@@ -5367,7 +5367,7 @@ test('authors sources and approximate dates in the browser', async ({ page }) =>
   await event.getByLabel('Earliest possible time').fill('21')
   await event.getByLabel('Latest possible time').fill('28')
   await event.getByRole('combobox', { name: 'Source article', exact: true }).selectOption({ label: 'Surveyor ledger' })
-  await expect(event.getByText('State changes require an exact effective time.')).toBeVisible()
+  await expect(event.getByText('Applying a dated state change requires an exact effective time.')).toBeVisible()
   await event.getByRole('button', { name: 'Save event', exact: true }).click()
   await expect(timeline.getByRole('region', { name: 'Approximate dates' })).toContainText('Possible time 21 to 28')
   await page.getByRole('button', { name: 'New event', exact: true }).click()
@@ -5377,6 +5377,13 @@ test('authors sources and approximate dates in the browser', async ({ page }) =>
   await expect(event).toHaveCount(0)
   await page.reload()
   await expect(timeline.getByRole('region', { name: 'Unknown dates' })).toContainText('Uncatalogued letter')
+  const savedDates = (await readWiki(page, '/timeline')).timeline!
+  expect(savedDates.find(row => row.name === 'Survey expedition')).toMatchObject({
+    date_precision: 'bounded', tick: null, start_tick: 21, end_tick: 28,
+  })
+  expect(savedDates.find(row => row.name === 'Uncatalogued letter')).toMatchObject({
+    date_precision: 'unknown', tick: null, start_tick: null, end_tick: null,
+  })
   await timeline.getByRole('link', { name: 'Surveyor ledger', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Surveyor ledger' })).toBeVisible()
   await createEntry(page, 'East floodgate', 'Place')

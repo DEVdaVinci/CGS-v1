@@ -57,6 +57,11 @@ export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope),
   const [inputs, setInputs] = useState<Record<string, Expr>>(() => Object.fromEntries(Object.entries(rule.definition.roles)
     .filter(([, domain]) => !referenceKind(domain)).map(([name, domain]) => [name,
       scope?.definition.expression.bindings['input_' + name] as Expr ?? inputNode(domain)])))
+  const savedInputs = Object.keys(scope?.definition.expression.bindings ?? {})
+    .filter(key => key.startsWith('input_')).map(key => key.slice(6))
+  const added = scope ? Object.keys(inputs).filter(name => !savedInputs.includes(name)) : []
+  const removed = savedInputs.filter(name => !Object.hasOwn(inputs, name))
+  const changedInputs = added.length > 0 || removed.length > 0
   const [facets, setFacets] = useState(() => Object.keys(scope?.definition.expression.bindings ?? {}).filter(key => key.startsWith('match_')).map(key =>
     ({ role: key.slice(6), ids: meta(scope, key)?.members?.map(member => member.ref!.id) ?? [] })))
   const [expression, setExpression] = useState<Expr>(() => scope ? scope.definition.expression.args[0] as Expr :
@@ -83,6 +88,7 @@ export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope),
   return <form className="wiki-form" aria-label={title} onSubmit={event => {
     event.preventDefault(); const values = new FormData(event.currentTarget)
     if (dateError) return
+    if (changedInputs && !values.has('reviewedInputs')) return
     if (new Set(roles.map(role => role.name)).size !== roles.length) { setInputError('Choose a distinct name for every input role.'); return }
     setInputError('')
     const matches: Record<string, string[]> = {}
@@ -140,6 +146,12 @@ export function DiscoveryScopeForm({ rule, scope, direct = isDirectScope(scope),
         subjectKind={referenceKind(rule.definition.roles[primary])!} roles={roles.map(role => ({ name: role.name, label: role.name }))}
         roleKinds={Object.fromEntries(roles.map(role => [role.name, role.kind]))} unitChoices={units} disabled={actions.busy} label={'Value for ' + name} />
     </fieldset>)}
+    {changedInputs && <fieldset disabled={actions.busy}>
+      <legend>The rule’s inputs changed</legend>
+      {removed.length > 0 && <p>Removed from the new scope revision: {removed.join(', ')}. The previous revision retains these inputs.</p>}
+      {added.length > 0 && <p>New inputs: {added.join(', ')}. Check the suggested values above. They do not come from the saved scope.</p>}
+      <label><input type="checkbox" name="reviewedInputs" required />I reviewed the input changes and want to save this revision.</label>
+    </fieldset>}
     <RuleFrame frame={frame} entries={entries} disabled={actions.busy} sourceLabel="Scope source" />
     {dateError ? <p role="alert">{dateError}</p> : <p role="status">{start === end ? `Effective at tick ${start} only`
       : end === Number.MAX_SAFE_INTEGER ? `Effective from tick ${start} onward` : `Effective from tick ${start} through ${end}`}</p>}

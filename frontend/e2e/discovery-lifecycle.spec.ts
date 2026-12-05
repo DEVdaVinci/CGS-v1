@@ -7,7 +7,7 @@ test('native lifecycle scopes retain acquisition and use meanings through review
   test.setTimeout(150_000)
   page.setDefaultTimeout(15_000)
   await page.goto('/')
-  await page.getByLabel('Username').fill('e2e-owner')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const title = 'Lifecycle discovery ' + crypto.randomUUID().slice(0, 8)
@@ -276,4 +276,90 @@ test('native eight-record discovery benchmark separates retrieval from scope and
   expect(reviews.every((row: { receipt_id: string }) => row.receipt_id)).toBe(true)
   console.log('W2_REVIEW_TIMING', JSON.stringify({ world: data.world, reviewMs, decisions, receipts: reviews.length }))
   await info.attach('native-gold-browser-service-storage', { body: JSON.stringify(after, null, 2), contentType: 'application/json' })
+})
+
+test('changed scope inputs require review', async ({ page }) => {
+  test.setTimeout(150_000)
+  page.setDefaultTimeout(15_000)
+  await page.goto('/')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
+  await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const title = 'Changed inputs ' + crypto.randomUUID().slice(0, 8)
+  await page.getByRole('button', { name: 'Create world' }).click()
+  await page.getByLabel('World name').fill(title)
+  await page.getByRole('button', { name: 'Save world' }).click()
+  await page.getByRole('link', { name: title, exact: true }).click()
+  await page.getByRole('link', { name: 'Open Wiki' }).click()
+  const wiki = '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: Record<string, unknown>) {
+    const key = crypto.randomUUID()
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const response = await page.request.post(wiki + '/changes', { data: { expected_edit: edit, command },
+        headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': key } })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      const result = await response.json()
+      if (response.status() === 200) { edit = result.edit_counter; return result.record_id as string }
+      expect(response.status()).toBe(202)
+    }
+    throw new Error('Changed inputs save remained pending')
+  }
+  const ids: Record<string, string> = {}
+  for (const [name, kind] of [
+    ['Using Ward Step', 'ability'], ['Focus', 'resource']]) {
+    ids[name] = await write({ op: 'create_entry', name, kind })
+  }
+  const c = (value: object) => ({ kind: 'const', value })
+  const call = (operator: string, args: object[] = [], bindings: object = {}) => ({ kind: 'call', operator, clause: crypto.randomUUID(), args, bindings })
+  const quantity = (decimal: string, unit: string) => c({ kind: 'quantity', decimal, unit })
+  const entry = ids['Using Ward Step']
+  const definition = { entry, family: crypto.randomUUID(), purpose: 'use', result_domain: 'proposed_effects',
+    format_version: 2, roles: { holder: 'character', fee: 'quantity:' + ids.Focus, reading: 'quantity:mark' },
+    registry: '00000000-0000-4000-8000-000000000019', source: [],
+    effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] },
+    expression: call('O16', [], { resource: c({ kind: 'ref', ref: { id: ids.Focus, kind: 'resource' } }), amount: { kind: 'role', name: 'fee' } }) }
+  const save = { op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag' }
+  const first = await write({ ...save, definition })
+  const scope = { entry, family: crypto.randomUUID(), purpose: 'discovery', result_domain: 'applicability',
+    roles: { holder: 'character' }, registry: definition.registry, source: [], effective: definition.effective,
+    expression: call('O24', [c({ kind: 'boolean', value: true })], {
+      rule_family: c({ kind: 'ref', ref: { id: definition.family, kind: 'rule_family' } }),
+      node_kinds: c({ kind: 'collection', members: [{ kind: 'text', value: 'occurrence' }] }),
+      role_holder: c({ kind: 'text', value: 'ability_actor' }), input_fee: quantity('4', ids.Focus), input_reading: quantity('3', 'mark'),
+    }) }
+  await write({ ...save, definition: scope })
+  await write({ ...save, supersedes: first, definition: { ...definition, roles: {
+    holder: 'character', fee: 'quantity:' + ids.Focus, distance: 'quantity:mark',
+  } } })
+  await page.reload()
+  await page.getByRole('link', { name: 'Definitions', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Using Ward Step Ability', exact: true }).click()
+  await page.getByRole('button', { name: 'Edit event discovery scope', exact: true }).click()
+  const form = page.getByRole('form', { name: 'Edit event discovery scope' })
+  const saveScope = form.getByRole('button', { name: 'Save event scope' })
+  const confirmation = form.getByRole('checkbox', { name: /I reviewed the input changes/ })
+  await expect(form).toContainText('Removed from the new scope revision: reading')
+  await expect(form).toContainText('New inputs: distance')
+  await saveScope.press('Enter')
+  await expect(confirmation).toBeFocused()
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.getByRole('button', { name: 'Edit event discovery scope', exact: true }).click()
+  await expect(confirmation).not.toBeChecked()
+  await form.getByRole('group', { name: /^Rule input distance/ }).getByLabel('Amount', { exact: true }).fill('7')
+  await confirmation.check()
+  const reply = page.waitForResponse(r => r.url().endsWith('/changes') && r.request().method() === 'POST')
+  await saveScope.press('Enter')
+  const response = await reply
+  expect(response.status(), await response.text()).toBe(200)
+  expect((await response.json()).edit_counter).toBe(edit + 1)
+  const bindings = response.request().postDataJSON().command.definition.expression.bindings
+  expect(bindings).not.toHaveProperty('input_reading')
+  expect(bindings.input_distance).toEqual(quantity('7', 'mark'))
+  expect(bindings.input_fee).toEqual(quantity('4', ids.Focus))
+  await page.reload()
+  await page.getByRole('button', { name: 'Edit event discovery scope', exact: true }).click()
+  await expect(confirmation).toHaveCount(0)
+  await expect(form.getByRole('group', { name: /^Rule input distance/ }).getByLabel('Amount', { exact: true })).toHaveValue('7')
 })
