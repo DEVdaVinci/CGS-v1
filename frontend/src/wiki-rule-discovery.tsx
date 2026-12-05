@@ -238,8 +238,9 @@ export function EventRuleDiscovery({ worldId, event, entries, onReview }: { worl
     {data.associations.map(row => <p key={row.id}>Saved rule · <Binding values={row.bindings} entries={entries} /><TypedInputs values={row.inputs} entries={entries} /></p>)}
     {data.candidates.map(candidate => <div key={candidate.id} role="region" aria-label={actionName[candidate.action] + ' for ' + (entries.find(entry => entry.id === candidate.rule.definition.entry)?.name ?? 'rule')}>
       <p><strong>{actionName[candidate.action]}</strong> · {entries.find(entry => entry.id === candidate.rule.definition.entry)?.name} · Rule revision {candidate.rule.revision}</p>
-      <p>{candidate.evidence.explanation}</p><p>Proposed <Binding values={candidate.bindings} entries={entries} /></p>
-      <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>
+      <p>{candidate.evidence.explanation}</p>
+      {candidate.action !== 'remove' && <p>Proposed <Binding values={candidate.bindings} entries={entries} /></p>}
+      {Object.keys(candidate.evidence.scope_bindings).length > 0 && <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>}
       <p><TypedInputs values={candidate.inputs} entries={entries} /></p>
       {candidate.before.bindings && <p>Saved <Binding values={candidate.before.bindings} entries={entries} /></p>}
       {candidate.action === 'keep' && candidate.evidence.result && <details>
@@ -294,22 +295,24 @@ export function RuleDiscoveryReview({ event, candidate, entries, ...actions }: F
       <p>{candidate.evidence.explanation}</p><p>Before <Binding values={candidate.before.bindings} entries={entries} /></p>
       {candidate.independent_support?.result && <><h3>Saved application finding</h3>
         <RuleResult result={candidate.independent_support.result} entries={entries} /></>}
-      <p>Proposed <Binding values={candidate.bindings} entries={entries} /><TypedInputs values={candidate.inputs} entries={entries} /></p>
+      {candidate.action === 'remove'
+        ? <p>Removing this association ends the saved link. Earlier decisions and evidence remain in history.</p>
+        : <p>Proposed <Binding values={candidate.bindings} entries={entries} /><TypedInputs values={candidate.inputs} entries={entries} /></p>}
       {canKeepBoth && <p>Both assignments have support. Replacing removes the saved assignment from this event.
         Keeping both adds a separate finding. Rejecting leaves the saved assignment unchanged.</p>}
       {candidate.action === 'correct' && !canKeepBoth && candidate.before.bindings &&
         <p>Keeping both requires a completed check supporting two distinct assignments with their current inputs.</p>}
-      <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>
+      {Object.keys(candidate.evidence.scope_bindings).length > 0 && <p>Scope inputs <Binding values={candidate.evidence.scope_bindings} entries={entries} /></p>}
       {candidate.evidence.ambiguous && <p>Several actors fit this role. Accepting selects this exact binding.</p>}
       <h3>Scope evidence</h3><RuleResult result={candidate.evidence.scope} entries={entries} />
       {candidate.evidence.result && <><h3>{candidate.rule.definition.purpose} finding</h3><RuleResult result={candidate.evidence.result} entries={entries} /></>}
       <ul>{candidate.evidence.snapshots.map((input, index) => <li key={input.id + index}>Captured {input.value} · {input.source || 'No source text'}{input.citation_id && ' · ' + entries.find(entry => entry.id === input.citation_id)?.name}</li>)}</ul>
       <p>Accepting changes the event's rule association. The recorded occurrence and its state changes remain intact.</p>
       <label className="field">Review decision<select value={decision} disabled={actions.busy} onChange={event => setDecision(event.currentTarget.value as typeof decision)}>
-        {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">{canKeepBoth ? 'Replace the saved binding' : 'Accept proposed association'}</option>}
+        {['add', 'correct', 'remove'].includes(candidate.action) && <option value="accept">{candidate.action === 'remove' ? 'Remove saved association' : canKeepBoth ? 'Replace the saved binding' : 'Accept proposed association'}</option>}
         {canKeepBoth && <option value="independent">Keep both independently</option>}
         {!!alternatives.length && <option value="amend">Amend to another assignment</option>}
-        <option value="reject">Reject suggestion</option>
+        <option value="reject">{candidate.action === 'remove' ? 'Keep saved association' : 'Reject suggestion'}</option>
       </select></label>
       {decision === 'independent' && <p>Explain why the rule applies separately to both. Each will keep its own finding.</p>}
       {decision === 'amend' && <><label className="field">Amended assignment<select required value={amendedId}

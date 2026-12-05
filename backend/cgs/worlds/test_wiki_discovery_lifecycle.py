@@ -104,6 +104,7 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         baseline_proposed, baseline_retrieved, baseline_bound = [], [], []
         retrieved, applicable, bound, proposed, events = [], [], [], [], {}
         actions, complete_bindings, fanout = {}, set(), {}
+        lost = []
         before = list(WikiAssertion.objects.order_by("pk").values_list("pk", "value"))
         grants_before = list(WikiLearnedAbility.objects.order_by("pk").values_list("pk", "character_id", "ability_id"))
         for number, letter in enumerate("ABCDEFGH", 1):
@@ -132,6 +133,13 @@ class LifecycleDiscoveryTests(TransactionTestCase):
             fanout[number] = run.checked
             for candidate in run.candidates.select_related("rule_revision"):
                 name = next(name for name, rule in rules.items() if rule[1]["family"] == str(candidate.rule_revision.family_id))
+                if candidate.action == "remove":
+                    # A saved exception is checked separately from retrieval
+                    # of the nine current assignments in the labeled corpus.
+                    lost.append((number, name, candidate.bindings))
+                    self.assertEqual(candidate.bindings, candidate.before["bindings"])
+                    self.assertIsNone(candidate.evidence["result"])
+                    continue
                 retrieved.append((number, name))
                 self.assertNotIn((number, name), actions, "Each gold pair has exactly one expected binding.")
                 actions[number, name] = candidate.action
@@ -173,17 +181,19 @@ class LifecycleDiscoveryTests(TransactionTestCase):
         self.assertEqual({key for key in actions if actions[key] == "add"}, additions)
         self.assertEqual({key for key in actions if actions[key] == "correct"}, {(4, "B")})
         self.assertEqual({key for key in actions if actions[key] == "outside"}, {(3, "P"), (5, "N")})
-        self.assertEqual(sum(fanout.values()), len(retrieved))
+        self.assertEqual(lost, [(4, "B", {"subject": {"kind": "character", "id": teller}})])
+        self.assertEqual(sum(fanout.values()), len(retrieved) + len(lost))
         scoring = {"fanout": fanout, "applicable": len(applicable), "complete_bindings": len(complete_bindings),
             "proposals": len(proposed), "missed_additions": len(additions - set(proposed)),
-            "erroneous_removals": sum(action == "remove" for action in actions.values()),
+            "saved_loss_reviews": len(lost), "erroneous_removals": sum(action == "remove" for action in actions.values()),
             "corrected_bindings_proposed": sum(action == "correct" for action in actions.values()),
             "retrieval_only": sorted(set(retrieved) - set(applicable))}
         # New movement facts are fixture writes; discovery adds no changes to
         # any of the pre-existing actor values, grants or historical IDs.
         self.assertEqual(list(WikiAssertion.objects.filter(pk__in=[identity for identity, _ in before]).order_by("pk").values_list("pk", "value")), before)
         self.assertEqual(list(WikiLearnedAbility.objects.order_by("pk").values_list("pk", "character_id", "ability_id")), grants_before)
-        self.assertEqual(self.candidate(events[4], rules["B"]).before["bindings"]["subject"]["id"], teller)
+        correction = WikiDiscoveryRun.objects.filter(event_id=events[4]).latest("source_edit").candidates.get(action="correct")
+        self.assertEqual(correction.before["bindings"]["subject"]["id"], teller)
         self.assertEqual(self.candidate(events[3], rules["P"]).action, "outside")
         self.gold_fixture = {"world": self.world, "people": people, "teller": teller, "events": events, "scoring": scoring,
             "annotations": {str(number): {"tags": tags[number], "participant_order": [teller, people[letter]] if number <= 3 else [people[letter]]}
@@ -204,6 +214,41 @@ class LifecycleDiscoveryTests(TransactionTestCase):
             checked = _inspect(WikiWorld.objects.get(pk=self.world), run, plan, plan.rule_family.revisions.latest("revision"),
                 bindings, {}, _event_roles(event), self.owner.pk)
             self.assertEqual(checked.action, "outside")
+
+    def test_saved_pair_loses_only_its_exact_support_and_recovers_on_fact_correction(self):
+        from .wiki_discovery import describe_event_discovery
+
+        a, b, c = [self.entry(name, "person") for name in ("Sender", "Recipient", "Alternate")]
+        from .models import WikiEvent
+        resource = self.entry("Handoff energy", "resource")
+        roles = {"holder": "character", "recipient": "character"}
+        rule = self.declaration(self.entry("Register handoff", "ability"), "use",
+            call("O16", resource=ref("resource", resource), amount=quantity("1", resource)), roles)
+        predicate = call("O03.EQ", call("O02", subject={"kind": "role", "name": "recipient"},
+            field=literal("text", value="status")), literal("text", value="Open"))
+        self.lifecycle_scope(rule, {"holder": "performer", "recipient": "target"}, {}, predicate=predicate)
+        event_id = self.apply({"op": "record_event", "name": "Handoff", "tick": 2, "performer_ids": [a], "target_ids": [b]})
+        event = WikiEvent.objects.get(pk=event_id)
+
+        def check(expected):
+            data = describe_event_discovery(event)
+            self.assertEqual(data["run"]["source_edit"], self.edit)
+            self.assertCountEqual([(r["bindings"]["holder"]["id"], r["bindings"]["recipient"]["id"], r["action"])
+                for r in data["candidates"]], expected)
+            return data["candidates"][0]["id"]
+
+        check([(a, b, "unresolved")])
+        fact = self.fact(b, "status", "Open")
+        candidate = check([(a, b, "add")])
+        self.apply({"op": "review_rule_candidate", "candidate_id": candidate, "decision": "accept"})
+        check([(a, b, "keep")])
+        changed = self.apply({"op": "correct_fact", "assertion_id": fact, "value": "Closed"})
+        check([(a, b, "remove")])
+        self.apply({"op": "correct_fact", "assertion_id": changed, "value": "Open"})
+        check([(a, b, "keep")])
+        self.apply({"op": "edit_event", "event_id": event_id, "name": "Handoff", "target_ids": [c]})
+        check([(a, b, "remove"), (a, c, "unresolved")])
+        self.assertEqual(event.rule_reviews.count(), 1)
 
     def typed_use(self):
         holder = self.entry("Recipient", "person")

@@ -300,7 +300,8 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
   return <div aria-label="Rule result" role="region">
     <p><strong>{unfinished[result.computation] ?? (result.applicability === 'outside' ? result.reasons.some(reason => reason.code === 'PROGRESSION_OUTSIDE')
       ? codes.PROGRESSION_OUTSIDE : result.reasons.some(reason => reason.code === 'LAW_SCOPE_OUTSIDE'
-      || reason.code === 'LAW_CLASS_SCOPE_OUTSIDE') ? 'Outside governing scope' : 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
+      || reason.code === 'LAW_CLASS_SCOPE_OUTSIDE') ? 'Outside governing scope'
+      : result.outcome?.type === 'applicability' ? 'Outside authored scope' : 'Outside effective interval' : result.outcome?.value.kind === 'boolean'
       ? result.outcome.type === 'decision' ? result.outcome.value.value ? 'Permitted' : 'Forbidden' :
         result.outcome.value.value ? 'Passed' : 'Failed' :
         result.outcome?.type === 'classification' && result.outcome.value.kind === 'ref' ? showValue(result.outcome.value, entries) :

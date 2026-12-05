@@ -196,6 +196,109 @@ class DiscoveryTests(TransactionTestCase):
             self.assertCountEqual([r.bindings["subject"]["id"] for r in rows], [first, second])
 
 
+    def test_roster_only_edits_reconcile_the_complete_union_and_preserve_reviews(self):
+        from itertools import product
+        from .wiki_discovery import describe_event_discovery
+
+        kite, cloud, brook = [self.entry(name, "person") for name in ("Kite", "Cloud", "Brook")]
+        rule = self.rule("Tide permits")
+        self.scope(rule, [])
+        self.scope(rule, [], roles={"subject": ("character", "target")})
+        event_id = self.apply({"op": "record_event", "name": "Ferry", "tick": 4,
+            "performer_ids": [kite], "target_ids": [cloud]})
+        event = WikiEvent.objects.get(pk=event_id)
+
+        def check(saved, performers, targets):
+            # Both scopes are unconditional. Expected support is their union,
+            # independent of the judgment, query planner and discovery order.
+            supported = set(performers) | set(targets)
+            expected = {p: "keep" if p in supported else "remove" if performers and targets else "unresolved"
+                        for p in saved}
+            expected.update({p: "add" for p in supported - saved})
+            data = describe_event_discovery(event)
+            self.assertTrue(data["run"]["complete"])
+            self.assertEqual(data["run"]["source_edit"], self.edit)
+            self.assertCountEqual([row["bindings"]["subject"]["id"] for row in data["associations"]], saved)
+            rows = [row for row in data["candidates"] if row["bindings"]]
+            self.assertCountEqual([(row["bindings"]["subject"]["id"], row["action"]) for row in rows], expected.items())
+            return {row["bindings"]["subject"]["id"]: row for row in rows}
+
+        def edit(performers, targets):
+            self.apply({"op": "edit_event", "event_id": event_id, "name": "Ferry",
+                "performer_ids": performers, "target_ids": targets})
+            return check(saved, performers, targets)
+
+        for person in (cloud, kite):
+            proposal = next(row for row in describe_event_discovery(event)["candidates"]
+                if row["bindings"]["subject"]["id"] == person)
+            self.apply({"op": "review_rule_candidate", "candidate_id": proposal["id"], "decision": "accept",
+                "independent": person == kite, "rationale": "Both need a permit."})
+        saved = {kite, cloud}
+        original = list(event.rule_reviews.values().order_by("pk"))
+        loss = edit([kite], [kite])[cloud]
+        self.assertIsNone(loss["evidence"]["result"])
+        self.assertTrue(rule_validator("Result").is_valid(loss["evidence"]["scope"]))
+        stale = {"op": "review_rule_candidate", "candidate_id": loss["id"], "decision": "accept"}
+        edit([cloud], [kite])
+        self.assertEqual(self.post(stale).status_code, 409)
+        for performer, target in product((kite, cloud, brook), repeat=2):
+            with self.subTest(performer=performer, target=target):
+                edit([performer], [target])
+        unknown = edit([kite], [])[cloud]
+        self.assertEqual(self.post({**stale, "candidate_id": unknown["id"]}).status_code, 422)
+        self.assertEqual(list(event.rule_reviews.values().order_by("pk")), original)
+        replacement = edit([kite], [brook])[brook]
+        self.apply({**stale, "candidate_id": replacement["id"]})
+        saved.add(brook)
+        loss = check(saved, [kite], [brook])[cloud]
+        command = {**stale, "candidate_id": loss["id"], "decision": "reject", "rationale": "Keep the exception."}
+        expected, key = self.edit, uuid4()
+        response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.edit = response.json()["edit_counter"]
+        self.assertEqual(self.post(command, expected=expected, key=key).json(), response.json())
+        self.assertEqual(self.post({**command, "decision": "accept"}, expected=expected, key=key).status_code, 409)
+        self.assertEqual(check(saved, [kite], [brook])[cloud]["previous_decision"], "reject")
+        self.apply({"op": "restart_rule_discovery", "event_id": event_id})
+        self.assertEqual(check(saved, [kite], [brook])[cloud]["previous_decision"], "reject")
+        edit([brook, cloud], [kite])
+        self.assertEqual(event.rule_reviews.count(), 4)
+
+    def test_saved_event_link_tracks_relationship_and_retargeted_scope_without_roster_edits(self):
+        from .wiki_discovery import describe_event_discovery
+
+        lift, rule, template = self.direct_limit()
+        other = self.entry("Other lift", "item")
+        crate = self.entry("Labeled crate", "item")
+        mapping = {"subject": ("item", "target")}
+        predicate = template["definition"]["expression"]["args"][0]
+        old, scope = self.scope((None, rule), [], predicate, roles=mapping)
+        event = WikiEvent.objects.get(pk=self.apply({"op": "record_event", "name": "Lift inspection",
+            "tick": 3, "target_ids": [crate]}))
+
+        def check(expected):
+            data = describe_event_discovery(event)
+            self.assertEqual(data["run"]["source_edit"], self.edit)
+            rows = data["candidates"]
+            self.assertCountEqual([(r["rule"]["definition"]["family"], r["action"]) for r in rows], expected)
+            return next(r for r in rows if r["rule"]["definition"]["family"] == rule["family"])
+
+        family = rule["family"]
+        check([(family, "outside")])
+        link = self.fact(crate, "item_container", lift)
+        proposal = check([(family, "add")])
+        self.apply({"op": "review_rule_candidate", "candidate_id": proposal["id"], "decision": "accept"})
+        check([(family, "keep")])
+        self.apply({"op": "correct_fact", "assertion_id": link, "value": other})
+        check([(family, "remove")])
+        self.apply({"op": "correct_fact", "assertion_id": link, "value": lift})
+        check([(family, "keep")])
+        replacement = self.declaration(rule["entry"], "compliance", rule["expression"], rule["roles"])
+        successor, _ = self.scope(replacement, [], predicate, roles=mapping, previous=old, family=scope["family"])
+        loss = check([(family, "remove"), (replacement[1]["family"], "add")])
+        self.assertEqual(loss["evidence"]["scope"]["revisions"], [old, successor])
+        self.assertEqual(event.rule_reviews.count(), 1)
+
     def test_first_direct_relationship_match_enforces_rule_without_manual_check(self):
         from .models import WikiRuleEvaluation
 
@@ -627,7 +730,10 @@ class DiscoveryTests(TransactionTestCase):
         expression["args"] = [literal("boolean", value=True)]
         self.declaration(definition["entry"], "discovery", expression, definition["roles"], previous=old, family=definition["family"])
         self.assertIsNotNone(self.candidate(event, self.h[1]["family"], "add"))
-        self.assertEqual(WikiDiscoveryRun.objects.filter(event_id=event).order_by("-source_edit").first().checked, 3)
+        run = WikiDiscoveryRun.objects.filter(event_id=event).latest("source_edit")
+        # Three current scopes plus the manually assigned non-performer.
+        self.assertEqual(run.checked, 4)
+        self.assertEqual(run.candidates.get(action="remove").bindings["subject"]["id"], self.teller)
         self.assertEqual(WikiRuleAssociationReview.objects.filter(event_id=event, decision="reject").count(), 1)
 
     def test_unknown_dates_and_ambiguous_roles_do_not_invent_a_binding(self):
@@ -743,13 +849,17 @@ class DiscoveryTests(TransactionTestCase):
         # present, so it cannot certify either applicability or inapplicability.
         scope = self.scope(self.b, [], roles={"subject": ("character", "participant")})
         self.apply({"op": "edit_event", "event_id": event, "name": "Unknown second scope"})
-        negative = self.candidate(event, family, "remove")
+        run = WikiDiscoveryRun.objects.filter(event_id=event).latest("source_edit")
+        negatives = run.candidates.filter(rule_revision__family_id=family, action="remove")
+        self.assertEqual(negatives.count(), 2)
         payload = self.browser.get(self.path + "/timeline").json()
         candidates = next(row for row in payload["timeline"] if row["id"] == event)["rule_discovery"]["candidates"]
-        decision = next(row for row in candidates if row["id"] == str(negative.pk))
+        decisions = [row for row in candidates if row["rule"]["definition"]["family"] == family and row["bindings"]]
+        self.assertEqual(len(decisions), 1)
+        decision = decisions[0]
         self.assertEqual(decision["action"], "unresolved")
         self.assertIn(scope[0], decision["evidence"]["scope_revisions"])
-        rejected = self.post({"op": "review_rule_candidate", "candidate_id": str(negative.pk), "decision": "accept"})
+        rejected = self.post({"op": "review_rule_candidate", "candidate_id": decision["id"], "decision": "accept"})
         self.assertEqual(rejected.status_code, 422, rejected.json())
         self.assertTrue(WikiEventRuleAssociation.objects.filter(event_id=event, family_id=family, active=True).exists())
 

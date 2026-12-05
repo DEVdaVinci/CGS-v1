@@ -284,7 +284,8 @@ from .wiki_work_budget import candidate_check, candidate_scope, remaining_checks
 
 
 @candidate_check
-def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
+def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id, *,
+             departed=None, excluded=False, successor=None):
     definition = plan.revision.definition
     target_bindings = {name: bindings[name] for name, kind in rule.definition["roles"].items()
         if domain_type(kind)[0] == "ref" and bindings.get(name)}
@@ -293,9 +294,19 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
     outside |= run.event.tick is not None and not matches_rule_time(definition["effective"]["terms"], run.event.tick)
     outside |= run.event.tick is not None and not matches_rule_time(rule.definition["effective"]["terms"], run.event.tick)
     reason = "The event is outside this authored scope." if outside else "The event date or a required typed role is unresolved."
+    if departed:
+        # A saved tuple absent from the current product is evidence to review,
+        # never a hypothetical roster on which to evaluate the rule.
+        target_bindings = departed.bindings
+        if excluded and run.event.tick is not None:
+            outside = True
+            reason = ("The revised scope no longer targets this event rule." if successor else
+                      "The saved assignment no longer matches the participants in this scope's event roles.")
     scope = _unknown_result(wiki, run, plan.revision, reason, outside)
+    if successor:
+        scope["revisions"].append(str(successor.pk))
     result, snapshots, dependencies, typed_inputs, call_ready = None, [], [], {}, False
-    ready = not outside and run.event.tick is not None and all(bindings.values())
+    ready = not departed and not outside and run.event.tick is not None and all(bindings.values())
     if ready:
         reason = "The authored scope needs evidence or its computation is unfinished."
         frame = {**scope["frame"], "source_edit": wiki.edit_counter}
@@ -315,7 +326,7 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
     if applicable and any(value["kind"] == "unknown" for value in typed_inputs.values()):
         applicable = False
         reason = "A required typed rule input is unresolved."
-    old = _application(run.event, rule.family, target_bindings)
+    old = departed or _application(run.event, rule.family, target_bindings)
     before = _association(old)
     binding = target_bindings
     scope_value = (scope.get("outcome") or {}).get("value", {})
@@ -324,12 +335,14 @@ def _inspect(wiki, run, plan, rule, bindings, role_choices, roles, account_id):
         "remove" if old and old.bindings == binding and outside else "outside" if outside else "unresolved")
     evidence = {"scope": scope, "result": result, "snapshots": snapshots, "dependencies": dependencies,
         "event_roles": {role: [{"id": str(entry.pk), "kind": entry.kind} for entry in entries] for role, entries in roles.items()},
-        "scope_bindings": bindings, "ambiguous": any(len(role_choices.get(name, [])) > 1 for name in rule.definition["roles"]),
+        "scope_bindings": bindings, "ambiguous": not departed and any(len(role_choices.get(name, [])) > 1 for name in rule.definition["roles"]),
         "explanation": {"add": "An applicable rule is missing from this event.", "correct": (
             "The saved inputs or rule revision differ from the authored scope." if typed_inputs
             else "The saved actor binding or rule revision differs from the authored scope."),
             "keep": "The saved association agrees with this check.", "remove": "This saved association is outside the current authored scope.",
             "outside": "This inspected rule is outside the authored scope.", "unresolved": reason}[action]}
+    if departed:
+        evidence["explanation"] = reason
     digest_evidence = deepcopy(evidence)
     for key in ("scope", "result"):
         if digest_evidence[key]:
@@ -381,6 +394,9 @@ def discovery_steps(wiki, run, account_id, limit=BATCH):
     """Yield completed native steps; callers decide when their cursor is durable."""
     event = run.event
     roles = _event_roles(event)
+    saved_by_family = {}
+    for saved in event.rule_associations.filter(active=True).order_by("pk"):
+        saved_by_family.setdefault(saved.family_id, []).append(saved)
     consumed = 0
     while consumed < limit:
         cursor = dict(run.cursor)
@@ -390,7 +406,14 @@ def discovery_steps(wiki, run, account_id, limit=BATCH):
             run.complete = True
             break
         scope_revision = _applicable(plan.revision.family, event.tick)
-        if scope_revision.pk != plan.pk:
+        superseded = scope_revision.pk != plan.pk
+        saved_rows = saved_by_family.get(plan.rule_family_id, ())
+        if superseded:
+            target, _, _, kinds = scope_metadata(scope_revision.definition)
+            if target == str(plan.rule_family_id) and kinds != DIRECT_SCOPE_KINDS:
+                # The selected event plan will check this family's saved tuples.
+                saved_rows = ()
+        if superseded and not saved_rows:
             with candidate_scope():
                 run.cursor = {"after": str(plan.pk)}
             consumed += 1
@@ -401,18 +424,34 @@ def discovery_steps(wiki, run, account_id, limit=BATCH):
         names = sorted(mapping)
         choices = {name: [entry for entry in roles.get(mapping[name], []) if entry.kind in entry_kinds(plan.revision.definition["roles"][name])] for name in names}
         widths = [max(1, len(choices[name])) for name in names]
-        total = prod(widths)
+        total = 0 if superseded else prod(widths)
+        # Appending the difference to this plan's product keeps the same cursor,
+        # private checkpoints and publication boundary as ordinary candidates.
+        eligible = {name: {str(entry.pk) for entry in entries} for name, entries in choices.items()}
+        departed = []
+        for saved in saved_rows:
+            absent = [name for name, value in saved.bindings.items() if value["id"] not in eligible.get(name, ())]
+            if superseded or absent:
+                # An empty required role alone is unknown. A populated role
+                # that excludes this assignment is a definite mismatch.
+                departed.append((saved, superseded or any(eligible.get(name) for name in absent)))
+        count = total + len(departed)
         offset = cursor.get("offset", 0)
-        while offset < total and consumed < limit:
-            index, bindings = offset, {}
-            for name, width in reversed(list(zip(names, widths))):
-                index, position = divmod(index, width)
-                entries = choices[name]
-                bindings[name] = {"id": str(entries[position].pk), "kind": plan.revision.definition["roles"][name]} if entries else None
-            candidate = _inspect(wiki, run, plan, rule, bindings, choices, roles, account_id)
+        while offset < count and consumed < limit:
+            if offset >= total:
+                saved, excluded = departed[offset - total]
+                candidate = _inspect(wiki, run, plan, rule, {}, choices, roles, account_id,
+                    departed=saved, excluded=excluded, successor=scope_revision if superseded else None)
+            else:
+                index, bindings = offset, {}
+                for name, width in reversed(list(zip(names, widths))):
+                    index, position = divmod(index, width)
+                    entries = choices[name]
+                    bindings[name] = {"id": str(entries[position].pk), "kind": plan.revision.definition["roles"][name]} if entries else None
+                candidate = _inspect(wiki, run, plan, rule, bindings, choices, roles, account_id)
             offset += 1; consumed += 1
             run.checked += 1
-            run.cursor = {"after": str(plan.pk)} if offset == total else {"plan": str(plan.pk), "offset": offset}
+            run.cursor = {"after": str(plan.pk)} if offset == count else {"plan": str(plan.pk), "offset": offset}
             yield candidate
 
 

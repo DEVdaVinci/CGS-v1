@@ -6490,3 +6490,101 @@ test('retains separate performer and target findings after event scope editing',
   await event.getByText('Rule review history', { exact: true }).click()
   await expect(event).toContainText('Sol needs separate registration.')
 })
+
+for (const replacement of ['Kite', 'Brook']) test(`reviews lost support after a roster-only change to ${replacement} without rewriting past decisions`, async ({ page }, info) => {
+  test.setTimeout(120_000)
+  await openWiki(page, 'Tide review')
+  const write = await discoveryWriter(page)
+  const create = (name: string, kind: string) => write({ op: 'create_entry', name, kind })
+  const kite = await create('Kite', 'person')
+  const cloud = await create('Cloud', 'person')
+  const nextTarget = replacement === 'Brook' ? await create('Brook', 'person') : kite
+  const entry = await create('Tide permits', 'requirement')
+  const family = crypto.randomUUID()
+  const c = (value: object) => ({ kind: 'const', value })
+  const base = { entry, roles: { subject: 'character' }, registry: '00000000-0000-4000-8000-000000000019',
+    source: [], effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] } }
+  const save = (definition: object) => write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition })
+  await save({ ...base, family, purpose: 'compliance', result_domain: 'compliance',
+    expression: { kind: 'call', operator: 'O03.EQ', clause: crypto.randomUUID(), bindings: {},
+      args: ['open', 'sealed'].map(value => c({ kind: 'text', value })) } })
+  for (const value of ['performer', 'target']) await save({ ...base, family: crypto.randomUUID(),
+    purpose: 'discovery', result_domain: 'applicability',
+    expression: { kind: 'call', operator: 'O24', clause: crypto.randomUUID(), args: [c({ kind: 'boolean', value: true })],
+      bindings: { rule_family: c({ kind: 'ref', ref: { id: family, kind: 'rule_family' } }),
+        role_subject: c({ kind: 'text', value }), node_kinds: c({ kind: 'collection', members: [{ kind: 'text', value: 'occurrence' }] }) } } })
+  const id = await write({ op: 'record_event', name: 'Tide crossing', tick: 4, performer_ids: [kite], target_ids: [cloud] })
+  await page.reload()
+  await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
+  const event = page.getByRole('article', { name: 'Tide crossing', exact: true })
+  const review = page.getByRole('form', { name: 'Review discovered rule' })
+  const decide = async (reason: string) => {
+    await review.getByLabel('Review reason').fill(reason)
+    await review.getByRole('button', { name: 'Save rule review' }).press('Enter')
+    await expect(review).toHaveCount(0)
+  }
+  const order = replacement === 'Kite' ? ['Cloud', 'Kite'] : ['Kite', 'Cloud']
+  for (const name of order) {
+    await event.getByRole('region', { name: /^(Missing rule|Binding correction) for Tide permits$/ })
+      .filter({ hasText: 'Proposed subject: ' + name }).getByRole('button', { name: 'Review discovery' }).click()
+    if (name === order[1]) await review.getByLabel('Review decision').selectOption('independent')
+    await decide(name + ' needs a permit.')
+  }
+  const confirmed = event.getByRole('region', { name: 'Association confirmed for Tide permits' })
+  await expect(confirmed).toHaveCount(2)
+  await event.getByRole('button', { name: 'Edit details' }).click()
+  const form = page.getByRole('form', { name: 'Edit event details' })
+  const targets = form.getByRole('group', { name: 'Targets', exact: true })
+  await targets.getByRole('checkbox', { name: 'Cloud', exact: true }).uncheck()
+  await targets.getByRole('checkbox', { name: replacement, exact: true }).check()
+  const response = page.waitForResponse(r => r.url().endsWith('/changes') && r.request().method() === 'POST')
+  await form.getByRole('button', { name: 'Save event details' }).click()
+  const edited = await response
+  expect(edited.status()).toBe(200)
+  const command = edited.request().postDataJSON().command
+  expect(command).toMatchObject({ op: 'edit_event', event_id: id, target_ids: [nextTarget] })
+  expect(command).not.toHaveProperty('manual_rules')
+  await expect(form).toHaveCount(0)
+  await page.reload()
+  await expect(confirmed).toHaveCount(1)
+  const read = async () => (await readWiki(page, '/timeline')).timeline!.find(row => row.id === id)!.rule_discovery!
+  const before = await read()
+  expect(before.associations).toHaveLength(2)
+  expect(before.run?.complete).toBe(true)
+  console.log('TIDE', wikiApi(page), id, before.run?.source_edit, before.candidates.map(row => row.action))
+  const loss = event.getByRole('region', { name: 'Review stale association for Tide permits' })
+  await expect(loss).toHaveCount(1)
+  await expect(loss).toContainText('Cloud')
+  if (replacement === 'Brook') {
+    const missing = event.getByRole('region', { name: 'Missing rule for Tide permits' })
+    await expect(missing).toContainText('Brook')
+    await missing.getByRole('button', { name: 'Review discovery' }).click()
+    await decide('Brook also needs a permit.')
+    await page.reload()
+    await expect(confirmed).toHaveCount(2)
+    await expect(loss).toHaveCount(1)
+    expect((await read()).associations).toHaveLength(3)
+  }
+  await event.getByRole('link', { name: 'Kite', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History' }).click()
+  await expect(loss).toHaveCount(1)
+  await loss.getByRole('button', { name: 'Review discovery' }).click()
+  await review.getByLabel('Review decision').selectOption('reject')
+  await decide('Retain for investigation.')
+  await page.reload()
+  await expect(loss).toContainText('Earlier decision: reject')
+  expect((await read()).associations).toHaveLength(order.length + Number(replacement === 'Brook'))
+  await loss.getByRole('button', { name: 'Review discovery' }).click()
+  await expect(review).toContainText('Outside authored scope')
+  await expect(review).not.toContainText('Outside effective interval')
+  await review.getByLabel('Review decision').selectOption({ label: 'Remove saved association' })
+  await review.screenshot({ path: info.outputPath('review-departure.png') })
+  await decide('Cloud is no longer on the roster.')
+  await page.reload()
+  const remaining = [...new Set([kite, nextTarget])]
+  await expect(confirmed).toHaveCount(remaining.length)
+  await expect(loss).toHaveCount(0)
+  const after = await read()
+  expect(after.associations.map(row => row.bindings.subject.id).sort()).toEqual(remaining.sort())
+  expect(after.reviews.filter(row => row.receipt_id)).toHaveLength(remaining.length + 3)
+})

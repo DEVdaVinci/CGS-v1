@@ -93,6 +93,28 @@ class DiscoveryWorkTests(TransactionTestCase):
             self.assertEqual(set(full.candidates.values_list("fingerprint", flat=True)), set(run.candidates.values_list("fingerprint", flat=True)))
             transaction.set_rollback(True)
 
+    def test_queued_departure_stays_private_until_the_saved_assignment_is_checked(self):
+        from .wiki_discovery import describe_event_discovery
+        self.setup_scope()
+        event_id = self.apply({"op": "record_event", "name": "Departure", "tick": 0,
+            "performer_ids": self.people[:1]})
+        event = WikiEvent.objects.get(pk=event_id)
+        proposal = describe_event_discovery(event)["candidates"][0]
+        self.apply({"op": "review_rule_candidate", "candidate_id": proposal["id"], "decision": "accept"})
+        before = describe_event_discovery(event)
+        self.queue({"op": "edit_event", "name": "Departure", "event_id": event_id,
+            "performer_ids": self.people[1:]})
+        self.assertEqual(self.step().status_code, 202)
+        self.assertEqual(describe_event_discovery(event), before)
+        self.finish()
+        after = describe_event_discovery(event)
+        self.assertTrue(after["run"]["complete"])
+        self.assertEqual(after["run"]["checked"], len(self.people))
+        self.assertEqual(after["associations"], before["associations"])
+        self.assertEqual(after["reviews"], before["reviews"])
+        self.assertCountEqual([(row["bindings"]["subject"]["id"], row["action"]) for row in after["candidates"]],
+            [(self.people[0], "remove"), *((person, "correct") for person in self.people[1:])])
+
     def test_explicit_continuation_preserves_the_run_and_prior_candidate_ids(self):
         self.setup_scope()
         event, run = self.partial_existing_event()
