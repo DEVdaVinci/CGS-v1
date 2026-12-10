@@ -123,7 +123,11 @@ class PublicationTests(TransactionTestCase):
             prepare_publication_batch(work.pk, work.lease_generation)
         self.assertEqual(WikiRuleEvaluation.all_objects.count(), count)
         work.state = "pending"; work.lease_until = None; work.save(update_fields=["state", "lease_until"])
-        self.assertEqual(self.finish(command, key, work).status_code, 200)
+        refused = self.post(command, key=key, expected=work.source_edit)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["code"], "PUBLICATION_AUTHORIZATION_CHANGED")
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
+        self.assertEqual(WikiRuleEvaluation.all_objects.count(), count)
 
     def test_late_activation_rejection_never_exposes_its_prepared_generation(self):
         fact, _, _, original = self.setup_checks()

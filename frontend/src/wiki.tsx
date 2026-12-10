@@ -1192,6 +1192,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   const [saving, setSaving] = useState(false)
   const sending = useRef(false)
   const [saveError, setSaveError] = useState('')
+  const [saveStorage, setSaveStorage] = useState<'unsent' | 'previous' | null>(null)
   const [endingReview, setEndingReview] = useState<{ id: string; entry_id: string }>()
   useEffect(() => { if (!saveError) setEndingReview(undefined) }, [saveError])
   const [validationProgress, setValidationProgress] = useState<number | null>(() => attempt?.stop ? null : attempt?.validation?.processed ?? null)
@@ -1230,10 +1231,14 @@ export function Wiki({ account, worldId, onAuthError }: {
   const canBuild = Boolean(view?.can_edit && buildMode)
   const canAnalyze = Boolean(view && !view.viewpoint && view.edit_counter !== undefined)
   const rememberAttempt = useCallback((next: WikiAttempt | null) => {
-    storeWikiAttempt(account.account_id, worldId, next)
+    const stored = storeWikiAttempt(account.account_id, worldId, next)
     setAttempt(next)
+    return stored
   }, [account.account_id, worldId])
-  const clearAttempt = useCallback(() => rememberAttempt(null), [rememberAttempt])
+  const clearAttempt = useCallback(() => {
+    rememberAttempt(null)
+    setSaveStorage(null)
+  }, [rememberAttempt])
 
   useEffect(() => {
     if (!indexWork || !['pending', 'running'].includes(indexWork.state) || saving) return
@@ -1417,7 +1422,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   }
 
   function stopSave(pending: WikiAttempt, reason: WikiSaveStop) {
-    rememberAttempt({ ...pending, stop: reason })
+    if (!rememberAttempt({ ...pending, stop: reason })) setSaveStorage('previous')
     setValidationProgress(null)
     setWorkStatus(undefined)
     setNotice('')
@@ -1461,8 +1466,14 @@ export function Wiki({ account, worldId, onAuthError }: {
 
   async function send(pending: WikiAttempt) {
     if (sending.current) return
+    if (!rememberAttempt(pending)) {
+      setSaveStorage(attempt?.key !== pending.key || saveStorage === 'unsent' ? 'unsent' : 'previous')
+      setNotice('')
+      setSaveError('')
+      return
+    }
     sending.current = true
-    rememberAttempt(pending)
+    setSaveStorage(null)
     setSaving(true)
     setSaveError('')
     setNotice('')
@@ -1474,7 +1485,7 @@ export function Wiki({ account, worldId, onAuthError }: {
         const acknowledged = { ...pending, stop: undefined, validation: {
           processed: saved.pending.processed, checks, publication, workId: saved.pending.id, receiptId: saved.receipt_id,
         } }
-        rememberAttempt(acknowledged)
+        if (!rememberAttempt(acknowledged)) setSaveStorage('previous')
         setValidationProgress(saved.pending.processed)
         setNotice(pending.command.op === 'rebuild_analysis_indexes'
           ? `Rule checking setup pending · ${saved.pending.processed} contexts indexed. Authored records are unchanged.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`
@@ -1486,7 +1497,10 @@ export function Wiki({ account, worldId, onAuthError }: {
       finishSave(pending, saved)
     } catch (error) {
       if (onAuthError(error)) return
-      if (error instanceof ApiError && error.code === 'VALIDATION_LEASE_CHANGED') {
+      if (error instanceof ApiError && ['PUBLICATION_AUTHORIZATION_CHANGED', 'PUBLICATION_AUTHORIZATION_UNVERIFIED'].includes(error.code)) {
+        stopSave(pending, { state: 'stale',
+          message: 'Publication authorization could not be confirmed. When access is available, review the submitted draft and submit it again.' })
+      } else if (error instanceof ApiError && error.code === 'VALIDATION_LEASE_CHANGED') {
         setSaveError('The validation lease changed. Retry the same save to recover its current progress.')
       } else if (error instanceof ApiError && pending.validation?.workId &&
           (error.status === 422 || error.code === 'STALE_VALIDATION_WORK' || error.status === 403 || error.status === 404)) {
@@ -1665,6 +1679,9 @@ export function Wiki({ account, worldId, onAuthError }: {
           {pinEditing && <p className="notice wiki-message" role="status">Save or cancel the pin to leave this map.</p>}
           {notice && <p className={'notice wiki-message' + (validationProgress === null ? ' success' : '')} role="status">{notice}</p>}
           {saveError && <p className="error-message wiki-message" role="alert">{saveError}</p>}
+          {saveStorage && <p className="error-message wiki-message" role="alert">{saveStorage === 'unsent'
+            ? 'The draft is unsent because CGS could not store its retry information. Keep this page open and retry when browser storage is available.'
+            : 'CGS could not store the latest save information. Keep this page open to retain the current draft and status.'}</p>}
           {endingSource && <p className="wiki-message"><a className="wiki-reference" target="_blank" rel="noreferrer"
             href={wikiHref(worldId, { at: null, viewAs: '', entryId: endingSource.entry_id, history: true }) + '#wiki-boundary-' + endingSource.id}>
             Review the exact ending in subject History (opens in a new tab)</a></p>}
@@ -1691,7 +1708,7 @@ export function Wiki({ account, worldId, onAuthError }: {
           </div>}
           {attempt && !stop && view.can_edit && !saving && (
             <div className="wiki-message form-actions">
-              {!saveError && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
+              {!saveError && !saveStorage && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
               {!notice && validationProgress !== null && <p className="notice">{attempt.command.op === 'rebuild_analysis_indexes'
                 ? `Rule checking setup pending · ${validationProgress} contexts indexed. Authored records are unchanged.`
                 : attempt.validation?.publication !== undefined
@@ -1701,6 +1718,7 @@ export function Wiki({ account, worldId, onAuthError }: {
               <button className="button primary" type="button"
                 disabled={workStatus?.id === attempt.validation?.workId && workStatus?.canContinue === false}
                 onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>
+              {saveStorage === 'unsent' && <button className="button secondary" type="button" onClick={clearAttempt}>Return to draft</button>}
             </div>
           )}
           {stale && (stop?.state === 'stale' || editing?.kind === 'activation-rule' || editing?.kind === 'operational-rule') &&

@@ -5,6 +5,7 @@ from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.db import models
 from django.db.models import F, Q, OuterRef, Subquery
 from django.db.models.functions import Now
+from django.contrib.postgres.functions import RandomUUID
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 
 
@@ -89,6 +90,7 @@ class WorldAccess(CreatedRecord):
     role = models.CharField(max_length=12, choices=Role)
     capabilities = models.JSONField()
     enabled = models.BooleanField()
+    wiki_write_epoch = models.UUIDField(db_default=RandomUUID(), editable=False)
 
     class Meta:
         db_table = "world_access"

@@ -41,6 +41,39 @@ async function beginCorrection(page: Page) {
   return { wiki, subject, fact, edit, form }
 }
 
+test('a save stays unsent when its retry information cannot be stored', async ({ page }) => {
+  const { wiki, subject, fact, edit, form } = await beginCorrection(page)
+  let submissions = 0
+  await page.route('**' + wiki + '/changes', async route => {
+    submissions++
+    await route.continue()
+  })
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (this === sessionStorage && key.startsWith('cgs.wiki-change.')) {
+        throw new DOMException('Synthetic storage quota failure', 'QuotaExceededError')
+      }
+      original.call(this, key, value)
+    }
+    window.addEventListener('cgs-test-restore-storage', () => { Storage.prototype.setItem = original }, { once: true })
+  })
+  await form.getByRole('button', { name: 'Save correction', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('The draft is unsent')
+  await expect(form.getByLabel('Value', { exact: true })).toHaveValue('200')
+  await page.evaluate(() => { window.dispatchEvent(new Event('cgs-test-restore-storage')) })
+  const original = await (await page.request.get(wiki + '/entries/' + subject, { params: { at: 0 } })).json()
+  expect(original.edit_counter).toBe(edit)
+  expect(original.article.assertions.find((row: { id: string }) => row.id === fact).value).toBe('20')
+  expect(submissions).toBe(0)
+  const posted = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Retry save', exact: true }).click()
+  expect((await posted).status()).toBe(200)
+  await page.reload()
+  await expect(page.locator('#wiki-record-' + fact)).toContainText('200')
+  expect(submissions).toBe(1)
+})
+
 test('a rejected queued save stops polling, reports the receipt reason, and keeps its draft across reload', async ({ page }, info) => {
   // Force only the queue responses. The article and original saved fact are real.
   const { wiki, subject, fact, edit, form } = await beginCorrection(page)

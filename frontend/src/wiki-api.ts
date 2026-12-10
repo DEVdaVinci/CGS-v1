@@ -1171,8 +1171,9 @@ export function storeWikiAttempt(accountId: string, worldId: string, attempt: Wi
     const key = prefix(accountId) + worldId
     if (attempt) sessionStorage.setItem(key, JSON.stringify(attempt))
     else sessionStorage.removeItem(key)
+    return true
   } catch {
-    // Retry remains available in the current page.
+    return false
   }
 }
 

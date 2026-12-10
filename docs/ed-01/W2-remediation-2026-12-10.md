@@ -154,3 +154,35 @@ and the storage fault produced no alert. Both corrected Chrome cases passed
 in the integrated frontend overlay, using the synthetic baseline API.
 Chrome reopened the new world and the saved assessment. TypeScript and
 Vite passed. The asset-size warning remains in the output.
+
+The canonical save path also checks that it can store its retry key before
+sending the command. A storage fault preserves the exact in-page draft and
+requires explicit retry. The baseline had no unsent announcement. The
+corrected check held canon at 20 kg until the author retried and reopened
+the single accepted 200 kg edit. It ran with the six other browser and
+status controls in `Phase-1-E14-save-storage-corrected.txt`.
+
+### Phase 1 — Publication authorization, E07
+
+Owner advance decision 1 supersedes three old queue assertions that allowed
+resuming the original command after a grant was restored. The previous
+results are preserved as historical evidence. Save reservation now pins
+separate account and relevant world-edit epochs, and final publication
+checks them while holding the current rows. PostgreSQL advances the
+appropriate epoch when the authorization is lost, including changes
+through account administration. A lost epoch closes the original receipt
+and preserves its proposal and prepared evidence. The author can review
+and explicitly submit a fresh command after restoration. Pre-upgrade
+pending proposals without a verifiable epoch remain readable and require
+explicit review and resubmission. This avoids inferring uninterrupted
+authorization from current access alone.
+
+Seven corrected PostgreSQL tests passed under the audit's disposable
+test profile. They cover granted submission, account suspension, grant
+loss, explicit resubmission, private prepared records, one real queued
+waypoint, and persisted terminal outcomes. The first run reached the
+intended 409 but its helper incorrectly required a 200. The rerun used
+the underlying HTTP operation with the 409 and unchanged-canon assertions
+intact. The migration parity check found no outstanding model changes.
+Installed queued-record counts and the versioned upgrade rehearsal remain
+open.

@@ -37,6 +37,7 @@ from .wiki_publication import (capture_publication_header, ensure_publication_he
     prepare_publication_batch, prepared_root_command, activate_generation_parents)
 from .wiki_publication_scope import activating_generation
 from .wiki_work_control import PREVIEW_KINDS, progress, work_summaries
+from .wiki_write_authority import current_write_authority, verify_save_authority
 
 
 PHASES = ("grant", "operational", "response", "event")
@@ -141,7 +142,7 @@ def collect_validation_batch(work_id, generation):
     # read canon; no candidate fact or provisional evaluation can escape.
     with transaction.atomic():
         work = WikiRuleWork.objects.select_related("wiki").get(pk=work_id)
-        wiki_access(work.wiki_id, work.principal_id, writing=True)
+        verify_save_authority(work)
         if work.state != "running" or work.lease_generation != generation:
             raise CgsError(409, "VALIDATION_LEASE_CHANGED", "This validation lease was replaced.")
         if work.wiki.edit_counter != work.source_edit:
@@ -290,7 +291,7 @@ def reserve_pending_save(world_id, account_id, request_key, payload, seed):
     from .wiki_work_queue import process_profile
     with transaction.atomic():
         world = World.objects.select_for_update().get(pk=world_id)
-        wiki_access(world_id, account_id, writing=True)
+        authority = current_write_authority(world_id, account_id, lock=True)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, request_key)).first()
         if receipt is not None:
@@ -301,7 +302,7 @@ def reserve_pending_save(world_id, account_id, request_key, payload, seed):
         work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="save_validation",
             source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter,
             payload={"request": payload, "request_key": str(request_key), "seed": str(seed), "profile": profile(worker=True),
-                "process_profile": process_profile()})
+                "process_profile": process_profile(), "publication_authority": authority})
         receipt = MutationReceipt.objects.create(**_scope(world_id, account_id, request_key), input_digest=digest_json(payload),
             response_status=202, world=world, result={"edit_counter": wiki.edit_counter, "record_id": str(work.pk)})
         work.original_receipt = receipt
@@ -336,12 +337,12 @@ def _fail(work_id, generation, receipt_id, error):
         MutationReceipt.objects.filter(pk=receipt_id, response_status=202).update(response_status=error.status_code, result=work.result)
 
 
-def _guard(work, wiki, generation):
-    wiki_access(wiki.pk, work.principal_id, writing=True)
+def _guard(work, wiki, generation, *, lock_authority=False):
     if work.lease_generation != generation or work.state != "running" or not work.lease_until or work.lease_until <= timezone.now():
         raise CgsError(409, "VALIDATION_LEASE_CHANGED", "This validation lease expired or was replaced.")
     if wiki.edit_counter != work.source_edit:
         raise CgsError(409, "STALE_VALIDATION_WORK", "The source changed. Review the current Wiki and submit a new save.")
+    verify_save_authority(work, lock=lock_authority)
 
 
 def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, consumed, hold_lease=False):
@@ -377,7 +378,7 @@ def publish_pending_save(work_id, generation, receipt_id):
         world = World.objects.select_for_update().get(pk=initial.wiki_id)
         wiki = WikiWorld.objects.get(pk=world.pk)
         work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
-        _guard(work, wiki, generation)
+        _guard(work, wiki, generation, lock_authority=True)
         if (work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner")
                 or work.cursor.get("direct_pending") or not work.cursor.get("publication", {}).get("complete")):
             raise ValueError("Candidate validation is unfinished.")
@@ -461,7 +462,9 @@ def run_claimed_save(claim):
         work.refresh_from_db()
         return pending_result(work, receipt)
     except CgsError as error:
-        if error.status_code == 422 or error.envelope["code"] == "STALE_VALIDATION_WORK":
+        if error.status_code == 422 or error.envelope["code"] in (
+            "STALE_VALIDATION_WORK", "PUBLICATION_AUTHORIZATION_CHANGED", "PUBLICATION_AUTHORIZATION_UNVERIFIED",
+        ):
             _fail(work.pk, generation, receipt.pk, error)
         raise
     finally:

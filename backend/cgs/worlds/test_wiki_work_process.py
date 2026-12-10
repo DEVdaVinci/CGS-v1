@@ -191,9 +191,17 @@ class WorkProcessTests(TransactionTestCase):
         self.assertEqual(self.post(command, key=key).status_code, 404)
         self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
         WorldAccess.objects.filter(world_id=self.world, account=self.owner).update(enabled=True)
-        accepted = self.post(command, key=key, expected=work.source_edit)
+        refused = self.post(command, key=key, expected=work.source_edit)
+        self.assertEqual(refused.status_code, 409, refused.json())
+        self.assertEqual(refused.json()["code"], "PUBLICATION_AUTHORIZATION_CHANGED")
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.result["error"], refused.json())
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
+        with override_settings(WIKI_INTERACTIVE_CHECKS=1):
+            new_key, _, new_receipt = self.queue(command)
+        accepted = self.post(command, key=new_key, expected=work.source_edit)
         self.assertEqual(accepted.status_code, 200, accepted.json())
-        self.assertEqual(accepted.json()["receipt_id"], str(receipt.pk))
+        self.assertEqual(accepted.json()["receipt_id"], str(new_receipt.pk))
 
     def test_replaced_generation_during_computation_cannot_publish_or_release_new_lease(self):
         fact, _, _, work, _, _ = self.job()

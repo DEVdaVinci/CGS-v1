@@ -1003,6 +1003,7 @@ def save_wiki_change(world_id, account_id, request_key, payload):
 
 def _save_immediate(world_id, account_id, request_key, payload):
     from .wiki_pending_saves import check_save_receipt_digest, save_receipt_response
+    from .wiki_write_authority import current_write_authority
 
     digest = digest_json(payload)
     receipt_scope = {
@@ -1051,6 +1052,7 @@ def _save_immediate(world_id, account_id, request_key, payload):
                 from .wiki_pending_saves import output_queries
                 with stage("finalize_save"):
                     retain_output(capture_outputs(wiki, [set()] * len(output_queries(wiki))))
+                    current_write_authority(world_id, account_id, lock=True)
                     finish_candidate(wiki, command, record_id, affected, prior_findings)
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
