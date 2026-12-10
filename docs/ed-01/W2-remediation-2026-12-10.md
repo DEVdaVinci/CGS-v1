@@ -1,0 +1,85 @@
+# W2 corrective delivery and qualification
+
+## Current disposition
+
+Opened on 10 December 2026 under the owner's approved six-phase assignment. W2
+qualification is open. Release, installed verification of a corrected build,
+and W3 each require the owner's separate decision. The baseline audit in
+`Audits/W2-Lab-20261210` remains the evidence of record for the original
+findings. New evidence belongs in `Audits/W2-Remediation-20261210`.
+
+The approved goal supersedes the proposal-only authorization language in
+`Plan.html`. It also supersedes the release conclusion in the older
+[W2 register](W2-remediation.md). Keep the original passing cases as controls
+and recheck their affected behavior on the corrected candidate. The owner's
+advance decisions govern pending-work authorization, temporal boundaries,
+historical corrections, units, uncertainty, identity, and repair semantics.
+Current installed data stays outside implementation and qualification fixtures.
+
+## Baseline and preservation
+
+- The audited source and actual GitHub `codex-w2-world-library` both resolve to
+  `359ce2f4e5b9966ae5cafbf1bc48b6fcc1fea7e0`. The owner's local
+  `codex/world-library` tracks `codex-w1-workspace` at `2b04c903`.
+  A separate `codex/w2-remediation` worktree starts at `359ce2f`. The six
+  modified and fifteen untracked files stay in the original worktree.
+- The archived runnable product is `d1db169df0ee1e0890895c8e9f467b87ee898452`.
+  Its delta to `359ce2f` is in the old remediation register and the discovery
+  browser spec. Record the product image independently from the source ref.
+- Fresh disposable lab `cgs-w2-lab-d1db169-b9fe9272d682` uses image
+  `sha256:7cdf234bd3c08cd3a83392a16159136e0af0174847022d0aebb6cc4a383e0a1d`
+  for API and worker and pinned PostgreSQL 17.10, with schema
+  `0075_operational_repair_application`. The lab has a private Docker network,
+  fresh database and media volumes, and separate runtime, migration, fixture,
+  and test-administration identities. Django check and the runtime fence
+  passed. Internal application root returned 200. Docker Desktop did not expose
+  the loopback port from this internal network, so browser transport remains
+  a separate test setup check.
+- Read-only Docker metadata observed installed API and DB stopped and the
+  installed worker restarting. Both installed volumes were present. This is
+  infrastructure evidence. Installed contents and recovery remain open.
+
+## Findings and qualification gates
+
+| Phase | Open items | Required recipient evidence |
+| --- | --- | --- |
+| 0 | E16, X04, all data-bearing findings | Pin source, image, DB, grants and served assets. Establish failing and positive controls, reversible recovery and an exposure register with explicitly bounded counts. |
+| 1 | E04 media, E05 receipts, E06 candidate identity, E07 publication authority, E14 browser state, E19 terminal save | Start from ordinary map, article and rule authoring. Compare failed or queued response, durable command and receipt, actual file bytes and fresh read. Exercise retries, interruptions and retained drafts. |
+| 2 | E08 boundaries, E09 types and units, E10 invalidation, E12 correlated reasoning, E13 references, E17 proofs, E18 repairs | Compare independent temporal, typed and Boolean oracles with service results, current and historical articles, actor knowledge, repair and fresh dependent reads. |
+| 3 | E01 role binding, E02 declarations, E03 map admission, E11 current discovery, E15 names and history | First design the Wiki workflow from owner and Lucidchart sources, then verify creates, revisions, cancellation, bulk paging and alternate entry paths on phone and desktop. |
+| 4 | R01 usability, R02 diagnostics, R03 boundaries, R04 preview effects, R05 persistent identity, E20 memory attribution, E16 and X01–04 | Verify keyboard and narrow layouts, distinct logging/attribution/visual results, scoped preview side effects and retained identities. Record independent resource measurements and deterministic fixtures. |
+| 5 | All E, R, F, G, X, FR and NFR clauses | Freeze and independently challenge the candidate. Rehearse clean install, upgrade and coordinated recovery. Author the two examples from blank content, test unrelated domains and verify the synthetic relief transfer. |
+
+O1 will be assessed against the usefulness of the required diagnostics reader.
+O2 is owner-deferred until core usability is established. O3 requires measured
+justification and separate approval before extraction. O4 includes the required
+bounded W2 reasoning and leaves substantial solver expansion to a separate
+decision.
+
+## Sprint evidence
+
+### Phase 0 — Disposable lab
+
+Evidence is disposable only. The first launcher iteration reached a PowerShell
+parse error before Docker provisioning. The corrected iteration booted a fresh
+lab. A second fresh lab verified the added actual-image and mount checks and
+separate fixture and test-administration logins. The initial E04–06 test run
+used the elevated test login with production runtime flags. The authority
+fence rejected its fixture setup. Under the audit profile, E04 reproduced
+new-file loss and the clean sibling reopened matching bytes. E05 reached a
+real PostgreSQL lock wait and returned 200 with the work still pending
+at 202. The late request returned 202. E06's first audit-profile harness
+stopped on a missing readback import. The retained corrected harness
+showed four process errors and unchanged frame on a new waypoint, followed
+by a successful existing-waypoint edit and exact frame readback.
+
+The external evidence folder contains both failed fixture attempts and the
+independent `Exposure-Phase-0.md` and `Recovery-Phase-0.md`. The isolated
+recovery covered encrypted DB and media, tamper and truncation rejection,
+DB restart before media restore, exact historical and media readback,
+unchanged saved queue generation, a fresh write, and duplicate receipt.
+Installed counts and dry-run corrections await an attested protected copy.
+
+Continue save integrity integration and reverify the affected browser,
+worker, storage, and permission paths. The evidence above leaves the full
+Phase 0 gate open.

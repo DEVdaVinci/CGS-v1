@@ -1,5 +1,12 @@
 # W2 remediation register · 4 December 2026
 
+> **10 December 2026 · Qualification reopened.** The independent audit at
+> `359ce2f` found unresolved defects. The owner approved a new correction
+> and qualification sequence covering E01–E20 and R01–R05. The release
+> decisions, test results and installed observations below describe their
+> recorded builds and dates. Current disposition and requirement evidence
+> are tracked in the [December remediation register](W2-remediation-2026-12-10.md).
+
 The owner-authorized remediation supersedes the W2 closeout at ec9bd3d. W3 remains blocked. Product baseline aa1c4bb, delivery ec9bd3d, v119. Prior demonstrations are controls only. All entries start open except optional F13. Each result must identify the correction or existing route, build, environment, first result, evidence and residual limits. Recheck all seven original journeys on the final candidate.
 
 **Current release decision.** Port 8000 serves the `164ed87` frontend with the approved `eb450a2` backend and performance logging enabled. All seven original W2 checks have acceptance evidence. The prior backend passed all 871 tests. The logging candidate passed focused backend checks and the complete diagnostics workflow in both the disposable and installed environments. The owner directed F10 toward measuring, logging, diagnosing, and visualizing performance. The 44 verified criteria from the original mandatory list and the installed diagnostics satisfy the current W2 delivery. The two original numerical criteria remain unverified and are retained for traceability. See the [release checks](#release-checks-that-still-affect-acceptance).
