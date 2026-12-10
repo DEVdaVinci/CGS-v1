@@ -6,6 +6,30 @@ import signal
 import sys
 
 
+def rss_high_water_bytes(pid="self"):
+    """Read Linux RSS high-water in bytes, preserving an unavailable reading."""
+    try:
+        with open(f"/proc/{pid}/status", "rb") as status:
+            for line in status:
+                if line.startswith(b"VmHWM:"):
+                    _, amount, unit = line.split()
+                    if unit == b"kB":
+                        return (int(amount) * 1024) or None
+                    break
+    except (OSError, ValueError, MemoryError):
+        pass
+    return None
+
+
+def _report_peak(fd):
+    try:
+        if (peak := rss_high_water_bytes()) is not None:
+            os.write(int(fd), peak.to_bytes(8, "big"))
+    except (OSError, ValueError, MemoryError):
+        # Diagnostics must survive a closed pipe or an exhausted worker.
+        pass
+
+
 def main():
     try:
         # Bound startup too, before importing Django or loading the work payload.
@@ -53,4 +77,7 @@ def main():
 
 
 if __name__ == "__main__":
-    os._exit(main())
+    result = main()
+    if len(sys.argv) > 5:
+        _report_peak(sys.argv[5])
+    os._exit(result)

@@ -6,6 +6,7 @@ from datetime import timedelta
 from queue import Queue
 from threading import Event, Thread
 from time import monotonic, sleep
+from unittest.mock import patch
 from django.db import connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
@@ -14,6 +15,7 @@ from . import test_wiki as fixtures
 from . import test_wiki_pending_saves as pending
 from .models import MutationReceipt, WikiAssertion, WikiLayoutFrame, WikiRuleEvaluation, WikiRuleWork, WikiWorld, World, WorldAccess
 from .wiki_pending_saves import _fail
+from .wiki_work_child import rss_high_water_bytes
 from .wiki_work_process import execute_claim, receipt_result
 from .wiki_work_queue import claim_next_save, claim_save_receipt
 from .wiki_work_slots import process_slot
@@ -149,6 +151,50 @@ class WorkProcessTests(TransactionTestCase):
         self.assertTrue(errors.empty())
         self.assertEqual(claim_next_save().work_id, first.pk)
 
+    def test_worker_peak_excludes_a_warmed_supervisor(self):
+        fact, command, key, work, _, _ = self.job()
+        ballast = bytearray(192 * 1024 * 1024)
+        ballast[::4096] = b"\x01" * (len(ballast) // 4096)
+        del ballast
+        self.assertGreaterEqual(rss_high_water_bytes(), 192 * 1024 * 1024)
+
+        with (patch("cgs.worlds.wiki_work_process.enabled", return_value=True),
+              patch("cgs.worlds.wiki_work_process.record") as events):
+            response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "20")
+        attempt = work.process_attempts.get()
+        memory = events.call_args.kwargs
+        self.assertEqual(memory["peak_memory_bytes"], attempt.peak_memory_bytes)
+        self.assertEqual(memory["worker_peak_rss_measurement"], "measured")
+        self.assertEqual(memory["worker_peak_rss_scope"], "post_exec_process")
+        self.assertEqual(memory["worker_peak_rss_source"], "proc_self_status_vmhwm")
+        self.assertLess(attempt.peak_memory_bytes, memory["supervisor_peak_rss_bytes"])
+        self.assertEqual(memory["wait4_peak_rss_scope"], "includes_pre_exec")
+        self.assertEqual(memory["memory_limit_bytes"], attempt.profile["memory_bytes"])
+        self.assertEqual(memory["memory_limit_scope"], "process_virtual_address_space")
+
+    def test_missing_worker_memory_report_keeps_save_bound_and_peak_unknown(self):
+        fact, command, key, work, _, _ = self.job()
+        with (patch("cgs.worlds.wiki_work_process.enabled", return_value=True),
+              patch("cgs.worlds.wiki_work_process._memory_report_pipe", return_value=(None, None)),
+              patch("cgs.worlds.wiki_work_process.record") as events):
+            response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "20")
+        self.assertEqual(work.process_attempts.get().peak_memory_bytes, 0)
+        memory = events.call_args.kwargs
+        self.assertIsNone(memory["peak_memory_bytes"])
+        self.assertIsNone(memory["worker_peak_rss_source"])
+        self.assertGreater(memory["wait4_peak_rss_bytes"], 0)
+        if memory["worker_rss_lower_bound_bytes"] is None:
+            self.assertEqual(memory["worker_peak_rss_measurement"], "unavailable")
+            self.assertIsNone(memory["worker_rss_lower_bound_source"])
+        else:
+            self.assertGreater(memory["worker_rss_lower_bound_bytes"], 0)
+            self.assertEqual(memory["worker_peak_rss_measurement"], "sampled_lower_bound")
+            self.assertEqual(memory["worker_rss_lower_bound_source"], "proc_pid_status_vmhwm")
+
     def test_hard_memory_limit_preserves_pending_canon_and_pinned_profile(self):
         fact, command, key, work, receipt, _ = self.job(WIKI_RULE_WORK_MEMORY_BYTES=16 * 1024 * 1024)
         response = self.post(command, key=key)
@@ -162,6 +208,19 @@ class WorkProcessTests(TransactionTestCase):
         self.assertGreater(work.available_at, timezone.now())
         self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
         self.assertIsNone(claim_next_save(work.pk))
+
+        # An independently submitted retry may run with its own profile. The
+        # bounded request retains its pending receipt and original limit.
+        with override_settings(WIKI_INTERACTIVE_CHECKS=1):
+            retry_key, _, retry_receipt = self.queue(command)
+        accepted = self.post(command, key=retry_key, expected=work.source_edit)
+        self.assertEqual(accepted.status_code, 200, accepted.json())
+        self.assertEqual(accepted.json()["receipt_id"], str(retry_receipt.pk))
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "20")
+        attempt.refresh_from_db()
+        receipt.refresh_from_db()
+        self.assertEqual((attempt.outcome, attempt.profile["memory_bytes"], receipt.response_status),
+                         ("memory", 16 * 1024 * 1024, 202))
 
     def test_supervisor_wall_deadline_includes_startup_and_leaves_no_partial_canon(self):
         fact, command, key, work, receipt, _ = self.job(WIKI_RULE_WORK_PROCESS_SECONDS=0.05)

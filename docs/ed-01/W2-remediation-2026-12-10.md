@@ -340,3 +340,20 @@ including concurrent renames, rename after a missed response, and stale
 draft review. The synthetic 0078 rollback and re-upgrade preserved titles
 and reconstructed the revision from durable receipts. The broader
 catalog search and collision report and the integrated build remain open.
+
+### Phase 4 — Isolated worker memory, E20
+
+The cold, retained and released supervisor controls separated worker
+post-exec resident memory from supervisor and pre-exec-inclusive wait4
+accounting. The pinned audit build and the matched baseline both assigned
+the warmed supervisor peak to the child and failed the existing assertion.
+The corrected children measured 83.05–84.20 MB. The warmed readings for
+the supervisor and wait4 were 641.29 MB. The address-space ceiling stayed
+512 MiB. When an exit prevents the child from reporting, the reader can
+distinguish a sampled lower bound from an unavailable measurement.
+
+Forty-two isolated worker tests passed, including real 16 MiB rejection,
+fresh submission recovery, missing telemetry, timeout and lease fences.
+The differential controls produced 27 successful child exits and nine
+publications. These were disposable environments. Integrated diagnostics
+and the reader qualification are tracked separately under R02.
