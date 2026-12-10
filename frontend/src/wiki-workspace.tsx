@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { HomeMasthead, WorkspaceLink } from './home-masthead'
+import { worldDisplayName, worldNameHasVisibleBase } from './api'
 import {
   isWikiActor, mapImageUrl, searchWiki, wikiHref, type WikiEntry, type WikiEntryTemplate, type WikiLocation, type WikiSection, type WikiWorldHome,
 } from './wiki-api'
@@ -107,10 +108,11 @@ export function WikiNavigation({ section, disabled, hrefFor, onSelect }: {
   )
 }
 
-export function WikiHome({ worldId, worldName, home, entries, sectionHref, entryHref, onSelect, onEntry, actions, canCreate, disabled }: {
+export function WikiHome({ worldId, worldName, home, entries, sectionHref, entryHref, onSelect, onEntry, actions, nameEditor, canCreate, disabled }: {
   worldId: string; worldName: string; home?: WikiWorldHome; entries?: WikiEntry[]
   sectionHref?: (section: WikiSection) => string; entryHref?: (entry: WikiEntry) => string
-  onSelect?: (section: WikiSection) => void; onEntry?: (entry: WikiEntry) => void; actions?: ReactNode; canCreate?: boolean; disabled?: boolean
+  onSelect?: (section: WikiSection) => void; onEntry?: (entry: WikiEntry) => void; actions?: ReactNode; nameEditor?: ReactNode
+  canCreate?: boolean; disabled?: boolean
 }) {
   const hrefFor = sectionHref ?? ((section) => wikiHref(worldId, { section }))
   const articleHref = entryHref ?? ((entry) => wikiHref(worldId, { entryId: entry.id, section: sectionFor(entry) }))
@@ -125,8 +127,13 @@ export function WikiHome({ worldId, worldName, home, entries, sectionHref, entry
   }
   return (
     <section className="world-home" aria-label="World Wiki overview">
-      <HomeMasthead title={worldName} introduction={home?.introduction}
-        cover={home?.cover_map_id ? mapImageUrl(worldId, home.cover_map_id) : undefined}>{actions}</HomeMasthead>
+      <HomeMasthead title={worldDisplayName(worldName, worldId)} introduction={home?.introduction}
+        cover={home?.cover_map_id ? mapImageUrl(worldId, home.cover_map_id) : undefined}>
+        {actions}
+        {nameEditor === undefined && !worldNameHasVisibleBase(worldName) &&
+          <a className="button secondary" href={'/worlds/' + worldId + '/'}>Open world home to review its name</a>}
+      </HomeMasthead>
+      {nameEditor}
       <div className={canCreate ? 'world-home-workspace world-home-workspace--build' : 'world-home-workspace'}>
         <section className="home-index home-tools" aria-labelledby="world-tools-title">
           <h2 id="world-tools-title">World tools</h2>

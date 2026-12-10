@@ -10,6 +10,10 @@ from cgs.api import CgsView, StrictSerializer, TextField, parse_id
 from . import services
 
 
+# These characters are letter or symbol category fillers but do not display a visible name by themselves.
+BLANK_NAME_BASES = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+
+
 class WorldInput(StrictSerializer):
     name = TextField(max_length=100)
 
@@ -17,7 +21,13 @@ class WorldInput(StrictSerializer):
         name = unicodedata.normalize("NFC", value)
         if len(name) > 100:
             raise ValidationError("Ensure the normalized name has at most 100 characters.")
+        if not any(character not in BLANK_NAME_BASES and unicodedata.category(character)[0] in "LNPS" for character in name):
+            raise ValidationError("Enter a world name with at least one visible character.")
         return name
+
+
+class RenameWorldInput(WorldInput):
+    expected_title_revision = serializers.IntegerField(min_value=0, max_value=9_007_199_254_740_991)
 
 
 class WorldListFilters(serializers.Serializer):
@@ -74,3 +84,10 @@ class WorldDetailView(CgsView):
     def get(self, request, world_id):
         membership = services.get_membership(request.user.pk, parse_id(world_id, "world_id"))
         return Response(services.summarize_world(membership))
+
+    def patch(self, request, world_id):
+        world_id = parse_id(world_id, "world_id")
+        request_key = parse_id(request.headers.get("Idempotency-Key"), "Idempotency-Key")
+        form = RenameWorldInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        return Response(services.rename_world(request.user.pk, world_id, request_key, **form.validated_data))

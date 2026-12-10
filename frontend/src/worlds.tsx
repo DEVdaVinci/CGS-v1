@@ -5,8 +5,12 @@ import {
   getWorld,
   listWorlds,
   readPendingCreation,
+  renameWorld,
   savePendingCreation,
+  worldDisplayName,
+  worldNameHasVisibleBase,
   type PendingCreation,
+  type PendingWorldRename,
   type SignedInSession,
   type World,
 } from './api'
@@ -21,6 +25,10 @@ const roleLabel: Record<World['role'], string> = {
   editor: 'Editor',
   reader: 'Reader',
   player: 'Player',
+}
+
+function displayedTitleKey(name: string) {
+  return name.normalize('NFC').trim().replace(/\s+/gu, ' ')
 }
 
 function recentWorld(accountId: string, worldId?: string) {
@@ -113,8 +121,9 @@ export function WorldLibrary({
     event.preventDefault()
     if (saving) return
     const title = name.trim().normalize('NFC')
-    if (!attempt && (!title || Array.from(title).length > 100)) {
-      setSaveError('Enter a world name between 1 and 100 characters.')
+    if (!attempt && (!worldNameHasVisibleBase(title) || Array.from(title).length > 100)) {
+      setSaveError('Enter a world name with at least one visible character and at most 100 characters.')
+      nameInput.current?.focus()
       return
     }
     const request = attempt ?? { name: title, key: crypto.randomUUID() }
@@ -150,6 +159,12 @@ export function WorldLibrary({
     }
   }
 
+  const knownNames = new Map<string, number>()
+  for (const world of worlds) {
+    const key = displayedTitleKey(world.name)
+    knownNames.set(key, (knownNames.get(key) ?? 0) + 1)
+  }
+
   return (
     <div className="world-library">
       <HomeMasthead title="Worlds">
@@ -166,7 +181,7 @@ export function WorldLibrary({
         >
           Create world
         </button>
-        {resume && <a className="button secondary" href={'/worlds/' + resume.id + '/'} aria-label={'Continue ' + resume.name}>
+        {resume && <a className="button secondary" href={'/worlds/' + resume.id + '/'} aria-label={'Continue ' + worldDisplayName(resume.name, resume.id)}>
           Continue working <span aria-hidden="true">↗</span>
         </a>}
       </HomeMasthead>
@@ -233,8 +248,11 @@ export function WorldLibrary({
               <a className="world-card" href={'/worlds/' + world.id + '/'} aria-labelledby={'world-' + world.id} aria-describedby={'role-' + world.id}>
                 <span className="world-card-art" aria-hidden="true" />
                 <span className="world-card-caption">
-                  <span className="world-card-name" id={'world-' + world.id}>{world.name}</span>
-                  <span className="world-card-role" id={'role-' + world.id}>{roleLabel[world.role]}</span>
+                  <span className="world-card-name" id={'world-' + world.id}>{worldDisplayName(world.name, world.id)}</span>
+                  <span className="world-card-role" id={'role-' + world.id}>
+                    {roleLabel[world.role]}{(knownNames.get(displayedTitleKey(world.name)) ?? 0) > 1 && worldNameHasVisibleBase(world.name)
+                      && ' · World ID ' + world.id.slice(0, 8)}
+                  </span>
                   <span className="world-card-arrow" aria-hidden="true">↗</span>
                 </span>
               </a>
@@ -254,14 +272,39 @@ export function WorldLibrary({
   )
 }
 
-export function WorldOverview({ accountId, worldId, onAuthError }: {
-  accountId: string; worldId: string; onAuthError: AuthErrorHandler
+function pendingNameKey(accountId: string, worldId: string) {
+  return 'cgs.world-rename.' + accountId + '.' + worldId
+}
+
+function readPendingRename(key: string): PendingWorldRename | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null') as PendingWorldRename | null
+    if (value && typeof value.name === 'string' && typeof value.key === 'string'
+        && Number.isSafeInteger(value.expected_title_revision) && value.expected_title_revision >= 0) return value
+  } catch { /* In-page recovery is available when browser storage is unavailable. */ }
+  return null
+}
+
+export function WorldOverview({ account, worldId, onAuthError }: {
+  account: SignedInSession; worldId: string; onAuthError: AuthErrorHandler
 }) {
+  const accountId = account.account_id
+  const storageKey = pendingNameKey(accountId, worldId)
   const [world, setWorld] = useState<World | null>(null)
   const [home, setHome] = useState<WikiWorldHome>()
   const [homeError, setHomeError] = useState(false)
   const [failure, setFailure] = useState<'unavailable' | 'connection' | null>(null)
   const [requestNumber, setRequestNumber] = useState(0)
+  const [renameAttempt, setRenameAttempt] = useState(() => readPendingRename(storageKey))
+  const [renameOpen, setRenameOpen] = useState(Boolean(renameAttempt))
+  const [renameValue, setRenameValue] = useState(renameAttempt?.name ?? '')
+  const [renameRevision, setRenameRevision] = useState(renameAttempt?.expected_title_revision ?? 0)
+  const [renameBusy, setRenameBusy] = useState(false)
+  const [needsCurrentName, setNeedsCurrentName] = useState(false)
+  const [renameError, setRenameError] = useState('')
+  const [renameNotice, setRenameNotice] = useState('')
+  const renameButton = useRef<HTMLButtonElement>(null)
+  const renameInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const request = new AbortController()
@@ -288,6 +331,111 @@ export function WorldOverview({ accountId, worldId, onAuthError }: {
 
   const wikiAccess = world?.role === 'owner' || world?.role === 'editor'
   const canEdit = world?.role === 'owner' || world?.capabilities.includes('edit_world')
+  const canRename = world?.role === 'owner' && Number.isSafeInteger(world.title_revision)
+
+  useEffect(() => {
+    if (renameOpen && canRename && !renameAttempt) renameInput.current?.focus()
+  }, [renameOpen, canRename, renameAttempt])
+
+  function rememberRename(attempt: PendingWorldRename | null) {
+    setRenameAttempt(attempt)
+    try {
+      if (attempt) sessionStorage.setItem(storageKey, JSON.stringify(attempt))
+      else sessionStorage.removeItem(storageKey)
+    } catch { /* Keeping the attempt in this view still permits a retry. */ }
+  }
+
+  function closeRename() {
+    setRenameOpen(false)
+    setRenameError('')
+    setNeedsCurrentName(false)
+    renameButton.current?.focus()
+  }
+
+  async function readCurrentName() {
+    if (renameBusy) return
+    setRenameBusy(true)
+    try {
+      const current = await getWorld(worldId)
+      setWorld(current)
+      setRenameRevision(current.title_revision)
+      setNeedsCurrentName(false)
+      setRenameError('')
+      setRenameNotice('Current name loaded. Review your proposed name before saving.')
+      renameInput.current?.focus()
+    } catch (error) {
+      if (!onAuthError(error)) setRenameError('CGS couldn’t load the current name. Your proposed name is still here.')
+    } finally {
+      setRenameBusy(false)
+    }
+  }
+
+  async function submitRename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!canRename || renameBusy || needsCurrentName) return
+    const name = renameValue.trim().normalize('NFC')
+    if (!renameAttempt && (!worldNameHasVisibleBase(name) || Array.from(name).length > 100)) {
+      setRenameError('Enter a world name with at least one visible character and at most 100 characters.')
+      renameInput.current?.focus()
+      return
+    }
+    const attempt = renameAttempt ?? { name, expected_title_revision: renameRevision, key: crypto.randomUUID() }
+    rememberRename(attempt)
+    setRenameValue(attempt.name)
+    setRenameBusy(true)
+    setRenameError('')
+    setRenameNotice('')
+    try {
+      const reply = await renameWorld(worldId, attempt, account.csrf_token)
+      setWorld(reply.world)
+      rememberRename(null)
+      closeRename()
+      setRenameNotice(reply.saved_title_revision === reply.world.title_revision
+        ? 'World name saved.' : 'Earlier rename confirmed. The current world name is displayed.')
+    } catch (error) {
+      if (onAuthError(error)) return
+      if (error instanceof ApiError && [400, 403, 404, 409, 422].includes(error.status)) {
+        rememberRename(null)
+        if ([403, 404, 409].includes(error.status)) {
+          setNeedsCurrentName(true)
+          setRenameError('Review the current world name and access before saving again.')
+        } else setRenameError(error.fieldErrors[0]?.message ?? 'Check the world name and try again.')
+      } else {
+        setRenameError('CGS couldn’t confirm the rename. Retry to recover the same request.')
+      }
+    } finally {
+      setRenameBusy(false)
+    }
+  }
+
+  const renameArea = <>
+    {canRename && world && !worldNameHasVisibleBase(world.name) &&
+      <p className="muted">Give this world a readable name. Its links will stay the same.</p>}
+    {renameNotice && <p className="notice" role="status">{renameNotice}</p>}
+    {canRename && renameOpen && world && (
+      <section className="creation-panel" aria-labelledby="rename-world-title">
+        <h2 id="rename-world-title">Rename world</h2>
+        <p>Current name: {worldDisplayName(world.name, world.id)}</p>
+        <form onSubmit={submitRename}>
+          <label className="field">New world name
+            <input ref={renameInput} value={renameValue} readOnly={Boolean(renameAttempt)}
+              onChange={(event) => setRenameValue(event.target.value)} required />
+          </label>
+          {renameError && <p className="error-message" role="alert">{renameError}</p>}
+          {!renameError && renameAttempt && !renameBusy &&
+            <p className="notice" role="status">An earlier rename is unconfirmed. Retry to recover it.</p>}
+          <div className="form-actions">
+            {needsCurrentName
+              ? <button className="button primary" type="button" disabled={renameBusy} onClick={() => void readCurrentName()}>Review current name</button>
+              : <button className="button primary" type="submit" disabled={renameBusy}>
+                {renameBusy ? 'Saving…' : renameAttempt ? 'Retry rename' : 'Save name'}
+              </button>}
+            {!renameAttempt && <button className="button secondary" type="button" disabled={renameBusy} onClick={closeRename}>Cancel</button>}
+          </div>
+        </form>
+      </section>
+    )}
+  </>
 
   return (
     <>
@@ -297,11 +445,22 @@ export function WorldOverview({ accountId, worldId, onAuthError }: {
       </div>
       {world && (
         <>
-          {wikiAccess ? <WikiHome worldId={world.id} worldName={world.name} home={home} canCreate={canEdit} actions={<>
+          {wikiAccess ? <WikiHome worldId={world.id} worldName={world.name} home={home} canCreate={canEdit} nameEditor={renameArea} actions={<>
             <a className="button primary" href={wikiHref(world.id)}>Open Wiki</a>
             {canEdit && <a className="button secondary" href={wikiHref(world.id) + '?edit_home=1'}>Edit world home</a>}
             <a className="button secondary" href={'/worlds/' + world.id + '/draft/'}>{canEdit ? 'Edit draft' : 'View draft'}</a>
-          </>} /> : <HomeMasthead title={world.name} />}
+            {canRename && <button ref={renameButton} className="button secondary" type="button" aria-expanded={renameOpen}
+              onClick={() => {
+                if (renameOpen) {
+                  renameInput.current?.focus()
+                  return
+                }
+                setRenameNotice('')
+                setRenameValue(world.name)
+                setRenameRevision(world.title_revision)
+                setRenameOpen(true)
+              }}>Rename world</button>}
+          </>} /> : <HomeMasthead title={worldDisplayName(world.name, world.id)} />}
           {homeError && <p className="error-message" role="alert">The world introduction and featured articles couldn’t be loaded.</p>}
         </>
       )}

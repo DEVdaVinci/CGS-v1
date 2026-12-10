@@ -152,9 +152,16 @@ def read_saved_evaluation(world_id, account_id, evaluation_id):
         raise resource_unavailable()
 
 
-def _source(world_id, account_id, base_edit):
+def scoped_history_world(world_id, account_id):
     wiki_access(world_id, account_id)
-    wiki = WikiWorld.objects.get(pk=world_id)
+    wiki = WikiWorld.objects.only("edit_counter").filter(pk=world_id).first()
+    if wiki is None:
+        raise resource_unavailable()
+    return wiki
+
+
+def _source(world_id, account_id, base_edit):
+    wiki = scoped_history_world(world_id, account_id)
     if base_edit > wiki.edit_counter:
         raise CgsError(409, "FUTURE_HISTORY_SOURCE", "Choose a captured Wiki revision that already exists.")
     return wiki

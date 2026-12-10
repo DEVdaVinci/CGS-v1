@@ -252,7 +252,7 @@ export function App() {
               ? <Wiki key={account.account_id + worldId} account={account} worldId={worldId} onAuthError={onAuthError} />
               : worldRoute?.[2] === 'draft'
                 ? <DraftEditor key={account.account_id + worldId} account={account} worldId={worldId} onAuthError={onAuthError} />
-                : <WorldOverview key={account.account_id + worldId} accountId={account.account_id} worldId={worldId} onAuthError={onAuthError} />
+                : <WorldOverview key={account.account_id + worldId} account={account} worldId={worldId} onAuthError={onAuthError} />
           ) : (
             <WorldLibrary key={account.account_id} account={account} onAuthError={onAuthError} />
           )}

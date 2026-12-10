@@ -37,6 +37,7 @@ def summarize_world(membership):
     return {
         "id": str(membership.world_id),
         "name": membership.world.title,
+        "title_revision": membership.world.title_revision,
         "role": membership.role,
         "capabilities": (
             list(OWNER_CAPABILITIES)
@@ -96,3 +97,44 @@ def create_world(account_id, request_key, name):
         "head_revision": receipt.result["revision"],
         "receipt_id": str(receipt.id),
     }
+
+
+def rename_world(account_id, world_id, request_key, *, name, expected_title_revision):
+    if get_membership(account_id, world_id).role != WorldAccess.Role.OWNER:
+        raise CgsError(403, "ACTION_UNAVAILABLE", "Only the world owner can rename this world.")
+    input_digest = digest_json({"name": name, "expected_title_revision": expected_title_revision})
+    receipt_key = {"principal_id": account_id, "operation": "rename_world",
+        "scope_key": f"world:{world_id}", "request_key": request_key}
+    with transaction.atomic():
+        world = World.objects.select_for_update().filter(pk=world_id).first()
+        if world is None:
+            raise resource_unavailable()
+        if not get_user_model().objects.select_for_update().filter(pk=account_id, is_active=True).exists():
+            raise sign_in_required()
+        membership = WorldAccess.objects.select_for_update().filter(
+            world_id=world_id, account_id=account_id, enabled=True,
+        ).first()
+        if membership is None:
+            raise resource_unavailable()
+        if membership.role != WorldAccess.Role.OWNER or world.owner_id != account_id:
+            raise CgsError(403, "ACTION_UNAVAILABLE", "Only the world owner can rename this world.")
+
+        receipt = MutationReceipt.objects.filter(**receipt_key).first()
+        if receipt is not None:
+            if receipt.input_digest != input_digest:
+                raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
+        else:
+            if world.title_revision != expected_title_revision:
+                raise CgsError(409, "STALE_WORLD_TITLE", "Review the current world name before saving.",
+                    conflict_revision=world.title_revision)
+            previous_name = world.title
+            if name != previous_name:
+                world.title = name
+                world.title_revision += 1
+                world.save(update_fields=["title", "title_revision"])
+            receipt = MutationReceipt.objects.create(**receipt_key, input_digest=input_digest, world=world,
+                response_status=200, result={"previous_name": previous_name, "name": name,
+                    "title_revision": world.title_revision})
+        membership.world = world
+        return {"world": summarize_world(membership), "receipt_id": str(receipt.pk),
+            "saved_title_revision": receipt.result["title_revision"]}

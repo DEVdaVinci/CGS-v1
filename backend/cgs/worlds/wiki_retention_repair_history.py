@@ -3,8 +3,7 @@ from django.db import connection, transaction
 from django.db.models import F, Q
 from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
-from .models import WikiLearnedAbility, WikiRetentionRepairApplication, WikiWorld
-from .wiki import wiki_access
+from .models import WikiLearnedAbility, WikiRetentionRepairApplication
 
 
 PAGE_SIZE = 25
@@ -57,8 +56,8 @@ def history_page(grant, base_edit, after=None, *, available=None, reader_version
 def read_repair_history(world_id, account_id, grant_id, base_edit, after=None, reader_version=1):
     with transaction.atomic():
         _scoped_read()
-        wiki_access(world_id, account_id)
-        head = WikiWorld.objects.get(pk=world_id).edit_counter
+        from .wiki_rule_history import scoped_history_world
+        head = scoped_history_world(world_id, account_id).edit_counter
         if head != base_edit:
             raise CgsError(409, "STALE_WIKI", "Reopen the ability history before loading more continuing repairs.", conflict_revision=head)
         grant = WikiLearnedAbility.objects.filter(pk=grant_id, character__wiki_id=world_id, ability__wiki_id=world_id).first()

@@ -323,3 +323,20 @@ combined six-case PostgreSQL run passed, including invisible pending
 geometry, duplicate resume and exact media readback. The map now precedes
 its rule findings in the reopened article. Desktop and phone Chrome checks
 for these editor changes remain open on an integrated candidate.
+
+### Phase 3 — Visible world names and missing history, E15
+
+Six eligible scoped history routes returned HTTP 500 on the fresh audit
+world and ordinary HTTP 404 after initialization. Both states now return
+the same scoped unavailable result without creating Wiki state. Existing
+initialized histories retain their normal read behavior.
+
+Worlds preserves every legacy ID and provides a readable fallback for a
+title with no visible base. The owner can rename that world at the same
+address. The controlled change uses a separate title revision, keeps raw
+predecessors in the mutation receipt, and preserves valid language-specific
+joiners. Twenty-six PostgreSQL cases and four real Chrome journeys passed,
+including concurrent renames, rename after a missed response, and stale
+draft review. The synthetic 0078 rollback and re-upgrade preserved titles
+and reconstructed the revision from durable receipts. The broader
+catalog search and collision report and the integrated build remain open.

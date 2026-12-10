@@ -17,11 +17,22 @@ export function bindRequestSession(session: Session | null) {
 export type World = {
   id: string
   name: string
+  title_revision: number
   role: 'owner' | 'editor' | 'reader' | 'player'
   capabilities: string[]
 }
 
 export type WorldPage = { items: World[]; next_cursor: string | null }
+
+const blankWorldNameBases = new Set('\u115f\u1160\u2800\u3164\uffa0')
+
+export function worldNameHasVisibleBase(name: string) {
+  return Array.from(name).some(character => !blankWorldNameBases.has(character) && /[\p{L}\p{N}\p{P}\p{S}]/u.test(character))
+}
+
+export function worldDisplayName(name: string, id: string) {
+  return worldNameHasVisibleBase(name) ? name : 'Unnamed world · ' + id.slice(0, 8)
+}
 
 type CreatedWorld = {
   world: World
@@ -112,6 +123,16 @@ export function createWorld(name: string, key: string, token: string) {
       'Idempotency-Key': key,
     },
     body: JSON.stringify({ name }),
+  })
+}
+
+export type PendingWorldRename = { name: string; expected_title_revision: number; key: string }
+
+export function renameWorld(worldId: string, attempt: PendingWorldRename, token: string) {
+  return request<{ world: World; receipt_id: string; saved_title_revision: number }>('/worlds/' + encodeURIComponent(worldId), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'Idempotency-Key': attempt.key },
+    body: JSON.stringify({ name: attempt.name, expected_title_revision: attempt.expected_title_revision }),
   })
 }
 

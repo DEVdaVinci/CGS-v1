@@ -70,6 +70,7 @@ class World(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.RESTRICT)
     title = models.CharField(max_length=100)
+    title_revision = models.PositiveBigIntegerField(db_default=0)
     auth_epoch = models.PositiveBigIntegerField(db_default=0)
     published_seq = models.PositiveBigIntegerField(db_default=0)
 

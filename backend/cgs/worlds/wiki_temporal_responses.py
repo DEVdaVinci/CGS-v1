@@ -455,8 +455,8 @@ def read_response_history_evidence(world_id, account_id, identity, *, published=
         raise ValueError("Read a bounded response history page.")
     with transaction.atomic():
         _scoped_read()
-        wiki_access(world_id, account_id)
-        head = WikiWorld.objects.get(pk=world_id).edit_counter
+        from .wiki_rule_history import scoped_history_world
+        head = scoped_history_world(world_id, account_id).edit_counter
         if published:
             query = WikiResponseTemporalProof.objects.filter(pk=identity, evaluation__emission__family__entry__wiki_id=world_id,
                 source_edit__lte=head, profile__in=(RESPONSE_HISTORY_PROFILE, PROPERTY_RESPONSE_HISTORY_PROFILE))
