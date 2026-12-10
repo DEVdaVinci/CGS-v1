@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 
 _candidate = ContextVar("wiki_candidate_ids", default=None)
@@ -18,18 +18,23 @@ def candidate_ids(seed):
 
 
 def candidate_defaults(model, args, kwargs):
-    state = _candidate.get()
-    if state is None or args or not model.__name__.startswith("Wiki"):
+    if _candidate.get() is None or args or not model.__name__.startswith("Wiki"):
         return kwargs
-    seed, counters = state
     kwargs = dict(kwargs)
     for field in model._meta.concrete_fields:
         if field.get_internal_type() != "UUIDField" or not field.has_default() or not callable(field.default):
             continue
         if field.attname in kwargs or field.name in kwargs or (field.primary_key and "pk" in kwargs):
             continue
-        name = model._meta.label_lower + ":" + field.attname
-        position = counters.get(name, 0)
-        counters[name] = position + 1
-        kwargs[field.attname] = uuid5(seed, name + ":" + str(position))
+        kwargs[field.attname] = candidate_id(model._meta.label_lower + ":" + field.attname)
     return kwargs
+
+
+def candidate_id(namespace):
+    state = _candidate.get()
+    if state is None:
+        return uuid4()
+    seed, counters = state
+    position = counters.get(namespace, 0)
+    counters[namespace] = position + 1
+    return uuid5(seed, namespace + ":" + str(position))

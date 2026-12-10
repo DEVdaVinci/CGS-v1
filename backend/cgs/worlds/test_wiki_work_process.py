@@ -12,7 +12,7 @@ from django.utils import timezone
 from cgs.api import CgsError
 from . import test_wiki as fixtures
 from . import test_wiki_pending_saves as pending
-from .models import MutationReceipt, WikiAssertion, WikiRuleEvaluation, WikiRuleWork, WikiWorld, World, WorldAccess
+from .models import MutationReceipt, WikiAssertion, WikiLayoutFrame, WikiRuleEvaluation, WikiRuleWork, WikiWorld, World, WorldAccess
 from .wiki_pending_saves import _fail
 from .wiki_work_process import execute_claim, receipt_result
 from .wiki_work_queue import claim_next_save, claim_save_receipt
@@ -102,6 +102,26 @@ class WorkProcessTests(TransactionTestCase):
         self.assertEqual(receipt_result(receipt.pk)["record_id"], fact)
         self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "20")
         self.assertIsNone(claim_next_save(work.pk))
+
+    def test_queued_waypoint_keeps_its_identity_through_real_child_publication(self):
+        place = self.entry("Harbor", "place")
+        self.apply({"op": "save_layout", "place_id": place, "name": "Pier", "from_tick": 0,
+            "left_cm": 0, "top_cm": 0, "width_cm": 200, "height_cm": 100})
+        command = {"op": "save_waypoint", "place_id": place, "name": "Door", "from_tick": 0, "x_cm": 25, "y_cm": 30}
+        with override_settings(WIKI_INTERACTIVE_QUERIES=1):
+            key, work, receipt = self.queue(command)
+        self.assertEqual(WikiLayoutFrame.objects.get(layout__place_id=place).points, [])
+        execute_claim(claim_next_save(work.pk, manual=True))
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.response_status, 200, work.process_attempts.values("outcome"))
+        identity = receipt.result["record_id"]
+        self.assertEqual(WikiLayoutFrame.objects.get(layout__place_id=place).points,
+            [{"id": identity, "name": "Door", "x_cm": 25, "y_cm": 30}])
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, work.source_edit + 1)
+        replay = self.post(command, key=key, expected=work.source_edit)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json(), {"receipt_id": str(receipt.pk), **receipt.result})
+        self.assertEqual(work.process_attempts.count(), 1)
 
     def test_skip_locked_claims_another_job_without_waiting_or_double_claiming(self):
         _, command, _, first, _, _ = self.job()

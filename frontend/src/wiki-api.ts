@@ -1,5 +1,6 @@
 import { ApiError, request } from './api'
 import type { Expr } from './wiki-operational-rules'
+import type { WikiSaveReceipt, WikiSaveStop, WikiSaveWork } from './wiki-save-work'
 
 export const wikiReadVersion = 10
 
@@ -659,7 +660,14 @@ export type WikiCommand =
   | { op: 'record_learned_ability'; character_id: string; ability_id: string; learned_at: number; source: string; policy?: 'flag' }
   | { op: 'correct_learned_ability'; learned_ability_id: string; learned_at: number; source: string; policy?: 'flag' }
 
-export type WikiAttempt = { key: string; edit: number; command: WikiCommand; location: WikiLocation; validation?: { processed: number; checks?: number; publication?: number; workId?: string } }
+export type WikiAttempt = {
+  key: string
+  edit: number
+  command: WikiCommand
+  location: WikiLocation
+  validation?: { processed: number; checks?: number; publication?: number; workId?: string; receiptId?: string }
+  stop?: WikiSaveStop
+}
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'
 
@@ -752,7 +760,7 @@ export function getWikiHome(worldId: string, signal: AbortSignal) {
 }
 
 export function getWikiWork(worldId: string, workId: string, signal: AbortSignal) {
-  return request<{ state: 'queued' | 'leased' | 'expired' | 'published' | 'failed' | 'stale' }>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId), { signal })
+  return request<WikiSaveWork>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId), { signal })
 }
 
 export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: number; receipt: null } | { kind: 'actor_work'; version: 2 }) & {
@@ -958,7 +966,7 @@ export function mapImageUrl(worldId: string, mapId: string) {
 }
 
 export function saveWikiChange(worldId: string, attempt: WikiAttempt, token: string) {
-  return request<{ receipt_id: string; edit_counter: number; record_id: string;
+  return request<WikiSaveReceipt & {
     pending?: { id: string; state: string; processed: number; checks?: number; validation_complete?: boolean;
       publication?: { prepared: number; complete: boolean } | null; lease_generation: number; outstanding?: string | null } }>(wikiPath(worldId) + '/changes', {
     method: 'POST',

@@ -1,0 +1,136 @@
+import { expect, test, type Page } from '@playwright/test'
+import { interpretSaveWork, type WikiSaveWork } from '../src/wiki-save-work'
+
+async function beginCorrection(page: Page) {
+  await page.goto('/')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
+  await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const title = 'Save status ' + crypto.randomUUID().slice(0, 8)
+  await page.getByRole('button', { name: 'Create world' }).click()
+  await page.getByLabel('World name').fill(title)
+  await page.getByRole('button', { name: 'Save world' }).click()
+  await page.getByRole('link', { name: title, exact: true }).click()
+  await page.getByRole('link', { name: 'Open Wiki' }).click()
+  const wiki = '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: Record<string, unknown>) {
+    const response = await page.request.post(wiki + '/changes', {
+      data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    const result = await response.json()
+    edit = result.edit_counter
+    return result.record_id as string
+  }
+  const subject = await write({ op: 'create_entry', kind: 'item', name: 'Delivery vehicle' })
+  const fact = await write({ op: 'record_fact', entry_id: subject, field: 'mass_kg', value: '20', from_tick: 0 })
+  await page.reload()
+  await page.getByRole('link', { name: 'Items', exact: true }).first().click()
+  await page.getByRole('navigation', { name: 'Wiki entries' }).getByRole('link', { name: 'Delivery vehicle Item', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Article views' }).getByRole('button', { name: 'History', exact: true }).click()
+  await page.locator('#wiki-record-' + fact).getByRole('button', { name: 'Correct value', exact: true }).click()
+  const form = page.getByRole('form', { name: 'Correct value', exact: true })
+  await form.getByLabel('Value', { exact: true }).fill('200')
+  return { wiki, subject, fact, edit, form }
+}
+
+test('a rejected queued save stops polling, reports the receipt reason, and keeps its draft across reload', async ({ page }, info) => {
+  // Force only the queue responses. The article and original saved fact are real.
+  const { wiki, subject, fact, edit, form } = await beginCorrection(page)
+  const receipt = crypto.randomUUID()
+  const workId = crypto.randomUUID()
+  const submissions: string[] = []
+  let rejectedReads = 0
+  await page.route('**' + wiki + '/changes', async route => {
+    submissions.push(route.request().headers()['idempotency-key'])
+    await route.fulfill({ status: 202, json: {
+      receipt_id: receipt, record_id: workId, edit_counter: edit,
+      pending: { id: workId, state: 'pending', processed: 0, lease_generation: 0 },
+    } })
+  })
+  await page.route('**' + wiki + '/rule-work/' + workId, async route => {
+    rejectedReads++
+    await route.fulfill({ json: {
+      kind: 'work_status', version: 1, id: workId, receipt, source_edit: edit,
+      state: 'failed', continuation_available: false, outstanding: [],
+      save_outcome: { kind: 'rejected', status: 422, error: {
+        code: 'VALIDATION_FAILED', message: 'Review the Wiki change.',
+        field_errors: [{ code: 'RULE_CONFLICT', message: 'Mass exceeds the 100 kg vehicle limit.' }],
+      } },
+    } })
+  })
+  await page.clock.install()
+  const firstStatus = page.waitForResponse(response => response.url().endsWith('/rule-work/' + workId))
+  await form.getByRole('button', { name: 'Save correction', exact: true }).click()
+  await firstStatus
+  await expect(page.getByRole('alert')).toContainText('Mass exceeds the 100 kg vehicle limit.', { timeout: 3500 })
+  await expect(page.getByRole('button', { name: 'Continue validation', exact: true })).toHaveCount(0)
+  await expect(form.getByLabel('Value', { exact: true })).toHaveValue('200')
+  // Advance past the normal poll interval and confirm no retry or follow-up poll.
+  await page.clock.runFor(2200)
+  expect({ submissions: submissions.length, rejectedReads }).toEqual({ submissions: 1, rejectedReads: 1 })
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('Mass exceeds the 100 kg vehicle limit.')
+  await page.getByText('Submitted draft details', { exact: true }).click()
+  await expect(page.getByText(/"value": "200"/)).toBeVisible()
+  expect(submissions).toHaveLength(1)
+  await page.screenshot({ path: info.outputPath('rejected-save-recovered.png') })
+  const article = await (await page.request.get(wiki + '/entries/' + subject, { params: { at: 0 } })).json()
+  expect(article.edit_counter).toBe(edit)
+  expect(article.article.assertions.find((row: { id: string }) => row.id === fact).value).toBe('20')
+
+  await page.unroute('**' + wiki + '/changes')
+  await page.locator('#wiki-record-' + fact).getByRole('button', { name: 'Correct value', exact: true }).click()
+  await form.getByLabel('Value', { exact: true }).fill('50')
+  const changed = page.waitForResponse(response => response.url().endsWith('/wiki/changes') && response.request().method() === 'POST')
+  await form.getByRole('button', { name: 'Save correction', exact: true }).click()
+  const reply = await changed
+  expect(reply.status()).toBe(200)
+  expect(reply.request().headers()['idempotency-key']).not.toBe(submissions[0])
+  await expect(page.locator('#wiki-record-' + fact)).toContainText('50')
+})
+
+test('an expired worker lease still allows explicit continuation of the same pending save', async ({ page }) => {
+  const { wiki, edit, form } = await beginCorrection(page)
+  const receipt = crypto.randomUUID()
+  const workId = crypto.randomUUID()
+  const keys: string[] = []
+  await page.route('**' + wiki + '/changes', async route => {
+    keys.push(route.request().headers()['idempotency-key'])
+    await route.fulfill({ status: 202, json: {
+      receipt_id: receipt, record_id: workId, edit_counter: edit,
+      pending: { id: workId, state: 'pending', processed: 0, lease_generation: 1 },
+    } })
+  })
+  await page.route('**' + wiki + '/rule-work/' + workId, route => route.fulfill({ json: {
+    kind: 'work_status', version: 1, id: workId, receipt, source_edit: edit,
+    state: 'expired', continuation_available: true, outstanding: ['One context remains.'],
+  } }))
+  const firstStatus = page.waitForResponse(response => response.url().endsWith('/rule-work/' + workId))
+  await form.getByRole('button', { name: 'Save correction', exact: true }).click()
+  await firstStatus
+  const continueValidation = page.getByRole('button', { name: 'Continue validation', exact: true })
+  await expect(continueValidation).toBeEnabled()
+  expect(keys).toHaveLength(1)
+  await continueValidation.click()
+  await expect.poll(() => keys.length).toBe(2)
+  expect(keys[1]).toBe(keys[0])
+})
+
+test('distinguishes stale work, a finished lease, and a verified publication', () => {
+  const progress: WikiSaveWork = { state: 'expired', receipt: 'receipt-1', continuation_available: true, outstanding: [] }
+  expect(interpretSaveWork(progress).kind).toBe('active')
+  expect(interpretSaveWork({ ...progress, state: 'expired', continuation_available: false }))
+    .toMatchObject({ kind: 'stopped', stop: { state: 'expired' } })
+  expect(interpretSaveWork({ ...progress, state: 'stale', continuation_available: false }))
+    .toMatchObject({ kind: 'stopped', stop: { state: 'stale' } })
+  expect(interpretSaveWork({ ...progress, state: 'published', continuation_available: false }))
+    .toMatchObject({ kind: 'stopped', stop: { state: 'published' } })
+  const result = { receipt_id: 'receipt-1', record_id: 'fact-1', edit_counter: 2 }
+  const success: WikiSaveWork = { ...progress, state: 'published', continuation_available: false,
+    save_outcome: { kind: 'published', status: 200, result } }
+  expect(interpretSaveWork(success, 'receipt-1')).toEqual({ kind: 'committed', receipt: result })
+})

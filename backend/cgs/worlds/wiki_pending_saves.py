@@ -271,6 +271,21 @@ def pending_result(work, receipt):
             "publication": publication, "outstanding": outstanding}}
 
 
+def check_save_receipt_digest(receipt, digest):
+    if receipt.input_digest != digest:
+        raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
+
+
+def save_receipt_response(receipt):
+    if receipt.response_status >= 400:
+        _error(receipt)
+    if receipt.response_status == 202:
+        work = work_summaries().get(pk=receipt.result["record_id"], wiki_id=receipt.world_id,
+            principal_id=receipt.principal_id, kind="save_validation")
+        return pending_result(work, receipt)
+    return {"receipt_id": str(receipt.pk), **receipt.result}
+
+
 def reserve_pending_save(world_id, account_id, request_key, payload, seed):
     from .wiki_work_queue import process_profile
     with transaction.atomic():
@@ -278,14 +293,9 @@ def reserve_pending_save(world_id, account_id, request_key, payload, seed):
         wiki_access(world_id, account_id, writing=True)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, request_key)).first()
-        if receipt:
-            if receipt.input_digest != digest_json(payload):
-                raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
-            if receipt.response_status >= 400:
-                _error(receipt)
-            if receipt.response_status == 200:
-                return {"receipt_id": str(receipt.pk), **receipt.result}
-            return pending_result(work_summaries().get(pk=receipt.result["record_id"]), receipt)
+        if receipt is not None:
+            check_save_receipt_digest(receipt, digest_json(payload))
+            return save_receipt_response(receipt)
         if wiki.edit_counter != payload["expected_edit"]:
             raise CgsError(409, "STALE_WIKI", "The Wiki changed before validation could be reserved.", conflict_revision=wiki.edit_counter)
         work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="save_validation",
@@ -305,12 +315,9 @@ def existing_pending_save(world_id, account_id, request_key, payload):
         receipt = MutationReceipt.objects.filter(**_scope(world_id, account_id, request_key)).first()
         if receipt is None:
             return None
-        if receipt.input_digest != digest_json(payload):
-            raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
-        if receipt.response_status >= 400:
-            _error(receipt)
+        check_save_receipt_digest(receipt, digest_json(payload))
         if receipt.response_status != 202:
-            return {"receipt_id": str(receipt.pk), **receipt.result}
+            return save_receipt_response(receipt)
     from .wiki_work_process import resume_isolated_save
     return resume_isolated_save(receipt.pk)
 
@@ -479,7 +486,11 @@ def read_rule_work(world_id, account_id, work_id):
         elif state == "leased" and (work.lease_until is None or work.lease_until <= timezone.now()):
             state = "expired"
         key = work.control_request_key
-        receipt = MutationReceipt.objects.only("pk").filter(**_scope(world_id, account_id, key)).first() if key else None
+        terminal = state in ("published", "failed", "stale")
+        fields = ("pk", "response_status", "result") if terminal else ("pk",)
+        receipt = MutationReceipt.objects.only(*fields).filter(
+            **_scope(world_id, account_id, key), world_id=world_id,
+        ).first() if key else None
         phase, checks, publication, detail = progress(work)
         outstanding = []
         if state in ("queued", "leased", "expired"):
@@ -492,6 +503,16 @@ def read_rule_work(world_id, account_id, work_id):
                 outstanding.append(f"Candidate validation remains unfinished after {work.processed} contexts and {checks} checking steps.")
         if detail:
             outstanding.append(detail)
-        return {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state, "source_edit": work.source_edit,
+        status = {"kind": "work_status", "version": 1, "id": str(work.pk), "state": state, "source_edit": work.source_edit,
             "continuation_available": state in ("queued", "expired"), "outstanding": outstanding,
             "receipt": str(receipt.pk) if receipt else None}
+        if terminal and receipt is not None and receipt.pk == work.original_receipt_id:
+            if state == "published" and receipt.response_status == 200:
+                result = receipt.result
+                if "edit_counter" in result and "record_id" in result:
+                    status["save_outcome"] = {"kind": "published", "status": 200,
+                        "result": {"receipt_id": str(receipt.pk),
+                            "edit_counter": result["edit_counter"], "record_id": result["record_id"]}}
+            elif state in ("failed", "stale") and receipt.response_status >= 400 and "error" in receipt.result:
+                status["save_outcome"] = {"kind": "rejected", "status": receipt.response_status, "error": receipt.result["error"]}
+        return status

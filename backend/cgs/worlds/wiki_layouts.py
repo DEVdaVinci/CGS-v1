@@ -1,10 +1,9 @@
-from uuid import uuid4
-
 from django.conf import settings
 from django.db.models import Q
 
 from .models import WikiConnection, WikiEvent, WikiLayout, WikiLayoutFrame, WikiSubjectPosition
 from .wiki import at_tick, check_interval, entry_for, reject
+from .wiki_candidate_ids import candidate_id
 from .wiki_schema import MAX_CLOCK
 
 
@@ -68,7 +67,7 @@ def save_waypoint(wiki, command):
                 break
         else:
             reject("UNKNOWN_WAYPOINT", "Choose a waypoint on the selected layout.")
-    point_id = point_id or str(uuid4())
+    point_id = point_id or str(candidate_id("wiki_layout_waypoint"))
     points[position:position + 1] = [{
         "id": point_id, "name": _require_name(command["name"]), "x_cm": command["x_cm"], "y_cm": command["y_cm"],
     }]

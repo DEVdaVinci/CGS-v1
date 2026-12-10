@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type SignedInSession } from './api'
 import { WorkspaceLink } from './home-masthead'
+import { interpretSaveWork, unavailableSaveStatus, type WikiSaveReceipt, type WikiSaveStop } from './wiki-save-work'
 import {
   assertionIntervalText, causalPhases, getWiki, getWikiWork, getWikiGrantHistory, isWikiActor, readWikiAttempt, saveWikiChange, storeWikiAttempt, wikiHistoryPanels, wikiHref,
   type WikiArticle, type WikiAttempt, type WikiCommand, type WikiEntry, type WikiEntryTemplate, type WikiKind,
@@ -1189,11 +1190,13 @@ export function Wiki({ account, worldId, onAuthError }: {
   const [result, setResult] = useState<{ key: string; view?: WikiView; error?: 'unavailable' | 'connection' | 'reader' } | null>(null)
   const [editing, setEditing] = useState<WikiEdit | null>(null)
   const [saving, setSaving] = useState(false)
+  const sending = useRef(false)
   const [saveError, setSaveError] = useState('')
   const [endingReview, setEndingReview] = useState<{ id: string; entry_id: string }>()
   useEffect(() => { if (!saveError) setEndingReview(undefined) }, [saveError])
-  const [validationProgress, setValidationProgress] = useState<number | null>(() => attempt?.validation?.processed ?? null)
-  const [stale, setStale] = useState(false)
+  const [validationProgress, setValidationProgress] = useState<number | null>(() => attempt?.stop ? null : attempt?.validation?.processed ?? null)
+  const [workStatus, setWorkStatus] = useState<{ id: string; canContinue: boolean; notice?: string }>()
+  const [stale, setStale] = useState(() => attempt?.stop?.state === 'stale')
   const staleDraft = useCallback(() => setStale(true), [])
   const draftRefresh = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => draftRefresh.current?.abort(), [editing, worldId, location])
@@ -1220,13 +1223,17 @@ export function Wiki({ account, worldId, onAuthError }: {
     : activeArticle && requestedSection === 'overview' ? sectionFor(activeArticle.entry) : requestedSection
   const directory = sections.find((item) => item.key === section)
   const showingHistory = Boolean(location.history || at !== null)
-  const navigationLocked = Boolean(editing || pinEditing || attempt || saving)
+  const stop = view?.can_edit ? attempt?.stop : undefined
+  const endingSource = endingReview ?? stop?.related
+  const activeAttempt = Boolean(view?.can_edit && attempt && (!stop || stop.state === 'published' || stop.state === 'unavailable'))
+  const navigationLocked = Boolean(editing || pinEditing || activeAttempt || saving)
   const canBuild = Boolean(view?.can_edit && buildMode)
   const canAnalyze = Boolean(view && !view.viewpoint && view.edit_counter !== undefined)
-  const clearAttempt = useCallback(() => {
-    storeWikiAttempt(account.account_id, worldId, null)
-    setAttempt(null)
+  const rememberAttempt = useCallback((next: WikiAttempt | null) => {
+    storeWikiAttempt(account.account_id, worldId, next)
+    setAttempt(next)
   }, [account.account_id, worldId])
+  const clearAttempt = useCallback(() => rememberAttempt(null), [rememberAttempt])
 
   useEffect(() => {
     if (!indexWork || !['pending', 'running'].includes(indexWork.state) || saving) return
@@ -1253,13 +1260,11 @@ export function Wiki({ account, worldId, onAuthError }: {
     const controller = new AbortController()
     void getWiki(worldId, { at, viewAs, entryId, section: timeline ? 'timeline' : undefined }, controller.signal).then((data) => {
       if (!controller.signal.aborted) {
-        if (!data.can_edit) clearAttempt()
         setResult({ key, view: data })
       }
     }, (error: unknown) => {
       if (controller.signal.aborted || onAuthError(error)) return
       const unavailable = error instanceof ApiError && error.status === 404
-      if (unavailable) clearAttempt()
       if (unavailable && viewAs && entryId) {
         setNotice('That article is unavailable in this character’s viewpoint.')
         setLocation((previous) => ({ ...previous, entryId: '', history: false }))
@@ -1269,7 +1274,7 @@ export function Wiki({ account, worldId, onAuthError }: {
         : error instanceof ApiError && error.code === 'WIKI_READER_UPDATE_REQUIRED' ? 'reader' : 'connection' })
     })
     return () => controller.abort()
-  }, [worldId, at, viewAs, entryId, timeline, key, clearAttempt, onAuthError])
+  }, [worldId, at, viewAs, entryId, timeline, key, onAuthError])
 
   useEffect(() => {
     // An older Library link needs its loaded entry to select the new directory.
@@ -1411,10 +1416,53 @@ export function Wiki({ account, worldId, onAuthError }: {
     }
   }
 
+  function stopSave(pending: WikiAttempt, reason: WikiSaveStop) {
+    rememberAttempt({ ...pending, stop: reason })
+    setValidationProgress(null)
+    setWorkStatus(undefined)
+    setNotice('')
+    if (reason.state === 'stale') setStale(true)
+  }
+
+  function finishSave(pending: WikiAttempt, saved: WikiSaveReceipt) {
+    setValidationProgress(null)
+    setWorkStatus(undefined)
+    clearAttempt()
+    setEditing(null)
+    changePinEditing(false)
+    focusContent.current = true
+    const command = pending.command
+    if (command.op === 'create_image_map' || command.op === 'attach_map_image') {
+      navigate({ at: null, entryId: saved.record_id, section: 'maps', viewAs: '' })
+    } else if (command.op === 'create_entry') {
+      const created: WikiEntry = {
+        id: saved.record_id, name: command.name, kind: command.kind, catalog_type: command.catalog_type,
+      }
+      const from = pending.location.section
+      const destination = !from || from === 'overview' || from === 'all' ? 'all'
+        : from === 'items' && created.kind === 'item' ? 'items' : sectionFor(created)
+      navigate({
+        ...pending.location, entryId: created.id, section: destination, eventId: '',
+        at: command.initial_at ?? null, history: false,
+      })
+    } else {
+      const savedTime = command.op === 'change_belief' ? command.from_tick : pending.location.at ?? timeOfChange(command)
+      const focusEvent = pending.location.section === 'timeline' && (
+        command.op === 'record_event' || command.op === 'record_event_group' || command.op === 'edit_event'
+        || command.op === 'organize_event' || command.op === 'correct_event_date'
+      )
+      const reportEvent = command.op === 'record_event_report' || command.op === 'correct_event_report' ? command.event_id : ''
+      const history = pending.location.history || command.op === 'record_claim' || command.op === 'correct_claim'
+      navigate({ ...pending.location, at: savedTime, history, eventId: focusEvent ? saved.record_id : reportEvent || pending.location.eventId })
+    }
+    setNotice(command.op === 'rebuild_analysis_indexes' ? 'Rule checking setup updated.' : 'Wiki change saved.')
+    setRefresh((previous) => previous + 1)
+  }
+
   async function send(pending: WikiAttempt) {
-    if (saving) return
-    setAttempt(pending)
-    storeWikiAttempt(account.account_id, worldId, pending)
+    if (sending.current) return
+    sending.current = true
+    rememberAttempt(pending)
     setSaving(true)
     setSaveError('')
     setNotice('')
@@ -1423,9 +1471,10 @@ export function Wiki({ account, worldId, onAuthError }: {
       if (saved.pending) {
         const checks = saved.pending.checks ?? saved.pending.processed
         const publication = saved.pending.validation_complete ? saved.pending.publication?.prepared ?? 0 : undefined
-        const acknowledged = { ...pending, validation: { processed: saved.pending.processed, checks, publication, workId: saved.pending.id } }
-        setAttempt(acknowledged)
-        storeWikiAttempt(account.account_id, worldId, acknowledged)
+        const acknowledged = { ...pending, stop: undefined, validation: {
+          processed: saved.pending.processed, checks, publication, workId: saved.pending.id, receiptId: saved.receipt_id,
+        } }
+        rememberAttempt(acknowledged)
         setValidationProgress(saved.pending.processed)
         setNotice(pending.command.op === 'rebuild_analysis_indexes'
           ? `Rule checking setup pending · ${saved.pending.processed} contexts indexed. Authored records are unchanged.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`
@@ -1434,41 +1483,22 @@ export function Wiki({ account, worldId, onAuthError }: {
           : `Validation complete · preparing saved results · ${publication} items ready. The proposed change is outside canon.${saved.pending.outstanding ? ' ' + saved.pending.outstanding : ''}`)
         return
       }
-      setValidationProgress(null)
-      clearAttempt()
-      setEditing(null)
-      changePinEditing(false)
-      focusContent.current = true
-      const command = pending.command
-      if (command.op === 'create_image_map' || command.op === 'attach_map_image') {
-        navigate({ at: null, entryId: saved.record_id, section: 'maps', viewAs: '' })
-      } else if (command.op === 'create_entry') {
-        const created: WikiEntry = {
-          id: saved.record_id, name: command.name, kind: command.kind, catalog_type: command.catalog_type,
-        }
-        const from = pending.location.section
-        const destination = !from || from === 'overview' || from === 'all' ? 'all'
-          : from === 'items' && created.kind === 'item' ? 'items' : sectionFor(created)
-        navigate({
-          ...pending.location, entryId: created.id, section: destination, eventId: '',
-          at: command.initial_at ?? null, history: false,
-        })
-      } else {
-        const savedTime = command.op === 'change_belief' ? command.from_tick : pending.location.at ?? timeOfChange(command)
-        const focusEvent = pending.location.section === 'timeline' && (
-          command.op === 'record_event' || command.op === 'record_event_group' || command.op === 'edit_event'
-          || command.op === 'organize_event' || command.op === 'correct_event_date'
-        )
-        const reportEvent = command.op === 'record_event_report' || command.op === 'correct_event_report' ? command.event_id : ''
-        const history = pending.location.history || command.op === 'record_claim' || command.op === 'correct_claim'
-        navigate({ ...pending.location, at: savedTime, history, eventId: focusEvent ? saved.record_id : reportEvent || pending.location.eventId })
-      }
-      setNotice(command.op === 'rebuild_analysis_indexes' ? 'Rule checking setup updated.' : 'Wiki change saved.')
-      setRefresh((previous) => previous + 1)
+      finishSave(pending, saved)
     } catch (error) {
       if (onAuthError(error)) return
       if (error instanceof ApiError && error.code === 'VALIDATION_LEASE_CHANGED') {
         setSaveError('The validation lease changed. Retry the same save to recover its current progress.')
+      } else if (error instanceof ApiError && pending.validation?.workId &&
+          (error.status === 422 || error.code === 'STALE_VALIDATION_WORK' || error.status === 403 || error.status === 404)) {
+        stopSave(pending, {
+          state: error.code === 'STALE_VALIDATION_WORK' ? 'stale' : error.status === 422 ? 'failed' : 'unavailable',
+          message: error.fieldErrors.map(field => field.message).join(' ') || (
+            error.code === 'STALE_VALIDATION_WORK' ? 'The Wiki changed during validation. Refresh and review the submitted draft.'
+            : error.status === 422 ? 'Validation rejected this save. Review the submitted draft before trying again.'
+            : unavailableSaveStatus.message),
+          related: error.fieldErrors.find(field => field.related_record?.kind === 'history_boundary')?.related_record,
+        })
+        if (error.status === 403 || error.status === 404) setRefresh(previous => previous + 1)
       } else if (error instanceof ApiError && error.status < 500) {
         setValidationProgress(null)
         clearAttempt()
@@ -1496,6 +1526,7 @@ export function Wiki({ account, worldId, onAuthError }: {
         setSaveError('CGS couldn’t confirm the save. Retry to recover the same request.')
       }
     } finally {
+      sending.current = false
       setSaving(false)
     }
   }
@@ -1503,28 +1534,39 @@ export function Wiki({ account, worldId, onAuthError }: {
   useEffect(() => {
     const pending = attempt
     const workId = pending?.validation?.workId
-    if (!pending || !workId || saving) return
+    if (!pending || !workId || pending.stop || saving || !view?.can_edit) return
     const controller = new AbortController()
     let timer: number | undefined
-    async function poll() {
+    async function poll(current: WikiAttempt, id: string) {
       try {
-        const work = await getWikiWork(worldId, workId!, controller.signal)
-        if (controller.signal.aborted) return
-        if (work.state === 'published') {
-          await send(pending!)
+        const work = await getWikiWork(worldId, id, controller.signal)
+        if (controller.signal.aborted || sending.current) return
+        const decision = interpretSaveWork(work, current.validation?.receiptId)
+        if (decision.kind === 'committed') {
+          finishSave(current, decision.receipt)
           return
         }
+        if (decision.kind === 'stopped') {
+          stopSave(current, decision.stop)
+          return
+        }
+        setWorkStatus({ id, canContinue: decision.canContinue, notice: decision.notice })
       } catch (error) {
         if (controller.signal.aborted || onAuthError(error)) return
+        if (error instanceof ApiError && error.status < 500) {
+          stopSave(current, unavailableSaveStatus)
+          if (error.status === 403 || error.status === 404) setRefresh(previous => previous + 1)
+          return
+        }
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), 2000)
+      timer = window.setTimeout(() => void poll(current, id), 2000)
     }
-    void poll()
+    void poll(pending, workId)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [attempt, saving, worldId, onAuthError])
+  }, [attempt, saving, worldId, onAuthError, view?.can_edit])
 
   function save(command: WikiCommand) {
-    if (!canBuild || view?.edit_counter === undefined || attempt || stale) return
+    if (!canBuild || view?.edit_counter === undefined || activeAttempt || saving || stale) return
     void send({ command, edit: view.edit_counter, key: crypto.randomUUID(), location: { ...location, section } })
   }
 
@@ -1559,7 +1601,7 @@ export function Wiki({ account, worldId, onAuthError }: {
 
   const actions = {
     onSave: save,
-    busy: Boolean(attempt || saving || stale),
+    busy: Boolean(activeAttempt || saving || stale),
     onCancel: () => { setEditing(null); changePinEditing(false); setSaveError(''); setStale(false); focusContent.current = true },
   }
   const catalogActions = canBuild && <div className="form-actions wiki-catalog-actions">
@@ -1620,10 +1662,31 @@ export function Wiki({ account, worldId, onAuthError }: {
           {pinEditing && <p className="notice wiki-message" role="status">Save or cancel the pin to leave this map.</p>}
           {notice && <p className={'notice wiki-message' + (validationProgress === null ? ' success' : '')} role="status">{notice}</p>}
           {saveError && <p className="error-message wiki-message" role="alert">{saveError}</p>}
-          {saveError && endingReview && <p className="wiki-message"><a className="wiki-reference" target="_blank" rel="noreferrer"
-            href={wikiHref(worldId, { at: null, viewAs: '', entryId: endingReview.entry_id, history: true }) + '#wiki-boundary-' + endingReview.id}>
+          {endingSource && <p className="wiki-message"><a className="wiki-reference" target="_blank" rel="noreferrer"
+            href={wikiHref(worldId, { at: null, viewAs: '', entryId: endingSource.entry_id, history: true }) + '#wiki-boundary-' + endingSource.id}>
             Review the exact ending in subject History (opens in a new tab)</a></p>}
-          {attempt && !saving && (
+          {attempt && stop && !saving && <div className="wiki-message">
+            <p className={stop.state === 'published' ? 'notice' : 'error-message'} role={stop.state === 'published' ? 'status' : 'alert'}>
+              {stop.message}
+            </p>
+            {stop.state !== 'published' && <>
+              <p>Your draft is available for review.</p>
+              <details><summary>Submitted draft details</summary>
+                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(attempt.command, null, 2)}</pre>
+              </details>
+            </>}
+            <div className="form-actions">
+              {stop.state === 'published' && <button className="button primary" type="button" onClick={() => void send(attempt)}>Check save receipt</button>}
+              {stop.state === 'unavailable' && <button className="button secondary" type="button"
+                onClick={() => rememberAttempt({ ...attempt, stop: undefined })}>Check save status</button>}
+              <button className="button secondary" type="button" onClick={() => {
+                clearAttempt()
+                setStale(false)
+                setSaveError('')
+              }}>{stop.state === 'published' ? 'Dismiss receipt notice' : 'Discard submitted draft'}</button>
+            </div>
+          </div>}
+          {attempt && !stop && view.can_edit && !saving && (
             <div className="wiki-message form-actions">
               {!saveError && validationProgress === null && <p className="notice">A previous save is unconfirmed.</p>}
               {!notice && validationProgress !== null && <p className="notice">{attempt.command.op === 'rebuild_analysis_indexes'
@@ -1631,15 +1694,19 @@ export function Wiki({ account, worldId, onAuthError }: {
                 : attempt.validation?.publication !== undefined
                 ? `Validation complete · preparing saved results · ${attempt.validation.publication} items ready. The proposed change is outside canon.`
                 : `Validation pending · ${validationProgress} contexts checked${attempt.validation?.checks !== undefined && attempt.validation.checks !== validationProgress ? ` · ${attempt.validation.checks} checking steps finished` : ''}. The proposed change is outside canon.`}</p>}
-              <button className="button primary" type="button" onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>
+              {workStatus?.id === attempt.validation?.workId && workStatus?.notice && <p role="status">{workStatus.notice}</p>}
+              <button className="button primary" type="button"
+                disabled={workStatus?.id === attempt.validation?.workId && workStatus?.canContinue === false}
+                onClick={() => void send(attempt)}>{validationProgress === null ? 'Retry save' : 'Continue validation'}</button>
             </div>
           )}
-          {stale && (editing?.kind === 'activation-rule' || editing?.kind === 'operational-rule') &&
+          {stale && (stop?.state === 'stale' || editing?.kind === 'activation-rule' || editing?.kind === 'operational-rule') &&
             <button className="button primary wiki-message" type="button" disabled={saving} onClick={refreshDraftSource}>
               Refresh and keep draft
             </button>}
           {stale && (
             <button className="button secondary wiki-message" type="button" disabled={saving} onClick={() => {
+              if (stop) clearAttempt()
               actions.onCancel()
               setRefresh((previous) => previous + 1)
             }}>Reload and discard edit</button>

@@ -1002,6 +1002,8 @@ def save_wiki_change(world_id, account_id, request_key, payload):
 
 
 def _save_immediate(world_id, account_id, request_key, payload):
+    from .wiki_pending_saves import check_save_receipt_digest, save_receipt_response
+
     digest = digest_json(payload)
     receipt_scope = {
         "principal_id": account_id, "operation": "wiki_change",
@@ -1060,8 +1062,10 @@ def _save_immediate(world_id, account_id, request_key, payload):
             elif command["op"] == "review_rule_candidate":
                 from .models import WikiRuleAssociationReview
                 WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)
-        elif receipt.input_digest != digest:
-            raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
+        else:
+            check_save_receipt_digest(receipt, digest)
+            # The first lookup can miss a receipt committed while we waited for this lock.
+            return save_receipt_response(receipt)
 
     with transaction.atomic():
         _scoped_read()

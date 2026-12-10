@@ -82,6 +82,34 @@ class PendingSaveTests(TransactionTestCase):
         work.refresh_from_db(); self.assertEqual((work.state, work.processed), ("complete", 3))
 
     @override_settings(WIKI_VALIDATION_BATCH=2)
+    def test_receipt_arriving_after_first_lookup_returns_pending_under_lock(self):
+        fact, _, _, _ = self.setup_checks()
+        command = {"op": "correct_fact", "assertion_id": fact, "value": "20"}
+        key, work, receipt = self.queue(command)
+        with patch("cgs.worlds.wiki_pending_saves.existing_pending_save", return_value=None):
+            duplicate = self.post(command, key=key)
+        self.assertEqual(duplicate.status_code, 202, duplicate.json())
+        self.assertEqual(duplicate.json()["receipt_id"], str(receipt.pk))
+        self.assertEqual(duplicate.json()["pending"]["id"], str(work.pk))
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+        self.assertEqual(MutationReceipt.objects.filter(request_key=key, world_id=self.world).count(), 1)
+
+    @override_settings(WIKI_VALIDATION_BATCH=2)
+    def test_receipt_rejected_after_first_lookup_returns_stored_error_under_lock(self):
+        fact, _, _, _ = self.setup_checks()
+        command = {"op": "correct_fact", "assertion_id": fact, "value": "200"}
+        key, _, _ = self.queue(command)
+        rejected = self.post(command, key=key)
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        with patch("cgs.worlds.wiki_pending_saves.existing_pending_save", return_value=None):
+            duplicate = self.post(command, key=key)
+        self.assertEqual(duplicate.status_code, rejected.status_code)
+        self.assertEqual(duplicate.json(), rejected.json())
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+
+    @override_settings(WIKI_VALIDATION_BATCH=2)
     def test_rejected_candidate_retains_old_facts_results_and_same_error_receipt(self):
         fact, _, _, ids = self.setup_checks()
         command = {"op": "correct_fact", "assertion_id": fact, "value": "200"}
@@ -278,12 +306,27 @@ class PendingSaveTests(TransactionTestCase):
         browser, _ = self.sign_in(other)
         self.assertEqual(browser.get(path).status_code, 404)
         self.assertEqual(self.post(command, key=key).status_code, 202)
-        self.assertEqual(self.post(command, key=key).status_code, 200)
+        completed = self.post(command, key=key)
+        self.assertEqual(completed.status_code, 200)
         published = self.browser.get(path).json()
         self.assertEqual((published["state"], published["receipt"], published["outstanding"]), ("published", str(receipt.pk), []))
+        self.assertEqual(published["save_outcome"], {"kind": "published", "status": 200, "result": completed.json()})
         stream = StringIO()
         call_command("process_rule_work", str(work.pk), stdout=stream)
         self.assertIn("complete", stream.getvalue())
+
+        self.edit = completed.json()["edit_counter"]
+        excessive = {**command, "value": "200"}
+        bad_key, bad_work, bad_receipt = self.queue(excessive)
+        rejected = self.post(excessive, key=bad_key)
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        rejected_status = self.browser.get(self.path + "/rule-work/" + str(bad_work.pk)).json()
+        self.assertEqual((rejected_status["state"], rejected_status["receipt"], rejected_status["continuation_available"]),
+            ("failed", str(bad_receipt.pk), False))
+        self.assertEqual(rejected_status["save_outcome"],
+            {"kind": "rejected", "status": 422, "error": rejected.json()})
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "20")
+
         WorldAccess.objects.filter(world_id=self.world, account=self.owner).update(enabled=False)
         self.assertEqual(self.browser.get(path).status_code, 404)
 

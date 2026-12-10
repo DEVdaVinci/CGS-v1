@@ -104,3 +104,28 @@ passed. The migration parity check reported no model changes. See
 `Phase-1-E04-corrected.txt` and `Phase-1-E04-schema.txt` in the
 external evidence folder. Browser entry points, normal worker
 restart with pending cleanup, and representative upgrades remain open.
+
+### Phase 1 — Save receipts, queued identities and terminal recovery
+
+W2-05 and RULE-04 govern the workflow from an editable article through
+validation and fresh readback. A duplicate arriving while the first
+lookup waits on the world lock now returns the stored pending status or
+stored rejection. A queued waypoint uses the same saved identity during
+validation and real child publication. The author sees a terminal
+reason and can reopen the submitted draft. An expired worker lease
+still offers continuation of the original request.
+
+- E05–E06. The same five PostgreSQL cases had three expected failures
+  and two passing controls against the original product image. All five
+  passed on the corrected overlay. The child created one waypoint,
+  advanced the source head once and returned the same receipt on replay.
+- E19. The baseline browser failed to announce a rejected save and the
+  expired lease control passed. Corrected Chrome passed all three
+  assertions using deterministic queue replies and a real isolated API for
+  article creation and reopening. The PostgreSQL test on a separate fresh
+  database returned the exact stored 200 and 422 outcomes and preserved
+  the prior value after rejection.
+
+See the E05–E06 and E19 logs and the reopened E19 screenshot in the
+external evidence folder. Full concurrency, browser restart, unified
+image verification, and the complete Phase 1 gate remain open.
