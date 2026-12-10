@@ -3,6 +3,7 @@ from django.core.management.base import BaseCommand, CommandError
 from cgs.api import CgsError
 from cgs.worlds.models import WikiRuleWork
 from cgs.worlds import wiki_work_process
+from cgs.worlds.wiki_map_storage import drain_map_image_disposal
 from cgs.worlds.wiki_work_queue import claim_next_save
 from cgs.worlds.wiki_work_control import PREVIEW_KINDS, progress, work_summaries
 
@@ -25,6 +26,7 @@ class Command(BaseCommand):
         count = 0
         while watch or until_complete or count < steps:
             if queue:
+                drain_map_image_disposal()
                 claim = claim_next_save(work_id)
                 if claim is None:
                     if not watch:

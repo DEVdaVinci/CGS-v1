@@ -83,3 +83,24 @@ Installed counts and dry-run corrections await an attested protected copy.
 Continue save integrity integration and reverify the affected browser,
 worker, storage, and permission paths. The evidence above leaves the full
 Phase 0 gate open.
+
+### Phase 1 — Map storage, E04
+
+The author starts in Maps, uploads the image, saves the new map, and
+reopens its image. MAP-01 and MAP-04 require the stored file to survive
+reload and failed writes to leave unrelated files and linked articles
+intact. Staging cleanup now records an independent retryable intent when
+removing an expired stage. The worker drains that intent and preserves
+referenced bytes. Idempotent upload replay and attachment verify the
+stored content digest before proceeding. Schema 0076 refuses downgrade
+while pending disposal rows would be lost.
+
+Four focused tests passed on PostgreSQL under the administrative test
+profile, using a local corrected code overlay on the baseline image.
+The cleanup fault left the old object recoverable and the new map
+reopened with exact bytes. Missing and altered staging bytes refused
+both replay and attachment. The clean and expired-upload controls
+passed. The migration parity check reported no model changes. See
+`Phase-1-E04-corrected.txt` and `Phase-1-E04-schema.txt` in the
+external evidence folder. Browser entry points, normal worker
+restart with pending cleanup, and representative upgrades remain open.

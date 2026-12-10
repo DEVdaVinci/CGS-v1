@@ -330,6 +330,13 @@ class WikiMapImage(CreatedRecord):
         ]
 
 
+class WikiMapImageDisposal(models.Model):
+    """Cleanup intent that outlives an expired staging row."""
+
+    storage_key = models.CharField(max_length=100, primary_key=True)
+    available_at = models.DateTimeField(db_default=Now(), db_index=True)
+
+
 class WikiMapPin(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     map_entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="map_pins")

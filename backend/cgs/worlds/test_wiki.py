@@ -13,7 +13,8 @@ from cgs.api import CgsError
 
 from .drafts import apply_draft_edits
 from .models import (
-    MutationReceipt, WikiEntry, WikiEvent, WikiEventReport, WikiFinding, WikiMapImage, WikiMapPin, WikiProposition,
+    MutationReceipt, WikiEntry, WikiEvent, WikiEventReport, WikiFinding, WikiMapImage, WikiMapImageDisposal,
+    WikiMapPin, WikiProposition,
     WikiWorld, WorldAccess,
 )
 from .services import create_world, digest_json
@@ -1167,6 +1168,57 @@ class WikiTests(TransactionTestCase):
             self.assertEqual(self.post(command, expected=self.edit + 1).status_code, 409)
             self.assertFalse(WikiEntry.objects.filter(name="Expired map").exists())
             self.assertTrue(self.apply({**command, "name": "Recovered chart"}))
+
+    def test_map_disposal_retries_without_affecting_the_new_upload(self):
+        from .wiki_map_storage import drain_map_image_disposal
+
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            expired = WikiMapImage.objects.get(pk=self.upload_map(self.map_image_bytes()).json()["upload_id"])
+            WikiMapImage.objects.filter(pk=expired.pk).update(created_at=timezone.now() - timedelta(days=8))
+            image = self.map_image_bytes("olive")
+            key = uuid4()
+            delete = default_storage.delete
+
+            def fail_old_deletion(path):
+                if path == expired.storage_key:
+                    raise OSError("Injected file disposal failure")
+                return delete(path)
+
+            with patch.object(default_storage, "delete", side_effect=fail_old_deletion):
+                saved = self.upload_map(image, key=key)
+            self.assertEqual(saved.status_code, 200, saved.content)
+            self.assertEqual(self.upload_map(image, key=key).json(), saved.json())
+            self.assertTrue(default_storage.exists(expired.storage_key))
+            self.assertFalse(WikiMapImage.objects.filter(pk=expired.pk).exists())
+            self.assertTrue(WikiMapImageDisposal.objects.filter(pk=expired.storage_key).exists())
+            article = self.apply({"op": "create_image_map", "name": "Estuary", "upload_id": saved.json()["upload_id"]})
+            WikiMapImageDisposal.objects.filter(pk=expired.storage_key).update(available_at=timezone.now())
+            drain_map_image_disposal()
+            drain_map_image_disposal()
+            self.assertFalse(default_storage.exists(expired.storage_key))
+            self.assertFalse(WikiMapImageDisposal.objects.filter(pk=expired.storage_key).exists())
+            response = self.browser.get(self.path + "/maps/" + article + "/image")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), image)
+
+    def test_map_image_attachment_and_replay_check_the_stored_bytes(self):
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            image = self.map_image_bytes()
+            key = uuid4()
+            saved = self.upload_map(image, key=key)
+            self.assertEqual(saved.status_code, 200, saved.content)
+            staged = WikiMapImage.objects.get(pk=saved.json()["upload_id"])
+            command = {"op": "create_image_map", "name": "Estuary", "upload_id": str(staged.pk)}
+            default_storage.delete(staged.storage_key)
+            self.assertEqual(self.upload_map(image, key=key).status_code, 422)
+            self.assertEqual(self.post(command).status_code, 422)
+            with default_storage.open(staged.storage_key, "wb") as stored:
+                stored.write(self.map_image_bytes("olive"))
+            self.assertEqual(self.upload_map(image, key=key).status_code, 422)
+            self.assertEqual(self.post(command).status_code, 422)
+            staged.refresh_from_db()
+            self.assertIsNone(staged.entry_id)
+            self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world, name="Estuary").exists())
 
     def test_workspace_overviews_and_dates_preserve_legacy_facts(self):
         person = self.entry("Surveyor", "person", overview="A surveyor working on the coast.")

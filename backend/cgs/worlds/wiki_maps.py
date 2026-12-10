@@ -1,18 +1,18 @@
 from contextlib import suppress
 from datetime import timedelta
-from functools import partial
-from hashlib import sha256
+from hashlib import file_digest, sha256
 
 from django.core.files.storage import default_storage
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 from PIL import Image
 
 from cgs.api import CgsError, resource_unavailable
 
 from .drafts import _scoped_read
-from .models import WikiEntry, WikiMapImage, WikiMapPin, WikiWorld, World
+from .models import WikiEntry, WikiMapImage, WikiMapImageDisposal, WikiMapPin, WikiWorld, World
 from .wiki import entry_for, reject, wiki_access
+from .wiki_map_storage import drain_map_image_disposal
 
 
 MAX_MAP_BYTES = 20 * 1024 * 1024
@@ -50,9 +50,30 @@ def _prune_uploads(wiki):
     expired = WikiMapImage.objects.filter(
         wiki=wiki, entry__isnull=True, created_at__lt=timezone.now() - UPLOAD_LIFETIME,
     )
-    for storage_key in expired.values_list("storage_key", flat=True):
-        transaction.on_commit(partial(default_storage.delete, storage_key), robust=True)
+    storage_keys = list(expired.values_list("storage_key", flat=True).distinct())
+    if not storage_keys:
+        return
+    WikiMapImageDisposal.objects.bulk_create(
+        [WikiMapImageDisposal(storage_key=key) for key in storage_keys], ignore_conflicts=True,
+    )
     expired.delete()
+
+    def dispose_expired_uploads():
+        drain_map_image_disposal(storage_keys=storage_keys)
+
+    transaction.on_commit(dispose_expired_uploads, robust=True)
+
+
+def _verify_image_bytes(staged):
+    try:
+        with default_storage.open(staged.storage_key, "rb") as image:
+            digest = file_digest(image, "sha256").hexdigest()
+    except FileNotFoundError:
+        reject("INVALID_MAP_UPLOAD", "The staged image is missing. Select and upload the image again.")
+    except OSError as error:
+        raise CgsError(503, "MAP_STORAGE_UNAVAILABLE", "The image storage is temporarily unavailable.") from error
+    if digest != staged.digest:
+        reject("INVALID_MAP_UPLOAD", "The staged image bytes changed. Select and upload the image again.")
 
 
 def stage_map_image(world_id, account_id, request_key, upload):
@@ -64,6 +85,7 @@ def stage_map_image(world_id, account_id, request_key, upload):
     upload.seek(0)
 
     storage_key = None
+    existing = None
     try:
         with transaction.atomic():
             world = World.objects.select_for_update().filter(pk=world_id).first()
@@ -77,23 +99,27 @@ def stage_map_image(world_id, account_id, request_key, upload):
             if staged is not None:
                 if staged.digest != digest:
                     raise CgsError(409, "KEY_REUSED", "This upload key was used for a different image.")
-                return staged.pk
-            staged = WikiMapImage(
-                wiki=wiki, uploaded_by_id=account_id, request_key=request_key, digest=digest,
-                content_type=content_type, width=width, height=height,
-            )
-            storage_key = f"wiki-maps/{staged.pk}.{suffix}"
-            storage_key = default_storage.save(storage_key, upload)
-            staged.storage_key = storage_key
-            staged.save(force_insert=True)
-            return staged.pk
+                existing = staged
+            else:
+                staged = WikiMapImage(
+                    wiki=wiki, uploaded_by_id=account_id, request_key=request_key, digest=digest,
+                    content_type=content_type, width=width, height=height,
+                )
+                storage_key = default_storage.save(f"wiki-maps/{staged.pk}.{suffix}", upload)
+                staged.storage_key = storage_key
+                staged.save(force_insert=True)
     except Exception as exc:
         if storage_key is not None:
-            with suppress(OSError):
-                default_storage.delete(storage_key)
+            # Post-commit errors must leave already-referenced bytes intact.
+            with suppress(OSError, DatabaseError):
+                if not WikiMapImage.objects.filter(storage_key=storage_key).exists():
+                    default_storage.delete(storage_key)
         if isinstance(exc, OSError):
             raise CgsError(503, "MAP_STORAGE_UNAVAILABLE", "The map image could not be stored.") from exc
         raise
+    if existing is not None:
+        _verify_image_bytes(existing)
+    return staged.pk
 
 
 def attach_map_image(entry, account_id, upload_id):
@@ -105,6 +131,7 @@ def attach_map_image(entry, account_id, upload_id):
         reject("INVALID_MAP_UPLOAD", "Select and upload the map image again.")
     if WikiMapImage.objects.filter(entry=entry).exists():
         reject("MAP_IMAGE_EXISTS", "This map already has an image.")
+    _verify_image_bytes(staged)
     staged.entry = entry
     staged.save(update_fields=["entry"])
 
