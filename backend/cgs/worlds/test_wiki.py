@@ -275,6 +275,39 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(current["status"], "outside")
         self.assertEqual(archived, original)
 
+    def test_new_rule_revisions_require_exact_operands_and_distinct_clauses(self):
+        from copy import deepcopy
+        from .models import WikiRuleRevision
+
+        ability = self.entry("Measured lift", "ability")
+        trait = self.entry("Load training", "trait")
+        definition = {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+            "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [
+                {"kind": "exact", "tick": 0}]}, "expression": ward_step_expression(trait, trait),
+            "registry": RATING_REGISTRY_V1, "source": []}
+        command = {"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict"}
+        saved = self.apply({**command, "definition": definition})
+        self.assertEqual(WikiRuleRevision.objects.get(pk=saved).definition, definition)
+        for error, change in (
+            ("UNSUPPORTED_RATING_EXPRESSION", "comparison"),
+            ("UNSUPPORTED_RATING_EXPRESSION", "read"),
+            ("DUPLICATE_EXPRESSION_CLAUSE", "duplicate"),
+        ):
+            with self.subTest(change=change):
+                revision = deepcopy(definition)
+                first, second = revision["expression"]["args"]
+                literal_trait = first["args"][0]["bindings"]["qualifier"]
+                if change == "duplicate":
+                    second["clause"] = first["clause"]
+                else:
+                    bindings = first["bindings"] if change == "comparison" else first["args"][0]["bindings"]
+                    bindings["extra"] = literal_trait
+                refused = self.post({**command, "supersedes": saved, "definition": revision})
+                self.assertEqual(refused.status_code, 422, refused.json())
+                self.assertEqual(refused.json()["field_errors"][0]["code"], error)
+                self.assertEqual(WikiRuleRevision.objects.filter(family_id=definition["family"]).count(), 1)
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+
     def test_cited_rating_rules_keep_provenance_separate_from_missing_ratings(self):
         from .models import WikiRuleRevision
 

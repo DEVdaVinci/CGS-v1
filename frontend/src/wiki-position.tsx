@@ -11,12 +11,13 @@ export function PositionHistory({ article, at, entries, href, busy, onSave }: {
   const occurrences = article.events?.filter(event => event.tick === at && event.node_kind !== 'group' && event.date_precision === 'exact') ?? []
   return <section className="wiki-block" aria-label="Waypoint position">
     <h2>Waypoint position at time {at}</h2>
-    <p>Each observation applies only at this time. The latest observation replaces the earlier one for previews.</p>
-    {records.length > 0 && <ol className="wiki-records">{records.map(({ id, point, source, occurrence, edit }, index) =>
+    <p>Each observation applies at its recorded time. Previews use the latest observation when its evidence still agrees.</p>
+    {records.length > 0 && <ol className="wiki-records">{records.map(({ id, point, source, occurrence, occurrence_changed, edit }, index) =>
       <li key={id} className="wiki-record"><strong>{index ? 'Earlier' : 'Latest'} · {point.name}</strong>
         <p><a href={href(point.place_id)}>{name(point.place_id)}</a> · ({point.x_cm}, {point.y_cm}) cm · Frame from {point.from_tick}</p>
         <p>Source <a href={href(source)}>{name(source)}</a> · Edit {edit}
           {occurrence && <> · {article.events?.find(event => event.id === occurrence)?.name ?? occurrence}</>}</p>
+        {occurrence_changed && <p className="notice">The related occurrence changed. Review the position source before using this observation in a new preview.</p>}
       </li>)}</ol>}
     {onSave && (frame?.points.length ? <form className="wiki-form" onSubmit={event => {
       event.preventDefault()

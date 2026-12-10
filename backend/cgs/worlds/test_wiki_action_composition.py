@@ -115,6 +115,38 @@ class ActionCompositionTests(TransactionTestCase):
         self.assertEqual(self.evaluate(action, tick=21)[1], "CONNECTION_INACTIVE")
 
     @override_settings(WIKI_POSITION_WRITES=True)
+    def test_moving_a_related_occurrence_keeps_the_position_and_invalidates_new_traversal(self):
+        from .models import WikiRuleWork, WikiSubjectPosition
+        from .test_wiki_temporal_eligibility import TemporalEligibilityTests
+
+        route, authored = self.crossing()
+        self.apply({**route, "until_tick": 23})
+        event = self.apply({"op": "record_event", "name": "Measured departure", "tick": 20})
+        identity = self.apply({**authored, "occurrence_id": event})
+        action = self.definition(self.leg(route))
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "definition": action,
+            "supersedes": None, "policy": "flag"})
+        request = TemporalEligibilityTests.request(self, action, 20, revision)
+        first = TemporalEligibilityTests.http_preview(self, request)
+        self.assertEqual(first.status_code, 200, first.json())
+        original = first.json()
+        self.assertEqual(original["effects"][0]["arguments"]["position"]["ref"]["id"], identity)
+        work = WikiRuleWork.objects.get(kind="preview_rule")
+        before = WikiSubjectPosition.objects.filter(pk=identity).values().get()
+        self.apply({"op": "correct_event_date", "event_id": event, "tick": 21})
+
+        self.assertEqual(self.evaluate(action, tick=20)[1], "POSITION_OCCURRENCE_CHANGED")
+        self.assertEqual(self.evaluate(action, tick=21)[1], "POSITION_UNRESOLVED")
+        self.assertEqual(WikiSubjectPosition.objects.filter(pk=identity).values().get(), before)
+        position = self.article(self.holder, 20)["position_history"]["records"][0]
+        self.assertEqual(position["id"], identity)
+        self.assertTrue(position["occurrence_changed"])
+        self.assertEqual(self.browser.get(self.path + "/rule-work/" + str(work.pk) + "/preview",
+            {"historical": "true"}).json(), original)
+        self.apply(authored)
+        self.assertEqual(self.evaluate(action, tick=20)[:2], (True, "ACTIVATION_READY"))
+
+    @override_settings(WIKI_POSITION_WRITES=True)
     def test_route_preview_reopens_original_geometry_and_keeps_independent_legs(self):
         from .models import WikiRuleWork
         from .test_wiki_temporal_eligibility import TemporalEligibilityTests

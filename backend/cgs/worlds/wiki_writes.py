@@ -214,7 +214,8 @@ def _correct_fact(wiki, command):
         fact.citation = _citation(wiki, command["citation_id"])
     fact.author_only = command.get("author_only", fact.author_only)
     if command.get("bind_unit"):
-        fact.recorded_unit, fact.unit_source_id = unit_at(fact.field, fact.qualifier_id, fact.from_tick)
+        fact.recorded_unit, fact.unit_source_id = unit_at(fact.field, fact.qualifier_id, fact.from_tick,
+            occurrence_id=fact.opened_by_id if fact.from_tick is None else None)
         if fact.recorded_unit is None:
             reject("UNIT_UNAVAILABLE", "Define one applicable unit on the measurement's Resource or Trait before rebinding it.")
     fact.save(update_fields=["from_tick", "value", "source", "citation", "author_only", "recorded_unit", "unit_source"])
@@ -974,7 +975,11 @@ def finish_candidate(wiki, command, record_id, affected, prior_findings):
         from .wiki_retention_repair_writes import finalize_retention_repair
         finalize_retention_repair(wiki, record_id)
     wiki.edit_counter += 1
-    _refresh_findings(affected, wiki.edit_counter)
+    finding_slots = affected
+    if command["op"] == "deliver_signal":
+        from .wiki_signals import delivered_source_slots
+        finding_slots = finding_slots | delivered_source_slots(wiki, record_id)
+    _refresh_findings(finding_slots, wiki.edit_counter)
     refresh_relationship_findings(wiki, affected, wiki.edit_counter)
     reviewed_findings = prior_findings
     if command["op"] == "apply_operational_repair":

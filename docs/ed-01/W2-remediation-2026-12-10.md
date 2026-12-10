@@ -190,6 +190,31 @@ intact. The migration parity check found no outstanding model changes.
 Installed queued-record counts and the versioned upgrade rehearsal remain
 open.
 
+### Phase 2 — Unit pins, dependent findings, joins and rule inputs
+
+Measurements at an exact time or named occurrence now pin a proven unit
+declaration. Ambiguous measurements retain the entered value and carry no
+new pin. Later date corrections retain the saved unit unless the author
+explicitly requests a supported rebind. Both test failures reproduced in the
+audit build and seven corrected PostgreSQL tests passed. Immutable declaration
+versions, contextual conversion and browser verification remain open for E09.
+
+Corrections now recheck current findings about deliveries that followed the
+changed source link. Earlier signal captures remain intact. A saved physical
+position keeps its geometry and history when the occurrence supporting it
+moves. Current activation explains why that position needs a new review.
+The E10 baseline reproduced three failures and the corrected tests covered
+the changed selectors, independent geometry, claims and raw signals.
+
+E12 now proves an impossible threshold join when bounded Boolean conditions
+on its branches cannot hold together. Independent runtime reads retain their
+own scopes. Unknown completion stays unresolved. E13 checks distinct clause
+identities, closed referenced operands and surplus supplied roles on new
+definitions and previews. A valid rule can reuse an underlying trait in
+distinct clauses. Legacy wire history remains readable. The combined 29-case
+disposable mechanism and eligibility suite passed. Broader typed alternatives
+and browser checks remain open.
+
 ### Phase 2 — Combined repair choices, E18
 
 W2-05, G03d and the owner's repair priorities require an author to preview

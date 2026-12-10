@@ -76,6 +76,7 @@ const previewStatus: Record<string, string> = {
   INSUFFICIENT_RESOURCE: 'The holder has too little of the required resource.',
   ORIGIN_UNRESOLVED: 'The holder’s starting location is missing or has conflicting values.',
   POSITION_UNRESOLVED: 'The departure waypoint needs current position evidence at this time.',
+  POSITION_OCCURRENCE_CHANGED: 'The latest position cites an occurrence that no longer has the recorded time. Review the position source before previewing this movement.',
   POSITION_MISMATCH: 'The recorded position does not match the departure waypoint.',
   CONNECTION_MISMATCH: 'The route does not join the selected places in this direction.',
   CONNECTION_ONE_WAY: 'This connection does not allow reverse travel.',
@@ -245,6 +246,13 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
       {result.reasons.some(reason => reason.code.startsWith('STAGE_')) && <section aria-label="Stage results"><h4>Stage results</h4>
         <ul>{result.reasons.filter(reason => reason.code.startsWith('STAGE_')).map((reason, index) => {
           const data = pairs(reason.actual as WikiRuleValue | undefined)
+          if (reason.code === 'STAGE_JOIN_IMPOSSIBLE' || reason.code === 'STAGE_JOIN_ANALYSIS_LIMIT') {
+            return <li key={index}><strong>{data.stage_name?.value ?? 'Stage'}</strong> · {
+              reason.code === 'STAGE_JOIN_IMPOSSIBLE'
+                ? 'The required branches cannot complete together under these conditions.'
+                : 'This preview could not establish whether the required branches can complete together.'
+            }</li>
+          }
           return <li key={index}><strong>{data.stage_name?.value ?? 'Stage'}</strong> · {reason.code.slice(6).toLowerCase()}
             <ul>{Object.entries(pairs(data.outputs)).map(([name, value]) => <li key={name}>{name}: {displayValue(value)}</li>)}</ul>
           </li>

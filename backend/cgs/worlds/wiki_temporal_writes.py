@@ -117,10 +117,11 @@ def record_canonical_history(wiki, data):
     field = data["field"]
     if field not in FIELDS:
         reject("INVALID_FIELD", "Choose a declared field.")
-    values = typed_assertion(entry, field, data["value"], data.get("qualifier_id"), tick=None)
     mode = data.get("declaration")
     if mode not in ("value", "member", "end"):
         reject("INVALID_HISTORY_DECLARATION", "Declare a value, membership or end.")
+    values = typed_assertion(entry, field, data["value"], data.get("qualifier_id"), tick=None,
+        occurrence_id=event.pk if mode != "end" else None)
     predecessor = None
     if data.get("end_assertion_id") is not None:
         predecessor = WikiAssertion.objects.filter(entry__wiki=wiki, pk=data["end_assertion_id"]).first()

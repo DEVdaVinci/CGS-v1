@@ -121,6 +121,11 @@ def record_position(wiki, command):
     return row.pk, set()
 
 
+def _position_occurrence_changed(position):
+    event = position.occurrence
+    return event is not None and (event.date_precision != WikiEvent.Precision.EXACT or event.tick != position.tick)
+
+
 def traversal_snapshot(wiki, subject, connection, tick):
     if not settings.WIKI_POSITION_WRITES:
         return None
@@ -129,12 +134,14 @@ def traversal_snapshot(wiki, subject, connection, tick):
     if route is None:
         return {"inactive": True}
     position = WikiSubjectPosition.objects.filter(subject_id=subject, subject__wiki=wiki, tick=tick,
-        source_edit__lte=wiki.edit_counter).order_by("-source_edit").first()
+        source_edit__lte=wiki.edit_counter).select_related("occurrence").order_by("-source_edit").first()
+    occurrence_changed = position is not None and _position_occurrence_changed(position)
     return {"from": measured_point(route.from_layout, route.from_point, tick),
             "to": measured_point(route.to_layout, route.to_point, tick),
             "from_tick": route.from_tick, "until_tick": route.until_tick, "bidirectional": route.bidirectional,
             "length_cm": route.length_cm, "name": route.name,
-            "position": None if position is None else {"id": str(position.pk), "source": str(position.source_id),
+            "position_occurrence_changed": occurrence_changed,
+            "position": None if position is None or occurrence_changed else {"id": str(position.pk), "source": str(position.source_id),
                 "occurrence": str(position.occurrence_id) if position.occurrence_id else None, **position.evidence}}
 
 
@@ -145,11 +152,11 @@ def position_authoring(entry, tick, values):
     if len(places) == 1 and not slot_has_history(entry.wiki, entry, "located_in", None, tick=tick):
         frame = WikiLayoutFrame.objects.filter(layout__place_id=places[0], layout__place__wiki_id=entry.wiki_id,
             from_tick__lte=tick).select_related("layout").order_by("-from_tick").first()
-    rows = entry.waypoint_positions.filter(tick=tick).order_by("-source_edit")
+    rows = entry.waypoint_positions.filter(tick=tick).select_related("occurrence").order_by("-source_edit")
     return {"frame": _describe_frame(frame) if frame else None,
             "records": [{"id": str(row.pk), "source": str(row.source_id), "point": row.evidence["point"],
                          "occurrence": str(row.occurrence_id) if row.occurrence_id else None,
-                         "edit": row.source_edit} for row in rows]}
+                         "occurrence_changed": _position_occurrence_changed(row), "edit": row.source_edit} for row in rows]}
 
 
 def route_choices(entry):

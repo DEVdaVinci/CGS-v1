@@ -39,6 +39,22 @@ def within_rule_shape_limits(request):
     return True
 
 
+def has_duplicate_rule_clause(definition):
+    """Clause identity belongs to one typed expression tree."""
+    from .wiki_mechanisms import nodes, roots
+
+    for root in roots(definition):
+        seen = set()
+        for node in nodes(root):
+            clause = node.get("clause")
+            if clause is None:
+                continue
+            if clause in seen:
+                return True
+            seen.add(clause)
+    return False
+
+
 @cache
 def retention_repair_validator(message, version=1):
     directory = Path(__file__).resolve().parents[3] / "docs/ed-01"

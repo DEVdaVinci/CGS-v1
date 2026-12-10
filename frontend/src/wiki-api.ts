@@ -496,7 +496,7 @@ export type WikiArticle = {
   recent_proposals?: { id: string; edit: number; revision: string; tick: number }[]
   position_history?: {
     frame: WikiLayoutFrame | null
-    records: { id: string; edit: number; source: string; occurrence: string | null
+    records: { id: string; edit: number; source: string; occurrence: string | null; occurrence_changed?: boolean
       point: WikiWaypoint & WikiBounds & { layout_id: string; place_id: string; from_tick: number } }[]
   }
   image_map?: WikiImageMap

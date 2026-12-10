@@ -107,6 +107,33 @@ class MechanismTests(TransactionTestCase):
         from .models import WikiWorld
         return MechanismCompiler(WikiWorld.objects.get(pk=self.world)).definition(definition)
 
+    def test_threshold_join_identifies_impossible_correlated_completions(self):
+        reader = self.reader()
+        before = self.canon()
+        for threshold in (1, 2):
+            left = self.stage(reader, {"value": quantity("1", "mark")}, entry=role("selection"))
+            right = self.stage(reader, {"value": quantity("2", "mark")}, entry=call("O06", role("selection")))
+            gate = call("O04.at_least", milestone(left), milestone(right), count=quantity(str(threshold), "scalar"))
+            final = self.stage(reader, {"value": quantity("3", "mark")}, entry=gate)
+            recipe = self.composed([left, right, final], roles={"holder": "character", "selection": "boolean"})
+            self.compile(recipe)
+            for selected in (False, True, None):
+                with self.subTest(threshold=threshold, selected=selected):
+                    value = ({"kind": "unknown", "reason": "Selection is unavailable"} if selected is None
+                             else {"kind": "boolean", "value": selected})
+                    outcome = self.evaluate(recipe, {"selection": value})
+                    self.assertEqual(outcome[:2], (True, "ACTIVATION_READY"))
+                    self.assertEqual(outcome[3], [])
+                    diagnostics = [reason for reason in outcome[4] if reason["code"] == "STAGE_JOIN_IMPOSSIBLE"]
+                    self.assertEqual(len(diagnostics), int(threshold == 2))
+                    stage = {"kind": "ref", "ref": {"id": final["id"], "kind": "stage"}}
+                    if diagnostics:
+                        self.assertIn(stage, diagnostics[0]["actual"]["members"])
+                    completed = [reason for reason in outcome[4] if reason["code"] == "STAGE_COMPLETED"
+                                 and stage in reason["actual"]["members"]]
+                    self.assertEqual(bool(completed), threshold == 1 and selected is not None)
+            self.assertEqual(self.canon(), before)
+
     def test_named_outputs_typed_inputs_wire_and_saved_readback(self):
         revision, definition = self.mechanism(roles={"mass": "quantity:kg"}, outputs={
             "mass": call("O09", role("mass"), quantity("1", "kg")), "description": literal("text", value="Measured")})

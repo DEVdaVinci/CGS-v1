@@ -295,10 +295,11 @@ class MechanismCompiler:
             compile_action(definition, input_types=roles, special_type=special,
                            effect_call=lambda node, visit: self.invocation(node, visit))
         return {"source": definition, "roles": roles, "outputs": outputs, "stages": stages,
-                "order": list(stages), "phase_order": phase_order, "graph": graph, "predicate": is_predicate, "effectful": not is_predicate}
+                "order": list(stages), "phase_order": phase_order, "graph": graph, "predicate": is_predicate, "effectful": not is_predicate,
+                "join_diagnostics": {key: join_diagnostic(key, stages, roles) for key in stages}}
 
 
-def formula(node):
+def formula(node, opaque=None):
     if node["kind"] == "const" and node["value"]["kind"] == "boolean":
         return "const", node["value"]["value"]
     if node["kind"] == "stage_milestone":
@@ -307,9 +308,11 @@ def formula(node):
     if op == "O01.available":
         return "atom", (node["args"][0]["stage"], "port:" + node["args"][0]["port"])
     if op in ("O04", "O05", "O06"):
-        return op, [formula(child) for child in node["args"]]
+        return op, [formula(child, opaque) for child in node["args"]]
     if op == "O04.at_least":
-        return op, (threshold_count(node), [formula(child) for child in node["args"]])
+        return op, (threshold_count(node), [formula(child, opaque) for child in node["args"]])
+    if opaque is not None:
+        return "atom", opaque(node)
     def normalized(item):
         if isinstance(item, dict):
             return {key: normalized(value) for key, value in item.items() if key != "clause"}
@@ -339,6 +342,53 @@ def truth(expression, assignment):
         return sum(truth(child, assignment) for child in value[1]) >= value[0]
     values = [truth(child, assignment) for child in value]
     return all(values) if op == "O04" else any(values) if op == "O05" else not values[0]
+
+
+def join_diagnostic(stage_id, stages, roles):
+    """Use necessary branch conditions to test whether a stage join can ever start."""
+    def gate(node, scope):
+        def opaque(leaf):
+            name = leaf.get("name")
+            if leaf["kind"] == "role" and roles.get(name) == ("boolean", None):
+                return "input:" + name
+            # Reads and other predicates can have different working inputs
+            # at different stages. Give each such condition an independent atom.
+            return scope + ":" + digest_json(leaf)
+        return formula(node, opaque)
+
+    target = gate(stages[stage_id]["source"]["entry"], stage_id + ":entry")
+    variables = atoms(target)
+    if len({key[0] for key in variables if isinstance(key, tuple)}) < 2:
+        return None
+    remaining = set(variables)
+    necessities = {}
+    while remaining:
+        if len(variables) > 12:
+            return "STAGE_JOIN_ANALYSIS_LIMIT"
+        atom = remaining.pop()
+        if not isinstance(atom, tuple) or atom in necessities:
+            continue
+        identity, milestone = atom
+        if milestone in ("skipped", "failed"):
+            continue
+        source = stages[identity]["source"]
+        requirements = [gate(source["entry"], identity + ":entry")]
+        if milestone == "completed":
+            requirements.append(gate(source["completion"], identity + ":completion"))
+        necessities[atom] = requirements
+        expanded = set().union(*(atoms(requirement) for requirement in requirements))
+        remaining.update(expanded - variables)
+        variables.update(expanded)
+    ordered = sorted(variables, key=str)
+    for values in product((False, True), repeat=len(ordered)):
+        charge_nodes()
+        assignment = dict(zip(ordered, values))
+        if truth(target, assignment) and all(
+            not assignment[atom] or all(truth(requirement, assignment) for requirement in requirements)
+            for atom, requirements in necessities.items()
+        ):
+            return None
+    return "STAGE_JOIN_IMPOSSIBLE"
 
 
 def prove_input_paths(entry, expression, stages):
@@ -738,11 +788,13 @@ class MechanismRuntime:
             for stage_id in plan["order"]:
                 state, source = states[stage_id], plan["stages"][stage_id]["source"]
                 instance = str(uuid5(NAMESPACE_URL, identity + "/" + stage_id))
-                self.reason("STAGE_" + state["state"].upper(), instance,
-                    actual=collection({"stage_name": {"kind": "text", "value": source.get("name", stage_id)},
-                        "definition_stage": {"kind": "ref", "ref": {"id": stage_id, "kind": "stage"}},
-                        "outputs": collection(state["outputs"])}),
+                stage_result = collection({"stage_name": {"kind": "text", "value": source.get("name", stage_id)},
+                    "definition_stage": {"kind": "ref", "ref": {"id": stage_id, "kind": "stage"}},
+                    "outputs": collection(state["outputs"])})
+                self.reason("STAGE_" + state["state"].upper(), instance, actual=stage_result,
                     expected={"kind": "ref", "ref": {"id": source["mechanism_revision"], "kind": "definition_revision"}})
+                if diagnostic := plan["join_diagnostics"][stage_id]:
+                    self.reason(diagnostic, instance, actual=stage_result)
             expression = plan["source"]["expression"]
             if plan["predicate"]:
                 condition = frame.value(expression)

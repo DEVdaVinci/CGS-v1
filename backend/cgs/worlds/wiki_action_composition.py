@@ -328,6 +328,8 @@ class WorkingFrame:
                 raise IncompleteProposal("POSITION_MISMATCH", clause)
             arguments["position"] = previous["position"]
         else:
+            if route.get("position_occurrence_changed"):
+                raise IncompleteProposal("POSITION_OCCURRENCE_CHANGED", clause, True)
             observed = route["position"]
             if not observed or observed["location"] != self.evidence:
                 raise IncompleteProposal("POSITION_UNRESOLVED", clause, True)

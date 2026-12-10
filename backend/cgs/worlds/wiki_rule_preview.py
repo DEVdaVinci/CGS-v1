@@ -6,10 +6,10 @@ from cgs.api import CgsError
 
 from .wiki import wiki_access
 from .wiki_expressions import InvalidExpression
-from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression
+from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression, compile_rating_requirements
 from .wiki_rule_reads import evaluate_author_rating_requirements
 from .wiki_rule_revisions import matches_rule_time, read_rule_revision
-from .wiki_rule_wire import rule_validator, within_rule_shape_limits
+from .wiki_rule_wire import has_duplicate_rule_clause, rule_validator, within_rule_shape_limits
 
 
 def _quantity(value):
@@ -74,6 +74,10 @@ def preview_rating_candidate(world_id, account_id, request, *, author_rating_pro
         revisions.append(saved["id"])
     else:
         definition = selection["definition"]
+        if has_duplicate_rule_clause(definition):
+            return unsupported("DUPLICATE_EXPRESSION_CLAUSE")
+    if (request["bindings"].keys() | request.get("inputs", {}).keys()) - definition["roles"].keys():
+        return unsupported("UNSUPPORTED_PREVIEW_BINDING")
     if request.get("inputs") and definition.get("format_version") != 2:
         return unsupported("UNSUPPORTED_TYPED_INPUT_FORMAT")
     if "outputs" in definition and definition.get("format_version") != 2:
@@ -150,6 +154,8 @@ def preview_rating_candidate(world_id, account_id, request, *, author_rating_pro
     ):
         return unsupported("UNSUPPORTED_PREVIEW_BINDING")
     try:
+        if selection["kind"] == "candidate":
+            compile_rating_requirements(definition["expression"], require_closed_operands=True)
         eligibility = evaluate_author_rating_requirements(
             world_id, account_id, holder["id"], tick, definition["expression"],
             expected_edit=frame["source_edit"], ability_id=definition["entry"],

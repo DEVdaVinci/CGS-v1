@@ -86,10 +86,14 @@ class RatingEligibility:
         return "unresolved" if "unresolved" in statuses else "passed"
 
 
-def _rating_requirement(comparison):
+def _rating_requirement(comparison, *, require_closed_operands=False):
     charge_nodes(3)
     try:
         read, threshold = comparison["args"]
+        if require_closed_operands and (
+            comparison["bindings"] or set(read["bindings"]) != {"subject", "field", "qualifier"}
+        ):
+            raise UnsupportedEligibilityExpression("A rating comparison accepts only its declared operands.")
         subject = read["bindings"]["subject"]
         field = read["bindings"]["field"]["value"]
         qualifier = read["bindings"]["qualifier"]["value"]["ref"]
@@ -110,12 +114,14 @@ def _rating_requirement(comparison):
             and minimum.is_finite()
         ):
             return RatingRequirement(comparison["clause"], qualifier["id"], minimum)
+    except UnsupportedEligibilityExpression:
+        raise
     except (KeyError, TypeError, ValueError, InvalidOperation) as error:
         raise UnsupportedEligibilityExpression("Expected a typed actual-rating comparison.") from error
     raise UnsupportedEligibilityExpression("Expected a typed actual-rating comparison.")
 
 
-def _compile_ratings(expression: Mapping) -> RatingRequirements:
+def _compile_ratings(expression: Mapping, *, require_closed_operands=False) -> RatingRequirements:
     """Compile the supported portion of a shape-validated eligibility expression."""
     if expression.get("kind") != "call":
         raise UnsupportedEligibilityExpression("Expected a rating comparison or group.")
@@ -128,13 +134,14 @@ def _compile_ratings(expression: Mapping) -> RatingRequirements:
         ):
             raise UnsupportedEligibilityExpression("Expected a bounded nonempty rating group.")
         mode = "any" if operator == "O05" else "all"
-        return RatingRequirements(mode, expression["clause"], tuple(map(_rating_requirement, comparisons)))
-    return RatingRequirements("all", None, (_rating_requirement(expression),))
+        conditions = tuple(_rating_requirement(row, require_closed_operands=require_closed_operands) for row in comparisons)
+        return RatingRequirements(mode, expression["clause"], conditions)
+    return RatingRequirements("all", None, (_rating_requirement(expression, require_closed_operands=require_closed_operands),))
 
 
-def compile_rating_requirements(expression: Mapping) -> RatingRequirements:
+def compile_rating_requirements(expression: Mapping, *, require_closed_operands=False) -> RatingRequirements:
     if expression.get("operator") != "O14":
-        return _compile_ratings(expression)
+        return _compile_ratings(expression, require_closed_operands=require_closed_operands)
     try:
         ratings, = expression["args"]
         issuer = expression["bindings"]["issuer"]["value"]["ref"]
@@ -146,9 +153,11 @@ def compile_rating_requirements(expression: Mapping) -> RatingRequirements:
             and issuer["kind"] in ("person", "organism", "group")
         ):
             return replace(
-                _compile_ratings(ratings), quest_issuer=(issuer["id"], issuer["kind"]),
+                _compile_ratings(ratings, require_closed_operands=require_closed_operands), quest_issuer=(issuer["id"], issuer["kind"]),
                 quest_clause=expression["clause"],
             )
+    except UnsupportedEligibilityExpression:
+        raise
     except (KeyError, TypeError, ValueError) as error:
         raise UnsupportedEligibilityExpression("Choose a typed quest issuer and rating route.") from error
     raise UnsupportedEligibilityExpression("Choose a typed quest issuer and rating route.")

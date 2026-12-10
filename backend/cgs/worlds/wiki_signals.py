@@ -94,6 +94,11 @@ def deliver_signal(wiki, command):
     return row.pk, set()
 
 
+def delivered_source_slots(wiki, delivery_id):
+    return set(WikiSignalDelivery.objects.filter(pk=delivery_id, capture__subject__wiki=wiki,
+        observation__isnull=False).values_list("capture__subject_id", "capture__snapshot__field"))
+
+
 def author_signals(entry):
     captures = WikiSignalCapture.objects.filter(Q(subject=entry) | Q(sensor=entry)).prefetch_related("deliveries").order_by(
         "-about_tick", "-source_edit")

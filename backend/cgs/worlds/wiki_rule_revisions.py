@@ -9,6 +9,7 @@ from .models import WikiEntry, WikiRuleFamily, WikiRuleRevision
 from .wiki_activation import validate_activation
 from .wiki import entry_for, reject, wiki_access
 from .wiki_rule_eligibility import RATING_REGISTRY_V1, UnsupportedEligibilityExpression, compile_rating_requirements
+from .wiki_rule_wire import has_duplicate_rule_clause
 from .wiki_schema import MAX_CLOCK
 
 
@@ -58,7 +59,7 @@ def _validate_rating_definition(wiki, definition):
     ):
         reject("UNSUPPORTED_RULE_DEFINITION", "Choose supported rating conditions.")
     try:
-        requirements = compile_rating_requirements(definition["expression"])
+        requirements = compile_rating_requirements(definition["expression"], require_closed_operands=True)
     except UnsupportedEligibilityExpression as error:
         reject("UNSUPPORTED_RATING_EXPRESSION", str(error))
     trait_ids = {requirement.trait_id for requirement in requirements.conditions}
@@ -76,6 +77,8 @@ def save_rule_revision(wiki, command):
         reject("UNSUPPORTED_RULE_BRANCH", "Choose this Wiki's canonical branch.")
     definition = command["definition"]
     entry = entry_for(wiki, definition["entry"])
+    if has_duplicate_rule_clause(definition):
+        reject("DUPLICATE_EXPRESSION_CLAUSE", "Each clause in a rule expression needs a distinct identity.")
     if definition.get("format_version") in (3, 4, 6):
         from .wiki_authority_definitions import AUTHORITY_REGISTRY
         if definition["registry"] != AUTHORITY_REGISTRY or "outputs" in definition or definition.get("stages"):

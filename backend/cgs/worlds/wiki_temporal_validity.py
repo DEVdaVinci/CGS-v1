@@ -19,35 +19,50 @@ def assertion_validity_at(wiki, fact, tick):
         return "undetermined"
     if fact.from_tick is not None and getattr(fact, "_wiki_temporal_boundary_present", None) is False:
         return "proven" if fact.from_tick <= tick and (fact.until_tick is None or tick < fact.until_tick) else "refuted"
+    return assertion_validities_at(wiki, [fact], tick=tick)[0]
+
+
+def assertion_validities_at(wiki, facts, *, tick=None, occurrence_id=None):
+    """Classify an already authorized slot's assertions against one placement."""
     visible = temporal_visible_source(wiki.pk, wiki.edit_counter, nested=True)
-    anchor = WikiAssertionAnchor.objects.filter(assertion=fact, source_edit__lte=visible).select_related("source").first()
-    boundary = _current(WikiAssertionEventBoundary, "assertion_id", visible, assertion=fact).select_related("source").first()
-    if (fact.from_tick is None) != bool(anchor):
+    ids = [fact.pk for fact in facts]
+    anchors = {row.assertion_id: row for row in WikiAssertionAnchor.objects.filter(
+        assertion_id__in=ids, source_edit__lte=visible).select_related("source")}
+    boundaries = {row.assertion_id: row for row in _current(
+        WikiAssertionEventBoundary, "assertion_id", visible, assertion_id__in=ids).select_related("source")}
+    if any((fact.from_tick is None) != (fact.pk in anchors) for fact in facts):
         _bad_source()
-    for row in (anchor, boundary):
-        if row:
-            _source(row, wiki.pk)
-    if anchor is None and boundary is None and not WikiAppliedTransitionEnd.objects.filter(assertion=fact).exists():
-        return "proven" if fact.from_tick <= tick and (fact.until_tick is None or tick < fact.until_tick) else "refuted"
+    for row in (*anchors.values(), *boundaries.values()):
+        _source(row, wiki.pk)
+    if tick is not None and not anchors and not boundaries and not WikiAppliedTransitionEnd.objects.filter(
+            assertion_id__in=ids, source_edit__lte=visible).exists():
+        return ["proven" if fact.from_tick <= tick and (fact.until_tick is None or tick < fact.until_tick)
+                else "refuted" for fact in facts]
+
     coverages = []
-    if anchor:
-        query = _current(WikiSlotHistoryCoverage, "coverage_id", visible, entry=fact.entry,
+    if anchors:
+        fact = facts[0]
+        query = _current(WikiSlotHistoryCoverage, "coverage_id", visible, entry_id=fact.entry_id,
             field=fact.field, qualifier_id=fact.qualifier_id).filter(selection="slot")
         query = query.filter(member_value=fact.value) if FIELDS[fact.field].many else query.filter(member_value__isnull=True)
-        coverages = _rows(query.select_related("source"), 1024, "observation producer evidence")
+        coverages = _rows(query.select_related("source"), 1024, "assertion producer evidence")
         for row in coverages:
             _source(row, wiki.pk)
-    seeds = {str(fact.opened_by_id)} if anchor else set()
-    if boundary and boundary.active:
-        seeds.add(str(boundary.event_id))
+    seeds = {str(fact.opened_by_id) for fact in facts if fact.pk in anchors}
+    seeds.update(str(row.event_id) for row in boundaries.values() if row.active)
     seeds.update(str(identity) for row in coverages for identity in (row.from_event_id, row.through_event_id) if identity)
+    if occurrence_id is not None:
+        seeds.add(str(occurrence_id))
     from .wiki_applied_ends import compile_temporal_source
-    records, _, graph, _, _, point, _ = compile_temporal_source(wiki, visible, [fact],
-        {fact.pk: anchor} if anchor else {}, {fact.pk: boundary} if boundary else {}, seeds, tick=tick)
-    decision = graph.conjunction(records[0].validity)
-    if decision.state == "proven" and anchor and not _coverage_proof(graph, coverages, None, fact.opened_by_id, point):
-        return "undetermined"
-    return decision.state
+    records, _, graph, _, _, point, _ = compile_temporal_source(
+        wiki, visible, facts, anchors, boundaries, seeds, tick=tick, occurrence_id=occurrence_id)
+    states = []
+    for fact, record in zip(facts, records, strict=True):
+        state = graph.conjunction(record.validity).state
+        if state == "proven" and fact.pk in anchors and not _coverage_proof(graph, coverages, None, fact.opened_by_id, point):
+            state = "undetermined"
+        states.append(state)
+    return states
 
 
 def temporal_affected_slots(wiki, *, event_ids=None):

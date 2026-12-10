@@ -139,21 +139,37 @@ def typed_value(entry, field, value):
     return value
 
 
-def unit_at(field, qualifier_id, tick):
-    if field not in MEASURED_FIELDS or qualifier_id is None or tick is None:
+def unit_at(field, qualifier_id, tick, *, occurrence_id=None):
+    if field not in MEASURED_FIELDS or qualifier_id is None or (tick is None) == (occurrence_id is None):
         return None, None
-    units = at_tick(WikiAssertion.objects.filter(entry_id=qualifier_id, field="unit"), tick)
-    matches = list(units.order_by("author_only", "id").values_list("value", "id"))
-    if len({value for value, _ in matches}) == 1:
-        return matches[0]
-    return None, None
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
+    from .wiki_temporal_reads import MAX_RECORDS, _rows
+
+    symbolic = (Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+                Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))
+    units = WikiAssertion.objects.filter(entry_id=qualifier_id, field="unit").annotate(
+        _wiki_temporal_boundary_present=symbolic)
+    if tick is not None:
+        units = units.filter(Q(from_tick__isnull=True) | Q(_wiki_temporal_boundary_present=True) |
+                             (Q(from_tick__lte=tick) & (Q(until_tick__isnull=True) | Q(until_tick__gt=tick))))
+    rows = _rows(units.order_by("id"), MAX_RECORDS, "unit declarations")
+    if not rows:
+        return None, None
+    if tick is None or any(row.from_tick is None or row._wiki_temporal_boundary_present for row in rows):
+        from .wiki_temporal_validity import assertion_validities_at
+        states = assertion_validities_at(rows[0].entry.wiki, rows, tick=tick, occurrence_id=occurrence_id)
+        if any(state not in ("proven", "refuted") for state in states):
+            return None, None
+        rows = [row for row, state in zip(rows, states, strict=True) if state == "proven"]
+    # A matching label alone cannot identify which authored declaration applied.
+    return (rows[0].value, rows[0].pk) if len(rows) == 1 else (None, None)
 
 
 def visible_unit(record):
     return record.recorded_unit if record.unit_source_id and not record.unit_source.author_only else None
 
 
-def typed_assertion(entry, field, value, qualifier_id=None, *, tick):
+def typed_assertion(entry, field, value, qualifier_id=None, *, tick, occurrence_id=None):
     definition = FIELDS[field]
     qualifier = None
     if qualifier_id is not None:
@@ -162,7 +178,7 @@ def typed_assertion(entry, field, value, qualifier_id=None, *, tick):
         qualifier = entry_for(entry.wiki, qualifier_id, definition.qualifier_kind)
     elif definition.qualifier_required:
         reject("INVALID_QUALIFIER", f"Choose a {definition.qualifier_kind.replace('_', ' ')} for {definition.label}.")
-    unit, unit_source_id = unit_at(field, qualifier.pk if qualifier else None, tick)
+    unit, unit_source_id = unit_at(field, qualifier.pk if qualifier else None, tick, occurrence_id=occurrence_id)
     return {
         "entry": entry, "field": field, "value": typed_value(entry, field, value),
         "qualifier": qualifier, "recorded_unit": unit, "unit_source_id": unit_source_id,

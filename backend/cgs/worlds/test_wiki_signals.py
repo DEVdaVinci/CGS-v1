@@ -52,6 +52,28 @@ class SignalTests(TransactionTestCase):
         self.assertEqual(saved["value"], "Open")
         self.assertEqual(saved["deliveries"][0]["id"], identity)
         self.assertEqual(saved["deliveries"][0]["observation_id"], str(original.pk))
+        finding, = self.article(self.gate, 12)["findings"]
+        self.assertEqual(finding["code"], "OBSERVATION_SOURCE_CHANGED")
+        self.assertEqual(finding["record_ids"], [self.fact_id, str(original.pk)])
+
+    def test_observation_discrepancy_is_reviewed_in_either_delivery_order(self):
+        from .models import WikiObservation
+
+        delivery = self.dispatch()
+        self.apply(delivery)
+        original = WikiObservation.objects.get()
+        self.assertEqual(self.article(self.gate, 12)["findings"], [])
+        self.apply({"op": "correct_fact", "assertion_id": self.fact_id, "value": "Closed"})
+        finding, = self.article(self.gate, 12)["findings"]
+        self.assertEqual(finding["code"], "OBSERVATION_SOURCE_CHANGED")
+        self.assertEqual(finding["record_ids"], [self.fact_id, str(original.pk)])
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        rejected = self.post({**delivery, "observer_id": self.peer})
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        self.assertEqual(rejected.json()["field_errors"][0]["code"], "NEW_CONSISTENCY_CONFLICT")
+        self.assertEqual(WikiObservation.objects.count(), 1)
+        self.assertEqual(self.article(self.gate, 12, self.viewer)["observations"][0]["value"], "Open")
+        self.assertEqual(self.article(self.peer, 12, self.peer)["observations"], [])
 
     def test_directed_link_invokes_pinned_reader_without_creating_a_delivery(self):
         from .models import WikiObservation, WikiSignalDelivery
