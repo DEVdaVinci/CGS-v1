@@ -1,7 +1,7 @@
-"""Exact one-variable regions for explicitly recorded feasibility predicates."""
+"""Exact conditional rating regions for recorded feasibility and selected compliance."""
 from copy import deepcopy
 from dataclasses import dataclass
-from decimal import Decimal, Inexact, ROUND_CEILING, localcontext
+from decimal import Decimal, Inexact, ROUND_CEILING, ROUND_FLOOR, localcontext
 from django.db.models import Subquery
 from .models import WikiRuleEvaluation
 from .wiki_expressions import COMPARISONS, InvalidExpression, compare, signature
@@ -11,6 +11,7 @@ from .wiki import EXACT_DECIMAL
 
 RATING_QUANTUM = Decimal("0.000000001")
 RATING_MAXIMUM = Decimal("999999999999999.999999999")
+COMPANION_MAXIMUM_CONDITIONS = 16
 
 
 def rating_text(number):
@@ -109,7 +110,27 @@ def read_traits(node, holder):
     return found
 
 
-def project_region(node, trait, holder, ratings):
+def _rating_expression(node, trait, holder, ratings, arithmetic):
+    identity = rating_read(node, holder)
+    if identity:
+        if identity == trait:
+            return 1, Decimal(0)
+        value = ratings.get(identity)
+        return (0, value) if value is not None else None
+    if node["kind"] == "const" and signature(node["value"]) == ("quantity", "rating_level"):
+        return 0, Decimal(node["value"]["decimal"])
+    if (not arithmetic or node["kind"] != "call" or node["operator"] not in ("O09", "O10")
+            or len(node.get("args", ())) != 2 or node.get("bindings")):
+        return None
+    charge_nodes()
+    left, right = (_rating_expression(argument, trait, holder, ratings, arithmetic) for argument in node["args"])
+    if left is None or right is None:
+        return None
+    sign = 1 if node["operator"] == "O09" else -1
+    return left[0] + sign * right[0], left[1] + sign * right[1]
+
+
+def project_region(node, trait, holder, ratings, *, arithmetic=False):
     """Return an exact region conditional on the other supplied ratings, or None.
 
     Retaining None is essential: a general predicate is not a proven interval.
@@ -122,7 +143,7 @@ def project_region(node, trait, holder, ratings):
         return None
     op, args = node["operator"], node["args"]
     if op in ("O04", "O05", "O06"):
-        parts = [project_region(item, trait, holder, ratings) for item in args]
+        parts = [project_region(item, trait, holder, ratings, arithmetic=arithmetic) for item in args]
         if any(part is None for part in parts):
             return None
         if op == "O06":
@@ -134,25 +155,21 @@ def project_region(node, trait, holder, ratings):
     if not op.startswith("O03.") or op[4:] not in COMPARISONS:
         return None
 
-    def operand(item):
-        identity = rating_read(item, holder)
-        if identity:
-            return "variable" if identity == trait else ratings.get(identity)
-        if item["kind"] == "const" and signature(item["value"]) == ("quantity", "rating_level"):
-            return Decimal(item["value"]["decimal"])
-        return None
-
-    left, right = map(operand, args)
-    if left is None or right is None:
-        return None
     relation = op[4:]
-    if left == right == "variable":
-        return [Interval()] if relation in ("EQ", "LE", "GE") else []
-    if left == "variable":
-        return comparison_region(relation, right)
-    if right == "variable":
-        return comparison_region({"GE": "LE", "GT": "LT", "LE": "GE", "LT": "GT", "EQ": "EQ", "NE": "NE"}[relation], left)
-    return [Interval()] if compare(relation, left, right) else []
+    with localcontext() as context:
+        context.prec, context.traps[Inexact] = 256, True
+        left, right = (_rating_expression(item, trait, holder, ratings, arithmetic) for item in args)
+        if left is None or right is None:
+            return None
+        coefficient = left[0] - right[0]
+        if coefficient == 0:
+            return [Interval()] if compare(relation, left[1], right[1]) else []
+        if coefficient == 1:
+            return comparison_region(relation, right[1] - left[1])
+        if coefficient == -1:
+            reversed_relation = {"GE": "LE", "GT": "LT", "LE": "GE", "LT": "GT", "EQ": "EQ", "NE": "NE"}
+            return comparison_region(reversed_relation[relation], left[1] - right[1])
+    return None
 
 
 def example(region, preferred):
@@ -168,6 +185,26 @@ def example(region, preferred):
             if EXACT_DECIMAL.fullmatch(rating_text(number)) and row.contains(number):
                 return number
     return None
+
+
+def _closest_writer_value(region, preferred):
+    candidates = []
+    with localcontext() as context:
+        context.prec, context.traps[Inexact] = 256, False
+        for row in region:
+            if row.contains(preferred):
+                return preferred
+            if row.lower is not None and preferred <= row.lower:
+                value = row.lower.quantize(RATING_QUANTUM, rounding=ROUND_CEILING)
+                if value == row.lower and not row.lower_closed:
+                    value += RATING_QUANTUM
+            else:
+                value = row.upper.quantize(RATING_QUANTUM, rounding=ROUND_FLOOR)
+                if value == row.upper and not row.upper_closed:
+                    value -= RATING_QUANTUM
+            if row.contains(value):
+                candidates.append(value)
+        return min(candidates, key=lambda value: (abs(value - preferred), value), default=None)
 
 
 def region_label(region):
@@ -214,6 +251,44 @@ class FixedRatingConstraints:
                 "evidence": [{"id": str(row.pk), "kind": "operational_evaluation"},
                     {"id": str(row.revision_id), "kind": "definition_revision"}, *row.revision.definition["source"]]})
         return result
+
+    def companion_example(self, minima, ratings, proposed_ratings):
+        """Find the nearest one-rating compensation conditioned on a fixed primary value."""
+        if not self.complete or len(minima) != 1:
+            return None
+        primary, threshold = next(iter(minima.items()))
+        primary_value = proposed_ratings.get(primary, threshold)
+        if primary_value < threshold or abs(primary_value) > RATING_MAXIMUM:
+            return None
+        linked = set().union(*(reads for _, reads in self.rows if primary in reads)) - {primary}
+        if len(linked) != 1:
+            return None
+        companion = next(iter(linked))
+        if primary not in ratings or companion not in ratings:
+            return None
+        pair = {primary, companion}
+        constraints = [(row, reads) for row, reads in self.rows if reads & pair]
+        if len(constraints) > COMPANION_MAXIMUM_CONDITIONS or any(not reads <= pair for _, reads in constraints):
+            return None
+        frame = ratings | {primary: primary_value}
+        region = [Interval(-RATING_MAXIMUM, RATING_MAXIMUM, True, True)]
+        for row, _ in constraints:
+            bound = project_region(row.revision.definition["expression"], companion, self.holder, frame, arithmetic=True)
+            if bound is None:
+                return None
+            region = intersection(region, bound)
+            if not region:
+                return None
+        supplied = proposed_ratings.get(companion)
+        if supplied is not None:
+            if not any(row.contains(supplied) for row in region):
+                return None
+            value = supplied
+        else:
+            value = _closest_writer_value(region, ratings[companion])
+        if value is None or value == ratings[companion]:
+            return None
+        return {primary: primary_value, companion: Decimal(rating_text(value))}, companion, region_label(region)
 
     def constrain(self, changes, ratings, proposed_ratings=None):
         proposed, labels, exact = dict(changes), {}, True

@@ -145,6 +145,9 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
             if known_passed_clauses is not None and not unmet:
                 continue
             groups.append([[item] for item in unmet] if plan.mode == "any" else [unmet])
+    def passes_requested_rules(overlay):
+        return all(check_ratings(plan, overlay.get, award).status == "passed" for plan, award in plans)
+
     needed = {item.trait_id for group in groups for route in group for item in route}
     if proposed_ratings and (not set(proposed_ratings) <= needed or not fixed_constraints):
         raise CgsError(422, "INVALID_REPAIR_RATINGS", "Provide proposed values only for the unmet rating conditions in this review.")
@@ -179,27 +182,42 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                 return
             proposed.add(key)
             minima, regions, exact, blocked = changes, {}, True, None
-            fixed_conditions = fixed.requirements(minima) if fixed else []
+            companion = None
             if fixed:
                 changes, regions, exact, blocked = fixed.constrain(changes, ratings, proposed_ratings)
+                if (blocked or not exact) and purpose == "acquisition" and rating_readings is None:
+                    combined = fixed.companion_example(minima, ratings, proposed_ratings)
+                    if combined and remaining_checks():
+                        joint_changes, joint_companion, region = combined
+                        with candidate_scope():
+                            joint_resolves_grant = passes_requested_rules(ratings | joint_changes)
+                        if joint_resolves_grant:
+                            changes, companion = joint_changes, joint_companion
+                            regions, exact, blocked = {companion: region}, True, None
+            fixed_conditions = fixed.requirements(minima.keys() | changes.keys()) if fixed else []
             overlay = ratings | changes
-            if fixed and changes:
+            if companion:
+                resolved = True
+            elif fixed and changes:
                 if not remaining_checks():
                     unfinished = tree.issue("REPAIR_CHECK_SCOPE_UNFINISHED", "Additional rating alternatives remain unchecked in this bounded preview.")
                     option = tree.option(root, "Additional rating alternatives remain unexamined", [], children=[unfinished])
                     option["unexamined"].append("The shared candidate-check budget was reached.")
                     return
                 with candidate_scope():
-                    resolved = all(check_ratings(other, overlay.get, other_award).status == "passed" for other, other_award in plans)
+                    resolved = passes_requested_rules(overlay)
             else:
-                resolved = bool(changes) and all(check_ratings(other, overlay.get, other_award).status == "passed" for other, other_award in plans)
-            edits, conditions, labels = [], [], []
+                resolved = bool(changes) and passes_requested_rules(overlay)
+            edits = [
+                _edit(holder, "actual_rating", "set", {"kind": "quantity", "unit": "rating_level", "decimal": format(value, "f")},
+                    _time(evaluation.learned_at), _ref(trait, "trait"))
+                for trait, value in sorted(changes.items())
+            ]
+            conditions, labels = [], []
             for trait, threshold in sorted(minima.items()):
                 value = {"kind": "quantity", "unit": "rating_level", "decimal": format(threshold, "f")}
                 qualifier = _ref(trait, "trait")
                 item = next(item for item in route if item.trait_id == trait and item.minimum == threshold)
-                if trait in changes:
-                    edits.append(_edit(holder, "actual_rating", "set", {**value, "decimal": format(changes[trait], "f")}, _time(evaluation.learned_at), qualifier))
                 conditions.append({
                     "clause": item.clause, "subject": holder,
                     "condition": {"kind": "call", "operator": "O03.GE", "clause": item.clause, "args": [
@@ -240,8 +258,10 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
             description = " · ".join(labels)
             if fixed_constraints and len(minima) > 1:
                 description = "All required · " + description
+            if companion:
+                description = "Combined rating repair · " + description
             if regions:
-                description += " · " + ("numeric range " if exact else "necessary numeric region ") + "; ".join(
+                description += " · " + ("conditional numeric range " if companion else "numeric range " if exact else "necessary numeric region ") + "; ".join(
                     names.get(trait, "Rating") + " " + region for trait, region in regions.items())
             if blocked == "empty":
                 description = "No admissible value · " + description
@@ -258,8 +278,17 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                     else "The listed feasibility conditions and numeric regions are checked at the interval start; their other dates still need review.")
             if fixed:
                 assumptions.append("Saved ratings permit at most 15 digits before the decimal point and 9 after it. Proposed values still require evidence.")
+            if companion:
+                fixed_value = next(iter(minima))
+                assumptions.append(
+                    f"Bounded search holds {names.get(fixed_value, 'the required rating')} at {changes[fixed_value]:f} "
+                    "and changes one other known rating from the acquisition conditions. "
+                    "A supplied value is kept. Otherwise the companion uses a closest admissible value. "
+                    "The minimum across other joint or recursive plans remains open.")
             option = tree.option(root, description, edits, fixed=[root] if resolved else [], children=children,
                 requirements=conditions + fixed_conditions, assumptions=assumptions)
+            if companion:
+                option["unexamined"].append("Joint plans changing the primary value or additional ratings were outside this bounded search.")
             if fixed and not fixed.complete:
                 option["unexamined"].append("Additional recorded rating constraints remain outside the first 64 checked conditions.")
             if not exact:

@@ -190,6 +190,24 @@ intact. The migration parity check found no outstanding model changes.
 Installed queued-record counts and the versioned upgrade rehearsal remain
 open.
 
+### Phase 2 — Combined repair choices, E18
+
+W2-05, G03d and the owner's repair priorities require an author to preview
+the changes and consequences before applying them. For a bounded two-rating
+case, the planner holds the primary proposal fixed and derives the permitted
+companion interval from verified hard predicates. It checks candidate
+acquisition and selected dependent goals before offering a combined plan.
+An explicitly entered value stays protected. The result describes the
+bounded conditional calculation without claiming a global optimum.
+
+The frozen baseline omitted both independently derived minimum-movement
+pairs. The corrected PostgreSQL repair-range module passed 26 tests.
+Both pairs appeared in preview, a tampered single edit was refused without
+a canonical change, and the accepted pair reopened through a fresh
+reader with both findings passing. Earlier evaluations and neighboring
+ratings were preserved. Normal browser authoring, native queued preview,
+and the wider recursive repair and author-controlled edit set remain open.
+
 ### Integrated save and recovery candidate
 
 Built exact pushed source `eb9cd3ada2d1d7cb7c04694a957eb69dea504d88` as image

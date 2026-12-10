@@ -158,6 +158,103 @@ class RepairRangeTests(TransactionTestCase):
         self.assertTrue(all(row["downstream_issue_ids"] and row["cost"]["minimum"] == "incomplete"
                             for row in blocked["options"]))
 
+    def test_selected_combined_rating_repair_matches_an_independent_cost_oracle(self):
+        from itertools import product
+        from .models import WikiRuleRevision
+
+        ability, holder, a, b, source, _, original, command = self._repair_fixture()
+        revision = WikiRuleRevision.objects.get(family__entry_id=ability, definition__purpose="acquisition")
+        definition = deepcopy(revision.definition)
+        definition["expression"]["operator"] = "O05"
+        for node in definition["expression"]["args"]:
+            node["args"][1]["value"]["decimal"] = "10"
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": str(revision.pk),
+            "definition": definition, "policy": "flag"})
+        _, check_id = self.constraint(holder, b, call("O04",
+            call("O03.LE", call("O09", self.rating(a), self.rating(b)), quantity("14", "rating_level")),
+            call("O03.GE", self.rating(a), quantity("0", "rating_level")),
+            call("O03.GE", self.rating(b), quantity("0", "rating_level"))), source, purpose="compliance")
+        original = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
+        old_check = WikiRuleEvaluation.objects.get(pk=check_id)
+        original_facts = list(WikiAssertion.objects.filter(entry_id=holder).values())
+        before = self.edit
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": before, "from_tick": 2, "keep_access": True,
+            "operational_goals": json.dumps([check_id])}
+
+        # This independent integer enumeration provides the expected alternatives.
+        # The continuous bound also gives them exactly: if a >= 10 then b <= 4,
+        # so movement is at least 5 + 1, and only (10, 4) attains it on that route.
+        pairs = [(left, right) for left, right in product(range(15), repeat=2)
+            if max(left, right) >= 10 and left + right <= 14]
+        def cost(pair):
+            return (sum(value != 5 for value in pair), sum(abs(value - 5) for value in pair))
+        best = min(map(cost, pairs))
+        expected = {pair for pair in pairs if cost(pair) == best}
+        self.assertEqual(expected, {(10, 4), (4, 10)})
+
+        def complete_options(response):
+            self.assertEqual(response.status_code, 200, response.json())
+            tree = response.json()
+            root = tree["root_issue_ids"][0]
+            completed = {}
+            for option in tree["options"]:
+                if root not in option["fixed_issue_ids"] or option["downstream_issue_ids"]:
+                    continue
+                edits = {edit["qualifier"]["id"]: Decimal(edit["value"]["decimal"]) for edit in option["edits"]}
+                self.assertEqual(set(edits), {a, b})
+                completed[edits[a], edits[b]] = option
+            return completed
+
+        options = complete_options(self.browser.get(path, params))
+        self.assertEqual(set(options), expected)
+        for option in options.values():
+            self.assertEqual(option["cost"]["distinct_edits"], 2)
+            self.assertEqual(option["cost"]["minimum"], "incomplete")
+            self.assertIn(check_id, str(option["requirements"]))
+            self.assertTrue(any("bounded" in detail.lower() for detail in option["cost"]["assumptions"]))
+
+        protected = complete_options(self.browser.get(path, {**params, "proposed_ratings": json.dumps({a: "11"})}))
+        self.assertEqual(set(protected), {(11, 3)})
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), original_facts)
+
+        selected = {**command, "version": 2, "base_evaluation": original["id"], "operational_goals": [check_id]}
+        tampered = [edit for edit in options[10, 4]["edits"] if edit["qualifier"]["id"] == a]
+        response = self.post({**selected, "edits": tampered}, expected=before)
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), original_facts)
+
+        saved = self.apply({**selected, "edits": options[10, 4]["edits"]})
+        self.assertEqual(self.edit, before + 1)
+        current = WikiRuleEvaluation.objects.filter(check_id=old_check.check_id).latest("source_edit")
+        self.assertTrue(current.result["outcome"]["value"]["value"])
+        self.assertEqual(WikiRuleEvaluation.objects.get(pk=old_check.pk).result, old_check.result)
+        grant = self.article(holder, 2)["learned_abilities"][0]
+        self.assertEqual(grant["evaluations"][0]["status"], "passed")
+        self.assertIn(original, grant["evaluations"])
+        completed = next(row for row in grant["repairs"] if row["id"] == saved)
+        self.assertEqual(completed["operational_goals"], [{"before": check_id, "after": str(current.pk), "status": "passed"}])
+        points = dict(WikiAssertion.objects.filter(entry_id=holder, field="actual_rating",
+            qualifier_id__in=[a, b], from_tick=2, until_tick=3).values_list("qualifier_id", "value"))
+        self.assertEqual({str(trait): value for trait, value in points.items()}, {a: "10", b: "4"})
+        for tick in (1, 3):
+            active = WikiAssertion.objects.filter(entry_id=holder, field="actual_rating",
+                qualifier_id__in=[a, b], from_tick__lte=tick, until_tick__gt=tick)
+            self.assertCountEqual(active.values_list("value", flat=True), ["5", "5"])
+
+    def test_companion_adjustment_cannot_break_a_required_acquisition_rating(self):
+        _, holder, a, b, source, _, original, _ = self._repair_fixture()
+        _, checked = self.constraint(holder, b, call("O03.LE",
+            call("O09", self.rating(a), self.rating(b)), quantity("14", "rating_level")), source)
+        tree = self.preview(original)
+        self.assertEqual(tree["options"][0]["edits"][0]["qualifier"]["id"], b)
+        self.assertEqual(len(tree["options"][0]["edits"]), 1)
+        self.assertTrue(tree["options"][0]["downstream_issue_ids"])
+        self.assertIn(checked, str(tree["options"][0]["requirements"]))
+        self.assertTrue(all("Combined rating repair" not in option["description"] for option in tree["options"]))
+
     def test_joint_alternatives_stop_at_a_bounded_prefix_without_a_minimum_claim(self):
         from .models import WikiRuleRevision
         ability, holder, _, _, _, _, _, _ = self._repair_fixture()
@@ -526,6 +623,22 @@ class RepairRegionTests(TestCase):
                             answer = expected(Decimal(boundary), value) if reverse else expected(value, Decimal(boundary))
                             answer = not answer if mode == "not" else answer and value >= 8 if mode == "and" else answer or value >= 8 if mode == "or" else answer
                             self.assertEqual(any(item.contains(value) for item in region), answer, (relation, boundary, reverse, mode, value))
+
+    def test_conditioned_addition_and_subtraction_agree_with_independent_decimal_bounds(self):
+        from .wiki_repair_conditions import _closest_writer_value, project_region
+
+        a, b, holder = str(uuid4()), str(uuid4()), str(uuid4())
+        ceiling = call("O03.LT", call("O09", self.rating(a), self.rating(b)), quantity("11.75", "rating_level"))
+        difference = call("O03.GT", call("O10", self.rating(a), self.rating(b)), quantity("1.25", "rating_level"))
+        fixed = {a: Decimal("6.5")}
+        for comparison in (ceiling, difference):
+            self.assertIsNone(project_region(comparison, b, holder, fixed))
+            self.assertIsNone(project_region(comparison, b, holder, {}, arithmetic=True))
+            region = project_region(comparison, b, holder, fixed, arithmetic=True)
+            self.assertIsNotNone(region)
+            for candidate in map(Decimal, ("-1", "5.249999999", "5.25", "6")):
+                self.assertEqual(any(row.contains(candidate) for row in region), candidate < Decimal("5.25"))
+            self.assertEqual(_closest_writer_value(region, Decimal("6")), Decimal("5.249999999"))
 
     def test_representable_examples_respect_precision_and_empty_grid_intervals(self):
         from .wiki_repair_conditions import Interval, example
