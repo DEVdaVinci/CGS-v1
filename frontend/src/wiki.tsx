@@ -177,9 +177,16 @@ function times(from: number | null, until: number | null) {
 
 function findingExplanation(finding: WikiFinding) {
   if (finding.details && 'kind' in finding.details && finding.details.kind === 'temporal_finding_scope') {
-    return finding.details.state === 'conflicting_temporal_evidence'
-      ? 'The recorded temporal declarations cannot hold together. Review their dates, bounds and ordering evidence.'
-      : 'These values can overlap in an admissible history. Review their occurrence bounds and ordering evidence.'
+    if (finding.details.state === 'conflicting_temporal_evidence') {
+      return 'The recorded temporal declarations cannot hold together. Review their dates, bounds and ordering evidence.'
+    }
+    const outcome = finding.code === 'LIFESPAN_CONFLICT' ? 'The recorded end precedes the start.'
+      : finding.code === 'DATE_OUTSIDE_WINDOW' ? 'The exact date is outside the recorded date window.'
+      : finding.code === 'PROBABILITY_OUTSIDE_RANGE' ? 'The success probability is outside the recorded range.'
+      : 'The recorded values conflict.'
+    return outcome + (finding.details.state === 'proven_overlap'
+      ? ' Their periods overlap in every supported history.'
+      : ' Their periods may overlap. Review the occurrence bounds and ordering evidence.')
   }
   const interval = times(finding.from_tick, finding.until_tick)
   const details = finding.details

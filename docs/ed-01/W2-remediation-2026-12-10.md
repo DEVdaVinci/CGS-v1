@@ -186,3 +186,49 @@ the underlying HTTP operation with the 409 and unchanged-canon assertions
 intact. The migration parity check found no outstanding model changes.
 Installed queued-record counts and the versioned upgrade rehearsal remain
 open.
+
+### Integrated save and recovery candidate
+
+Built exact pushed source `eb9cd3ada2d1d7cb7c04694a957eb69dea504d88` as image
+`sha256:5806b99bde007773bf4eda5797ca67a425704f6472dd1fc6908ddcf5e83a67f7`.
+A fresh restricted lab applied through 0077. Django and the runtime fence
+passed, and Chrome loaded the served `index-CYoOMPyb.js`. The competing
+correction, image upload, pin, and legacy map attachment journeys passed.
+The first map run lacked the second synthetic reader. The integrated
+state assessment eventually returned HTTP 200, but twice missed the
+heading's five-second fixture timeout. Using its existing result wait
+for the heading retained the exact content assertions and passed in 20.9 s.
+The failed runs remain in the evidence folder.
+
+The large queue browser scenario stopped at its assumption that the first
+manual retry must already report positive progress. Worker records reached
+all 257 checks and one final publication. The unchanged browser scenario
+still requires a run with the worker schedule controlled as a fixture.
+The first browser test-result trace export was rejected by automatic
+approval review. The retry ran in the isolated lab without trace
+recording.
+
+### Phase 2 — Shared scope and typed evidence, E08 and E09
+
+G05a and the owner's temporal and uncertainty decisions distinguish
+possible overlap from a proven contradiction. The audited editor raised
+a type error comparing numeric and occurrence-backed lifespan scopes.
+All three cross-field finding families now use the same compiled
+half-open interval evidence as canonical history. The product preserves
+possible overlap as a reviewable finding, rejects a new proven conflict
+in strict mode, and permits a flagged save. The previous strict retraction
+test treated possible overlap as a blocking contradiction. The updated case
+keeps the finding and then verifies atomic refusal when new evidence
+proves the overlap. Creation and correction both reject a standing
+interval using the same boundary. The graph keeps occurrence evidence
+and the exact scopes without inventing ticks.
+
+Numeric and occurrence-backed formulas preserve the same quantity domain.
+Classification rechecks capture citation changes even when the selected
+value and check identity remain the same. Archived wire results and prior
+assessments retain their original bytes. The E09 baseline had two failing
+assertions, and seven corrected service cases passed. The integrated
+overlay passed 17 E08/E09 tests, including strict and flag, both lifespan
+entry orders, exact half-open bounds and established numeric and typed
+controls. Explicit intra-event points and instantaneous authoring,
+versioned units and conversions, and browser qualification remain open.

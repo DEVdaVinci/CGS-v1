@@ -41,6 +41,11 @@ def _latest(query, identity):
     return row
 
 
+def _require_distinct_standing_end(assertion, event):
+    if assertion.opened_by_id == event.pk:
+        reject("SAME_EVENT_EMPTY_INTERVAL", "A standing value cannot start and end at the same occurrence boundary.")
+
+
 def write_event_order(wiki, data):
     source = _basis(wiki, data)
     before, after = _event(wiki, data["before_id"]), _event(wiki, data["after_id"])
@@ -129,8 +134,8 @@ def record_canonical_history(wiki, data):
         reject("INVALID_HISTORY_SLOT", "Choose a scalar value or one repeated membership as declared by the field.")
     if mode == "end" and predecessor.value != values["value"]:
         reject("PREDECESSOR_VALUE_MISMATCH", "End the exact recorded predecessor value.")
-    if predecessor and predecessor.opened_by_id == event.pk:
-        reject("SAME_EVENT_EMPTY_INTERVAL", "A standing value cannot both start and end at this occurrence.")
+    if predecessor:
+        _require_distinct_standing_end(predecessor, event)
     if predecessor and predecessor.until_tick is not None and data.get("end_relation") != "same_boundary":
         reject("FINITE_END_RELATION_REQUIRED", "Review and explicitly identify this occurrence as the same recorded ending boundary. Replacing the recorded expiry requires a separate correction.")
     boundary = None
@@ -157,6 +162,8 @@ def correct_event_boundary(wiki, data):
     if previous.assertion.until_tick is not None and data.get("end_relation") != "same_boundary":
         reject("FINITE_END_RELATION_REQUIRED", "Identify the same recorded ending boundary; this operation preserves its numeric declaration.")
     event = _event(wiki, data["event_id"])
+    if data["active"]:
+        _require_distinct_standing_end(previous.assertion, event)
     row = WikiAssertionEventBoundary.objects.create(assertion=previous.assertion, event=event, source=source,
         basis=data["basis"], source_edit=wiki.edit_counter + 1, active=data["active"], supersedes=previous)
     return row.pk, {(previous.assertion.entry_id, previous.assertion.field)}

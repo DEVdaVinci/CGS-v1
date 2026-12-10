@@ -15,7 +15,7 @@ from .drafts import _scoped_read
 from .models import WikiEvent, WikiWorld
 from .wiki import entry_for, reject, wiki_access
 from .wiki_expressions import InvalidExpression, evaluate_expression, validate_expression
-from .wiki_operational_rules import entry_kinds, field_type
+from .wiki_operational_rules import entry_kinds, field_type, operational_domain
 from .wiki_rule_revisions import _rule_bounds
 from .wiki_schema import ENTITY_KINDS, MAX_CLOCK
 from .wiki_schema import FIELDS
@@ -445,7 +445,7 @@ def _project(snapshot, resolution, applicability, diagnostics, revisions):
                 "actual": value, "expected": None, "evidence": evidence, "parents": []}]
     result = {"kind": "result", "version": 1, "frame": snapshot["frame"], "revisions": list(revisions),
         "applicability": applicability, "computation": "complete",
-        "outcome": {"type": snapshot["definition"]["purpose"], "value": value} if applicability != "outside" else None,
+        "outcome": {"type": operational_domain(snapshot["definition"]["purpose"]), "value": value} if applicability != "outside" else None,
         "reasons": reasons, "effects": [], "coverage": "complete",
         "outstanding": [f"{row['code']}: {row['event_id']}" for row in snapshot["outstanding_requirements"]],
         "visible_dependencies": evidence}

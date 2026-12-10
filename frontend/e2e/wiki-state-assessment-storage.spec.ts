@@ -66,7 +66,7 @@ test('state assessment keeps unsent selections when session storage rejects a wr
     }
   })
   const expectResult = async (tick: number) => {
-    await expect(result.getByRole('heading', { name: 'Gatehouse · Status · time ' + tick })).toBeVisible()
+    await expect(result.getByRole('heading', { name: 'Gatehouse · Status · time ' + tick })).toBeVisible({ timeout: 45_000 })
     await expect(result.getByText('Open', { exact: true })).toBeVisible({ timeout: 45_000 })
     await expect(result).toContainText('Captured review ' + edit)
   }

@@ -1,20 +1,14 @@
 """Canonical overlap findings with symbolic scopes, without invented dates."""
 
 from .models import WikiAppliedTransitionEnd, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiWorld
-from .wiki_temporal import TemporalProfileExceeded, SharedPlacement
-from .wiki_temporal_reads import (MAX_RECORDS, _bad_source, _current, _rows, _source, _term,
-    capture_temporal_position_graph, compile_temporal_assertions)
+from .wiki_temporal import MAX_CLOCK, ZERO, TemporalProfileExceeded, UpperBound
+from .wiki_temporal_reads import MAX_RECORDS, _bad_source, _current, _rows, _source, _term
 from .wiki_temporal_source import temporal_visible_source
 from .wiki_work_budget import charge_nodes
 from .services import digest_json
 
 
-def symbolic_overlap_findings(assertions):
-    """Return None for the unchanged numeric path, or explicit scoped findings.
-
-    This internal writer adapter consumes already authorized canonical rows.
-    Conflict needs two incompatible positive records, not absence coverage.
-    """
+def _symbolic_source(assertions):
     if not assertions:
         return None
     identities = [row.pk for row in assertions]
@@ -39,8 +33,49 @@ def symbolic_overlap_findings(assertions):
     seeds = {str(row.opened_by_id) for row in assertions if row.opened_by_id}
     seeds.update(str(row.event_id) for row in boundaries.values() if row.active)
     from .wiki_applied_ends import compile_temporal_source
-    records, declarations, graph, events, orders, point, applied = compile_temporal_source(
+    records, declarations, graph, _, _, point, _ = compile_temporal_source(
         wiki, visible, assertions, anchors, boundaries, seeds, unbound_query=True)
+    return visible, records, declarations, graph, point
+
+
+def _pair_scope(visible, declarations, graph, point, first, second):
+    terms = (*first.validity, *second.validity)
+    # Eliminate the query tick. A history has at least one overlapping tick
+    # exactly when each possible lower bound is at most each upper bound.
+    # Projecting before testing entailment keeps "can intersect" distinct
+    # from "must intersect somewhere", without assigning any event a date.
+    lower = [UpperBound(ZERO, point, 0), *(term for term in terms if term.right == point)]
+    upper = [UpperBound(point, ZERO, MAX_CLOCK), *(term for term in terms if term.left == point)]
+    projected = [UpperBound(start.left, end.right, start.upper + end.upper)
+                 for start in lower for end in upper]
+    decision = graph.conjunction(projected)
+    if decision.state == "refuted":
+        return None
+    identities = {first.identity, second.identity}
+    state = {"conflict": "conflicting_temporal_evidence", "proven": "proven_overlap",
+             "undetermined": "possible_overlap"}[decision.state]
+    return {"kind": "temporal_finding_scope", "version": 1, "source_edit": visible,
+        "graph": graph.snapshot(), "conditions": [_term(term) for term in terms], "state": state,
+        "evidence": sorted(set((*first.evidence, *second.evidence, *decision.evidence))),
+        "declarations": [row for row in declarations if row["id"] in identities]}
+
+
+def symbolic_pair_extent(first, second):
+    """Return a symbolic scope, an empty tuple for disjointness, or None for numeric comparison."""
+    source = _symbolic_source((first, second))
+    if source is None:
+        return None
+    visible, records, declarations, graph, point = source
+    scope = _pair_scope(visible, declarations, graph, point, *records)
+    return (None, None, scope) if scope is not None else ()
+
+
+def symbolic_overlap_findings(assertions):
+    """Compare already authorized positive records whose values compete in a slot."""
+    source = _symbolic_source(assertions)
+    if source is None:
+        return None
+    visible, records, declarations, graph, point = source
     findings = []
     base = graph.conjunction(())
     if base.state == "conflict":
@@ -57,15 +92,9 @@ def symbolic_overlap_findings(assertions):
             charge_nodes()
             if first.value_json == second.value_json:
                 continue
-            terms = (*first.validity, *second.validity)
-            decision = graph.conjunction(terms)
-            if decision.state == "refuted":
+            scope = _pair_scope(visible, declarations, graph, point, first, second)
+            if scope is None:
                 continue
             ids = sorted((first.identity, second.identity))
-            details = {"kind": "temporal_finding_scope", "version": 1, "source_edit": visible,
-                "graph": graph.snapshot(), "conditions": [_term(term) for term in terms],
-                "state": "conflicting_temporal_evidence" if decision.state == "conflict" else "possible_overlap",
-                "evidence": sorted(set((*first.evidence, *second.evidence, *decision.evidence))),
-                "declarations": [row for row in declarations if row["id"] in ids]}
-            findings.append(("canon:" + ":".join(ids), "CANON_CONFLICT", ids, None, None, details))
+            findings.append(("canon:" + ":".join(ids), "CANON_CONFLICT", ids, None, None, scope))
     return findings

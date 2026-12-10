@@ -120,6 +120,35 @@ These families summarize the proposed release scope. The [acceptance checklist](
 
 ## Delivery order and proof
 
+### December W2 authoring integrity design
+
+The author enters from either world home or follows an existing article or
+Timeline link. Use the current CGS sidebar, typography, colors, and
+Read/Build modes. Retain the selected world, date, and origin on a return
+from editing. The design authority is the owner's Wiki pages 1 and 2 for
+Overview, Timeline, Places and Maps, CGS page 2 for Who, Where, and the
+event's effects, and Brainstorm page 2 for the relationship between
+Timeline occurrences and rules. The saved participant role, event venue,
+rule evaluation, and editorial prose remain distinct. [Wiki](https://lucid.app/lucidchart/ad4d3ae5-aac3-48a5-b37e-797dac43c216/edit) · [CGS event design](https://lucid.app/lucidchart/ae7b3ae5-2b64-4cf0-b357-1eb155efddbf/edit) · [CGS 2.0 Brainstorm](https://lucid.app/lucidchart/25b21ff5-3b0f-4b84-9502-3824401bdc43/edit)
+
+| Browser start | Visible behavior to verify | Service and stored evidence |
+| --- | --- | --- |
+| Timeline → saved event → Edit details, or participant article → related event | The audited narrow editor displayed a roster and one subject control per association. The corrected editor shows each saved binding as a distinct row with every role, bound article, rule revision and explicit removal or edit. Keep alternatives and formerly reviewed choices accessible in History. An edit to unrelated prose leaves all bindings intact. | Update explicit associations through the authorized event change service. Preserve the same association ID for an edit, its historical review revisions, and both rosters when two separately valid applications match. Reopen Timeline, participant, rule and source independently. E01, CORE-11, W2-07. |
+| Definitions or owning article → Edit declaration | Show every date bound as an editable term with its inclusivity, identity and source. Show the actual difference before confirming structural edits. Keyboard access follows display order. A no-op neither drops terms nor replaces hidden values with the first control's value. | Persist the complete typed definition in the same revision family. Keep the predecessor unchanged. Compare term arrays, units, source IDs and dependent results before, at and after each boundary. E02, RULE-02 through RULE-04. |
+| Maps or global New entry → create blank map or upload image | Both create the same Map article kind. Rejected strict creation explains its finding and leaves the staged image available for a deliberate retry. A saved map begins with its map and linked places, then reading and authoring tools. In the audited reopened map, several empty rule panels appeared before the map. Preserve the existing pin list and keyboard path. | Both commands pass through the same scoped discovery and policy admission before publishing Map and image linkage. A failed write publishes neither a Map entry nor an image attachment. Reopen exact bytes, map, pins, linked Place, and results. E03, MAP-01 and MAP-04. |
+| Rule, article, Timeline or catalog → search or History | A current modifier remains visible as its history grows. A missing record gets the ordinary unavailable page even in a blank world. A name that cannot be read gets an inline correction prompt with focus retained. Existing ambiguous names stay individually reachable by stable ID. | Separate current projections from historical paging and keep the world and authorization scope in every cursor. Validate visible names while preserving meaningful language-specific joiners and existing IDs. Verify first and later pages, count, and untouched history. E11, E15, F01a. |
+
+Use World Anvil's direct creation and focused templates for the authoring
+entry points and Fandom's linked hierarchy and concise article summary
+for the reader. Use CGS's explicit save and recoverable drafts. At phone
+width, keep the origin and heading above the editor, stack binding or
+term controls in their existing CGS card treatment, and return keyboard
+focus to the initiating link after cancellation. Qualification needs
+the exact saved tuples and terms, the actual screens at phone and
+desktop widths, and Django, PostgreSQL and media readback. Expanded map
+layers, reusable public layouts, and editorial revision comparison
+continue under their existing allocations. [World Anvil creation](https://www.worldanvil.com/learn/article-guides/create-article) · [World Anvil templates](https://www.worldanvil.com/learn/article-guides/article-templates) · [Fandom navigation](https://community.fandom.com/wiki/Help:Navigation) · [Fandom infoboxes](https://community.fandom.com/wiki/Help:Infoboxes)
+
 The [direct-access pass](CGS_W1_Core_Worldbuilding.md#direct-access-from-home-catalogs-and-articles) restores clear entry points for functionality already available within W1. World tools and authorized creation links start from either home. Article navigation opens the matching history section and requests a date only when that read requires one. Catalog type filters use the records already authorized for that view. This adds browser access to the existing save, permission, and history contracts. It gives later catalog and evidence features a consistent entry point without changing any source field, date, or relationship. Verify NAV-01/02/03/06/07/08/09 and the applicable CORE-07/08 flows.
 
 ### W1 workspace revision

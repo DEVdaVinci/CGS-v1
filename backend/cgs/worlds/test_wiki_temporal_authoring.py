@@ -399,7 +399,101 @@ class TemporalAuthoringTests(TransactionTestCase):
             state, _ = read_author_direct_temporal_slot(self.world, self.owner.pk, self.door, "status", source_edit=self.edit + 1, tick=7)
             self.assertEqual(json.loads(state.value_json)["value"], "Locked")
 
-    def test_ordering_refreshes_findings_and_strict_retraction_has_no_partial_effect(self):
+    def test_mixed_lifespan_conflict_preserves_scope_in_both_entry_orders(self):
+        source = self.entry("Chronicle", "source")
+        event = self.apply({"op": "record_event", "name": "Ceremony", "date_precision": "bounded",
+            "tick": None, "start_tick": 4, "end_tick": 6})
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            for reverse, death, policy in ((False, 21, "strict"), (False, 10, "strict"), (True, 10, "flag")):
+                with self.subTest(reverse=reverse, death=death, policy=policy):
+                    person = self.entry("Archivist " + str(self.edit), "person")
+                    birth = {"op": "record_fact", "entry_id": person, "field": "birth_tick", "from_tick": 0, "value": 20}
+                    ending = {"op": "record_canonical_history", "intent": "canonical_history", "basis": "world_authored_canon",
+                        "event_id": event, "entry_id": person, "source_id": source, "field": "death_tick", "value": death,
+                        "persistence": "standing", "declaration": "value"}
+                    first, second = (ending, birth) if reverse else (birth, ending)
+                    initial = self.apply(first)
+                    self.apply({"op": "set_rule_policy", "policy": policy})
+                    head = self.edit
+                    result = self.post(second)
+                    if death == 10 and policy == "strict":
+                        self.assertEqual(result.status_code, 422, result.json())
+                        self.assertEqual(result.json()["field_errors"][0]["code"], "NEW_CONSISTENCY_CONFLICT")
+                        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
+                        self.assertEqual(WikiAssertion.objects.filter(entry_id=person).count(), 1)
+                    else:
+                        self.assertEqual(result.status_code, 200, result.json())
+                        self.edit = result.json()["edit_counter"]
+                        findings = self.article(person)["findings"]
+                        if death == 21:
+                            self.assertEqual(findings, [])
+                        else:
+                            finding, = findings
+                            self.assertEqual(finding["code"], "LIFESPAN_CONFLICT")
+                            self.assertEqual(set(finding["record_ids"]), {initial, result.json()["record_id"]})
+                            self.assertIsNone(finding["from_tick"])
+                            self.assertIsNone(finding["until_tick"])
+                            self.assertEqual(finding["details"]["state"], "proven_overlap")
+                            self.assertIn(event, finding["details"]["evidence"])
+
+    def test_mixed_date_and_probability_ranges_report_only_overlapping_evidence(self):
+        source = self.entry("Chronicle", "source")
+        event = self.apply({"op": "record_event", "name": "Ceremony", "date_precision": "bounded",
+            "tick": None, "start_tick": 4, "end_tick": 6})
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            for kind, expected_field, exact, range_field, limits, code in (
+                ("person", "birth_tick", 9, "birth_window", "4:8", "DATE_OUTSIDE_WINDOW"),
+                ("context", "context_probability", "0.6", "context_probability_range", "0.7:0.9", "PROBABILITY_OUTSIDE_RANGE"),
+            ):
+                for until, certainty in ((4, None), (5, "possible_overlap"), (7, "proven_overlap")):
+                    with self.subTest(field=expected_field, until=until):
+                        subject = self.entry(f"Chronicle {kind} {until}", kind)
+                        reference = self.fact(subject, expected_field, exact, 0, until_tick=until)
+                        declaration = self.apply({"op": "record_canonical_history", "intent": "canonical_history",
+                            "basis": "world_authored_canon", "event_id": event, "entry_id": subject, "source_id": source,
+                            "field": range_field, "value": limits, "persistence": "standing", "declaration": "value"})
+                        results = self.article(subject)["findings"]
+                        if certainty is None:
+                            self.assertEqual(results, [])
+                        else:
+                            finding, = results
+                            self.assertEqual(finding["code"], code)
+                            self.assertEqual(set(finding["record_ids"]), {reference, declaration})
+                            self.assertEqual(finding["details"]["state"], certainty)
+                            self.assertIsNone(finding["from_tick"])
+
+    def test_same_standing_boundary_is_rejected_on_creation_and_correction(self):
+        door = self.entry("Door")
+        source = self.entry("Chronicle", "source")
+        opening = self.apply({"op": "record_event", "name": "Opening", "tick": 2})
+        closing = self.apply({"op": "record_event", "name": "Closing", "tick": 8})
+        base = {"op": "record_canonical_history", "intent": "canonical_history", "basis": "world_authored_canon",
+            "event_id": opening, "entry_id": door, "source_id": source, "field": "status", "value": "Open",
+            "persistence": "standing", "declaration": "value"}
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            fact = self.apply(base)
+            end = {**base, "declaration": "end", "end_assertion_id": fact}
+            impossible = self.post(end)
+            self.assertEqual(impossible.status_code, 422, impossible.json())
+            self.assertEqual(impossible.json()["field_errors"][0]["code"], "SAME_EVENT_EMPTY_INTERVAL")
+            boundary = self.apply({**end, "event_id": closing})
+            change = {"op": "correct_event_boundary", "intent": "canonical_history", "basis": "world_authored_canon",
+                "source_id": source, "revision_id": boundary, "event_id": opening, "active": True}
+            for policy in ("strict", "flag"):
+                with self.subTest(policy=policy):
+                    refused = self.post({**change, "policy": policy})
+                    self.assertEqual(refused.status_code, 422, refused.json())
+                    self.assertEqual(refused.json()["field_errors"][0]["code"], "SAME_EVENT_EMPTY_INTERVAL")
+            self.assertEqual(WikiAssertionEventBoundary.objects.filter(assertion_id=fact).count(), 1)
+            self.assertEqual(str(WikiAssertionEventBoundary.objects.get(pk=boundary).event_id), closing)
+            self.apply({**change, "event_id": closing, "active": False})
+            self.assertTrue(WikiAssertionEventBoundary.objects.filter(pk=boundary, active=True).exists())
+            self.assertTrue(WikiAssertionEventBoundary.objects.filter(supersedes_id=boundary, active=False).exists())
+
+    def test_strict_ordering_preserves_uncertainty_and_rejects_new_proven_conflict(self):
         self.door = self.entry("Door")
         self.source = self.entry("Canonical account", "source")
         self.fact(self.door, "status", "Closed", until_tick=5)
@@ -413,18 +507,25 @@ class TemporalAuthoringTests(TransactionTestCase):
             def conflicts():
                 return WikiFinding.objects.filter(entry_id=self.door, code="CANON_CONFLICT", resolved_at_edit__isnull=True)
             self.assertEqual(conflicts().count(), 1)
+            self.assertEqual(conflicts().get().details["state"], "possible_overlap")
             order = self.apply({**base, "op": "record_event_order", "before_id": cutoff, "after_id": opening})
             self.assertFalse(conflicts().exists())
             retract = {**base, "op": "record_event_order", "before_id": cutoff, "after_id": opening,
                 "revision_id": order, "active": False, "policy": "strict"}
+            self.apply(retract)
+            finding = conflicts().get()
+            self.assertEqual(finding.details["state"], "possible_overlap")
+            confirm = {**base, "op": "record_event_order", "before_id": opening, "after_id": cutoff, "policy": "strict"}
             before = self.edit, MutationReceipt.objects.filter(world_id=self.world).count()
-            response = self.post(retract)
+            response = self.post(confirm)
             self.assertEqual((response.status_code, response.json()["code"]), (422, "VALIDATION_FAILED"))
             self.assertEqual(response.json()["field_errors"][0]["code"], "NEW_CONSISTENCY_CONFLICT")
             self.assertEqual(before, (WikiWorld.objects.get(pk=self.world).edit_counter, MutationReceipt.objects.filter(world_id=self.world).count()))
-            self.assertFalse(conflicts().exists())
-            self.apply({**retract, "policy": "flag"})
-            self.assertEqual(conflicts().count(), 1)
+            self.assertEqual(conflicts().get().details["state"], "possible_overlap")
+            self.apply({**confirm, "policy": "flag"})
+            proven = conflicts().get()
+            self.assertEqual(proven.pk, finding.pk)
+            self.assertEqual(proven.details["state"], "proven_overlap")
 
     def test_order_retraction_rechecks_joint_hierarchy_before_accepting_a_cycle(self):
         a, b = self.entry("Court"), self.entry("Hall")

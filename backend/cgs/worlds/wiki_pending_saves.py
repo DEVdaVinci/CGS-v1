@@ -372,7 +372,7 @@ def store_validation_batch(work_id, generation, receipt_id, outputs, cursor, con
 
 
 def publish_pending_save(work_id, generation, receipt_id):
-    from .wiki_writes import apply_candidate, finish_candidate
+    from .wiki_writes import apply_candidate, blocking_findings, finish_candidate
     with transaction.atomic(), activating_generation(work_id):
         initial = WikiRuleWork.objects.get(pk=work_id)
         world = World.objects.select_for_update().get(pk=initial.wiki_id)
@@ -385,7 +385,7 @@ def publish_pending_save(work_id, generation, receipt_id):
         from .wiki_temporal_responses import require_current_response_generation
         require_current_response_generation(work)
         command = work.payload["request"]["command"]
-        prior = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).values_list("pk", flat=True))
+        prior = set(blocking_findings(wiki).values_list("pk", flat=True))
         from .wiki_temporal_source import proposed_temporal_source
         with proposed_temporal_source(wiki.pk, wiki.edit_counter):
             with candidate_ids(work.payload["seed"]), prepared_discovery(), prepared_responses("publish"):

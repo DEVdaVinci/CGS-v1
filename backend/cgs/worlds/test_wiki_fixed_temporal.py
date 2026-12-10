@@ -86,6 +86,100 @@ class FixedTemporalConsumerTests(TransactionTestCase):
                 blocked = self.post(command)
                 self.assertEqual((blocked.status_code, blocked.json()["code"]), (503, "HISTORY_AUTHORING_UNAVAILABLE"))
 
+    def save_domain_read(self, owner, source, purpose, domain, subject_kind, field):
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": purpose, "result_domain": domain,
+            "registry": RATING_REGISTRY_V1, "source": [{"id": source, "kind": "source"}], "roles": {"subject": subject_kind},
+            "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]},
+            "expression": call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value=field))}
+        return self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+            "definition": definition, "policy": "flag"})
+
+    def test_numeric_and_occurrence_backed_formula_have_the_same_quantity_domain(self):
+        source = self.entry("Scale ledger", "source")
+        correction = self.entry("Verified scale report", "source")
+        owner = self.entry("Cargo formula", "requirement")
+        direct, historical = [self.entry(name, "item") for name in ("Numeric parcel", "Occurrence parcel")]
+        self.fact(direct, "mass_kg", "25", citation_id=source)
+        occurrence = self.apply({"op": "record_event", "name": "Weighing", "date_precision": "bounded",
+            "tick": None, "start_tick": 4, "end_tick": 6})
+        revision = self.save_domain_read(owner, source, "formula", "quantity", "item", "mass_kg")
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            basis = {"basis": "world_authored_canon", "source_id": source, "entry_id": historical, "field": "mass_kg"}
+            fact = self.apply({**basis, "op": "record_canonical_history", "intent": "canonical_history",
+                "event_id": occurrence, "value": "25", "declaration": "value", "persistence": "standing"})
+            self.apply({**basis, "op": "record_history_coverage", "selection": "slot", "scope": "all_producers",
+                "initial_state_complete": True, "from": {"kind": "tick", "tick": 0}, "through": {"kind": "tick", "tick": 12}})
+            command = {"op": "record_rule_evaluation", "revision_id": revision, "tick": 10}
+            direct_id = self.apply({**command, "subject_id": direct, "policy": "strict"})
+            flagged_id = self.apply({**command, "subject_id": historical, "policy": "flag"})
+            strict = self.post({**command, "subject_id": historical, "policy": "strict"})
+            self.assertEqual(strict.status_code, 200, strict.json())
+            self.edit = strict.json()["edit_counter"]
+            strict_id = strict.json()["record_id"]
+            expected = {"type": "quantity", "value": {"kind": "quantity", "unit": "kg", "decimal": "25"}}
+            for identity in (direct_id, flagged_id, strict_id):
+                with self.subTest(evaluation=identity):
+                    evaluation = WikiRuleEvaluation.objects.get(pk=identity)
+                    self.assertEqual(evaluation.result["outcome"], expected)
+                    self.assertTrue(rule_validator("Result").is_valid(evaluation.result), evaluation.result)
+                    self.assertEqual(evaluation.result["effects"], [])
+                    response = self.browser.get(self.path + "/evaluations/" + identity)
+                    self.assertEqual(response.status_code, 200, response.json())
+                    self.assertEqual(response.json()["evaluation"]["status"], "calculated")
+                    self.assertEqual(response.json()["evaluation"]["result"]["outcome"], expected)
+
+            flagged = WikiRuleEvaluation.objects.get(pk=flagged_id)
+            capture = deepcopy(flagged.snapshots)
+            # Restore only the legacy wire shape for this synthetic historical evaluation.
+            old_result = deepcopy(flagged.result)
+            old_result["outcome"]["type"] = "formula"
+            WikiRuleEvaluation.objects.filter(pk=flagged_id).update(result=old_result)
+            self.apply({"op": "correct_fact", "assertion_id": fact, "value": "25", "citation_id": correction})
+            current = WikiRuleEvaluation.objects.filter(check_id=flagged.check_id).latest("source_edit")
+            self.assertNotEqual(current.pk, flagged.pk)
+            self.assertEqual(current.result["outcome"], expected)
+            flagged.refresh_from_db()
+            self.assertEqual((flagged.result, flagged.snapshots), (old_result, capture))
+            archived = self.browser.get(self.path + "/evaluations/" + flagged_id)
+            self.assertEqual(archived.status_code, 200, archived.json())
+            self.assertEqual(archived.json()["evaluation"]["status"], "unresolved")
+            self.assertEqual(archived.json()["evaluation"]["result"], old_result)
+
+    def test_fixed_classification_keeps_evidence_on_citation_only_change_and_reopen(self):
+        owner = self.entry("Birthplace classification", "requirement")
+        source, correction = [self.entry(name, "source") for name in ("Birth register", "Documented correction")]
+        person = self.entry("Archivist", "person")
+        origin = self.entry("Ridge")
+        fact = self.fact(person, "birthplace", origin, citation_id=source)
+        revision = self.save_domain_read(owner, source, "classification", "classification", "character", "birthplace")
+        original_id = self.apply({"op": "record_rule_evaluation", "revision_id": revision,
+            "subject_id": person, "tick": 10, "policy": "strict"})
+        expected = {"type": "classification", "value": {"kind": "ref", "ref": {"id": origin, "kind": "place"}}}
+        original = WikiRuleEvaluation.objects.get(pk=original_id)
+        self.assertEqual(original.result["outcome"], expected)
+        self.assertEqual(original.result["effects"], [])
+        self.assertEqual(original.result["visible_dependencies"], [{"id": fact, "kind": "assertion"}])
+        self.assertEqual([(row["id"], row["citation_id"]) for row in original.snapshots], [(fact, source)])
+
+        self.apply({"op": "correct_fact", "assertion_id": fact, "value": origin, "citation_id": correction})
+        current = WikiRuleEvaluation.objects.filter(check_id=original.check_id).latest("source_edit")
+        self.assertNotEqual(current.pk, original.pk)
+        self.assertEqual(current.source_edit, self.edit)
+        self.assertEqual(current.result["outcome"], expected)
+        self.assertEqual(current.result["visible_dependencies"], original.result["visible_dependencies"])
+        self.assertEqual([(row["id"], row["citation_id"]) for row in current.snapshots], [(fact, correction)])
+
+        self.apply({"op": "correct_fact", "assertion_id": fact, "value": origin, "citation_id": correction})
+        self.assertEqual(WikiRuleEvaluation.objects.filter(check_id=original.check_id).count(), 2)
+        for evaluation, citation in ((original, source), (current, correction)):
+            response = self.browser.get(self.path + "/evaluations/" + str(evaluation.pk))
+            self.assertEqual(response.status_code, 200, response.json())
+            saved = response.json()["evaluation"]
+            self.assertEqual(saved["status"], "classified")
+            self.assertEqual(saved["result"]["outcome"], expected)
+            self.assertEqual([(row["id"], row["citation_id"]) for row in saved["snapshots"]], [(fact, citation)])
+
     def test_mixed_joint_scalar_and_complete_numeric_lookup_keep_the_scoped_certificate_meaning(self):
         command = self.corpus()
         hall = self.entry("Hall")

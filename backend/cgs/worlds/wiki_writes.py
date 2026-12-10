@@ -805,6 +805,11 @@ def _claim_findings(entry_id, field):
 
 
 def _overlap_interval(first, second):
+    from .wiki_temporal_findings import symbolic_pair_extent
+
+    symbolic = symbolic_pair_extent(first, second)
+    if symbolic is not None:
+        return symbolic
     start = max(first.from_tick, second.from_tick)
     end = min((tick for tick in (first.until_tick, second.until_tick) if tick is not None), default=None)
     return (start, end) if end is None or start < end else None
@@ -814,9 +819,19 @@ def _date_bounds(fact):
     return (fact.value, fact.value) if type(fact.value) is int else date_window_bounds(fact.value)
 
 
+def _finding_assertions(entry_id, **field_lookup):
+    from django.db.models import Exists, OuterRef
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
+
+    return WikiAssertion.objects.filter(entry_id=entry_id, **field_lookup).annotate(
+        _wiki_temporal_boundary_present=(Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))
+    ).order_by("from_tick", "id")
+
+
 def _lifespan_findings(entry_id, field, endings):
     start_field = LIFESPAN_START_FIELDS[EXACT_DATE_FIELDS.get(field, field)]
-    starts = list(WikiAssertion.objects.filter(entry_id=entry_id, field__in=(start_field, DATE_WINDOW_FIELDS[start_field])))
+    starts = list(_finding_assertions(entry_id, field__in=(start_field, DATE_WINDOW_FIELDS[start_field])))
     for start in starts:
         start_bounds = _date_bounds(start)
         if start_bounds is None:
@@ -828,7 +843,7 @@ def _lifespan_findings(entry_id, field, endings):
 
 
 def _date_window_findings(entry_id, field, windows):
-    dates = list(WikiAssertion.objects.filter(entry_id=entry_id, field=EXACT_DATE_FIELDS[field]))
+    dates = list(_finding_assertions(entry_id, field=EXACT_DATE_FIELDS[field]))
     for window in windows:
         bounds = date_window_bounds(window.value)
         if bounds is None:
@@ -839,7 +854,7 @@ def _date_window_findings(entry_id, field, windows):
 
 
 def _probability_range_findings(entry_id, ranges):
-    estimates = list(WikiAssertion.objects.filter(entry_id=entry_id, field="context_probability"))
+    estimates = list(_finding_assertions(entry_id, field="context_probability"))
     for limits in ranges:
         lower, upper = probability_range_bounds(limits.value)
         for estimate in estimates:
@@ -851,8 +866,6 @@ def _probability_range_findings(entry_id, ranges):
 
 
 def _refresh_findings(affected, edit_counter):
-    from django.db.models import Exists, OuterRef
-    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
     related_lifespan_ends = {
         (entry_id, end)
         for entry_id, field in affected
@@ -864,10 +877,7 @@ def _refresh_findings(affected, edit_counter):
     probability_ranges = {(entry_id, "context_probability_range") for entry_id, field in affected
                           if field == "context_probability"}
     for entry_id, field in sorted(affected | related_lifespan_ends | date_windows | probability_ranges):
-        assertions = list(WikiAssertion.objects.filter(entry_id=entry_id, field=field).annotate(
-            _wiki_temporal_boundary_present=(Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
-                Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))
-        ).order_by("from_tick", "id"))
+        assertions = list(_finding_assertions(entry_id, field=field))
         open_keys = []
         slots = defaultdict(list)
         for assertion in assertions:
@@ -949,6 +959,12 @@ def apply_candidate(wiki, command, account_id):
     return record_id, affected
 
 
+def blocking_findings(wiki):
+    return WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).exclude(
+        details__contains={"kind": "temporal_finding_scope", "state": "possible_overlap"},
+    )
+
+
 def finish_candidate(wiki, command, record_id, affected, prior_findings):
     from .wiki_temporal_runtime import require_history_runtime
     require_history_runtime(command)
@@ -964,9 +980,7 @@ def finish_candidate(wiki, command, record_id, affected, prior_findings):
     if command["op"] == "apply_operational_repair":
         from .wiki_operational_repairs import finalize_operational_repair
         reviewed_findings = prior_findings | finalize_operational_repair(wiki, record_id)
-    if command.get("policy", wiki.rule_policy) == "strict" and WikiFinding.objects.filter(
-        entry__wiki=wiki, resolved_at_edit__isnull=True,
-    ).exclude(pk__in=reviewed_findings).exists():
+    if command.get("policy", wiki.rule_policy) == "strict" and blocking_findings(wiki).exclude(pk__in=reviewed_findings).exists():
         reject("NEW_CONSISTENCY_CONFLICT", "Resolve the introduced consistency finding or explicitly save with a flag.")
     wiki.save(update_fields=["edit_counter"])
 
@@ -1026,7 +1040,7 @@ def _save_immediate(world_id, account_id, request_key, payload):
             with proposed_temporal_source(wiki.pk, wiki.edit_counter):
                 before = before_change(wiki, command)
                 selected_policy = command.get("policy", wiki.rule_policy)
-                prior_findings = set(WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True)
+                prior_findings = set(blocking_findings(wiki)
                                      .values_list("pk", flat=True)) if selected_policy == "strict" else set()
                 with stage("apply_candidate"):
                     record_id, affected = apply_candidate(wiki, command, account_id)

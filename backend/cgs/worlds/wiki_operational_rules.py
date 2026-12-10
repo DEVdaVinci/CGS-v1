@@ -15,6 +15,7 @@ from .wiki_schema import ACTORS, ENTITY_KINDS, FIELDS, MEASURED_FIELDS
 FIXED_UNITS = {"mass_kg": "kg", "height_cm": "cm", "width_cm": "cm", "length_cm": "cm", "actual_rating": "rating_level"}
 FIXED_OPERATIONAL_PURPOSES = ("compliance", "feasibility", "classification", "formula")
 OPERATIONAL_PURPOSES = (*FIXED_OPERATIONAL_PURPOSES, "decision", "progression")
+CAPTURED_READ_PURPOSES = ("classification", "formula")
 
 
 def operational_domain(purpose):
@@ -172,7 +173,7 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
     if definition["registry"] == TEMPORAL_REGISTRY_V1:
         return temporal_operational_result(world_id, account_id, definition, bindings, frame, revisions)
     from .wiki_fixed_temporal import NeedsJointFixedRead
-    captured_reads = {} if definition["purpose"] == "formula" else None
+    captured_reads = {} if definition["purpose"] in CAPTURED_READ_PURPOSES else None
     try:
         value, reasons, dependencies, applicability = evaluate_operational(
             world_id, account_id, definition, bindings, frame["time"]["terms"][0]["tick"], frame["source_edit"],
@@ -309,7 +310,7 @@ def _evaluate_and_save_check(wiki, revision, subject, tick, policy, account_id, 
         "canonical_temporal_expression_snapshot", "canonical_authority_question_snapshot", "continuity_assessment")
     if (temporal or joint_capture) and previous and not root_placeholder:
         unchanged = _same_temporal_check(previous, result, snapshots, dependencies)
-    elif unchanged and definition["purpose"] == "formula":
+    elif unchanged and definition["purpose"] in CAPTURED_READ_PURPOSES:
         unchanged = previous.snapshots == snapshots
     if unchanged:
         return previous
