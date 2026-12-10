@@ -542,20 +542,23 @@ def evaluate_action_numeric(world_id, account_id, definition, bindings, tick, ex
                 raise resource_unavailable()
         grant = WikiLearnedAbility.objects.filter(character_id=bindings["holder"]["id"],
                 ability_id=definition["entry"], learned_at__lte=tick).first()
-        check = grant.evaluations.order_by("-source_edit").first() if grant else None
         code, allowed = None, False
         if grant and grant.ended_at is not None and tick >= grant.ended_at:
             code = "ACCESS_ENDED"
-        elif grant is None or (check and check.status == "failed"):
+        elif grant is None:
             code = "GRANT_REQUIRED"
-        elif check and check.status == "unresolved":
-            code, allowed = "GRANT_UNRESOLVED", None
-        if code is None:
-            from .wiki_retention import retention_assessment
-            _, retention_status = retention_assessment(grant, tick)
-            if retention_status in ("failed", "unresolved"):
-                code = "RETENTION_REQUIREMENT_FAILED" if retention_status == "failed" else "RETENTION_UNRESOLVED"
-                allowed = False if retention_status == "failed" else None
+        else:
+            from .wiki_grant_evidence import current_grant_phase
+            acquisition = current_grant_phase(wiki, grant, "acquisition", grant.learned_at)
+            if acquisition.status == "failed":
+                code = "GRANT_REQUIRED"
+            elif acquisition.status == "unresolved":
+                code, allowed = "GRANT_UNRESOLVED", None
+            else:
+                retention = current_grant_phase(wiki, grant, "retention", tick)
+                if retention.status in ("failed", "unresolved"):
+                    code = "RETENTION_REQUIREMENT_FAILED" if retention.status == "failed" else "RETENTION_UNRESOLVED"
+                    allowed = False if retention.status == "failed" else None
         from .wiki_fixed_temporal import world_has_history
         history_guard = temporal_guard and world_has_history(wiki)
         if history_guard and grant:

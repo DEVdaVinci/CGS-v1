@@ -6,7 +6,10 @@ Opened on 10 December 2026 under the owner's approved six-phase assignment. W2
 qualification is open. Release, installed verification of a corrected build,
 and W3 each require the owner's separate decision. The baseline audit in
 `Audits/W2-Lab-20261210` remains the evidence of record for the original
-findings. New evidence belongs in `Audits/W2-Remediation-20261210`.
+findings. Early synthetic evidence is in `Audits/W2-Remediation-20261210`.
+On 10 December the owner directed that subsequent evidence and installed
+preservation records stay in local protected storage. The handoff links
+that local evidence directly.
 
 The approved goal supersedes the proposal-only authorization language in
 `Plan.html`. It also supersedes the release conclusion in the older
@@ -232,3 +235,19 @@ overlay passed 17 E08/E09 tests, including strict and flag, both lifespan
 entry orders, exact half-open bounds and established numeric and typed
 controls. Explicit intra-event points and instantaneous authoring,
 versioned units and conversions, and browser qualification remain open.
+
+### Phase 2 — Current acquisition and retention evidence, E17
+
+Owner decisions 5 and 8 and X01b separate stored actor knowledge from
+live proof. Current disclosure, new teaching, numeric activation and
+retention share a stored-evidence check. It distinguishes a rule-free
+grant, a verified outside-effective result, and a current generation
+with missing or unsupported evidence. Existing lessons reopen as the
+captured assessment. Later world corrections cannot rewrite them.
+
+Nine corrected-only disposable PostgreSQL tests passed, covering exact
+scoped teaching, rule-free and outside-effective controls, generation
+and proof absence, unsupported retention proof, immutable earlier
+lessons, and current activation. Article summaries, broad exposure of
+historical lessons, query cost, and integrated browser verification remain
+open.

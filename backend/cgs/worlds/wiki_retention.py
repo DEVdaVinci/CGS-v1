@@ -1,6 +1,6 @@
 """Immutable continuing-eligibility intervals, independent of acquisition."""
 
-from .models import WikiAssertion, WikiQuestAward, WikiRetentionEvaluation, WikiRuleRevision
+from .models import WikiAssertion, WikiQuestAward, WikiRetentionEvaluation, WikiRuleRevision, WikiWorld
 from .wiki import reject
 from .wiki_grant_evaluations import blocks_rating_save, evaluate_grant_rules
 from .wiki_rule_revisions import _rule_bounds
@@ -8,18 +8,12 @@ from .wiki_schema import MAX_CLOCK
 from heapq import merge
 from itertools import groupby
 from .wiki_work_budget import charge_nodes
-from django.db.models import Q
+from .wiki_grant_evidence import current_grant_phase
 
 
 def retention_assessment(grant, tick):
-    newest = grant.retention_evaluations.only("source_edit").order_by("-source_edit").first()
-    if newest is None:
-        required = WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id, definition__purpose="retention").exists()
-        return None, "unresolved" if required else "outside"
-    selected = grant.retention_evaluations.filter(
-        Q(until_tick__isnull=True) | Q(until_tick__gt=tick), source_edit=newest.source_edit, from_tick__lte=tick,
-    ).only("id", "status", "source_edit", "from_tick", "until_tick", "temporal_proof_id").order_by("-from_tick").first()
-    return selected, selected.status if selected is not None else "unresolved"
+    assessment = current_grant_phase(WikiWorld.objects.get(pk=grant.character.wiki_id), grant, "retention", tick)
+    return assessment.evaluation, assessment.status
 
 
 def retention_at(grant, tick):

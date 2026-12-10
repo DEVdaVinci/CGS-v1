@@ -125,6 +125,73 @@ class ActorActivationTests(TransactionTestCase):
         different_time = self.preview(self.request(learned_by=6, tick=1))
         self.assertEqual(different_time["reasons"][0]["code"], "GRANT_KNOWLEDGE_REQUIRED")
 
+    def test_missing_acquisition_projection_stays_unresolved_without_rewriting_a_lesson(self):
+        from .models import WikiGrantEvaluation
+        from .wiki_grant_knowledge import capture_grant_assessment
+
+        previous = self.teach_assessment(5)
+        retained = deepcopy(WikiArtifactObservation.objects.get(pk=previous).snapshot)
+        receipt_count = MutationReceipt.objects.filter(world_id=self.world).count()
+        head = WikiGrantEvaluation.objects.filter(grant=self.grant).latest("source_edit")
+        # Model an incomplete synthetic restore while retaining the expected generation metadata.
+        head.delete()
+
+        _, internal = capture_grant_assessment(WikiWorld.objects.get(pk=self.world), self.grant.pk, 0)
+        self.assertEqual(internal["_audit"]["acquisition_evidence"], "generation_unavailable")
+        preview = self.disclosure()
+        self.assertEqual((preview["disclosure"]["acquisition"], preview["disclosure"]["status"]),
+            ("unresolved", "unresolved"))
+        self.assertNotIn("_audit", str(preview))
+        self.assertEqual(MutationReceipt.objects.filter(world_id=self.world).count(), receipt_count)
+        self.assertEqual(WikiArtifactObservation.objects.get(pk=previous).snapshot, retained)
+
+        lesson = self.teach_assessment(6, supersedes=previous)
+        self.assertEqual(WikiArtifactObservation.objects.get(pk=lesson).snapshot["status"], "unresolved")
+        result = self.preview(self.request(learned_by=6))
+        self.assertEqual(result["outcome"]["value"]["kind"], "unknown")
+        self.assertEqual(result["effects"], [])
+        self.assertEqual(self.preview(self.request(learned_by=5))["outcome"]["value"], {"kind": "boolean", "value": False})
+        self.assertEqual(WikiArtifactObservation.objects.get(pk=previous).snapshot, retained)
+
+        from .wiki_action_composition import evaluate_action
+        use = self.grant.ability.rule_families.get(revisions__definition__purpose="use").revisions.get()
+        allowed, code, _, effects, _, _ = evaluate_action(self.world, self.owner.pk, use.definition,
+            {"holder": {"id": self.holder, "kind": "character"}}, 0, self.edit)
+        self.assertEqual((allowed, code, effects), (None, "GRANT_UNRESOLVED", []))
+
+    def test_grant_phase_preserves_rule_free_and_outside_effective_controls(self):
+        from .models import WikiGrantEvaluation
+        from .wiki_grant_evidence import current_grant_phase
+
+        ability = self.entry("Unregulated ability", "ability")
+        identity = self.apply({"op": "record_learned_ability", "ability_id": ability, "character_id": self.holder,
+            "learned_at": 0, "policy": "strict"})
+        grant = WikiLearnedAbility.objects.get(pk=identity)
+        wiki = WikiWorld.objects.get(pk=self.world)
+        assessment = current_grant_phase(wiki, grant, "acquisition", 0)
+        self.assertEqual((assessment.evaluation, assessment.status, assessment.availability), (None, "outside", "rule_free"))
+
+        prospective = deepcopy(self.definition)
+        prospective.update(entry=ability, family=str(uuid4()), effective={"kind": "constraints",
+            "terms": [{"kind": "lower", "tick": 12, "inclusive": True}]})
+        self.apply({"op": "save_definition_revision", "version": 1, "definition": prospective,
+            "supersedes": None, "policy": "strict"})
+        wiki.refresh_from_db()
+        current = current_grant_phase(wiki, grant, "acquisition", 0)
+        self.assertEqual((current.status, current.availability), ("outside", "verified"))
+        self.assertIsNotNone(current.evaluation)
+
+        pending = WikiRuleWork.objects.create(wiki=wiki, principal=self.owner, kind="save_validation", state="pending",
+            source_edit=wiki.edit_counter + 1, expected_edit=wiki.edit_counter)
+        WikiGrantEvaluation.all_objects.create(grant=grant, learned_at=0, source_edit=pending.source_edit,
+            status="failed", rules=[], publication=pending)
+        pending_assessment = current_grant_phase(wiki, grant, "acquisition", 0)
+        self.assertEqual((pending_assessment.evaluation, pending_assessment.status), (current.evaluation, "outside"))
+
+        WikiGrantEvaluation.objects.filter(pk=current.evaluation.pk).update(status="new_fixture")
+        unsupported = current_grant_phase(wiki, grant, "acquisition", 0)
+        self.assertEqual((unsupported.status, unsupported.availability), ("unresolved", "unsupported"))
+
     def test_disclosure_preview_is_small_read_only_and_save_requires_the_reviewed_digest(self):
         before = self.canon()
         with CaptureQueriesContext(connection) as queries:

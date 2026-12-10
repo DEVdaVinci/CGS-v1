@@ -5,6 +5,7 @@ from .drafts import _scoped_read
 from .models import WikiArtifactObservation, WikiLearnedAbility, WikiWorld
 from .services import digest_json
 from .wiki import entry_for, reject, wiki_access
+from .wiki_grant_evidence import current_grant_phase
 from .wiki_work_budget import charge_nodes
 
 
@@ -34,10 +35,10 @@ def capture_grant_assessment(wiki, grant_id, tick):
         "id", "character_id", "ability_id", "learned_at", "ended_at").first()
     if grant is None:
         raise resource_unavailable()
-    acquisition = grant.evaluations.order_by("-source_edit").values("id", "status", "temporal_proof_id").first()
-    from .wiki_retention import retention_assessment
-    retention, retention_status = retention_assessment(grant, tick)
-    acquisition_status = acquisition["status"] if acquisition else "outside"
+    acquisition_phase = current_grant_phase(wiki, grant, "acquisition", grant.learned_at)
+    retention_phase = current_grant_phase(wiki, grant, "retention", tick)
+    acquisition, retention = acquisition_phase.evaluation, retention_phase.evaluation
+    acquisition_status, retention_status = acquisition_phase.status, retention_phase.status
     statuses = {acquisition_status, retention_status}
     status = "failed" if "failed" in statuses else "unresolved" if statuses - {"passed", "outside"} else "passed"
     reason = "GRANT_ASSESSMENT_" + status.upper()
@@ -49,9 +50,10 @@ def capture_grant_assessment(wiki, grant_id, tick):
         "ability": str(grant.ability_id), "acquired_at": grant.learned_at, "ended_at": grant.ended_at,
         "assessment_tick": tick, "acquisition": acquisition_status, "retention": retention_status,
         "status": status, "reason": reason, "_audit": {
-            "acquisition_evaluation": str(acquisition["id"]) if acquisition else None,
+            "acquisition_evidence": acquisition_phase.availability, "retention_evidence": retention_phase.availability,
+            "acquisition_evaluation": str(acquisition.pk) if acquisition else None,
             "retention_evaluation": str(retention.pk) if retention else None,
-            "acquisition_proof": str(acquisition["temporal_proof_id"]) if acquisition and acquisition["temporal_proof_id"] else None,
+            "acquisition_proof": str(acquisition.temporal_proof_id) if acquisition and acquisition.temporal_proof_id else None,
             "retention_proof": str(retention.temporal_proof_id) if retention and retention.temporal_proof_id else None}}
     return grant, snapshot
 

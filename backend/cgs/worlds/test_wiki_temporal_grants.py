@@ -324,6 +324,32 @@ class TemporalGrantTests(TransactionTestCase):
             stranger, _ = self.sign_in(fixtures.provision("grant-proof-stranger"))
             self.assertEqual(stranger.get(endpoint).status_code, 404)
 
+    def test_retention_disclosure_distinguishes_missing_and_unsupported_temporal_proof(self):
+        from .models import WikiRetentionEvaluation
+        from .wiki_grant_evidence import current_grant_phase
+        from .wiki_grant_knowledge import capture_grant_assessment
+
+        with self.runtime() as (admin, previous, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            self.corpus()
+            grant = self.grant(self.definition("retention"), 0)
+            wiki = WikiWorld.objects.get(pk=self.world)
+            phase = current_grant_phase(wiki, grant, "retention", 8)
+            self.assertEqual((phase.status, phase.availability), ("passed", "verified"))
+            proof = phase.evaluation.temporal_proof
+            self.assertIsNotNone(proof)
+
+            WikiRetentionEvaluation.objects.filter(pk=phase.evaluation.pk).update(temporal_proof=None)
+            unavailable = current_grant_phase(wiki, grant, "retention", 8)
+            self.assertEqual((unavailable.status, unavailable.availability), ("unresolved", "proof_unavailable"))
+
+            WikiRetentionEvaluation.objects.filter(pk=phase.evaluation.pk).update(temporal_proof=proof)
+            type(proof).objects.filter(pk=proof.pk).update(profile="unsupported-fixture-profile")
+            unknown_profile = current_grant_phase(wiki, grant, "retention", 8)
+            self.assertEqual((unknown_profile.status, unknown_profile.availability), ("unresolved", "unsupported"))
+            _, disclosure = capture_grant_assessment(wiki, grant.pk, 8)
+            self.assertEqual((disclosure["retention"], disclosure["status"]), ("unresolved", "unresolved"))
+
     def test_a_gap_in_the_selected_retention_generation_never_falls_through_to_an_earlier_pass(self):
         with self.runtime() as (admin, previous, retired):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
