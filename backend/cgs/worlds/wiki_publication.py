@@ -28,7 +28,7 @@ SECTIONS = ("parents", "records", "updates", "contexts")
 
 def capture_publication_header(wiki, command, record_id):
     from .wiki_pending_saves import capture_outputs
-    root = {"create_entry": WikiEntry, "record_event": WikiEvent, "record_event_group": WikiEvent,
+    root = {"create_entry": WikiEntry, "create_image_map": WikiEntry, "record_event": WikiEvent, "record_event_group": WikiEvent,
         "record_learned_ability": WikiLearnedAbility, "save_definition_revision": WikiRuleRevision}.get(command["op"])
     parents = []
     if root is not None:

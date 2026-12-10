@@ -572,8 +572,11 @@ class CreateEntry(StrictSerializer):
     variant_of_id = WikiRef(required=False, allow_null=True)
     initial_at = ExactClock(required=False)
     initial_values = DefinedValue(many=True, required=False, max_length=len(FIELDS))
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
 
     def validate(self, attrs):
+        if "policy" in attrs and attrs["kind"] != WikiEntry.Kind.MAP:
+            raise serializers.ValidationError({"policy": "This save choice applies to map creation."})
         if "catalog_type" in attrs and attrs["kind"] != WikiEntry.Kind.ITEM:
             raise serializers.ValidationError({"catalog_type": "This catalog type is supported on items."})
         # Legacy API clients can still replay the original create command.
@@ -788,6 +791,22 @@ class ManualEventRule(StrictSerializer):
     subject_id = WikiRef()
 
 
+class EventRuleEdit(StrictSerializer):
+    mode = serializers.ChoiceField(choices=("add", "edit", "remove"))
+    association_id = WikiRef(required=False)
+    revision_id = WikiRef(required=False)
+    bindings = serializers.DictField(child=WikiRef(), required=False)
+
+    def validate(self, attrs):
+        mode = attrs["mode"]
+        expected = {"mode", "revision_id", "bindings"} if mode == "add" else {"mode", "association_id"}
+        if mode == "edit":
+            expected.update(("revision_id", "bindings"))
+        if set(attrs) != expected or len(attrs.get("bindings", {})) > 32:
+            raise serializers.ValidationError("Choose the saved application, rule revision and roles for this operation.")
+        return attrs
+
+
 class EventDetails(StrictSerializer):
     name = TextField(max_length=120)
     significance = serializers.ChoiceField(choices=WikiEvent.Significance.values, allow_blank=True, required=False)
@@ -821,6 +840,7 @@ class EventChange(StateValue):
 
 class RecordEvent(EventDetails):
     manual_rules = ManualEventRule(many=True, required=False, max_length=40)
+    rule_association_edits = EventRuleEdit(many=True, required=False, max_length=40)
     op = serializers.ChoiceField(choices=("record_event",))
     tick = ExactClock(allow_null=True)
     date_precision = serializers.ChoiceField(choices=WikiEvent.Precision.values, required=False)
@@ -837,6 +857,7 @@ class RecordEventGroup(EventDetails):
 
 class EditEvent(EventDetails):
     manual_rules = ManualEventRule(many=True, required=False, max_length=40)
+    rule_association_edits = EventRuleEdit(many=True, required=False, max_length=40)
     op = serializers.ChoiceField(choices=("edit_event",))
     event_id = WikiRef()
     tick = ExactClock(allow_null=True, required=False)
@@ -1334,6 +1355,7 @@ class CreateImageMap(StrictSerializer):
     name = TextField(max_length=100)
     author_only = serializers.BooleanField(default=False)
     upload_id = WikiRef()
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
 
 
 class AttachMapImage(StrictSerializer):

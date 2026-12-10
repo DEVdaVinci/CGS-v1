@@ -7,6 +7,7 @@ import { getWikiResponseHistory, previewWikiResponse, type WikiEntry, type WikiL
   type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork, type WikiPropertyModifier,
   getWikiResponseTemporalHistory, type WikiResponseTemporalHistory, getWikiResponsePreviewByKey } from './wiki-api'
 import { ApiError } from './api'
+import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
 
 type Atom = { kind?: string; value?: string | boolean; decimal?: string; unit?: string; ref?: { id: string; kind: string }; members?: Atom[] }
 type Node = { kind: string; operator?: string; clause?: string; args?: Node[]; bindings?: Record<string, Node>; value?: Atom; name?: string }
@@ -47,6 +48,13 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
   propertyPolicies?: boolean
   responseModels?: boolean
 }) {
+  const ruleFrame = useRuleFrame(revision?.definition, at)
+  const savedTerms = revision?.definition.effective.terms
+  const savedSources = revision?.definition.source as { id: string; kind: string }[] | undefined
+  const describeTerms = (terms: typeof ruleFrame.terms) => terms.map(term => {
+    if (term.kind === 'exact') return `at ${term.tick}`
+    return `${term.kind === 'lower' ? (term.inclusive ? 'from' : 'after') : (term.inclusive ? 'through' : 'before')} ${term.tick}`
+  }).join(', ')
   const [family] = useState(() => revision?.definition.family ?? crypto.randomUUID())
   const [rootClause] = useState(() => revision?.definition.expression.clause ?? crypto.randomUUID())
   const [stage] = useState(() => libraryMeta(revision, 'stage').ref?.id ?? crypto.randomUUID())
@@ -73,7 +81,6 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
   const [customFormula, setCustomFormula] = useState<Expr | null>(() => formula && !isLinearFormula(formula) ? formula as unknown as Expr : null)
   const title = `${revision ? 'Edit' : 'New'} ${{ property: 'property declaration', stimulus: 'stimulus declaration', response: 'shared response', emission: 'emission', interception: 'interception' }[purpose]}`
   const properties = library.filter(row => row.definition.purpose === 'property')
-  const sourceRefs = (revision?.definition.source ?? []) as { id: string; kind: string }[]
   const name = (id: string) => entries.find(item => item.id === id)?.name ?? 'Record'
   const entrySelect = (label: string, value: string, update: (value: string) => void, list: WikiEntry[]) => <label className="field">{label}
     <select required value={value} disabled={actions.busy} onChange={event => update(event.currentTarget.value)}>
@@ -108,18 +115,13 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
     else node = call('O24', [], { emitter: ref(string('emitter'), 'ability'), stimulus: ref(stimulus, 'stimulus'),
       receiver: ref(string('receiver'), entries.find(item => item.id === string('receiver'))!.kind), amount: qty(string('amount'), stimulus),
       order: qty(string('order'), 'scalar'), profile: text('one_hop') }, rootClause)
-    const source = string('source')
-    const sources = [...(source ? [{ id: source, kind: 'source' }] : []), ...sourceRefs.slice(1)]
-    const start = Number(values.get('start'))
     actions.onSave({ op: 'save_definition_revision', version: 1, supersedes: revision?.id ?? null,
       policy: string('policy') as 'strict' | 'flag', definition: {
         family, entry: entry.id, purpose, result_domain: purpose, expression: node,
         ...(propertyPolicy ? { format_version: 5 as const } : {}),
         ...(paired ? { format_version: 7 as const } : {}),
         roles: purpose === 'response' ? { receiver: 'entity', delivered: 'quantity' } : {},
-        registry: '00000000-0000-4000-8000-000000000019', source: sources,
-        effective: revision ? { ...revision.definition.effective, terms: revision.definition.effective.terms.map(term => term.kind === 'lower' ? { ...term, tick: start } : term) }
-          : { kind: 'constraints', terms: [{ kind: 'lower', tick: start, inclusive: true }] },
+        registry: '00000000-0000-4000-8000-000000000019', ...ruleFrame.fields,
       } })
   }}>
     <h2>{title}</h2><p>{entry.name}</p>
@@ -208,10 +210,11 @@ export function LibraryDefinitionForm({ entry, purpose, revision, library, entri
         <p>This declared profile redirects once per direct contact. {entry.name} receives the redirected exposure and may also be directly exposed.</p>
       </>}
       {purpose === 'stimulus' && <p>The quantity is defined per eligible contact. A shared total requires a separate allocation profile.</p>}
-      {(!revision || revision.definition.effective.terms.some(term => term.kind === 'lower')) && <label className="field">Effective from<input required type="number" name="start" min="0" max={Number.MAX_SAFE_INTEGER}
-        defaultValue={revision?.definition.effective.terms.find(term => term.kind === 'lower')?.tick ?? at ?? 0} /></label>}
-      <label className="field">Definition source<select name="source" defaultValue={sourceRefs[0]?.id ?? ''}>
-        <option value="">No source selected</option>{entries.filter(item => item.kind === 'source').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <RuleFrame frame={ruleFrame} entries={entries} sourceLabel="Definition source" repeatedTerms />
+      {savedTerms && JSON.stringify(savedTerms) !== JSON.stringify(ruleFrame.terms) &&
+        <p>Effective dates change from [{describeTerms(savedTerms)}] to [{describeTerms(ruleFrame.terms)}].</p>}
+      {savedSources && JSON.stringify(savedSources) !== JSON.stringify(ruleFrame.fields.source) &&
+        <p>Sources change from {savedSources.map(item => name(item.id)).join(', ') || 'none'} to {ruleFrame.fields.source.map(item => name(item.id)).join(', ') || 'none'}.</p>}
       <label className="field">Save policy<select name="policy"><option value="strict">Block unresolved dependent checks</option><option value="flag">Save and flag</option></select></label>
     </fieldset>
     <Actions {...actions} submit="Save declaration" />

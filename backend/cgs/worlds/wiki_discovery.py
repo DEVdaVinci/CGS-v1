@@ -164,6 +164,9 @@ def _application(event, family, bindings):
 
 
 def manual_associations(wiki, event, values, account_id):
+    # The original subject-only form cannot express richer accepted rows.
+    legacy = [row for row in event.rule_associations.filter(active=True)
+        if row.bindings.keys() == {"subject"} and not row.inputs]
     seen = set()
     retained = set()
     requested = Counter(str(item["family_id"]) for item in values)
@@ -175,16 +178,17 @@ def manual_associations(wiki, event, values, account_id):
         seen.add(key)
         family = WikiRuleFamily.objects.filter(pk=family_id, entry__wiki=wiki).first()
         rule = _applicable(family, event.tick) if family else None
-        if rule is None or rule.definition["purpose"] not in ("compliance", "feasibility"):
+        if rule is None or rule.definition["purpose"] not in ("compliance", "feasibility") or rule.definition["roles"].keys() != {"subject"}:
             raise resource_unavailable()
         subject = entry_for(wiki, value["subject_id"])
         kind = rule.definition["roles"]["subject"]
         if subject.kind not in entry_kinds(kind):
             reject("INVALID_RULE_BINDING", "Choose the rule's declared subject type.")
         bindings = {"subject": {"id": str(subject.pk), "kind": kind}}
-        previous = _application(event, family, bindings)
-        if previous and previous.bindings != bindings and requested[str(family_id)] > 1:
-            previous = None
+        alternatives = [row for row in legacy if row.family_id == family.pk]
+        previous = next((row for row in alternatives if row.bindings == bindings), None)
+        if not previous and len(alternatives) == requested[str(family_id)] == 1:
+            previous = alternatives[0]
         before = _association(previous)
         row = previous or WikiEventRuleAssociation(event=event, family=family)
         if not previous or previous.bindings != bindings:
@@ -196,9 +200,80 @@ def manual_associations(wiki, event, values, account_id):
             WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
                 source_edit=wiki.edit_counter + 1, before=before, after=_association(row))
     # Omitted rows on an explicit full-list save end the association, retaining history.
-    for row in event.rule_associations.filter(active=True).exclude(pk__in=retained):
+    for row in legacy:
+        if row.pk in retained:
+            continue
         before = _association(row)
         row.active = False; row.source_edit = wiki.edit_counter + 1; row.save(update_fields=["active", "source_edit"])
+        WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
+            source_edit=wiki.edit_counter + 1, before=before, after=_association(row))
+
+
+def edit_associations(wiki, event, values, account_id):
+    current = {str(row.pk): row for row in event.rule_associations.filter(active=True)}
+    planned = []
+    touched = set()
+    for value in values:
+        mode = value["mode"]
+        identity = value.get("association_id")
+        row = current.get(identity)
+        if identity and (row is None or identity in touched):
+            reject("INVALID_RULE_APPLICATION", "Choose each active application on this event once.")
+        if identity:
+            touched.add(identity)
+        if mode == "remove":
+            planned.append((row, None, None, None))
+            continue
+        revision = WikiRuleRevision.objects.filter(pk=value["revision_id"], family__entry__wiki=wiki).first()
+        if revision is None or revision.definition["purpose"] not in DISCOVERY_PHASES:
+            raise resource_unavailable()
+        if row and row.family_id != revision.family_id:
+            reject("INVALID_RULE_APPLICATION", "Remove this application and add the other rule separately.")
+        inputs = row.inputs if row else {}
+        roles = revision.definition["roles"]
+        if value["bindings"].keys() | inputs.keys() != roles.keys() or value["bindings"].keys() & inputs.keys():
+            reject("INVALID_RULE_BINDING", "Keep every declared role and typed input.")
+        bindings = {}
+        for name, bound_id in value["bindings"].items():
+            domain = roles[name]
+            if domain == "occurrence":
+                if not WikiEvent.objects.filter(wiki=wiki, pk=bound_id).exclude(node_kind="group").exists():
+                    raise resource_unavailable()
+                kind = domain
+            else:
+                try:
+                    category, kind = domain_type(domain)
+                except InvalidExpression as error:
+                    reject("INVALID_RULE_BINDING", str(error))
+                if category != "ref" or entry_for(wiki, bound_id).kind not in entry_kinds(kind):
+                    reject("INVALID_RULE_BINDING", "Choose the declared entry type for each role.")
+            bindings[name] = {"id": bound_id, "kind": kind}
+        if inputs and revision.pk != row.revision_id and not _call_matches(revision.definition, bindings, inputs):
+            reject("INVALID_RULE_BINDING", "The saved typed inputs must remain compatible with the selected revision.")
+        if not row or row.bindings != bindings or row.revision_id != revision.pk:
+            planned.append((row, revision, bindings, inputs))
+
+    changed = {row.pk for row, _, _, _ in planned if row}
+    tuples = {(row.family_id, digest_json(row.bindings)) for row in current.values() if row.pk not in changed}
+    for _, revision, bindings, _ in planned:
+        if revision is None:
+            continue
+        key = (revision.family_id, digest_json(bindings))
+        if key in tuples:
+            reject("DUPLICATE_EVENT_RULE", "Choose each complete rule assignment once.")
+        tuples.add(key)
+    # The whole proposal has been checked. Release previous tuples together
+    # so an explicit swap can retain both application identities.
+    if changed:
+        event.rule_associations.filter(pk__in=changed).update(active=False)
+    for row, revision, bindings, inputs in planned:
+        before = _association(row)
+        if revision:
+            row = row or WikiEventRuleAssociation(event=event, family_id=revision.family_id)
+            row.revision, row.bindings, row.inputs = revision, bindings, inputs
+        row.active = revision is not None
+        row.source_edit = wiki.edit_counter + 1
+        row.save()
         WikiRuleAssociationReview.objects.create(event=event, author_id=account_id, decision="manual",
             source_edit=wiki.edit_counter + 1, before=before, after=_association(row))
 
@@ -665,7 +740,9 @@ def discovery_decisions(run, *, revision=None):
 
 def describe_event_discovery(event, offset=0, review_offset=0):
     run = event.discovery_runs.order_by("-source_edit", "-created_at").first()
-    associations = [_association(row) for row in event.rule_associations.filter(active=True)]
+    associations = [{**_association(row), "rule_entry_id": str(row.family.entry_id),
+        "revision_number": row.revision.revision} for row in event.rule_associations.filter(active=True)
+        .select_related("family", "revision").order_by("created_at", "id")]
     if run is None:
         return {"associations": associations, "run": None, "candidates": [], "reviews": []}
     decisions = discovery_decisions(run)

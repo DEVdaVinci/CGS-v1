@@ -267,7 +267,7 @@ def _save_event_details(wiki, event, command):
     event_bounds(event)
     if event.node_kind == WikiEvent.Kind.GROUP and (command.get("performer_ids") or command.get("target_ids")):
         reject("GROUP_EFFECT", "Record performers and targets on an action or occurrence within the group.")
-    if event.node_kind == WikiEvent.Kind.GROUP and "manual_rules" in command:
+    if event.node_kind == WikiEvent.Kind.GROUP and ("manual_rules" in command or "rule_association_edits" in command):
         reject("GROUP_RULE_BINDING", "Link rules to an action or occurrence within the group.")
     if "ability_use" in command:
         use = command["ability_use"]
@@ -950,10 +950,14 @@ def apply_candidate(wiki, command, account_id):
         record_id, affected = record_artifact_observation(wiki, command, account_id)
     else:
         record_id, affected = OPERATIONS[command["op"]](wiki, command)
-    if command["op"] in ("record_event", "edit_event") and "manual_rules" in command:
-        from .wiki_discovery import manual_associations
-        event = WikiEvent.objects.filter(wiki=wiki, pk=command.get("event_id", record_id)).exclude(node_kind="group").first()
-        if event is not None:
+    if command["op"] in ("record_event", "edit_event") and ("manual_rules" in command or "rule_association_edits" in command):
+        from .wiki_discovery import edit_associations, manual_associations
+        event = WikiEvent.objects.get(wiki=wiki, pk=record_id)
+        if "manual_rules" in command and "rule_association_edits" in command:
+            reject("CONFLICTING_RULE_EDITS", "Submit a single set of rule application changes.")
+        if "rule_association_edits" in command:
+            edit_associations(wiki, event, command["rule_association_edits"], account_id)
+        else:
             manual_associations(wiki, event, command["manual_rules"], account_id)
     check_health_records(affected)
     check_hierarchies(wiki, affected)

@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useState } from 'react'
 import {
   assertionIntervalText, canPerformEvent, causalPhases, eventSignificances, formatTimeWindow, getWiki, isWikiActor,
   type CausalPhase, type EventDatePrecision, type EventSignificance,
-  type WikiArticleSection, type WikiAssertion, type WikiCausalAccount, type WikiClaim, type WikiCommand, type WikiDiscovery, type WikiEntry, type WikiEvent,
+  type WikiArticleSection, type WikiAssertion, type WikiCausalAccount, type WikiClaim, type WikiCommand, type WikiDiscovery, type WikiEntry, type WikiEvent, type WikiEventRuleEdit,
   type WikiEntryTemplate, type WikiEventReport, type WikiField, type WikiKind, type WikiLearnedAbility, type WikiObservation, type WikiProposition, type WikiRuleRevision, type WikiValue,
 } from './wiki-api'
 import { DistributionInput, formatDistribution } from './wiki-distribution'
@@ -663,15 +663,35 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
   const [nextId, setNextId] = useState(1)
   const [ability, setAbility] = useState(event?.ability_use?.ability_id ?? '')
   const [precision, setPrecision] = useState<EventDatePrecision>(event?.date_precision ?? 'exact')
-  const [initialManualRules] = useState(() => event?.rule_discovery?.associations.map(row => ({ family_id: row.family_id, subject_id: row.bindings.subject?.id ?? '' })) ?? [])
-  const [manualRules, setManualRules] = useState(initialManualRules)
+  const savedRules = event?.rule_discovery?.associations ?? []
+  const [ruleEdits, setRuleEdits] = useState<Record<string, WikiEventRuleEdit>>({})
+  const availableRules = ruleOptions.filter(rule => Object.values(rule.definition.roles).every(domain =>
+    !domain.startsWith('many:') && !domain.startsWith('quantity:') && domain !== 'boolean' && domain !== 'text'))
+  function updateRuleEdit(key: string, next?: WikiEventRuleEdit) {
+    setRuleEdits(current => {
+      const updated = { ...current }
+      if (next) updated[key] = next
+      else delete updated[key]
+      return updated
+    })
+  }
+  function boundChoices(domain: string) {
+    const kind = domain.replace(/^ref:/, '')
+    return kind === 'occurrence' ? (events ?? []).filter(item => item.node_kind !== 'group')
+      : entries.filter(item => kind === 'character' ? isWikiActor(item) : item.kind === kind)
+  }
   const canChangePrecision = !entry && !event?.changes.some(change => change.intent !== 'canonical_history')
   const title = event ? 'Edit event details' : entry ? 'Record dated change' : action ? 'Record action' : 'New event'
   function submit(submission: FormEvent<HTMLFormElement>) {
     submission.preventDefault()
     const values = new FormData(submission.currentTarget)
+    const edits = Object.values(ruleEdits).filter(edit => {
+      if (edit.mode !== 'edit') return true
+      const saved = savedRules.find(row => row.id === edit.association_id)
+      return Object.entries(edit.bindings).some(([role, id]) => saved?.bindings[role]?.id !== id)
+    })
     const details = {
-      ...(ruleOptions.length && manualRules !== initialManualRules ? { manual_rules: manualRules } : {}),
+      ...(edits.length ? { rule_association_edits: edits } : {}),
       ...readEventContext(values), name: String(values.get('name')), source: String(values.get('source') ?? ''),
       citation_id: String(values.get('citation_id') ?? '') || null,
       description: String(values.get('description') ?? ''),
@@ -749,21 +769,59 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
             initial={event?.links.filter((link) => link.role === 'item').map((link) => link.entry_id) ?? []} />
         </div>
       </details>
-      {ruleOptions.length > 0 && <details className="wiki-event-options" open={manualRules.length > 0}>
-        <summary>Manual rule associations</summary><p>Optional. Independent discovery checks for missing rules and incorrect bindings after save.</p>
-        {manualRules.map((row, index) => <fieldset key={index} disabled={actions.busy}><legend>Manual rule {index + 1}</legend>
-          <label className="field">Linked rule<select required value={row.family_id} onChange={change => setManualRules(manualRules.map((value, i) => i === index ? { ...value, family_id: change.currentTarget.value } : value))}>
-            <option value="">Choose a rule</option>{ruleOptions.map(rule => <option key={rule.definition.family} value={rule.definition.family}>{entries.find(item => item.id === rule.definition.entry)?.name} · {rule.definition.purpose}</option>)}
+      {(savedRules.length > 0 || availableRules.length > 0) && <details className="wiki-event-options" open={savedRules.length > 0}>
+        <summary>Rule applications</summary>
+        {savedRules.map(row => {
+          const edit = ruleEdits[row.id]
+          const revision = ruleOptions.find(rule => rule.id === row.revision_id)
+          const name = entries.find(item => item.id === (row.rule_entry_id ?? revision?.definition.entry))?.name ?? 'Saved rule'
+          return <fieldset key={row.id} disabled={actions.busy}>
+            <legend>{name} · {row.revision_number ? `revision ${row.revision_number}` : row.revision_id}</legend>
+            {Object.entries(row.bindings).map(([role, bound]) => {
+              const choices = boundChoices(bound.kind)
+              const previous = choices.find(item => item.id === bound.id)?.name ?? bound.id
+              return edit?.mode === 'edit' ? <label className="field" key={role}>{role} · saved as {previous}
+                <select required value={edit.bindings[role]} onChange={change => updateRuleEdit(row.id,
+                  { ...edit, bindings: { ...edit.bindings, [role]: change.currentTarget.value } })}>
+                  {!choices.some(item => item.id === bound.id) && <option value={bound.id}>{previous}</option>}
+                  {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label> : <p key={role}>{role} · {previous}</p>
+            })}
+            {!!row.inputs && <p>Saved typed inputs for {Object.keys(row.inputs).join(', ')} are kept with this application.</p>}
+            {edit?.mode === 'remove' && <p role="status">This application will be removed when you save the event.</p>}
+            {edit ? <button type="button" className="button secondary" onClick={() => updateRuleEdit(row.id)}>Undo application change</button>
+              : <div className="form-actions">
+                <button type="button" className="button secondary" onClick={() => updateRuleEdit(row.id,
+                  { mode: 'edit', association_id: row.id, revision_id: row.revision_id,
+                    bindings: Object.fromEntries(Object.entries(row.bindings).map(([role, bound]) => [role, bound.id])) })}>Edit bindings</button>
+                <button type="button" className="button secondary" onClick={() => updateRuleEdit(row.id,
+                  { mode: 'remove', association_id: row.id })}>Remove application</button>
+              </div>}
+          </fieldset>
+        })}
+        {Object.entries(ruleEdits).map(([key, edit]) => edit.mode === 'add' && <fieldset key={key} disabled={actions.busy}>
+          <legend>New rule application</legend>
+          <label className="field">Rule revision<select required value={edit.revision_id} onChange={change => {
+            const selected = availableRules.find(rule => rule.id === change.currentTarget.value)
+            updateRuleEdit(key, { mode: 'add', revision_id: selected?.id ?? '',
+              bindings: Object.fromEntries(Object.keys(selected?.definition.roles ?? {}).map(role => [role, ''])) })
+          }}>
+            <option value="">Choose a rule</option>
+            {availableRules.map(rule => <option key={rule.id} value={rule.id}>
+              {entries.find(item => item.id === rule.definition.entry)?.name ?? rule.definition.purpose} · revision {rule.revision}
+            </option>)}
           </select></label>
-          <label className="field">Bound subject<select required value={row.subject_id} onChange={change => setManualRules(manualRules.map((value, i) => i === index ? { ...value, subject_id: change.currentTarget.value } : value))}>
-            <option value="">Choose a subject</option>{entries.filter(item => {
-              const kind = ruleOptions.find(rule => rule.definition.family === row.family_id)?.definition.roles.subject
-              return kind === 'character' ? isWikiActor(item) : item.kind === kind
-            }).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select></label>
-          <button type="button" className="button secondary" onClick={() => setManualRules(manualRules.filter((_, i) => i !== index))}>Remove manual rule</button>
+          {Object.entries(availableRules.find(rule => rule.id === edit.revision_id)?.definition.roles ?? {}).map(([role, domain]) =>
+            <label className="field" key={role}>{role}<select required value={edit.bindings[role]}
+              onChange={change => updateRuleEdit(key, { ...edit, bindings: { ...edit.bindings, [role]: change.currentTarget.value } })}>
+              <option value="">Choose a record</option>{boundChoices(domain).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select></label>)}
+          <button type="button" className="button secondary" onClick={() => updateRuleEdit(key)}>Cancel new application</button>
         </fieldset>)}
-        <button type="button" className="button secondary" disabled={actions.busy || manualRules.length >= 40} onClick={() => setManualRules([...manualRules, { family_id: '', subject_id: '' }])}>Link rule manually</button>
+        {availableRules.length > 0 && <button type="button" className="button secondary"
+          disabled={actions.busy || Object.keys(ruleEdits).length >= 40}
+          onClick={() => updateRuleEdit(crypto.randomUUID(), { mode: 'add', revision_id: '', bindings: {} })}>Add rule application</button>}
       </details>}
       {entries.some((item) => item.kind === 'ability') && (
         <details className="wiki-event-options" open={Boolean(event?.ability_use)}>

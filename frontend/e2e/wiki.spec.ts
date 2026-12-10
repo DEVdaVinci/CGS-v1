@@ -1598,6 +1598,209 @@ async function readWiki(page: Page, path: string, params: Record<string, string 
   return await response.json()
 }
 
+test('keeps each ordered declaration term and citation through the normal editor', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  await openWiki(page, 'Declaration round trips')
+  const api = wikiApi(page)
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(api + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  const entry = await write({ op: 'create_entry', kind: 'property', name: 'Friction' })
+  const source = []
+  for (const name of ['First material table', 'Second material table']) {
+    source.push({ id: await write({ op: 'create_entry', kind: 'source', name }), kind: 'source' })
+  }
+  const family = crypto.randomUUID()
+  const constant = (value: object) => ({ kind: 'const', value })
+  const term = (tick: number) => ({ kind: 'lower', tick, inclusive: true })
+  const base = { family, entry, purpose: 'property', result_domain: 'property', roles: {},
+    registry: '00000000-0000-4000-8000-000000000019', source,
+    expression: { kind: 'call', operator: 'O01', clause: crypto.randomUUID(), args: [], bindings: {
+      unit: constant({ kind: 'text', value: 'scalar' }), unit_label: constant({ kind: 'text', value: 'coefficient' }),
+      inheritance: constant({ kind: 'text', value: 'none' }),
+      kinds: constant({ kind: 'collection', members: [{ kind: 'text', value: 'item' }] }),
+    } } }
+  let predecessor: string | null = null
+  for (const [i, ticks] of [[0, [0, 8]], [1, [8, 0]], [2, [8]]] as const) {
+    const effective = { kind: 'constraints', terms: ticks.map(term) }
+    const seeded = await write({ op: 'save_definition_revision', version: 1, supersedes: predecessor,
+      policy: 'flag', definition: { ...base, effective } })
+    if (i === 1) await page.setViewportSize({ width: 390, height: 820 })
+    if (i === 0) {
+      await page.reload()
+      await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Definitions', exact: true }).click()
+      await openEntry(page, 'Friction', 'Property definition')
+    } else await page.reload()
+    await page.getByRole('button', { name: 'Edit property declaration', exact: true }).click()
+    const form = page.getByRole('form', { name: 'Edit property declaration' })
+    const fields = form.getByLabel('Effective from', { exact: true })
+    await expect(form.getByLabel('Unit label', { exact: true })).toHaveValue('coefficient')
+    await expect(form.getByLabel('Definition source', { exact: true })).toHaveValue(source[0].id)
+    if (i === 1) {
+      await expect(fields).toHaveCount(2)
+      await fields.nth(1).fill('3')
+      await expect(form.getByText('Effective dates change from', { exact: false })).toContainText('from 8, from 3')
+      await form.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await page.getByRole('button', { name: 'Edit property declaration', exact: true }).click()
+      await expect(fields.nth(1)).toHaveValue('0')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+      await form.screenshot({ path: info.outputPath('ordered-bounds-narrow.png') })
+    }
+    const saved = page.waitForResponse(response => response.url() === api + '/changes' && response.request().method() === 'POST')
+    await form.getByRole('button', { name: 'Save declaration', exact: true }).click()
+    const response = await saved
+    const sent = response.request().postDataJSON().command
+    expect(sent.definition.effective).toEqual(effective)
+    expect(sent.definition.source).toEqual(source)
+    expect(response.status(), await response.text()).toBe(200)
+    const receipt = await response.json()
+    edit = receipt.edit_counter
+    predecessor = receipt.record_id
+    await expect(form).toHaveCount(0)
+    for (const revision of [seeded, receipt.record_id]) {
+      const stored = await page.request.get(api + '/definitions/revisions/' + revision)
+      expect(stored.ok(), await stored.text()).toBeTruthy()
+      const payload = await stored.json()
+      expect(payload.definition.effective).toEqual(effective)
+      expect(payload.definition.source).toEqual(source)
+      expect(payload.definition.expression).toEqual(base.expression)
+    }
+  }
+})
+
+test('edits one saved event rule application without replacing a second role tuple', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  await openWiki(page, 'Independent navigation rules')
+  const write = await discoveryWriter(page)
+  const actor = await write({ op: 'create_entry', kind: 'person', name: 'Iona' })
+  const harbor = await write({ op: 'create_entry', kind: 'place', name: 'Harbor' })
+  const inlet = await write({ op: 'create_entry', kind: 'place', name: 'Inlet' })
+  const cove = await write({ op: 'create_entry', kind: 'place', name: 'Cove' })
+  const entry = await write({ op: 'create_entry', kind: 'requirement', name: 'Navigation review' })
+  const effective = { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] }
+  const revision = await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+    family: crypto.randomUUID(), entry, purpose: 'compliance', result_domain: 'compliance',
+    roles: { subject: 'character', site: 'place' }, effective, source: [],
+    registry: '00000000-0000-4000-8000-000000000020', expression: { kind: 'const', value: { kind: 'boolean', value: true } },
+  } })
+  const id = await write({ op: 'record_event', name: 'Chart check', tick: 0, performer_ids: [actor], place_ids: [harbor, inlet],
+    rule_association_edits: [harbor, inlet].map(site => ({ mode: 'add', revision_id: revision, bindings: { subject: actor, site } })) })
+  const read = async () => (await readWiki(page, '/timeline')).timeline!.find(row => row.id === id)!.rule_discovery!
+  const before = (await read()).associations
+  expect(before).toHaveLength(2)
+  const harborRow = before.find(row => row.bindings.site.id === harbor)!
+  const inletRow = before.find(row => row.bindings.site.id === inlet)!
+  await page.reload()
+  await page.getByRole('link', { name: 'Timeline', exact: true }).first().click()
+  const event = page.getByRole('article', { name: 'Chart check', exact: true })
+  const form = page.getByRole('form', { name: 'Edit event details' })
+  const edit = event.getByRole('button', { name: 'Edit details', exact: true })
+  await edit.click()
+  const row = form.getByRole('group', { name: 'Navigation review · revision 1' }).filter({ hasText: 'site · Harbor' })
+  await expect(row).toContainText('subject · Iona')
+  await row.getByRole('button', { name: 'Edit bindings' }).click()
+  const site = row.getByRole('combobox', { name: 'site · saved as Harbor' })
+  await site.selectOption(cove)
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect((await read()).associations).toEqual(before)
+
+  await edit.click()
+  await form.getByLabel('What happened').fill('Updated sailing notes')
+  await form.getByRole('button', { name: 'Save event details' }).click()
+  await expect(form).toHaveCount(0)
+  expect((await read()).associations).toEqual(before)
+
+  await page.setViewportSize({ width: 390, height: 820 })
+  await edit.click()
+  await row.getByRole('button', { name: 'Edit bindings' }).click()
+  await site.selectOption(cove)
+  await row.screenshot({ path: info.outputPath('application-edit-change.png') })
+  await form.getByRole('button', { name: 'Save event details' }).click()
+  await expect(form).toHaveCount(0)
+  const after = await read()
+  expect(after.associations.find(item => item.id === inletRow.id)).toEqual(inletRow)
+  expect(after.associations.find(item => item.id === harborRow.id)?.bindings.site.id).toBe(cove)
+  expect(after.reviews.some(review => review.before.id === harborRow.id && review.after.bindings?.site.id === cove)).toBeTruthy()
+})
+
+test('blocks both map creation paths in strict mode and saves an explicit flagged retry', async ({ page }, info) => {
+  test.setTimeout(120_000)
+  await openWiki(page, 'Cartography admission')
+  const write = await discoveryWriter(page)
+  const api = wikiApi(page)
+  const owner = await write({ op: 'create_entry', kind: 'requirement', name: 'Source chart required' })
+  const family = crypto.randomUUID()
+  const c = (value: object) => ({ kind: 'const', value })
+  const base = { entry: owner, roles: { subject: 'map' }, registry: '00000000-0000-4000-8000-000000000019',
+    source: [], effective: { kind: 'constraints', terms: [{ kind: 'lower', tick: 0, inclusive: true }] } }
+  await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+    ...base, family, purpose: 'compliance', result_domain: 'compliance', expression: c({ kind: 'boolean', value: false }),
+  } })
+  await write({ op: 'save_definition_revision', version: 1, supersedes: null, policy: 'flag', definition: {
+    ...base, family: crypto.randomUUID(), purpose: 'discovery', result_domain: 'applicability',
+    expression: { kind: 'call', operator: 'O24', clause: crypto.randomUUID(), args: [c({ kind: 'boolean', value: true })],
+      bindings: { rule_family: c({ kind: 'ref', ref: { id: family, kind: 'rule_family' } }),
+        role_subject: c({ kind: 'text', value: 'subject' }), node_kinds: c({ kind: 'collection', members: [{ kind: 'text', value: 'entry' }] }) } },
+  } })
+  await write({ op: 'set_rule_policy', policy: 'strict' })
+  await page.reload()
+  const watchSave = () => page.waitForResponse(response => response.url() === api + '/changes' && response.request().method() === 'POST')
+  async function blockedThenFlag(button: ReturnType<Page['getByRole']>, name: string) {
+    const blocked = watchSave()
+    await button.click()
+    const denied = await blocked
+    expect(denied.status()).toBe(422)
+    await expect(page.getByRole('alert').filter({ hasText: 'Source chart required' })).toBeVisible()
+    expect((await readWiki(page, '')).entries.every(item => item.name !== name)).toBeTruthy()
+    const flagged = watchSave()
+    await page.getByRole('button', { name: 'Save this map with a flag' }).click()
+    const response = await flagged
+    expect(response.status()).toBe(200)
+    expect(response.request().postDataJSON().command).toEqual({ ...denied.request().postDataJSON().command, policy: 'flag' })
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+    expect((await readWiki(page, '')).rule_policy).toBe('strict')
+    return (await response.json()).record_id as string
+  }
+  await page.getByRole('button', { name: 'New entry', exact: true }).click()
+  const blank = page.getByRole('form', { name: 'New entry' })
+  await blank.getByLabel('Entry name').fill('Blank fallback chart')
+  await blank.getByLabel('Entry type').selectOption({ label: 'Map' })
+  await blockedThenFlag(blank.getByRole('button', { name: 'Save entry' }), 'Blank fallback chart')
+
+  await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Maps', exact: true }).click()
+  await page.getByRole('button', { name: 'New map', exact: true }).click()
+  const upload = page.getByRole('form', { name: 'New map' })
+  await upload.getByLabel('Map name').fill('Survey fallback chart')
+  const base64 = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 32; canvas.height = 16
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#a2c3d2'
+    context.fillRect(0, 0, 32, 16)
+    return canvas.toDataURL().split(',')[1]
+  })
+  const bytes = Buffer.from(base64, 'base64')
+  await upload.getByLabel('Map image').setInputFiles({ name: 'survey.png', mimeType: 'image/png', buffer: bytes })
+  const map = await blockedThenFlag(upload.getByRole('button', { name: 'Create map' }), 'Survey fallback chart')
+  await page.reload()
+  const view = page.getByRole('region', { name: 'Interactive map', exact: true })
+  await expect(view.getByRole('img', { name: 'Survey fallback chart map image' })).toBeVisible()
+  const media = await page.request.get(api + '/maps/' + map + '/image')
+  expect(await media.body()).toEqual(bytes)
+  expect(await view.evaluate(region => {
+    const findings = document.querySelector('[aria-label="Operational findings"]')
+    return Boolean(findings && (region.compareDocumentPosition(findings) & Node.DOCUMENT_POSITION_FOLLOWING))
+  })).toBeTruthy()
+  await view.screenshot({ path: info.outputPath('survey-fallback-chart.png') })
+})
+
 test('authors a publicly sourced Solo Leveling Wiki sample through episode two', async ({ page }, info) => {
   test.setTimeout(90_000)
   await openWiki(page, 'Solo Leveling episodes 1–2')

@@ -700,6 +700,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {article.entry.classification_needs_review && <p className="notice wiki-message">
         Review this item's dated vehicle classifications in History.
       </p>}
+      {!view.viewpoint && (!history || !article.image_map) && mapPanel}
       {!history && !view.viewpoint && <ArticleOverview article={article} display={display}
         onEditVariant={edit && isWikiActor(article.entry)
           ? () => edit({ kind: 'variant-origin', originId: article.variant_of_id ?? undefined }) : undefined} />}
@@ -768,7 +769,6 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           </div>)}
         </section>
       )}
-      {!view.viewpoint && (!history || !article.image_map) && mapPanel}
       {(history || view.viewpoint) && <div className="wiki-history-start">
         {!view.viewpoint && view.at === null && historyPanel && wikiHistoryPanels[historyPanel].needsDate &&
           <p className="muted">Choose a time to view {wikiHistoryPanels[historyPanel].label.toLowerCase()}.</p>}
@@ -1509,6 +1509,13 @@ export function Wiki({ account, worldId, onAuthError }: {
           message: 'Publication authorization could not be confirmed. When access is available, review the submitted draft and submit it again.' })
       } else if (error instanceof ApiError && error.code === 'VALIDATION_LEASE_CHANGED') {
         setSaveError('The validation lease changed. Retry the same save to recover its current progress.')
+      } else if (error instanceof ApiError && (
+        pending.command.op === 'create_image_map' || (pending.command.op === 'create_entry' && pending.command.kind === 'map')
+      ) && error.fieldErrors.some(field => field.code === 'RULE_REQUIREMENT_FAILED')) {
+        stopSave(pending, {
+          state: 'failed', requirementFailed: true,
+          message: error.fieldErrors.map(field => field.message).join(' '),
+        })
       } else if (error instanceof ApiError && pending.validation?.workId &&
           (error.status === 422 || error.code === 'STALE_VALIDATION_WORK' || error.status === 403 || error.status === 404)) {
         stopSave(pending, {
@@ -1706,6 +1713,15 @@ export function Wiki({ account, worldId, onAuthError }: {
               {stop.state === 'published' && <button className="button primary" type="button" onClick={() => void send(attempt)}>Check save receipt</button>}
               {stop.state === 'unavailable' && <button className="button secondary" type="button"
                 onClick={() => rememberAttempt({ ...attempt, stop: undefined })}>Check save status</button>}
+              {stop.state === 'failed' && stop.requirementFailed && view.can_edit && !stale &&
+                (attempt.command.op === 'create_image_map' || (attempt.command.op === 'create_entry' && attempt.command.kind === 'map')) &&
+                attempt.command.policy !== 'flag' && <button className="button secondary" type="button" onClick={() => {
+                  const command = attempt.command
+                  if (command.op === 'create_entry' || command.op === 'create_image_map') {
+                    void send({ command: { ...command, policy: 'flag' }, edit: attempt.edit, location: attempt.location,
+                      key: crypto.randomUUID() })
+                  }
+                }}>Save this map with a flag</button>}
               <button className="button secondary" type="button" onClick={() => {
                 clearAttempt()
                 setStale(false)

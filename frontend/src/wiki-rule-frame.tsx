@@ -12,8 +12,8 @@ export function useRuleFrame(rule: WikiRatingRule | undefined, at: number | null
     fields: { effective: { ...rule?.effective, kind: 'constraints' as const, terms }, source: sources.filter(s => s.id) } }
 }
 
-export function RuleFrame({ frame, entries, disabled, sourceLabel = 'Rule source' }: {
-  frame: ReturnType<typeof useRuleFrame>; entries: WikiEntry[]; disabled?: boolean; sourceLabel?: string
+export function RuleFrame({ frame, entries, disabled, sourceLabel = 'Rule source', repeatedTerms = false }: {
+  frame: ReturnType<typeof useRuleFrame>; entries: WikiEntry[]; disabled?: boolean; sourceLabel?: string; repeatedTerms?: boolean
 }) {
   const { terms, setTerms, sources, setSources } = frame
   const options = entries.filter(item => item.kind === 'source')
@@ -28,11 +28,12 @@ export function RuleFrame({ frame, entries, disabled, sourceLabel = 'Rule source
             onChange={event => replace({ ...term, tick: event.currentTarget.valueAsNumber })} /></label>
           {term.kind !== 'exact' && <label><input type="checkbox" checked={term.inclusive}
             onChange={event => replace({ ...term, inclusive: event.currentTarget.checked })} />Include {term.kind === 'lower' ? 'start' : 'end'} time</label>}
-          <button type="button" className="button secondary" onClick={() => setTerms(terms.filter((_, j) => j !== i))}>Remove {label.toLowerCase()}</button>
+          <button type="button" className="button secondary" disabled={repeatedTerms && terms.length === 1}
+            onClick={() => setTerms(terms.filter((_, j) => j !== i))}>Remove {label.toLowerCase()}</button>
         </div>
       })}
-      {(['lower', 'upper', 'exact'] as const).map(kind => !terms.some(term => term.kind === kind) &&
-        <button key={kind} type="button" className="button secondary" onClick={() => setTerms([...terms,
+      {(['lower', 'upper', 'exact'] as const).map(kind => (repeatedTerms || !terms.some(term => term.kind === kind)) &&
+        <button key={kind} type="button" className="button secondary" disabled={terms.length >= 512} onClick={() => setTerms([...terms,
           kind === 'exact' ? { kind, tick: NaN } : { kind, tick: NaN, inclusive: kind === 'lower' }])}>
           Add {kind === 'lower' ? 'start' : kind === 'upper' ? 'end' : 'exact time'}
         </button>)}

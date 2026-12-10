@@ -66,6 +66,67 @@ class DiscoveryTests(TransactionTestCase):
             "behavior_ids": [self.crossing, self.proximity],
             "manual_rules": [{"family_id": self.b[1]["family"], "subject_id": self.teller}], **overrides})
 
+    def reviewed_multi_role_application(self):
+        from .wiki_temporal_expressions import TEMPORAL_REGISTRY_V1
+
+        actor = self.entry("Navigator", "person")
+        site = self.entry("Estuary", "place")
+        owner = self.entry("Navigation clearance", "requirement")
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": "compliance",
+            "result_domain": "compliance", "roles": {"subject": "character", "site": "place"},
+            "registry": TEMPORAL_REGISTRY_V1, "source": [], "expression": literal("boolean", value=True),
+            "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]}}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "definition": definition,
+            "supersedes": None, "policy": "flag"})
+        self.scope((revision, definition), [], roles={"subject": ("character", "performer"), "site": ("place", "place")})
+        event = self.apply({"op": "record_event", "name": "Navigate the estuary", "tick": 0,
+            "performer_ids": [actor], "place_ids": [site]})
+        candidate = self.candidate(event, definition["family"], "add")
+        self.apply({"op": "review_rule_candidate", "candidate_id": str(candidate.pk), "decision": "accept"})
+        return event, WikiEventRuleAssociation.objects.get(event_id=event), actor, site, revision
+
+    def test_subject_only_client_cannot_erase_reviewed_multi_role_application(self):
+        event, row, actor, site, revision = self.reviewed_multi_role_application()
+        self.apply({"op": "edit_event", "event_id": event, "name": "Navigation notes", "manual_rules": []})
+        row.refresh_from_db()
+        self.assertTrue(row.active)
+        self.assertEqual(row.bindings, {"subject": {"id": actor, "kind": "character"},
+            "site": {"id": site, "kind": "place"}})
+        self.assertEqual(str(row.revision_id), revision)
+        self.assertEqual(WikiRuleAssociationReview.objects.filter(event_id=event).count(), 1)
+
+    def test_explicit_rule_edits_preserve_identities_and_independent_assignments(self):
+        event, original, actor, site, revision = self.reviewed_multi_role_application()
+        other = self.entry("Breakwater", "place")
+        command = {"op": "edit_event", "event_id": event, "name": "Navigate the estuary",
+            "rule_association_edits": [{"mode": "add", "revision_id": revision, "bindings": {"subject": actor, "site": other}}]}
+        self.apply(command)
+        extra = WikiEventRuleAssociation.objects.exclude(pk=original.pk).get(event_id=event)
+        command["rule_association_edits"] = [{"mode": "edit", "association_id": str(original.pk),
+            "revision_id": revision, "bindings": {"subject": actor, "site": other}}]
+        self.assertEqual(self.post(command).status_code, 422)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+
+        command["rule_association_edits"].append({"mode": "edit", "association_id": str(extra.pk),
+            "revision_id": revision, "bindings": {"subject": actor, "site": site}})
+        key, before = uuid4(), self.edit
+        accepted = self.post(command, key=key)
+        self.assertEqual(accepted.status_code, 200, accepted.json())
+        self.assertEqual(self.post(command, key=key, expected=before).json(), accepted.json())
+        self.edit = accepted.json()["edit_counter"]
+        reopened = self.browser.get(self.path + "/events/" + event + "/rules")
+        self.assertEqual(reopened.status_code, 200, reopened.json())
+        self.assertEqual({row["id"]: row["bindings"]["site"]["id"] for row in reopened.json()["associations"]},
+            {str(original.pk): other, str(extra.pk): site})
+        self.assertEqual(WikiRuleAssociationReview.objects.filter(event_id=event, source_edit=self.edit).count(), 2)
+
+        command["rule_association_edits"] = [{"mode": "remove", "association_id": str(extra.pk)}]
+        self.apply(command)
+        extra.refresh_from_db()
+        self.assertFalse(extra.active)
+        self.assertEqual(extra.bindings["site"]["id"], site)
+        self.assertTrue(WikiEventRuleAssociation.objects.get(pk=original.pk).active)
+
     def candidate(self, event, family, action):
         run = WikiDiscoveryRun.objects.filter(event_id=event).order_by("-source_edit").first()
         return run.candidates.get(rule_revision__family_id=family, action=action)
@@ -354,6 +415,44 @@ class DiscoveryTests(TransactionTestCase):
             self.assertEqual(unavailable.status_code, 404, unavailable.json())
 
     @override_settings(WIKI_VALIDATION_BATCH=1)
+    def test_blank_and_uploaded_map_creation_share_direct_rule_admission(self):
+        from tempfile import TemporaryDirectory
+        from .models import WikiMapImage, WikiRuleEvaluation
+
+        rule_owner = self.entry("Cartography admission", "requirement")
+        _, rule = self.declaration(rule_owner, "compliance",
+            call("O03.EQ", literal("text", value="open"), literal("text", value="sealed")), {"subject": "map"})
+        self.declaration(rule_owner, "discovery", call("O24", literal("boolean", value=True),
+            rule_family=literal("ref", ref={"id": rule["family"], "kind": "rule_family"}),
+            node_kinds=literal("collection", members=[{"kind": "text", "value": "entry"}]),
+            role_subject=literal("text", value="subject")), rule["roles"])
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            content = fixtures.WikiTests.map_image_bytes()
+            staged_id = fixtures.WikiTests.upload_map(self, content).json()["upload_id"]
+            commands = [
+                {"op": "create_entry", "kind": "map", "name": "Blank chart"},
+                {"op": "create_image_map", "name": "Image chart", "upload_id": staged_id},
+            ]
+            self.apply({"op": "set_rule_policy", "policy": "strict"})
+            for command in commands:
+                with self.subTest(path=command["op"]):
+                    response = self.post(command)
+                    self.assertEqual(response.status_code, 422, response.json())
+                    self.assertEqual(response.json()["field_errors"][0]["code"], "RULE_REQUIREMENT_FAILED")
+                    self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+                    self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world, name=command["name"]).exists())
+                    self.assertIsNone(WikiMapImage.objects.get(pk=staged_id).entry_id)
+            for command in commands:
+                identity = self.apply({**command, "policy": "flag"})
+                check = WikiRuleEvaluation.objects.get(subject_id=identity, revision__family_id=rule["family"])
+                self.assertEqual(check.result["outcome"]["value"], {"kind": "boolean", "value": False})
+                self.assertEqual(fixtures.WikiTests.article(self, identity)["entry"]["name"], command["name"])
+            self.assertEqual(WikiWorld.objects.get(pk=self.world).rule_policy, "strict")
+            image = self.browser.get(self.path + "/maps/" + identity + "/image")
+            self.assertEqual(image.status_code, 200)
+            self.assertEqual(b"".join(image.streaming_content), content)
+
+    @override_settings(WIKI_VALIDATION_BATCH=1)
     def test_direct_scope_work_retains_cursor_and_publishes_only_when_complete(self):
         from .models import WikiRuleEvaluation, WikiRuleRevision, WikiRuleWork
 
@@ -395,6 +494,42 @@ class DiscoveryTests(TransactionTestCase):
         evaluations = WikiRuleEvaluation.objects.filter(revision__family_id=rule["family"])
         self.assertCountEqual([str(value) for value in evaluations.values_list("subject_id", flat=True)], items)
         self.assertEqual(self.post(command, key=key, expected=head).json(), response.json())
+
+    @override_settings(WIKI_VALIDATION_BATCH=1)
+    def test_queued_image_map_preserves_uploaded_bytes_and_one_canonical_identity(self):
+        from tempfile import TemporaryDirectory
+        from .models import WikiMapImage, WikiRuleEvaluation
+
+        for name in ("Image atlas source", "Image atlas geometry"):
+            owner = self.entry(name, "requirement")
+            _, rule = self.declaration(owner, "compliance", literal("boolean", value=True), {"subject": "map"})
+            self.declaration(owner, "discovery", call("O24", literal("boolean", value=True),
+                rule_family=literal("ref", ref={"id": rule["family"], "kind": "rule_family"}),
+                node_kinds=literal("collection", members=[{"kind": "text", "value": "entry"}]),
+                role_subject=literal("text", value="subject")), rule["roles"])
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            image = fixtures.WikiTests.map_image_bytes()
+            staged = fixtures.WikiTests.upload_map(self, image).json()["upload_id"]
+            command = {"op": "create_image_map", "name": "Queued atlas", "upload_id": staged}
+            key, head = uuid4(), self.edit
+            first = self.post(command, key=key)
+            self.assertEqual(first.status_code, 202, first.json())
+            response = first
+            for _ in range(12):
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
+                self.assertIsNone(WikiMapImage.objects.get(pk=staged).entry_id)
+                self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world, name=command["name"]).exists())
+                response = self.post(command, key=key)
+                self.assertEqual(response.json()["receipt_id"], first.json()["receipt_id"])
+                if response.status_code == 200:
+                    break
+                self.assertEqual(response.status_code, 202, response.json())
+            self.assertEqual(response.status_code, 200, response.json())
+            identity = response.json()["record_id"]
+            self.assertEqual(str(WikiMapImage.objects.get(pk=staged).entry_id), identity)
+            self.assertEqual(WikiRuleEvaluation.objects.filter(subject_id=identity).count(), 2)
+            self.assertEqual(self.post(command, key=key).json(), response.json())
+            self.assertEqual(b"".join(self.browser.get(self.path + "/maps/" + identity + "/image").streaming_content), image)
 
     def test_direct_scope_revisions_follow_dated_membership_and_keep_earlier_findings(self):
         from .models import WikiRuleEvaluation

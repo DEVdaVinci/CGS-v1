@@ -4,6 +4,7 @@ export type WikiSaveStop = {
   state: WikiSaveEnding
   message: string
   related?: { id: string; entry_id: string }
+  requirementFailed?: boolean
 }
 
 type RejectedReceipt = {
@@ -13,6 +14,7 @@ type RejectedReceipt = {
     code: string
     message: string
     field_errors?: {
+      code?: string
       message: string
       related_record?: { kind: string; id: string; entry_id: string }
     }[]
@@ -67,6 +69,7 @@ export function interpretSaveWork(work: WikiSaveWork, options: { expectedReceipt
     state: 'failed',
     message: reason || 'Validation rejected this save. Review the submitted draft and the current findings before trying again.',
     related,
+    requirementFailed: fields.some(field => field.code === 'RULE_REQUIREMENT_FAILED'),
   } }
   if (work.state === 'stale') return { kind: 'stopped', stop: {
     state: 'stale',

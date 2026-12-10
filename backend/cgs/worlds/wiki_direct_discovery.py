@@ -103,7 +103,7 @@ def _revision_ticks(scopes, revisions):
 
 
 def direct_contexts(wiki, command, affected, before, after=None, *, source_edit=None, record_id=None):
-    created = command["op"] == "create_entry"
+    created = command["op"] in ("create_entry", "create_image_map")
     if not affected and not created and command["op"] not in ("save_definition_revision", "correct_event_date"):
         return
     changed_entries = {str(entry) for entry, _ in affected}
@@ -229,6 +229,9 @@ def evaluate_direct(wiki, command, context, account_id):
         return
     policy = command.get("policy", wiki.rule_policy)
     if policy == "strict" and (check_status(result) == "failed" or result["computation"] != "complete"):
+        if subject.kind == "map" and command["op"] in ("create_entry", "create_image_map"):
+            reject("RULE_REQUIREMENT_FAILED",
+                f'The map was blocked by “{rule.family.entry.name}”. Review the requirement or save this map with a flag.')
         reject("RULE_REQUIREMENT_FAILED", "Resolve the scoped rule finding or save with a flag.")
     result["frame"] = {**frame, "source_edit": wiki.edit_counter + 1}
     saved = WikiRuleEvaluation.objects.create(

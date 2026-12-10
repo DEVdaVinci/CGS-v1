@@ -546,8 +546,13 @@ export function canPerformEvent(entry: WikiEntry) {
 type TypedValue = { field: string; value: WikiValue; author_only: boolean; qualifier_id?: string }
 type FieldChange = { entry_id: string } & TypedValue
 type EventChange = FieldChange & { mode?: 'set' | 'add' | 'end'; source?: string }
+export type WikiEventRuleEdit =
+  | { mode: 'add'; revision_id: string; bindings: Record<string, string> }
+  | { mode: 'edit'; association_id: string; revision_id: string; bindings: Record<string, string> }
+  | { mode: 'remove'; association_id: string }
 type EventDetails = {
   manual_rules?: { family_id: string; subject_id: string }[]
+  rule_association_edits?: WikiEventRuleEdit[]
   name: string; source: string; description: string; ability_use: AbilityUse | null
   citation_id?: string | null
   significance?: EventSignificance | ''
@@ -608,7 +613,7 @@ export type WikiCommand =
   | { op: 'record_quest_award'; ability_id: string; holder_id: string; issuer_id: string; source_id: string; from_tick: number; until_tick: number | null }
   | { op: 'record_ability_assignment'; grant_id: string; name: string; tick: number; required: boolean }
   | {
-    op: 'create_entry'; name: string; kind: WikiKind; author_only: boolean; overview?: string
+    op: 'create_entry'; name: string; kind: WikiKind; author_only: boolean; overview?: string; policy?: 'strict' | 'flag'
     catalog_type?: 'vehicle'; initial_at?: number; initial_values?: TypedValue[]; variant_of_id?: string
   }
   | { op: 'rename_entry'; entry_id: string; name: string }
@@ -653,7 +658,7 @@ export type WikiCommand =
   | ({ op: 'save_layout'; place_id: string; name: string; from_tick: number } & WikiBounds)
   | { op: 'save_waypoint'; place_id: string; point_id?: string; from_tick: number; name: string; x_cm: number; y_cm: number }
   | ({ op: 'save_connection'; connection_id?: string } & Omit<WikiConnection, 'id'>)
-  | { op: 'create_image_map'; name: string; author_only: boolean; upload_id: string }
+  | { op: 'create_image_map'; name: string; author_only: boolean; upload_id: string; policy?: 'strict' | 'flag' }
   | { op: 'attach_map_image'; map_id: string; upload_id: string }
   | ({ op: 'save_map_pin'; map_id: string; pin_id?: string } & Omit<WikiMapPin, 'id'>)
   | { op: 'remove_map_pin'; map_id: string; pin_id: string }
@@ -1047,7 +1052,7 @@ export function getWikiAuthorityPreviewEvidence(worldId: string, requestKey: str
     + new URLSearchParams({ section, offset: String(offset), limit: '5', historical: String(historical) }), { signal })
 }
 
-export type WikiEventAssociation = { id: string; family_id: string; revision_id: string; bindings: Record<string, { id: string; kind: string }>; active: boolean; inputs_version?: 1; inputs?: Record<string, WikiRuleValue> }
+export type WikiEventAssociation = { id: string; family_id: string; revision_id: string; bindings: Record<string, { id: string; kind: string }>; active: boolean; inputs_version?: 1; inputs?: Record<string, WikiRuleValue>; rule_entry_id?: string; revision_number?: number }
 export type WikiAnalysisIndexes = { ready: boolean; contexts: number; fallbacks: number;
   work: { id: string; source_edit: number; state: string; lease_generation: number; processed: number; phase: string; fallback_count: number } | null }
 export type WikiRuleCandidate = { id: string; action: string; rule: WikiRuleRevision; scope_revision: string;

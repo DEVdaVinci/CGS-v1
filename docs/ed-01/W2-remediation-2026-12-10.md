@@ -294,3 +294,32 @@ and proof absence, unsupported retention proof, immutable earlier
 lessons, and current activation. Article summaries, broad exposure of
 historical lessons, query cost, and integrated browser verification remain
 open.
+
+### Phase 3 — Event applications, declaration terms and map admission
+
+E01 reproduces on the audit build when a subject-only client saves an event
+with an accepted role tuple it cannot represent. The explicit event editor
+now retains each application's identity, pinned rule revision and original
+typed inputs. It sends only deliberate additions, changed bindings or
+removals. The service rejects a duplicate complete assignment atomically
+and preserves both identities when the editor explicitly swaps placements.
+The older subject-only writer preserves accepted multi-role applications.
+Service verification covered accepted review, unchanged rich tuples, the
+duplicate, the swap, idempotent readback and explicit removal.
+
+E02 uses the existing rule-date and source form for shared declarations.
+It presents each saved term in its original order, retains inclusivity,
+preserves the original sources and presents proposed differences before
+save. The original audit recorded the incorrect [0,0] and [8,8] saves.
+The independent Chrome fixture compares both orders and a single-term
+control with predecessor and successor revisions.
+
+E03 reproduced strict rejection only for the blank map on the audit build.
+Blank and uploaded maps now share rule admission. A blocked upload stays
+staged. A deliberate flagged retry uses the same upload and leaves the
+world's policy intact. The first corrected queue check exposed a missing
+hidden Map parent during result preparation. With that parent staged, the
+combined six-case PostgreSQL run passed, including invisible pending
+geometry, duplicate resume and exact media readback. The map now precedes
+its rule findings in the reopened article. Desktop and phone Chrome checks
+for these editor changes remain open on an integrated candidate.
