@@ -7,6 +7,13 @@ export type SignedInSession = {
 
 export type Session = SignedInSession | { authenticated: false; csrf_token: string }
 
+let requestSession: { accountId: string | null } = { accountId: null }
+
+export function bindRequestSession(session: Session | null) {
+  const accountId = session?.authenticated ? session.account_id : null
+  if (accountId !== requestSession.accountId) requestSession = { accountId }
+}
+
 export type World = {
   id: string
   name: string
@@ -38,12 +45,18 @@ export class ApiError extends Error {
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'application/json')
+  const scope = /^\/worlds(?:\/|\?|$)/.test(path) ? requestSession : null
+  if (scope) {
+    if (!scope.accountId) throw new ApiError(401, 'SIGN_IN_REQUIRED')
+    headers.set('X-CGS-Account', scope.accountId)
+  }
   const response = await fetch('/api/v1' + path, {
     ...options,
     credentials: 'same-origin',
     headers,
   })
 
+  if (scope && scope !== requestSession) throw new ApiError(409, 'SESSION_REQUEST_SUPERSEDED')
   if (!response.ok) {
     const body = await response.json().catch(() => null) as {
       code?: string
@@ -54,7 +67,9 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   }
 
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  const result = await response.json() as T
+  if (scope && scope !== requestSession) throw new ApiError(409, 'SESSION_REQUEST_SUPERSEDED')
+  return result
 }
 
 export function getSession(signal?: AbortSignal) {

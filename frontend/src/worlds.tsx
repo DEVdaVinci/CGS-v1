@@ -44,6 +44,7 @@ export function WorldLibrary({
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [listLoading, setListLoading] = useState(true)
   const [listFailed, setListFailed] = useState(false)
+  const [listRevision, setListRevision] = useState(0)
   const listRequest = useRef<AbortController | null>(null)
   const [attempt, setAttempt] = useState(() => readPendingCreation(account.account_id))
   const [formOpen, setFormOpen] = useState(Boolean(attempt))
@@ -80,7 +81,7 @@ export function WorldLibrary({
   useEffect(() => {
     void loadPage()
     return () => listRequest.current?.abort()
-  }, [loadPage])
+  }, [loadPage, listRevision])
 
   useEffect(() => {
     const id = recentWorld(account.account_id)
@@ -124,6 +125,9 @@ export function WorldLibrary({
     setCreatedName('')
     try {
       const { world } = await createWorld(request.name, request.key, account.csrf_token)
+      // Earlier pages describe the library before this creation committed.
+      listRequest.current?.abort()
+      setListRevision((revision) => revision + 1)
       rememberCreation(null)
       setWorlds((previous) => !query || world.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())
         ? [world, ...previous.filter((item) => item.id !== world.id)] : previous)

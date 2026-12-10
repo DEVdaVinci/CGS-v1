@@ -37,8 +37,10 @@ export const unavailableSaveStatus: WikiSaveStop = {
   message: 'CGS could not open the save status. The submitted draft is still available here.',
 }
 
-export function interpretSaveWork(work: WikiSaveWork, expectedReceipt?: string): WorkDecision {
-  if (expectedReceipt && work.receipt !== expectedReceipt) return { kind: 'stopped', stop: unavailableSaveStatus }
+export function interpretSaveWork(work: WikiSaveWork, options: { expectedReceipt?: string; usesBatchReceipts?: boolean } = {}): WorkDecision {
+  const hasDifferentReceipt = Boolean(options.expectedReceipt && work.receipt !== options.expectedReceipt)
+  // Index setup shares a work item across batches, each with its own receipt.
+  if (hasDifferentReceipt && !options.usesBatchReceipts) return { kind: 'stopped', stop: unavailableSaveStatus }
 
   if (work.state === 'queued' || work.state === 'leased') return { kind: 'active', canContinue: work.continuation_available }
   if (work.state === 'expired' && work.continuation_available) return {
@@ -48,7 +50,7 @@ export function interpretSaveWork(work: WikiSaveWork, expectedReceipt?: string):
   }
 
   if (work.state === 'published') {
-    if (work.save_outcome?.kind === 'published' && work.save_outcome.result.receipt_id === work.receipt) {
+    if (!hasDifferentReceipt && work.save_outcome?.kind === 'published' && work.save_outcome.result.receipt_id === work.receipt) {
       return { kind: 'committed', receipt: work.save_outcome.result }
     }
     return { kind: 'stopped', stop: {
@@ -57,7 +59,7 @@ export function interpretSaveWork(work: WikiSaveWork, expectedReceipt?: string):
     } }
   }
 
-  const error = work.save_outcome?.kind === 'rejected' ? work.save_outcome.error : undefined
+  const error = !hasDifferentReceipt && work.save_outcome?.kind === 'rejected' ? work.save_outcome.error : undefined
   const fields = error?.field_errors ?? []
   const related = fields.find(field => field.related_record?.kind === 'history_boundary')?.related_record
   const reason = fields.map(field => field.message).join(' ') || error?.message

@@ -1541,7 +1541,10 @@ export function Wiki({ account, worldId, onAuthError }: {
       try {
         const work = await getWikiWork(worldId, id, controller.signal)
         if (controller.signal.aborted || sending.current) return
-        const decision = interpretSaveWork(work, current.validation?.receiptId)
+        const decision = interpretSaveWork(work, {
+          expectedReceipt: current.validation?.receiptId,
+          usesBatchReceipts: current.command.op === 'rebuild_analysis_indexes',
+        })
         if (decision.kind === 'committed') {
           finishSave(current, decision.receipt)
           return

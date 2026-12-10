@@ -1,15 +1,23 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
-import { ApiError, getSession, savePendingCreation, signIn, signOut, type Session } from './api'
+import { ApiError, bindRequestSession, getSession, signIn, signOut, type Session } from './api'
 import { WorldLibrary, WorldOverview } from './worlds'
 import { DraftEditor } from './draft-editor'
-import { clearPendingEdits } from './draft-api'
-import { clearWikiAttempts } from './wiki-api'
 import { Wiki } from './wiki'
 import { HomeMasthead } from './home-masthead'
 
 type SessionState =
   | { phase: 'loading' | 'failed' }
   | { phase: 'ready'; session: Session }
+
+const sessionChangeKey = 'cgs.session-change'
+
+function announceSessionChange() {
+  try {
+    localStorage.setItem(sessionChangeKey, crypto.randomUUID())
+  } catch {
+    // A blocked store still permits session checks on focus and scoped requests.
+  }
+}
 
 function SignInForm({
   token,
@@ -89,6 +97,7 @@ export function App() {
   const account = state.phase === 'ready' && state.session.authenticated ? state.session : null
 
   const refreshSession = useCallback((message = '') => {
+    bindRequestSession(null)
     setNotice(message)
     setSignOutError('')
     setState({ phase: 'loading' })
@@ -99,7 +108,10 @@ export function App() {
     const request = new AbortController()
     void getSession(request.signal).then(
       (session) => {
-        if (!request.signal.aborted) setState({ phase: 'ready', session })
+        if (!request.signal.aborted) {
+          bindRequestSession(session)
+          setState({ phase: 'ready', session })
+        }
       },
       () => {
         if (!request.signal.aborted) setState({ phase: 'failed' })
@@ -112,17 +124,48 @@ export function App() {
     function restoreSession(event: PageTransitionEvent) {
       if (event.persisted) refreshSession()
     }
+    function sessionChanged(event: StorageEvent) {
+      if (event.key === sessionChangeKey) refreshSession()
+    }
     window.addEventListener('pageshow', restoreSession)
-    return () => window.removeEventListener('pageshow', restoreSession)
+    window.addEventListener('storage', sessionChanged)
+    return () => {
+      window.removeEventListener('pageshow', restoreSession)
+      window.removeEventListener('storage', sessionChanged)
+    }
   }, [refreshSession])
+
+  const accountId = account?.account_id
+  useEffect(() => {
+    if (!accountId) return
+    let activeCheck: AbortController | undefined
+    function checkSessionOnReturn() {
+      if (document.visibilityState !== 'visible') return
+      activeCheck?.abort()
+      const request = new AbortController()
+      activeCheck = request
+      void getSession(request.signal).then((session) => {
+        if (request.signal.aborted) return
+        if (!session.authenticated || session.account_id !== accountId) refreshSession()
+      }, () => undefined)
+    }
+    window.addEventListener('focus', checkSessionOnReturn)
+    document.addEventListener('visibilitychange', checkSessionOnReturn)
+    return () => {
+      activeCheck?.abort()
+      window.removeEventListener('focus', checkSessionOnReturn)
+      document.removeEventListener('visibilitychange', checkSessionOnReturn)
+    }
+  }, [accountId, refreshSession])
 
   const onAuthError = useCallback((error: unknown) => {
     if (error instanceof ApiError) {
+      if (error.code === 'SESSION_REQUEST_SUPERSEDED') return true
       if (error.status === 401) {
         refreshSession('Your session expired. Sign in again.')
         return true
       }
-      if (error.code === 'CSRF_FAILED') {
+      if (error.code === 'CSRF_FAILED' || error.code === 'SESSION_CHANGED') {
         refreshSession('Your session changed. Please try again.')
         return true
       }
@@ -136,9 +179,7 @@ export function App() {
     setSignOutError('')
     try {
       await signOut(account.csrf_token)
-      savePendingCreation(account.account_id, null)
-      clearPendingEdits(account.account_id)
-      clearWikiAttempts(account.account_id)
+      announceSessionChange()
       window.history.replaceState(null, '', '/')
       refreshSession()
     } catch (error) {
@@ -191,6 +232,8 @@ export function App() {
             <SignInForm
               token={state.session.csrf_token}
               onSignedIn={(session) => {
+                bindRequestSession(session)
+                announceSessionChange()
                 setNotice('')
                 setState({ phase: 'ready', session })
               }}

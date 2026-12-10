@@ -86,6 +86,15 @@ def handle_api_exception(exc, context):
 class CgsView(APIView):
     authentication_classes = [CgsSessionAuthentication]
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        expected = request.headers.get("X-CGS-Account")
+        if expected is not None:
+            if not request.user.is_authenticated:
+                raise sign_in_required()
+            if expected != str(request.user.pk):
+                raise CgsError(409, "SESSION_CHANGED", "Your session changed. Reopen this workspace.")
+
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
         add_never_cache_headers(response)

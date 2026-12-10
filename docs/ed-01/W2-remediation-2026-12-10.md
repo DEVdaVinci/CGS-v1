@@ -129,3 +129,28 @@ still offers continuation of the original request.
 See the E05–E06 and E19 logs and the reopened E19 screenshot in the
 external evidence folder. Full concurrency, browser restart, unified
 image verification, and the complete Phase 1 gate remain open.
+
+The index rebuild alternate entry can receive a different receipt on each
+batch. Four corrected Chrome and contract checks covered that continuation
+as well as the normal save, terminal rejection and expired lease. Native
+worker runs on a separate frozen service preserved 10 kg on a persisted
+422 and published 20 kg once on a persisted 200. Consecutive status reads
+returned the same receipt without starting work.
+
+### Phase 1 — Browser state, E14
+
+The workspace checks its session on browser return and when another tab
+reports a change. JSON requests from the workspace include the expected
+account. The API checks that expectation against its authenticated account,
+and the client discards in-flight responses that outlive their scope.
+Pending work stays under its originating account. These defensive changes
+support F01a and X01a. Installed and paired session verification remain open.
+
+The Worlds list aborts its pre-save page request and refreshes after a
+confirmed creation. The state assessment form retains selections and
+announces that they are unsent when browser storage fails. It continues
+only after an explicit retry. The baseline race removed a confirmed card
+and the storage fault produced no alert. Both corrected Chrome cases passed
+in the integrated frontend overlay, using the synthetic baseline API.
+Chrome reopened the new world and the saved assessment. TypeScript and
+Vite passed. The asset-size warning remains in the output.

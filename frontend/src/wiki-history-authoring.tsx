@@ -237,6 +237,7 @@ function StateForm({ props }: { props: Props }) {
   const cacheKey = 'cgs.wiki-state.' + props.accountId + '.' + props.worldId
   const [last, setLast] = useState<Draft | undefined>(() => { try { return JSON.parse(sessionStorage.getItem(cacheKey) ?? 'null') ?? undefined } catch { return undefined } })
   const [label, setLabel] = useState('')
+  const [storageError, setStorageError] = useState('')
   function run(draft: Draft) {
     setLabel(draft.label)
     void preview.run((key, signal) => previewWikiState(props.worldId, props.token, draft.source, [draft.question], key, signal), draft.key)
@@ -250,7 +251,27 @@ function StateForm({ props }: { props: Props }) {
     const draft: Draft = { source: props.sourceEdit, question,
       key: last?.source === props.sourceEdit && JSON.stringify(last.question) === JSON.stringify(question) ? last.key : crypto.randomUUID(),
       label: nameOf(props.entries, slot.subject) + ' · ' + slot.field.label + ' · ' + positionText(values, 'assessment') }
-    sessionStorage.setItem(cacheKey, JSON.stringify(draft)); setLast(draft); run(draft)
+    try {
+      sessionStorage.setItem(cacheKey, JSON.stringify(draft))
+    } catch {
+      preview.reset()
+      setStorageError('Browser storage is unavailable. This assessment is unsent and your selections are still in this form. Keep it open, restore browser storage, then choose Assess state again.')
+      return
+    }
+    setStorageError('')
+    setLast(draft)
+    run(draft)
+  }
+  function restart() {
+    try {
+      sessionStorage.removeItem(cacheKey)
+    } catch {
+      setStorageError('The browser could not clear the last saved assessment. Restore browser storage and try again.')
+      return
+    }
+    preview.reset()
+    setLast(undefined)
+    setStorageError('')
   }
   return <form className="wiki-form" onSubmit={submit} onChangeCapture={preview.reset}>
     <h5>Assess canonical state</h5><p>This read-only assessment covers the selected slot. It does not apply a change, spend resources or teach an actor.</p>
@@ -258,9 +279,9 @@ function StateForm({ props }: { props: Props }) {
     {slot.field?.many && <ValueInput key={slot.subject + slot.field.key + slot.qualifier} field={slot.field} entries={props.entries} entryId={slot.subject} name="member" label="Assessed member" />}
     <PositionInput {...props} label="Assessment" prefix="assessment" initial={props.event ? { kind: 'event', event_id: props.event.id } : undefined} />
     <button type="submit" className="button secondary" disabled={preview.busy || props.busy}>Assess state</button>
+    {storageError && <p role="alert">{storageError}</p>}
     {last && last.source === props.sourceEdit && <button type="button" className="button secondary" disabled={preview.busy || props.busy} onClick={() => run(last)}>Reopen last state assessment</button>}
-    <PreviewProgress work={preview.work} busy={preview.busy} onContinue={() => preview.resume(props.token)}
-      onRestart={() => { preview.reset(); setLast(undefined); sessionStorage.removeItem(cacheKey) }} />
+    <PreviewProgress work={preview.work} busy={preview.busy} onContinue={() => preview.resume(props.token)} onRestart={restart} />
     {preview.error && <p role="alert">{preview.error}</p>}
     {preview.result && <section aria-label="State assessment result"><h5>{label}</h5>
       {preview.result.slots.map((row, index) => <p key={index}><strong>{row.state === 'value' ? String(row.value?.value) : ({

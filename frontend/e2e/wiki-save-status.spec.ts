@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { interpretSaveWork, type WikiSaveWork } from '../src/wiki-save-work'
 
-async function beginCorrection(page: Page) {
+async function openWorldWiki(page: Page) {
   await page.goto('/')
   await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
   await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
@@ -12,7 +12,11 @@ async function beginCorrection(page: Page) {
   await page.getByRole('button', { name: 'Save world' }).click()
   await page.getByRole('link', { name: title, exact: true }).click()
   await page.getByRole('link', { name: 'Open Wiki' }).click()
-  const wiki = '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
+  return '/api/v1' + new URL(page.url()).pathname.slice(0, -1)
+}
+
+async function beginCorrection(page: Page) {
+  const wiki = await openWorldWiki(page)
   const session = await (await page.request.get('/api/v1/session')).json()
   let edit = 0
   async function write(command: Record<string, unknown>) {
@@ -132,5 +136,49 @@ test('distinguishes stale work, a finished lease, and a verified publication', (
   const result = { receipt_id: 'receipt-1', record_id: 'fact-1', edit_counter: 2 }
   const success: WikiSaveWork = { ...progress, state: 'published', continuation_available: false,
     save_outcome: { kind: 'published', status: 200, result } }
-  expect(interpretSaveWork(success, 'receipt-1')).toEqual({ kind: 'committed', receipt: result })
+  expect(interpretSaveWork(success, { expectedReceipt: 'receipt-1' })).toEqual({ kind: 'committed', receipt: result })
+})
+
+test('index rebuild can continue a batch when work status names the original receipt', async ({ page }) => {
+  const wiki = await openWorldWiki(page)
+  const originalReceipt = crypto.randomUUID()
+  const batchReceipt = crypto.randomUUID()
+  const workId = crypto.randomUUID()
+  const keys: string[] = []
+  let workerCompleted = false
+  await page.route('**' + wiki + '/changes', async route => {
+    keys.push(route.request().headers()['idempotency-key'])
+    const receipt = { receipt_id: batchReceipt, record_id: workId, edit_counter: 0 }
+    if (workerCompleted) {
+      await route.fulfill({ json: receipt })
+      return
+    }
+    await route.fulfill({ status: 202, json: {
+      ...receipt, pending: { id: workId, state: 'pending', processed: 0, lease_generation: 1 },
+    } })
+  })
+  await page.route('**' + wiki + '/rule-work/' + workId, route => route.fulfill({ json: {
+    kind: 'work_status', version: 1, id: workId, receipt: originalReceipt, source_edit: 0, outstanding: [],
+    state: workerCompleted ? 'published' : 'expired',
+    continuation_available: !workerCompleted,
+    ...(workerCompleted ? { save_outcome: { kind: 'published', status: 200,
+      result: { receipt_id: originalReceipt, record_id: workId, edit_counter: 0 } } } : {}),
+  } }))
+  await page.getByRole('link', { name: 'Definitions', exact: true }).first().click()
+  const statusRead = page.waitForResponse(response => response.url().endsWith('/rule-work/' + workId))
+  await page.getByRole('region', { name: 'Rule checking setup', exact: true })
+    .getByRole('button', { name: 'Rebuild checking index', exact: true }).click()
+  await statusRead
+  await expect(page.getByRole('status').filter({ hasText: 'The worker lease expired.' })).toBeVisible()
+  await page.getByRole('button', { name: 'Continue validation', exact: true }).click()
+  await expect.poll(() => keys.length).toBe(2)
+  workerCompleted = true
+  const verify = page.getByRole('button', { name: 'Check save receipt', exact: true })
+  await expect(verify).toBeVisible()
+  await expect(page.getByText('Rule checking setup updated.', { exact: true })).toHaveCount(0)
+  expect(keys).toHaveLength(2)
+  await verify.click()
+  await expect(page.getByRole('status').filter({ hasText: 'Rule checking setup updated.' })).toBeVisible()
+  expect(keys).toEqual([keys[0], keys[0], keys[0]])
+  expect((await (await page.request.get(wiki)).json()).edit_counter).toBe(0)
 })
