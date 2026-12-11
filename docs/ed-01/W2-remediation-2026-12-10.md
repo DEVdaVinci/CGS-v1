@@ -42,6 +42,22 @@ Current installed data stays outside implementation and qualification fixtures.
   installed worker restarting. Both installed volumes were present. This is
   infrastructure evidence. Installed contents and recovery remain open.
 
+### Installed preservation update
+
+With the owner's explicit authorization, the restarting installed worker
+was stopped before taking the paired encrypted database and media snapshot.
+The API and database were already stopped. A protected local restore replayed
+database recovery, reopened the referenced media byte for byte, and
+retained the sampled record, receipt and job histories. Read-only checks
+covered the initial data-bearing findings and all 62 retained draft
+revisions. The same original volume content hashes before and after
+support the read-only capture. Two older acquisitions have no surviving
+applicable rule or lesson in the restored evidence. Their original basis
+requires review before proposing any correction. The installed worker
+remains off. The detailed report, archive and separately protected recovery
+material are local under the owner's later storage direction.
+
+
 ## Findings and qualification gates
 
 | Phase | Open items | Required recipient evidence |
@@ -503,3 +519,57 @@ and cancellation repairs through the new preview POST. A fictional legacy
 query verified redaction in the running Django access log. The earlier
 `f925a72` exact build exposed a patch staging error around the cancellation
 export. `e7ff0a5` corrected it and the clean archive built successfully.
+
+### Phase 4 — Comparable search and retained context, R01
+
+From Worlds, search can use part of the title or the world ID. Comparable
+titles show role and short stable ID across pages. A keyboard user can
+return from the world home to the selected result. In Wiki, a result can
+be found by title, alias or ID, opens within the selected date, and links
+recorded sources from the article facts. The return action restores the
+query and keyboard focus. The design trace uses the existing application
+homes and Wiki reference decisions.
+
+The eleven PostgreSQL checks passed on a frozen overlay, covering raw
+titles, normalized identity, equivalent spacing, scoped aliases and
+private membership. The first exact Chrome run on 9cdbaaa reached both
+search routes, revealed the stable IDs and reopened the linked source. It
+found that the article loading transition discarded the previous query.
+52b0721 lifts the return query to the account-and-world workspace. The
+older world-library browser cases also require their two named fixture
+accounts. Keep the first result and verify its repair in the exact fresh
+candidate. R01's moderated task, zoom and screen-reader exercises remain
+qualification gates.
+
+### Phase 4 — Relevant work and shared architecture, R03
+
+On a frozen f925a72 backend matching e7ff0a5, with the R02 producer
+overlay, two SQL observers agreed for all 21 synthetic HTTP corrections and
+reopens. At 1, 5, 12 and 24 relevant checks there were 70, 170, 345 and 645
+request SQL calls. Affected-context discovery stayed at eight calls. With
+120 unrelated entries and 24 unrelated evaluations it still selected one
+pertinent check. At 24 checks the two real PostgreSQL selections took
+7.55 and 11.66 ms. Operational validation accounted for most of the
+additional work. Keep the existing indexes and worker boundary for this
+measured case.
+
+Separate worlds completed two overlapping writes. An overlapping same-head
+pair produced one publication and one stale response. Four forced queue
+cases preserved the original receipt, used a native child and reopened
+the new value. The 5-check saves finished in 7.90–8.32 seconds through
+the response body. The 24-check saves finished in 15.45–15.91 seconds.
+These are bounded synthetic measurements. The separate local report
+retains the seven unforced query-plan pairs, attribution records, both
+fixture setup errors and the measurement limits.
+
+### Phase 5 — Interim case rehearsal
+
+The exact 9cdbaaa browser lab authored the shared Thermal and Warming
+declarations, two emitters, multiple recipients, interception, a rule
+correction and a typed alternate formula. Fireball and Beam reopened the
+same Warming identity at both historical revisions. The canonical property
+readback stayed at its original value. The private-knowledge sibling
+reached its older dedicated-lab guard before any fixture write. The
+final candidate still needs both author scenarios, unrelated typed
+controls, the relief transfer, retained upgrades and recovery, plus
+independent review.
