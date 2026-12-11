@@ -1600,6 +1600,7 @@ async function readWiki(page: Page, path: string, params: Record<string, string 
 
 test('keeps each ordered declaration term and citation through the normal editor', async ({ page }, info) => {
   test.setTimeout(90_000)
+  page.setDefaultTimeout(15_000)
   await openWiki(page, 'Declaration round trips')
   const api = wikiApi(page)
   const session = await (await page.request.get('/api/v1/session')).json()
@@ -1640,9 +1641,10 @@ test('keeps each ordered declaration term and citation through the normal editor
     } else await page.reload()
     await page.getByRole('button', { name: 'Edit property declaration', exact: true }).click()
     const form = page.getByRole('form', { name: 'Edit property declaration' })
-    const fields = form.getByLabel('Effective from', { exact: true })
+    const fields = form.getByRole('spinbutton', { name: 'Effective from', exact: true })
     await expect(form.getByLabel('Unit label', { exact: true })).toHaveValue('coefficient')
-    await expect(form.getByLabel('Definition source', { exact: true })).toHaveValue(source[0].id)
+    await expect(form.getByRole('combobox', { name: 'Definition source', exact: true })).toHaveValue(source[0].id)
+    await expect(form.getByRole('combobox', { name: 'Definition source 2', exact: true })).toHaveValue(source[1].id)
     if (i === 1) {
       await expect(fields).toHaveCount(2)
       await fields.nth(1).fill('3')
@@ -1677,6 +1679,7 @@ test('keeps each ordered declaration term and citation through the normal editor
 
 test('edits one saved event rule application without replacing a second role tuple', async ({ page }, info) => {
   test.setTimeout(90_000)
+  page.setDefaultTimeout(15_000)
   await openWiki(page, 'Independent navigation rules')
   const write = await discoveryWriter(page)
   const actor = await write({ op: 'create_entry', kind: 'person', name: 'Iona' })
@@ -1706,7 +1709,7 @@ test('edits one saved event rule application without replacing a second role tup
   const row = form.getByRole('group', { name: 'Navigation review · revision 1' }).filter({ hasText: 'site · Harbor' })
   await expect(row).toContainText('subject · Iona')
   await row.getByRole('button', { name: 'Edit bindings' }).click()
-  const site = row.getByRole('combobox', { name: 'site · saved as Harbor' })
+  const site = form.getByRole('combobox', { name: 'site · saved as Harbor', exact: true })
   await site.selectOption(cove)
   await form.getByRole('button', { name: 'Cancel', exact: true }).click()
   expect((await read()).associations).toEqual(before)
@@ -1721,7 +1724,10 @@ test('edits one saved event rule application without replacing a second role tup
   await edit.click()
   await row.getByRole('button', { name: 'Edit bindings' }).click()
   await site.selectOption(cove)
-  await row.screenshot({ path: info.outputPath('application-edit-change.png') })
+  await form.getByRole('group', { name: 'Navigation review · revision 1' }).filter({
+    has: page.getByRole('combobox', { name: 'site · saved as Harbor', exact: true }),
+  })
+    .screenshot({ path: info.outputPath('application-edit-change.png') })
   await form.getByRole('button', { name: 'Save event details' }).click()
   await expect(form).toHaveCount(0)
   const after = await read()
@@ -1732,6 +1738,7 @@ test('edits one saved event rule application without replacing a second role tup
 
 test('blocks both map creation paths in strict mode and saves an explicit flagged retry', async ({ page }, info) => {
   test.setTimeout(120_000)
+  page.setDefaultTimeout(15_000)
   await openWiki(page, 'Cartography admission')
   const write = await discoveryWriter(page)
   const api = wikiApi(page)
@@ -1771,7 +1778,7 @@ test('blocks both map creation paths in strict mode and saves an explicit flagge
   await page.getByRole('button', { name: 'New entry', exact: true }).click()
   const blank = page.getByRole('form', { name: 'New entry' })
   await blank.getByLabel('Entry name').fill('Blank fallback chart')
-  await blank.getByLabel('Entry type').selectOption({ label: 'Map' })
+  await blank.getByRole('combobox', { name: 'Entry type', exact: true }).selectOption({ label: 'Map reference' })
   await blockedThenFlag(blank.getByRole('button', { name: 'Save entry' }), 'Blank fallback chart')
 
   await page.getByRole('navigation', { name: 'Wiki sections' }).getByRole('link', { name: 'Maps', exact: true }).click()

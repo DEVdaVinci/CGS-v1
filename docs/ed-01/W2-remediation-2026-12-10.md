@@ -321,8 +321,24 @@ world's policy intact. The first corrected queue check exposed a missing
 hidden Map parent during result preparation. With that parent staged, the
 combined six-case PostgreSQL run passed, including invisible pending
 geometry, duplicate resume and exact media readback. The map now precedes
-its rule findings in the reopened article. Desktop and phone Chrome checks
-for these editor changes remain open on an integrated candidate.
+its rule findings in the reopened article.
+
+Chrome verified the three workflows from exact product commit
+`c9433eef8ab4734ae0b753da28da0e88bd20c61a`, image
+`sha256:c14ce43f7f80ab000217605150cfd90389be82cffef53803542efac8ac8b2dff`.
+The served bundle `index-DxzK3v0Z.js` matched SHA-256
+`EAE4CFBD6EB2A1726D44AFDD8C90FE84E215AFBA27B425F6B589556BAFF55FF8`.
+On desktop and at 390 px, Timeline cancel and an unrelated edit preserved
+both exact application tuples. A later edit changed one venue by stable
+association ID and retained the other tuple. The declaration editor kept
+both [0,8] and [8,0], the one-term control, source order and expression IDs
+through independent reopen. The map journey used the ordinary Map reference
+and Maps upload entry points, reopened identical image bytes, and kept
+strict world policy after an explicit flagged save of each individual map.
+The first runs used incorrect test selectors. The corrected selectors match
+the observed accessible controls and retain the submitted and saved record
+assertions. The alternate participant-article and scale qualification remain
+open.
 
 ### Phase 3 — Visible world names and missing history, E15
 
