@@ -9,22 +9,23 @@ from .drafts import _scoped_read
 from .models import (MutationReceipt, WikiAnalysisContext, WikiAnalysisDependency, WikiEvent, WikiLearnedAbility,
     WikiResponseEvaluation, WikiRuleEvaluation, WikiRuleWork, WikiWorld, World)
 from .services import digest_json
-from .wiki import wiki_access
 from .wiki_analysis_indexes import INDEX_VERSION, context_snapshot
 from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
 from .wiki_work_queue import _claim, process_profile
+from .wiki_write_authority import current_write_authority, verify_save_authority
 
 
 PHASES = ("acquisition", "retention", "operational", "response", "event")
 WORK_BATCH = 256
+TERMINAL_ERRORS = frozenset(("STALE_ANALYSIS_WORK", "PUBLICATION_AUTHORIZATION_CHANGED",
+                            "PUBLICATION_AUTHORIZATION_UNVERIFIED"))
 
 
 def _stale(message="The source changed. Start a new index rebuild."):
     return CgsError(409, "STALE_ANALYSIS_WORK", message)
 
 
-def _guard(work, wiki, generation):
-    wiki_access(wiki.pk, work.principal_id, writing=True)
+def _guard(work, wiki, generation, *, lock_authority=False):
     if (work.lease_generation != generation or work.state != "running" or not work.lease_until
             or work.lease_until <= timezone.now()):
         raise _stale("This work lease expired or was replaced. Reload its current progress.")
@@ -32,6 +33,7 @@ def _guard(work, wiki, generation):
         raise _stale()
     if work.payload.get("index_version", INDEX_VERSION) != INDEX_VERSION:
         raise _stale("The index profile changed. Start a new index rebuild.")
+    verify_save_authority(work, lock=lock_authority)
 
 
 def _records(wiki, consumer, after):
@@ -73,6 +75,17 @@ def collect_rebuild_batch(work_id, generation, probe=False):
         return [], {"phase": len(PHASES), "after": None}, True
 
 
+def _stop_rebuild(work, receipt_id, error):
+    work.state = "stale"; work.lease_until = None
+    work.result = {"error": error.envelope}
+    work.save(update_fields=["state", "lease_until", "result"])
+    MutationReceipt.objects.filter(
+        pk__in=(work.original_receipt_id, work.payload.get("active_receipt"), receipt_id),
+        world_id=work.wiki_id, principal_id=work.principal_id, operation="wiki_change",
+        scope_key=f"wiki:{work.wiki_id}", response_status=202, result__record_id=str(work.pk),
+    ).update(response_status=error.status_code, result=work.result)
+
+
 def _fail_index(work_id, generation, receipt_id, error):
     with transaction.atomic():
         initial = WikiRuleWork.objects.only("wiki_id").get(pk=work_id)
@@ -81,12 +94,7 @@ def _fail_index(work_id, generation, receipt_id, error):
         if (work.lease_generation != generation or work.state != "running" or not work.lease_until
                 or work.lease_until <= timezone.now()):
             return
-        wiki_access(work.wiki_id, work.principal_id, writing=True)
-        work.state = "stale"; work.lease_until = None
-        work.result = {"error": error.envelope}
-        work.save(update_fields=["state", "lease_until", "result"])
-        MutationReceipt.objects.filter(pk=receipt_id, world_id=work.wiki_id, principal_id=work.principal_id,
-            response_status=202).update(response_status=error.status_code, result=work.result)
+        _stop_rebuild(work, receipt_id, error)
 
 
 def publish_rebuild_batch(work_id, generation, snapshots, cursor, complete, receipt_id):
@@ -97,7 +105,7 @@ def publish_rebuild_batch(work_id, generation, snapshots, cursor, complete, rece
             World.objects.select_for_update().get(pk=initial.wiki_id)
             wiki = WikiWorld.objects.get(pk=initial.wiki_id)
             work = WikiRuleWork.objects.select_for_update().get(pk=work_id)
-            _guard(work, wiki, generation)
+            _guard(work, wiki, generation, lock_authority=complete)
             if len(snapshots) > 1:
                 raise ValueError("An index checkpoint contains at most one context.")
             for snapshot in snapshots:
@@ -122,7 +130,7 @@ def publish_rebuild_batch(work_id, generation, snapshots, cursor, complete, rece
                 _settle_receipt(work, receipt_id)
             work.save(update_fields=["cursor", "processed", "fallback_count", "state", "lease_until", "result"])
     except CgsError as error:
-        if error.envelope["code"] == "STALE_ANALYSIS_WORK":
+        if error.envelope["code"] in TERMINAL_ERRORS:
             _fail_index(work_id, generation, receipt_id, error)
         raise
 
@@ -138,7 +146,7 @@ def _finish_step(claim, budget, before, outstanding):
         initial = WikiRuleWork.objects.only("wiki_id").get(pk=claim.work_id)
         World.objects.select_for_update().get(pk=initial.wiki_id)
         work = WikiRuleWork.objects.select_for_update().get(pk=claim.work_id)
-        _guard(work, WikiWorld.objects.get(pk=work.wiki_id), claim.generation)
+        _guard(work, WikiWorld.objects.get(pk=work.wiki_id), claim.generation, lock_authority=True)
         changed = digest_json(work.cursor) != before
         if changed:
             _settle_receipt(work, claim.receipt_id)
@@ -179,7 +187,7 @@ def run_claimed_rebuild(claim):
             _finish_step(claim, budget, before, outstanding)
         return receipt_result(claim.receipt_id)
     except CgsError as error:
-        if error.envelope["code"] == "STALE_ANALYSIS_WORK":
+        if error.envelope["code"] in TERMINAL_ERRORS:
             _fail_index(work.pk, claim.generation, claim.receipt_id, error)
         raise
     finally:
@@ -196,6 +204,20 @@ def _pin(work, wiki):
         work.payload.setdefault("process_profile", process_profile())
 
 
+def _continuation_failure(work, wiki):
+    if work.state == "stale":
+        error = work.result.get("error")
+        return CgsError(409, error["code"], error["message"], error.get("field_errors", ())) if error else _stale()
+    if work.source_edit != wiki.edit_counter:
+        return _stale()
+    if work.state != "complete":
+        try:
+            verify_save_authority(work)
+        except CgsError as error:
+            return error
+    return None
+
+
 def rebuild_analysis_indexes(world_id, account_id, request_key, payload):
     from .wiki_pending_saves import _error
     from .wiki_work_process import resume_isolated_index
@@ -206,7 +228,7 @@ def rebuild_analysis_indexes(world_id, account_id, request_key, payload):
         world = World.objects.select_for_update().filter(pk=world_id).first()
         if world is None:
             raise resource_unavailable()
-        wiki_access(world_id, account_id, writing=True)
+        authority = current_write_authority(world_id, account_id, lock=True)
         wiki, _ = WikiWorld.objects.get_or_create(world=world)
         receipt = MutationReceipt.objects.filter(**scope).first()
         if receipt and receipt.input_digest != digest:
@@ -226,12 +248,15 @@ def rebuild_analysis_indexes(world_id, account_id, request_key, payload):
                 raise resource_unavailable()
             if work is None:
                 work = WikiRuleWork.objects.create(wiki=wiki, principal_id=account_id, kind="index_rebuild",
-                    source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter)
+                    source_edit=wiki.edit_counter, expected_edit=wiki.edit_counter,
+                    payload={"publication_authority": authority})
             live = work.state == "running" and work.lease_until and work.lease_until > timezone.now()
-            if work.source_edit != wiki.edit_counter or work.state == "stale":
-                work.state = "stale"; work.lease_until = None
-                work.save(update_fields=["state", "lease_until"])
-                failure = _stale()
+            failure = _continuation_failure(work, wiki)
+            if failure:
+                _stop_rebuild(work, receipt.pk if receipt else None, failure)
+                if receipt is None:
+                    MutationReceipt.objects.create(**scope, input_digest=digest, world=world,
+                        response_status=failure.status_code, result=work.result)
             elif work.state == "complete" or (receipt and not live and work.cursor != receipt.result.get("cursor", work.cursor)):
                 receipt = receipt or MutationReceipt.objects.create(**scope, input_digest=digest, response_status=200, world=world,
                     result={"edit_counter": wiki.edit_counter, "record_id": str(work.pk)})

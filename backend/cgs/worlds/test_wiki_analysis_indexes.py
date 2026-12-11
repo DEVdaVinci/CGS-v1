@@ -272,21 +272,77 @@ class AnalysisIndexTests(TransactionTestCase):
         self.assertEqual(WikiAssertion.objects.get(pk=value).value, "10")
         self.assertFalse(MutationReceipt.objects.filter(request_key=key).exists())
 
-    def test_revoked_principal_cannot_publish_or_replay_a_maintenance_receipt(self):
+    def test_revoked_principal_must_resubmit_interrupted_index_work(self):
         work, key = self.interrupted_work()
         receipt = MutationReceipt.objects.get(request_key=key)
+        command = {"op": "rebuild_analysis_indexes"}
+        submitted = deepcopy(work.payload["request"])
         work.state = "running"; work.lease_until = timezone.now() + timedelta(seconds=60); work.save()
         WorldAccess.objects.filter(world_id=self.world, account=self.owner).update(enabled=False)
         with self.assertRaises(CgsError) as denied:
             publish_rebuild_batch(work.pk, work.lease_generation, [], {"phase": 5}, True, receipt.pk)
-        self.assertEqual(denied.exception.status_code, 404)
+        self.assertEqual(denied.exception.envelope["code"], "PUBLICATION_AUTHORIZATION_CHANGED")
         self.assertFalse(WikiAnalysisContext.objects.exists())
+        self.assertEqual(self.post(command, key=key).status_code, 404)
+        work.refresh_from_db(); receipt.refresh_from_db()
+        self.assertEqual((work.state, receipt.response_status), ("stale", 409))
+        self.assertEqual(work.payload["request"], submitted)
         WorldAccess.objects.filter(world_id=self.world, account=self.owner).update(enabled=True)
-        work.state = "pending"; work.lease_until = None; work.save()
-        completed = self.post({"op": "rebuild_analysis_indexes"}, key=key)
+        replay = self.post(command, key=key)
+        self.assertEqual(replay.status_code, 409)
+        self.assertEqual(replay.json(), receipt.result["error"])
+        status = self.browser.get(self.path + "/rule-work/" + str(work.pk)).json()
+        self.assertEqual(status["save_outcome"], {"kind": "rejected", "status": 409, "error": replay.json()})
+        completed = self.post(command, key=uuid4())
         self.assertEqual(completed.status_code, 200, completed.json())
-        WorldAccess.objects.filter(world_id=self.world, account=self.owner).update(enabled=False)
-        self.assertEqual(self.post({"op": "rebuild_analysis_indexes"}, key=key).status_code, 404)
+        self.assertNotEqual(completed.json()["record_id"], str(work.pk))
+
+    def test_account_reactivation_preserves_accepted_batch_and_requires_fresh_index_work(self):
+        self.legacy_checks(2)
+        command = {"op": "rebuild_analysis_indexes"}
+        key = uuid4()
+        with override_settings(WIKI_WORK_CHECKS=1):
+            accepted = self.post(command, key=key)
+        self.assertEqual(accepted.status_code, 200, accepted.json())
+        work = WikiRuleWork.objects.get(pk=accepted.json()["record_id"], state="pending")
+        private = WikiAnalysisContext.all_objects.get(publication=work)
+        self.assertFalse(WikiAnalysisContext.objects.filter(pk=private.pk).exists())
+
+        self.owner.is_active = False
+        self.owner.save(update_fields=["is_active"])
+        self.owner.is_active = True
+        self.owner.save(update_fields=["is_active"])
+        self.assertEqual(self.post(command, key=key).json(), accepted.json())
+        continuation = {**command, "work_id": str(work.pk), "lease_generation": work.lease_generation}
+        next_key = uuid4()
+        rejected = self.post(continuation, key=next_key)
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["code"], "PUBLICATION_AUTHORIZATION_CHANGED")
+        self.assertEqual(self.post(continuation, key=next_key).json(), rejected.json())
+        work.refresh_from_db()
+        self.assertEqual((work.state, work.processed), ("stale", 1))
+        self.assertTrue(WikiAnalysisContext.all_objects.filter(pk=private.pk, publication=work).exists())
+        self.assertFalse(WikiAnalysisContext.objects.filter(pk=private.pk).exists())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+        newest = self.post(command, key=uuid4())
+        self.assertEqual(newest.status_code, 200, newest.json())
+        self.assertNotEqual(newest.json()["record_id"], str(work.pk))
+        self.assertEqual(WikiAnalysisContext.objects.filter(wiki_id=self.world).count(), 2)
+
+    def test_pre_upgrade_unstamped_rebuild_retains_its_request_for_resubmission(self):
+        work, key = self.interrupted_work()
+        work.payload.pop("publication_authority")
+        work.save(update_fields=["payload"])
+        submitted = deepcopy(work.payload["request"])
+        command = {"op": "rebuild_analysis_indexes"}
+        legacy = self.post(command, key=key)
+        self.assertEqual(legacy.status_code, 409)
+        self.assertEqual(legacy.json()["code"], "PUBLICATION_AUTHORIZATION_UNVERIFIED")
+        self.assertEqual(self.post(command, key=key).json(), legacy.json())
+        work.refresh_from_db()
+        self.assertEqual((work.state, work.payload["request"]), ("stale", submitted))
+        self.assertFalse(WikiAnalysisContext.objects.exists())
+        self.assertEqual(self.post(command, key=uuid4()).status_code, 200)
 
     def test_legacy_foreign_read_cannot_create_a_cross_world_dependency(self):
         self.legacy_checks(1)
