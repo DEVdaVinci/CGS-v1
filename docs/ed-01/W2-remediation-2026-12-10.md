@@ -817,3 +817,20 @@ learned result, a private canonical correction, unevaluated alternative
 reads and separate mixed units. The grant and thermal regressions must
 still be repeated on the combined candidate with contextual rate
 teaching and the final build inputs.
+
+### Worlds refresh and account transition controls
+
+The large-save browser run exposed a created world disappearing when its
+confirmed card was replaced by a first-page response that omitted that
+identity. The focused browser baseline reproduced the removal using the
+ordinary save and an authorized bounded page. Worlds now holds the
+confirmed card at the same position through that refresh. If an active
+search excludes it, the success notice opens it directly. Verify both
+paths on the exact combined candidate.
+
+The dedicated same-tab browser case signed in as two different accounts
+and held an ordinary first-account response until after the switch.
+The second account retained its own query, saw no first-account card,
+received the scoped unavailable page on the earlier world route, and
+reopened its own library after an offline search. The native-zoom
+correction also passed in that browser batch.

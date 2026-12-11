@@ -72,7 +72,7 @@ export function WorldLibrary({
   const [name, setName] = useState(attempt?.name ?? '')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
-  const [createdName, setCreatedName] = useState('')
+  const [createdWorld, setCreatedWorld] = useState<World>()
   const [query, setQuery] = useState(() => readWorldSearch(account.account_id).query ?? '')
   const [search, setSearch] = useState(query)
   const reconnectFocus = useRef(readWorldSearch(account.account_id).focus)
@@ -155,16 +155,14 @@ export function WorldLibrary({
     setName(request.name)
     setSaving(true)
     setSaveError('')
-    setCreatedName('')
+    setCreatedWorld(undefined)
     try {
       const { world } = await createWorld(request.name, request.key, account.csrf_token)
       // Earlier pages describe the library before this creation committed.
       listRequest.current?.abort()
       setListRevision((revision) => revision + 1)
       rememberCreation(null)
-      setWorlds((previous) => !query || normalizedSearch(world.name).toLowerCase().includes(query.toLowerCase()) || world.id.startsWith(query)
-        ? [world, ...previous.filter((item) => item.id !== world.id)] : previous)
-      setCreatedName(world.name)
+      setCreatedWorld(world)
       closeForm()
     } catch (error) {
       if (onAuthError(error)) return
@@ -183,8 +181,17 @@ export function WorldLibrary({
     }
   }
 
+  const matchesCreatedWorld = createdWorld && (!query
+    || normalizedSearch(createdWorld.name).toLowerCase().includes(query.toLowerCase())
+    || createdWorld.id.startsWith(query))
+  // The first refreshed page may omit the new identity. Keep its card in a
+  // stable position until the user starts another creation or leaves Worlds.
+  const visibleWorlds = createdWorld && matchesCreatedWorld
+    ? [worlds.find(world => world.id === createdWorld.id) ?? createdWorld,
+        ...worlds.filter(world => world.id !== createdWorld.id)]
+    : worlds
   const knownNames = new Map<string, number>()
-  for (const world of worlds) {
+  for (const world of visibleWorlds) {
     const key = normalizedSearch(world.name)
     knownNames.set(key, (knownNames.get(key) ?? 0) + 1)
   }
@@ -198,7 +205,7 @@ export function WorldLibrary({
           ref={createButton}
           aria-expanded={formOpen}
           onClick={() => {
-            setCreatedName('')
+            setCreatedWorld(undefined)
             setFormOpen(true)
             nameInput.current?.focus()
           }}
@@ -239,7 +246,9 @@ export function WorldLibrary({
           </form>
         </section>
       )}
-      {createdName && <p className="notice success" role="status">Created {createdName}.</p>}
+      {createdWorld && <p className="notice success" role="status">Created {createdWorld.name}.
+        {!matchesCreatedWorld && <> <a href={'/worlds/' + createdWorld.id + '/'}>Open {createdWorld.name}</a></>}
+      </p>}
 
       <section className="world-library-list" aria-labelledby="world-library-title">
       <div className="home-index-heading">
@@ -266,9 +275,9 @@ export function WorldLibrary({
           <button className="button secondary" onClick={() => void loadPage(nextCursor ?? undefined)}>Try again</button>
         </div>
       )}
-      {worlds.length > 0 && (
+      {visibleWorlds.length > 0 && (
         <ul className="world-grid" aria-label="Your worlds">
-          {worlds.map((world) => (
+          {visibleWorlds.map((world) => (
             <li key={world.id}>
               <a className="world-card" id={'world-card-' + world.id} href={'/worlds/' + world.id + '/'}
                 aria-labelledby={'world-' + world.id} aria-describedby={'role-' + world.id}
@@ -288,7 +297,7 @@ export function WorldLibrary({
         </ul>
       )}
       {listLoading && <p className="muted" role="status">Loading worlds…</p>}
-      {!listLoading && !listFailed && worlds.length === 0 && (
+      {!listLoading && !listFailed && visibleWorlds.length === 0 && (
         <p className="empty-state" role="status">{query ? 'No worlds match your search. Try part of the title or the world ID.' : 'No worlds yet. Create one to get started.'}</p>
       )}
       {!listLoading && !listFailed && nextCursor && (

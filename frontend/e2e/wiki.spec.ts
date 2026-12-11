@@ -3776,7 +3776,11 @@ test('reports contradictory lifespan facts and clears the finding after correcti
     expect(accessibilityTree.nodes.some(node => node.name?.value === 'No findings from the current timeline and evidence checks.')).toBeTruthy()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
     await findings.evaluate(element => element.scrollIntoView({ block: 'center' }))
-    await page.screenshot({ path: info.outputPath('corrected-conflict-at-200-percent-zoom.png'), scale: 'css' })
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const screenshot = await protocol.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+    await info.attach('corrected-conflict-at-200-percent-zoom', {
+      body: Buffer.from(screenshot.data, 'base64'), contentType: 'image/png',
+    })
     await page.getByRole('link', { name: '← Back to world', exact: true }).press('Enter')
     await expect(page.getByRole('heading', { name: /^Accessible conflict review / })).toBeVisible()
     await page.getByRole('link', { name: '← All worlds', exact: true }).press('Enter')
