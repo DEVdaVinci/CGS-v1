@@ -514,9 +514,14 @@ class RetentionRepairTests(TransactionTestCase):
                     self.assertEqual((restored[0], restored[1], decoded(restored[2]), decoded(restored[3])),
                         (row.pk, base.pk, stored["edits"], stored["before_state"]))
                 connection.close(); connection.settings_dict.update(runtime)
-                article = self.article(str(grant.character_id), 4)
-                learned = next(item for item in article["learned_abilities"] if item["id"] == str(grant.pk))
-                self.assertEqual(learned["retention_repair_history"]["state"], "compatible_reader_required")
+                # The scoped repair reader is available on the rollback schema.
+                # The full article requires the current assertion and unit columns.
+                path = self.path + "/grants/" + str(grant.pk) + "/retention-repairs"
+                history = self.browser.get(path, {"base_edit": self.edit})
+                self.assertEqual(history.status_code, 200, history.json())
+                self.assertEqual(history.json(), {
+                    "state": "compatible_reader_required", "base_edit": self.edit, "repairs": [], "next": None,
+                })
                 work.refresh_from_db()
                 self.assertEqual((work.kind, work.state), ("retention_archived_v1", "rejected"))
                 self.assertEqual(work.chunks.get(position=0).outputs, output)
