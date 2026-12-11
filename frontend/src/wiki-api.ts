@@ -168,9 +168,15 @@ export type WikiGrantEvaluation = {
     }[]
   }[]
 }
+export type WikiCurrentGrantPhase = {
+  source_edit: number | null; evaluation_id: string | null
+  status: 'passed' | 'failed' | 'unresolved' | 'outside'
+  evidence_state?: string
+}
 export type WikiLearnedAbility = {
   retention_repair_history?: WikiRetentionRepairHistory
-  current_retention?: { source_edit: number | null; evaluation_id: string | null; status: 'passed' | 'failed' | 'unresolved' | 'outside' }
+  current_acquisition?: WikiCurrentGrantPhase
+  current_retention?: WikiCurrentGrantPhase
   evaluation_history_pages?: { acquisition: WikiHistoryPageInfo; retention: WikiHistoryPageInfo }
   ended_at?: number | null
   repairs?: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;

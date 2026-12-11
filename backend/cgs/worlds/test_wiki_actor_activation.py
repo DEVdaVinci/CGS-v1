@@ -133,6 +133,9 @@ class ActorActivationTests(TransactionTestCase):
         retained = deepcopy(WikiArtifactObservation.objects.get(pk=previous).snapshot)
         receipt_count = MutationReceipt.objects.filter(world_id=self.world).count()
         head = WikiGrantEvaluation.objects.filter(grant=self.grant).latest("source_edit")
+        before = next(row for row in self.article(self.holder)["learned_abilities"] if row["id"] == str(self.grant.pk))
+        self.assertEqual(before["current_acquisition"]["evaluation_id"], str(head.pk))
+        self.assertEqual(before["current_acquisition"]["evidence_state"], "verified")
         # Model an incomplete synthetic restore while retaining the expected generation metadata.
         head.delete()
 
@@ -144,6 +147,10 @@ class ActorActivationTests(TransactionTestCase):
         self.assertNotIn("_audit", str(preview))
         self.assertEqual(MutationReceipt.objects.filter(world_id=self.world).count(), receipt_count)
         self.assertEqual(WikiArtifactObservation.objects.get(pk=previous).snapshot, retained)
+        article = next(row for row in self.article(self.holder)["learned_abilities"] if row["id"] == str(self.grant.pk))
+        self.assertEqual(article["current_acquisition"]["status"], "unresolved")
+        self.assertEqual(article["current_acquisition"]["evidence_state"], "generation_unavailable")
+        self.assertIsNone(article["current_acquisition"]["evaluation_id"])
 
         lesson = self.teach_assessment(6, supersedes=previous)
         self.assertEqual(WikiArtifactObservation.objects.get(pk=lesson).snapshot["status"], "unresolved")
@@ -170,6 +177,8 @@ class ActorActivationTests(TransactionTestCase):
         wiki = WikiWorld.objects.get(pk=self.world)
         assessment = current_grant_phase(wiki, grant, "acquisition", 0)
         self.assertEqual((assessment.evaluation, assessment.status, assessment.availability), (None, "outside", "rule_free"))
+        article = next(row for row in self.article(self.holder)["learned_abilities"] if row["id"] == identity)
+        self.assertEqual(article["current_acquisition"]["evidence_state"], "rule_free")
 
         prospective = deepcopy(self.definition)
         prospective.update(entry=ability, family=str(uuid4()), effective={"kind": "constraints",
@@ -180,6 +189,9 @@ class ActorActivationTests(TransactionTestCase):
         current = current_grant_phase(wiki, grant, "acquisition", 0)
         self.assertEqual((current.status, current.availability), ("outside", "verified"))
         self.assertIsNotNone(current.evaluation)
+        article = next(row for row in self.article(self.holder)["learned_abilities"] if row["id"] == identity)
+        self.assertEqual(article["current_acquisition"]["status"], "outside")
+        self.assertEqual(article["current_acquisition"]["evaluation_id"], str(current.evaluation.pk))
 
         pending = WikiRuleWork.objects.create(wiki=wiki, principal=self.owner, kind="save_validation", state="pending",
             source_edit=wiki.edit_counter + 1, expected_edit=wiki.edit_counter)

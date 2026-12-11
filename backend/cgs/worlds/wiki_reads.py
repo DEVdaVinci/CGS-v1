@@ -397,31 +397,33 @@ def _place_context(place, at):
 
 
 def _learned_abilities(character, at):
+    from .wiki_grant_evidence import article_grant_phases
     from .wiki_rule_history import HISTORY_PAGE_SIZE
     from .wiki_retention_repair_history import history_page, repair_schema_available
-    base = WikiWorld.objects.get(pk=character.wiki_id).edit_counter
+    wiki = WikiWorld.objects.get(pk=character.wiki_id)
+    base = wiki.edit_counter
     retention_repairs_available = repair_schema_available()
-    latest_retention = WikiRetentionEvaluation.objects.filter(grant_id=OuterRef("pk"), source_edit__lte=base).order_by("-source_edit").values("source_edit")[:1]
-    abilities = WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).annotate(
-        current_retention_source=Subquery(latest_retention),
-        retention_required=Exists(WikiRuleRevision.objects.filter(family__entry_id=OuterRef("ability_id"), definition__purpose="retention")),
+    latest_retention = WikiRetentionEvaluation.objects.filter(grant_id=OuterRef("pk"), source_edit__lte=base).order_by("-source_edit", "from_tick", "id")
+    rules = WikiRuleRevision.objects.filter(family__entry_id=OuterRef("ability_id"), source_edit__lte=base)
+    abilities = list(WikiLearnedAbility.objects.filter(character=character, learned_at__lte=at).annotate(
+        current_retention_source=Subquery(latest_retention.values("source_edit")[:1]),
+        current_retention_id=Subquery(latest_retention.values("id")[:1]),
+        acquisition_required=Exists(rules.filter(definition__purpose="acquisition")),
+        retention_required=Exists(rules.filter(definition__purpose="retention")),
     ).prefetch_related(
         Prefetch("evaluations", queryset=WikiGrantEvaluation.objects.filter(source_edit__lte=base).order_by("-source_edit", "id")[:HISTORY_PAGE_SIZE + 1], to_attr="history_acquisition"),
         Prefetch("assignments", queryset=WikiAbilityAssignment.objects.order_by("tick", "pk")),
         Prefetch("retention_evaluations", queryset=WikiRetentionEvaluation.objects.filter(source_edit__lte=base,
             from_tick__lte=at).filter(Q(until_tick__isnull=True) | Q(until_tick__gt=at)).order_by("-source_edit", "id")[:HISTORY_PAGE_SIZE + 1], to_attr="history_retention"),
-    ).order_by("ability__name", "id")
+    ).order_by("ability__name", "id"))
+    current = article_grant_phases(wiki, abilities)
     return [
         {
             "id": str(item.pk), "ability_id": str(item.ability_id), "learned_at": item.learned_at, "source": item.source,
             "ended_at": item.ended_at,
             "retention_repair_history": history_page(item, base, available=retention_repairs_available),
-            "current_retention": {
-                "source_edit": item.current_retention_source,
-                "evaluation_id": next((str(row.pk) for row in item.history_retention if row.source_edit == item.current_retention_source), None),
-                "status": next((row.status for row in item.history_retention if row.source_edit == item.current_retention_source),
-                    "unresolved" if item.current_retention_source is not None or item.retention_required else "outside"),
-            },
+            "current_acquisition": current[item.pk, "acquisition"],
+            "current_retention": current[item.pk, "retention"],
             "repairs": [{"id": str(repair.pk), "source_edit": repair.source_edit, "receipt_id": str(repair.receipt_id),
                          "base_evaluation_id": str(repair.base_evaluation_id),
                          "successor_evaluation_id": str(repair.successor_evaluation_id),

@@ -336,17 +336,25 @@ class TemporalGrantTests(TransactionTestCase):
             wiki = WikiWorld.objects.get(pk=self.world)
             phase = current_grant_phase(wiki, grant, "retention", 8)
             self.assertEqual((phase.status, phase.availability), ("passed", "verified"))
+            def current_article():
+                article = fixtures.WikiTests.article(self, self.holder, 8)
+                return next(row for row in article["learned_abilities"] if row["id"] == str(grant.pk))
+            self.assertEqual(current_article()["current_retention"]["evaluation_id"], str(phase.evaluation.pk))
             proof = phase.evaluation.temporal_proof
             self.assertIsNotNone(proof)
 
             WikiRetentionEvaluation.objects.filter(pk=phase.evaluation.pk).update(temporal_proof=None)
             unavailable = current_grant_phase(wiki, grant, "retention", 8)
             self.assertEqual((unavailable.status, unavailable.availability), ("unresolved", "proof_unavailable"))
+            self.assertEqual(current_article()["current_retention"]["evidence_state"], "proof_unavailable")
 
             WikiRetentionEvaluation.objects.filter(pk=phase.evaluation.pk).update(temporal_proof=proof)
             type(proof).objects.filter(pk=proof.pk).update(profile="unsupported-fixture-profile")
             unknown_profile = current_grant_phase(wiki, grant, "retention", 8)
             self.assertEqual((unknown_profile.status, unknown_profile.availability), ("unresolved", "unsupported"))
+            current = current_article()
+            self.assertEqual((current["current_retention"]["status"], current["current_retention"]["evaluation_id"]), ("unresolved", None))
+            self.assertEqual(next(row for row in current["retention_evaluations"] if row["id"] == str(phase.evaluation.pk))["status"], "passed")
             _, disclosure = capture_grant_assessment(wiki, grant.pk, 8)
             self.assertEqual((disclosure["retention"], disclosure["status"]), ("unresolved", "unresolved"))
 

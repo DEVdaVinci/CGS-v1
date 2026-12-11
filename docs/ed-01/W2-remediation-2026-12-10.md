@@ -295,6 +295,15 @@ lessons, and current activation. Article summaries, broad exposure of
 historical lessons, query cost, and integrated browser verification remain
 open.
 
+The later author article read now resolves the same acquisition and
+retention generation and proof scope as disclosure. It keeps archived
+checks visible and old captured lessons intact. The current status can
+show unavailable evidence even when History still contains a positive
+evaluation. Seventeen disposable cases passed, including a missing
+acquisition generation, unsupported retention proof, verified outside
+and rule-free controls, and immutable actor captures. Broader cost and
+author browser qualification remain open.
+
 ### Phase 3 — Event applications, declaration terms and map admission
 
 E01 reproduces on the audit build when a subject-only client saves an event

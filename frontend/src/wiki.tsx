@@ -526,6 +526,17 @@ const retentionStatus = {
   unresolved: 'Retention needs evidence', outside: 'No retention rule applied',
 }
 
+function currentGrantEvaluation(grant: WikiLearnedAbility) {
+  if (!grant.current_acquisition) return grant.evaluations?.[0]
+  return grant.evaluations?.find(evaluation => evaluation.id === grant.current_acquisition?.evaluation_id)
+}
+
+function grantPhaseStatus(grant: WikiLearnedAbility, phase: 'acquisition' | 'retention') {
+  return phase === 'acquisition'
+    ? grant.current_acquisition?.status ?? grant.evaluations?.[0]?.status
+    : grant.current_retention?.status ?? grant.retention_evaluations?.[0]?.status
+}
+
 function GrantEvaluation({ evaluation, display, archived, holder, purpose = 'acquisition' }: {
   evaluation: WikiGrantEvaluation
   display: Display
@@ -603,10 +614,13 @@ function GrantHistory({ learned, display, holder, at, onReview }: { learned: Wik
       learned.assignments?.some(row => row.tick >= learned.ended_at! && (!row.cancelled || row.required))) return 'access_dependents'
   }
   return <>
-    {acquisition.rows.map((evaluation, index) => <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} holder={holder} archived={index > 0 || evaluation.id !== learned.evaluations?.[0]?.id} />)}
+    {learned.current_acquisition?.status === 'unresolved' && !learned.current_acquisition.evaluation_id &&
+      <p role="status">Current acquisition needs evidence. Earlier checks remain available in History.</p>}
+    {acquisition.rows.map(evaluation => <GrantEvaluation key={evaluation.id} evaluation={evaluation} display={display} holder={holder}
+      archived={evaluation.id !== currentGrantEvaluation(learned)?.id} />)}
     <OlderChecks label="Load older acquisition checks" history={acquisition} />
     {learned.current_retention?.status === 'unresolved' && !learned.current_retention.evaluation_id &&
-      <p role="status">Continuing eligibility is unresolved: the selected assessment generation does not cover this time. Earlier checks remain historical evidence.</p>}
+      <p role="status">Continuing eligibility is unresolved. Current retention evidence is unavailable for this time. Earlier checks remain available in History.</p>}
     {retention.rows.map((evaluation, index) => {
       const goal = goalFor(evaluation)
       return <div key={evaluation.id}>
@@ -722,7 +736,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       {!view.viewpoint && article.rule_evaluations && <OperationalChecks worldId={display.worldId} fields={view.fields} entryId={article.entry.id} checks={article.rule_evaluations} historyPage={article.rule_evaluations_page}
         onRepair={preview && (finding => preview({ kind: 'operational-repair', finding }))}
         repairActions={preview && (check => article.learned_abilities?.map(grant => {
-          const evaluation = grant.evaluations?.[0]
+          const evaluation = currentGrantEvaluation(grant)
           if (!evaluation || grant.learned_at !== check.tick || !['failed', 'unresolved'].includes(evaluation.status)
             || !evaluation.rules.some(rule => rule.checks.some(item => check.repair_traits?.includes(item.trait_id)))) return null
           return <button key={grant.id} className="button secondary" type="button"
@@ -962,9 +976,12 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                         <button type="button" className="button secondary" onClick={() => edit({ kind: 'learn', learned })}>Correct ability record</button>
                         <button type="button" className="button secondary" onClick={() => edit({ kind: 'ability-assignment', learned })}>Record planned assignment</button>
                       </div>}
-                      {preview && learned.evaluations?.[0] && ['failed', 'unresolved'].includes(learned.evaluations[0].status) &&
+                      {preview && currentGrantEvaluation(learned) && ['failed', 'unresolved'].includes(grantPhaseStatus(learned, 'acquisition') ?? '') &&
                         <button type="button" className="button secondary"
-                          onClick={() => preview({ kind: 'grant-repairs', evaluation: learned.evaluations![0], holder: article.entry.id })}>Review repairs</button>}
+                          onClick={() => {
+                            const evaluation = currentGrantEvaluation(learned)
+                            if (evaluation) preview({ kind: 'grant-repairs', evaluation, holder: article.entry.id })
+                          }}>Review repairs</button>}
                     </li>
                   ))}
                 </ul>
@@ -1015,20 +1032,20 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
             </a></p>)}
             {article.learned_abilities?.filter((grant) =>
               (grant.ended_at === null || grant.ended_at === undefined || (view.at !== null && view.at < grant.ended_at)) &&
-              (grant.evaluations?.[0]?.status === 'failed' || grant.evaluations?.[0]?.status === 'unresolved')
+              ['failed', 'unresolved'].includes(grantPhaseStatus(grant, 'acquisition') ?? '')
             ).map((grant) => (
               <p key={grant.id}>
                 <a href={'#wiki-grant-' + grant.id}>
-                  {entryName(view, grant.ability_id)} · {grantStatus[grant.evaluations![0].status]}
+                  {entryName(view, grant.ability_id)} · {grantStatus[grantPhaseStatus(grant, 'acquisition') ?? 'unresolved']}
                 </a>
               </p>
             ))}
             {article.learned_abilities?.filter(grant =>
               (grant.ended_at === null || grant.ended_at === undefined || (view.at !== null && view.at < grant.ended_at)) &&
-              ['failed', 'unresolved'].includes(grant.retention_evaluations?.[0]?.status ?? '')
+              ['failed', 'unresolved'].includes(grantPhaseStatus(grant, 'retention') ?? '')
             ).map(grant => <p key={'retention-' + grant.id}>
               <a href={'#wiki-grant-' + grant.id}>
-                {entryName(view, grant.ability_id)} · {retentionStatus[grant.retention_evaluations![0].status]}
+                {entryName(view, grant.ability_id)} · {retentionStatus[grantPhaseStatus(grant, 'retention') ?? 'unresolved']}
               </a>
             </p>)}
             {article.learned_abilities?.flatMap(grant => (grant.assignments ?? []).filter(assignment =>
