@@ -356,7 +356,8 @@ def join_diagnostic(stage_id, stages, roles):
             return scope + ":" + digest_json(leaf)
         return formula(node, opaque)
 
-    target = gate(stages[stage_id]["source"]["entry"], stage_id + ":entry")
+    entry = stages[stage_id]["source"]["entry"]
+    target = gate(entry, stage_id + ":entry")
     variables = atoms(target)
     if len({key[0] for key in variables if isinstance(key, tuple)}) < 2:
         return None
@@ -387,8 +388,30 @@ def join_diagnostic(stage_id, stages, roles):
             not assignment[atom] or all(truth(requirement, assignment) for requirement in requirements)
             for atom, requirements in necessities.items()
         ):
-            return None
+            return entry_coverage(entry, stages, gate)
     return "STAGE_JOIN_IMPOSSIBLE"
+
+
+def entry_coverage(entry, stages, gate):
+    """Check entry predicates without making any claim about completion or effects."""
+    if entry.get("operator") != "O04.at_least" or not all(
+            child["kind"] == "stage_milestone" and child["milestone"] == "completed" for child in entry["args"]):
+        return None
+    guards = [gate(stages[child["stage"]]["source"]["entry"], child["stage"] + ":entry") for child in entry["args"]]
+    variables = sorted(set().union(*(atoms(guard) for guard in guards)), key=str)
+    if not variables or len(variables) > 12 or not all(
+            isinstance(variable, str) and variable.startswith("input:") for variable in variables):
+        return None
+    minimum = threshold_count(entry)
+    exact = minimum == 1
+    for values in product((False, True), repeat=len(variables)):
+        charge_nodes()
+        assignment = dict(zip(variables, values))
+        eligible = sum(truth(guard, assignment) for guard in guards)
+        if eligible < minimum:
+            return None
+        exact = exact and eligible == 1
+    return "STAGE_JOIN_ONE_ENTRY_IN_EVERY_BINDING" if exact else "STAGE_JOIN_ENTRY_GUARANTEED"
 
 
 def prove_input_paths(entry, expression, stages):

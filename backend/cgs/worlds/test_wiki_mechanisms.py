@@ -126,6 +126,8 @@ class MechanismTests(TransactionTestCase):
                     self.assertEqual(outcome[3], [])
                     diagnostics = [reason for reason in outcome[4] if reason["code"] == "STAGE_JOIN_IMPOSSIBLE"]
                     self.assertEqual(len(diagnostics), int(threshold == 2))
+                    coverage = [reason for reason in outcome[4] if reason["code"] == "STAGE_JOIN_ONE_ENTRY_IN_EVERY_BINDING"]
+                    self.assertEqual(len(coverage), int(threshold == 1))
                     stage = {"kind": "ref", "ref": {"id": final["id"], "kind": "stage"}}
                     if diagnostics:
                         self.assertIn(stage, diagnostics[0]["actual"]["members"])
@@ -133,6 +135,18 @@ class MechanismTests(TransactionTestCase):
                                  and stage in reason["actual"]["members"]]
                     self.assertEqual(bool(completed), threshold == 1 and selected is not None)
             self.assertEqual(self.canon(), before)
+
+    def test_independent_branch_entries_do_not_prove_join_coverage(self):
+        reader = self.reader()
+        left = self.stage(reader, {"value": quantity("1", "mark")}, entry=role("left"))
+        right = self.stage(reader, {"value": quantity("2", "mark")}, entry=role("right"))
+        gate = call("O04.at_least", milestone(left), milestone(right), count=quantity("1", "scalar"))
+        join = self.stage(reader, {"value": quantity("3", "mark")}, entry=gate)
+        recipe = self.composed([left, right, join], roles={"holder": "character", "left": "boolean", "right": "boolean"})
+        unknown = {"kind": "unknown", "reason": "Both selections are unresolved"}
+        outcome = self.evaluate(recipe, {"left": unknown, "right": unknown})
+        self.assertFalse(any(reason["code"] in ("STAGE_JOIN_ENTRY_GUARANTEED", "STAGE_JOIN_ONE_ENTRY_IN_EVERY_BINDING",
+            "STAGE_JOIN_IMPOSSIBLE") for reason in outcome[4]))
 
     def test_named_outputs_typed_inputs_wire_and_saved_readback(self):
         revision, definition = self.mechanism(roles={"mass": "quantity:kg"}, outputs={

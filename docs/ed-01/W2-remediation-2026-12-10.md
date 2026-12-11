@@ -223,6 +223,12 @@ distinct clauses. Legacy wire history remains readable. The combined 29-case
 disposable mechanism and eligibility suite passed. Broader typed alternatives
 and browser checks remain open.
 
+The bounded join checker now reports when every binding of explicitly
+Boolean inputs satisfies the branch entry threshold. For a predicate and
+its negation, exactly one branch can enter. Independent unknown inputs give
+no such conclusion. Entry coverage does not establish past completion or
+permit a debit. The amended 23-case disposable mechanism suite passed.
+
 ### Phase 2 — Combined repair choices, E18
 
 W2-05, G03d and the owner's repair priorities require an author to preview
@@ -487,5 +493,13 @@ document digests and marks earlier unqualified reuse for review. The API
 records a deliberately restored snapshot separately from a new record. The
 22 draft cases passed, including a seeded legacy reuse, exact earlier
 reads, concurrent saves, distinct replacement, receipt replay and two
-rollback/re-upgrade controls. The frontend build passed. The new Rules
-restore journey is pending on an integrated image.
+rollback/re-upgrade controls. On published `32a2545`, six Chrome cases
+passed, including the Rules restore journey, the historical diagnostic and
+all, any, quest and missing-evidence Ward Step grant cases.
+
+On exact published `e7ff0a5`, five Chrome cases passed across ordinary
+event review, indexed modifier history, and Ward Step rating, reassignment
+and cancellation repairs through the new preview POST. A fictional legacy
+query verified redaction in the running Django access log. The earlier
+`f925a72` exact build exposed a patch staging error around the cancellation
+export. `e7ff0a5` corrected it and the clean archive built successfully.

@@ -253,6 +253,13 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
                 : 'This preview could not establish whether the required branches can complete together.'
             }</li>
           }
+          if (reason.code === 'STAGE_JOIN_ONE_ENTRY_IN_EVERY_BINDING' || reason.code === 'STAGE_JOIN_ENTRY_GUARANTEED') {
+            return <li key={index}><strong>{data.stage_name?.value ?? 'Stage'}</strong> · {
+              reason.code === 'STAGE_JOIN_ONE_ENTRY_IN_EVERY_BINDING'
+                ? 'Exactly one branch can enter for each possible Boolean binding. Completion still needs evidence.'
+                : 'The branch entry threshold holds for every possible Boolean binding. Completion still needs evidence.'
+            }</li>
+          }
           return <li key={index}><strong>{data.stage_name?.value ?? 'Stage'}</strong> · {reason.code.slice(6).toLowerCase()}
             <ul>{Object.entries(pairs(data.outputs)).map(([name, value]) => <li key={name}>{name}: {displayValue(value)}</li>)}</ul>
           </li>
