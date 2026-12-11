@@ -292,7 +292,9 @@ class WorkProcessTests(TransactionTestCase):
         self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
 
     def test_parent_death_kills_its_child_and_same_key_recovers_after_real_lease_expiry(self):
-        fact, command, key, work, receipt, _ = self.job(WIKI_RULE_WORK_PROCESS_SECONDS=10, WIKI_RULE_WORK_LEASE_SECONDS=15)
+        # Give the cold child time to reach the database lock in this test.
+        # The shortened fixture fence still expires on the real clock.
+        fact, command, key, work, receipt, _ = self.job(WIKI_RULE_WORK_PROCESS_SECONDS=30, WIKI_RULE_WORK_LEASE_SECONDS=35)
         env = os.environ.copy()
         for name in ("NAME", "HOST", "PORT", "USER", "PASSWORD"):
             env["CGS_DB_" + name] = str(connection.settings_dict.get(name) or "")
@@ -302,7 +304,7 @@ class WorkProcessTests(TransactionTestCase):
                 WikiAssertion.objects.select_for_update().get(pk=fact)
                 process = subprocess.Popen([sys.executable, "manage.py", "process_rule_work", str(work.pk), "--queue"],
                     cwd=Path(__file__).resolve().parents[2], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.wait_for(self.blocked_child)
+                self.wait_for(self.blocked_child, seconds=25)
                 attempt = work.process_attempts.get()
                 self.assertIsNotNone(attempt.pid)
                 process.kill(); process.wait(timeout=5)
@@ -310,7 +312,7 @@ class WorkProcessTests(TransactionTestCase):
             work.refresh_from_db()
             self.assertEqual(work.state, "running")
             self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
-            self.wait_for(lambda: timezone.now() >= work.lease_until, seconds=20)
+            self.wait_for(lambda: timezone.now() >= work.lease_until, seconds=40)
             accepted = self.post(command, key=key, expected=work.source_edit)
             self.assertEqual(accepted.status_code, 200, accepted.json())
             self.assertEqual(accepted.json()["receipt_id"], str(receipt.pk))
