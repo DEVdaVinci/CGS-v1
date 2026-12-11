@@ -3,6 +3,7 @@
 from .models import WikiAppliedTransitionEnd, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiSlotHistoryCoverage
 from .wiki_schema import FIELDS
 from .wiki_temporal import SharedPlacement
+from .wiki_temporal_ordered import event_position
 from .wiki_temporal_reads import (_bad_source, _coverage_proof, _current, _rows, _source,
     capture_temporal_position_graph, compile_temporal_assertions)
 from .wiki_temporal_source import temporal_visible_source
@@ -59,7 +60,9 @@ def assertion_validities_at(wiki, facts, *, tick=None, occurrence_id=None):
     states = []
     for fact, record in zip(facts, records, strict=True):
         state = graph.conjunction(record.validity).state
-        if state == "proven" and fact.pk in anchors and not _coverage_proof(graph, coverages, None, fact.opened_by_id, point):
+        anchor = anchors.get(fact.pk)
+        if state == "proven" and anchor and not _coverage_proof(
+                graph, coverages, None, event_position(fact.opened_by_id, anchor.step_id), point):
             state = "undetermined"
         states.append(state)
     return states

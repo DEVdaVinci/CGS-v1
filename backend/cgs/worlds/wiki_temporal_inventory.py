@@ -19,7 +19,8 @@ from .wiki_temporal_regions import REGION_PROFILE
 from .wiki_temporal_inheritance import (InheritedFact, MAX_INVENTORY_ENTRIES, MAX_INVENTORY_FACTS,
                                        PRECEDENCE_PROFILE, prepare_inherited_inventory)
 from .wiki_temporal_regions import evaluate_regions
-from .wiki_temporal_reads import (QUERY, _position_at_most, capture_author_temporal_collection,
+from .wiki_temporal_ordered import QUERY_ORDER, decode_condition, event_position
+from .wiki_temporal_reads import (QUERY, _position_at_most, capture_author_temporal_collection, position_descriptor,
                                  read_author_direct_temporal_slot)
 from .wiki_temporal_slots import StandingRecord
 from .wiki_work_budget import WorkBudget, charge_nodes, profile, retain_output, work_budget
@@ -34,8 +35,7 @@ def _key(entry, field, qualifier=None, member=None, collection=False):
             json.dumps(member, sort_keys=True, separators=(",", ":")), collection)
 
 
-def _decode(term):
-    return UpperBound(term["left"], term["right"], term["upper"], tuple(term["evidence"]))
+_decode = decode_condition
 
 
 def _reconstruct(snapshot):
@@ -81,15 +81,22 @@ def _reconstruct(snapshot):
     return graph, kinds, catalog, captures, declarations, anchors, boundaries, facts
 
 
+def _captured_position(row, prefix):
+    event = row[prefix + "_event_id"]
+    return row[prefix + "_tick"], event_position(event, row.get(prefix + "_step_id")) if event else None
+
+
 class _Coverage:
     def __init__(self, snapshot, kinds, catalog, captures, declarations, anchors, boundaries, facts):
         self.snapshot, self.kinds, self.catalog, self.captures = snapshot, kinds, catalog, captures
         self.declarations, self.anchors, self.boundaries, self.facts = declarations, anchors, boundaries, facts
         query = snapshot["query"]
-        self.point = query["id"] if query["kind"] == "occurrence" else QUERY
+        self.point = event_position(query["id"], query.get("step_id")) if query["kind"] == "occurrence" else QUERY
+        self.query_order = QUERY_ORDER if any(QUERY_ORDER in data.get("graph", {}).get("points", ())
+                                              for data in captures.values()) else None
 
     def _test(self, frame, first, second):
-        return frame.test(_position_at_most(*first, *second))
+        return frame.test(_position_at_most(*first, *second, query_order=self.query_order))
 
     def _capture(self, identity, field, qualifier, member, collection):
         exact = self.captures.get(_key(identity, field, qualifier, member, collection))
@@ -115,7 +122,7 @@ class _Coverage:
         for row in scopes:
             if not row.get("initial_state_complete", False):
                 continue
-            start, end = (row["from_tick"], row["from_event_id"]), (row["through_tick"], row["through_event_id"])
+            start, end = _captured_position(row, "from"), _captured_position(row, "through")
             if self._test(frame, start, end) and self._test(frame, start, query):
                 pending.append((end, (row["id"], row["source_id"]), True))
         if not need_initial:
@@ -130,7 +137,7 @@ class _Coverage:
             if covered and self._test(frame, query, position):
                 return tuple(sorted(set(refs)))
             for row in scopes:
-                start, end = (row["from_tick"], row["from_event_id"]), (row["through_tick"], row["through_event_id"])
+                start, end = _captured_position(row, "from"), _captured_position(row, "through")
                 if self._test(frame, start, position) and self._test(frame, position, end):
                     pending.append((end, (*refs, row["id"], row["source_id"]), True))
         return None
@@ -149,7 +156,7 @@ class _Coverage:
         scopes = self._scopes(identity, field, qualifier, member, collection)
         if purpose == "standing_value":
             row = self.declarations[fact.record.identity]
-            return self._walk(frame, scopes, [((None, row["opened_by_id"]), fact.record.evidence)])
+            return self._walk(frame, scopes, [((None, event_position(row["opened_by_id"], row.get("step_id"))), fact.record.evidence)])
         if purpose == "parent_collection" and not collection:
             for row in capture.get("records", []):
                 current = self.facts[row["id"]]
@@ -168,11 +175,15 @@ class _Coverage:
                     bases.append(((row["until_tick"], None), (row["id"],)))
                 boundary = self.boundaries.get(row["id"])
                 if boundary and boundary["active"]:
-                    bases.append(((None, boundary["event_id"]), (boundary["id"], boundary["source_id"])))
+                    bases.append(((None, event_position(boundary["event_id"], boundary.get("step_id"))),
+                                  (boundary["id"], boundary["source_id"])))
+                if row.get("persistence") == "instant":
+                    bases.append(((None, event_position(row["opened_by_id"], row.get("step_id"))), (row["id"],)))
                 for end in capture.get("applied_ends", []):
                     if end["assertion_id"] == row["id"] and end["state"] == "selected":
                         cap = end["boundary"]
-                        bases.append(((cap.get("tick"), cap.get("event_id")), (end["id"], end["current_producer_id"])))
+                        ending = event_position(cap["event_id"], cap.get("step_id")) if cap.get("event_id") else None
+                        bases.append(((cap.get("tick"), ending), (end["id"], end["current_producer_id"])))
         return self._walk(frame, scopes, bases, need_initial=collection)
 
 
@@ -196,7 +207,8 @@ def replay_inherited_temporal_slot(snapshot):
 
 
 def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *, source_edit,
-                                      qualifier_id=None, member_value=None, tick=None, occurrence_id=None, _unbound_query=False, _whole_collection=False):
+                                      qualifier_id=None, member_value=None, tick=None, occurrence_id=None,
+                                      step_id=None, _unbound_query=False, _whole_collection=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -206,7 +218,8 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
             root = WikiEntry.objects.filter(pk=entry_id, wiki_id=world_id).first()
             if root is None or field not in FIELDS or root.kind not in FIELDS[field].kinds:
                 raise resource_unavailable()
-            context = {"source_edit": source_edit, "tick": tick, "occurrence_id": occurrence_id, "_unbound_query": _unbound_query}
+            context = {"source_edit": source_edit, "tick": tick, "occurrence_id": occurrence_id,
+                       "step_id": step_id, "_unbound_query": _unbound_query}
             captures, kinds, results = {}, {str(root.pk): root.kind}, {}
 
             def capture(identity, key, qualifier=None, member=None, collection=False):
@@ -214,7 +227,7 @@ def read_author_inherited_temporal_slot(world_id, account_id, entry_id, field, *
                 if cache_key in captures:
                     return captures[cache_key]
                 if kinds[identity] not in FIELDS[key].kinds:
-                    query = {"kind": "range"} if _unbound_query else {"kind": "occurrence", "id": str(occurrence_id)} if occurrence_id is not None else {"kind": "tick", "tick": tick}
+                    query = position_descriptor(tick=tick, occurrence_id=occurrence_id, step_id=step_id, unbound=_unbound_query)
                     root_capture = next(iter(captures.values()))
                     data = {"kind": "canonical_temporal_schema_empty_inventory", "version": 2 if _unbound_query else 1,
                         "world": str(world_id), "source_edit": root_capture["source_edit"], "query": query,

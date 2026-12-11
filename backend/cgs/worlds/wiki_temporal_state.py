@@ -24,7 +24,8 @@ def preview_requested_states(world_id, account_id, request):
     for row in request["questions"]:
         query = row["query"]
         position = ({"kind": "tick", "tick": query["tick"]} if query["kind"] == "tick" else
-                    {"kind": "occurrence", "id": query["event_id"]})
+                    {"kind": "occurrence", "id": query["event_id"],
+                     **({"step_id": query["step_id"]} if query["kind"] == "event_step" else {})})
         keys.append(TemporalReadKey.capture(row["entry_id"], row["field"], position,
             qualifier_id=row["qualifier_id"], member_value=row["member_value"]))
     report, capture = read_author_slot_states(world_id, account_id, source_edit=request["source_edit"], keys=keys)

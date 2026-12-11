@@ -4,6 +4,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from .wiki_authority_profiles import authority_capture_supported, shared_authority_capture
 from .wiki_temporal import ZERO, SharedPlacement, UpperBound
+from .wiki_temporal_ordered import alias_question, substitute_condition
 from .wiki_temporal_expressions import _atom, _point as _expression_point
 from .wiki_temporal_inventory import prepare_captured_temporal_slot
 from .wiki_temporal_reads import QUERY, _term, _row_data, capture_temporal_position_graph
@@ -19,8 +20,7 @@ class _QueryFrame:
         self.frame, self.point = frame, _point(query)
 
     def test(self, term):
-        return self.frame.test(UpperBound(self.point if term.left == QUERY else term.left,
-            self.point if term.right == QUERY else term.right, term.upper, term.evidence))
+        return self.frame.test(substitute_condition(term, lambda name: alias_question(self.point, name)))
 
     def active(self, record):
         return all(self.test(term) for term in record.validity)
@@ -43,7 +43,7 @@ def prepare_temporal_authority(snapshot, *, _initial_anchors=None, _taught_journ
     points, constraints, readers = set(), {}, {}
     def merge(graph, query):
         def alias(name):
-            return _point(query) if name == QUERY else name
+            return alias_question(_point(query), name)
         points.update(alias(name) for name in graph.points)
         for term in graph.constraints:
             constraints.setdefault((alias(term.left), alias(term.right), term.upper), set()).update(term.evidence)

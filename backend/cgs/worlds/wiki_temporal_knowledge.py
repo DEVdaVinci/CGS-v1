@@ -99,7 +99,7 @@ def captured_questions(snapshot):
         charge_nodes()
         captured = read["snapshot"]
         query, slot = captured["query"], captured["slot"]
-        if query["kind"] != "occurrence":
+        if query["kind"] != "occurrence" or query.get("step_id"):
             continue
         if query["id"] not in events:
             raise ValueError("Retain the assessed occurrence identity and name.")
@@ -157,7 +157,7 @@ def captured_support(snapshot):
         for key, rows in (("orders", orders), ("coverages", coverages)):
             for row in inventory.get(key, []):
                 charge_nodes()
-                if row.get("active", False):
+                if row.get("active", False) and not (row.get("from_step_id") or row.get("through_step_id")):
                     if row["id"] in rows and rows[row["id"]] != row:
                         raise ValueError("Retain one captured supporting record per source.")
                     rows[row["id"]] = deepcopy(row)

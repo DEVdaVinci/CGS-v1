@@ -1242,18 +1242,41 @@ class CanonicalEvidenceBasis(models.TextChoices):
     WORLD_AUTHORED = "world_authored_canon", "Explicit world-authored canonical account"
 
 
+class WikiEventStep(CreatedRecord):
+    """One immutable, named position in an occurrence's authored local order."""
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="ordered_steps")
+    name = models.CharField(max_length=100)
+    ordinal = models.PositiveSmallIntegerField()
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_event_steps")
+    basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
+    source_edit = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["event", "ordinal"], name="wiki_event_step_order"),
+            models.CheckConstraint(condition=Q(ordinal__range=(1, 64)), name="wiki_event_step_ordinal"),
+            models.CheckConstraint(condition=Q(basis="world_authored_canon"), name="wiki_event_step_basis"),
+        ]
+
+
 class WikiAssertionAnchor(CreatedRecord):
-    """Canonical history declaration of event start and standing persistence."""
+    """Sourced canonical assertion at an occurrence, with explicit persistence."""
     assertion = models.OneToOneField(WikiAssertion, primary_key=True, on_delete=models.RESTRICT, related_name="event_anchor")
     source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_anchors")
+    step = models.ForeignKey(WikiEventStep, null=True, on_delete=models.RESTRICT, related_name="anchors")
     basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
-    persistence = models.CharField(max_length=8, choices=(("standing", "Standing until an explicit end"),))
+    persistence = models.CharField(max_length=8, choices=(
+        ("standing", "Standing until an explicit end"),
+        ("instant", "At the recorded instant only"),
+    ))
     source_edit = models.PositiveBigIntegerField()
 
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(basis="world_authored_canon"), name="wiki_anchor_canonical_basis"),
-            models.CheckConstraint(condition=Q(persistence="standing"), name="wiki_anchor_persistence"),
+            models.CheckConstraint(condition=Q(persistence__in=("standing", "instant")), name="wiki_anchor_persistence"),
         ]
 
 
@@ -1263,6 +1286,7 @@ class WikiAssertionEventBoundary(CreatedRecord):
     assertion = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, related_name="event_boundaries")
     event = models.ForeignKey(WikiEvent, on_delete=models.RESTRICT, related_name="assertion_boundaries")
     source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="canonical_boundaries")
+    step = models.ForeignKey(WikiEventStep, null=True, on_delete=models.RESTRICT, related_name="boundaries")
     basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)
     source_edit = models.PositiveBigIntegerField()
     active = models.BooleanField(default=True)
@@ -1328,8 +1352,10 @@ class WikiSlotHistoryCoverage(CreatedRecord):
     initial_state_complete = models.BooleanField(default=False, db_default=False)
     from_tick = models.PositiveBigIntegerField(null=True)
     from_event = models.ForeignKey(WikiEvent, null=True, on_delete=models.RESTRICT, related_name="coverage_started")
+    from_step = models.ForeignKey(WikiEventStep, null=True, on_delete=models.RESTRICT, related_name="coverage_started")
     through_tick = models.PositiveBigIntegerField(null=True)
     through_event = models.ForeignKey(WikiEvent, null=True, on_delete=models.RESTRICT, related_name="coverage_through")
+    through_step = models.ForeignKey(WikiEventStep, null=True, on_delete=models.RESTRICT, related_name="coverage_through")
     scope = models.CharField(max_length=16, choices=(("all_producers", "All producers and changes for this slot"),))
     source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="complete_canonical_histories")
     basis = models.CharField(max_length=24, choices=CanonicalEvidenceBasis)

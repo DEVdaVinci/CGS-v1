@@ -9,6 +9,7 @@ import json
 
 from .wiki_schema import MAX_CLOCK
 from .wiki_temporal import TemporalProfileExceeded, SharedPlacement, UpperBound
+from .wiki_temporal_ordered import TemporalAlternatives
 from .wiki_work_budget import charge_nodes
 
 
@@ -20,7 +21,7 @@ MAX_VALIDITY_TERMS = 16
 class StandingRecord:
     identity: str
     value_json: str
-    validity: tuple[UpperBound, ...]
+    validity: tuple[UpperBound | TemporalAlternatives, ...]
     evidence: tuple[str, ...] = ()
 
     @classmethod
@@ -31,7 +32,7 @@ class StandingRecord:
             terms.append(term)
             if len(terms) > MAX_VALIDITY_TERMS:
                 raise TemporalProfileExceeded("standing validity terms")
-            if not isinstance(term, UpperBound):
+            if not isinstance(term, (UpperBound, TemporalAlternatives)):
                 raise ValueError("Standing validity uses typed temporal conditions.")
         return cls(identity, json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False),
                    tuple(terms), tuple(evidence))
@@ -98,6 +99,8 @@ def resolve_standing(graph: SharedPlacement, records, *, coverage_evidence=()):
     # authorized coverage basis, even if the supplied inventory has one value.
     if not coverage_evidence:
         return StandingResolution("undetermined", None, values, evidence)
+    if any(any(isinstance(term, TemporalAlternatives) for term in row.validity) for row in possible):
+        return _resolve_ordered(graph, possible, values, evidence)
     outcomes = []
     for value in values:
         others = tuple(row for row in possible if row.value_json != value)
@@ -121,3 +124,26 @@ def resolve_standing(graph: SharedPlacement, records, *, coverage_evidence=()):
     state, value = outcomes[0] if len(outcomes) == 1 else ("undetermined", None)
     return StandingResolution(state, value, values, evidence, tuple(collisions) if len(outcomes) > 1 else (),
                               tuple(sorted({kind for kind, _ in outcomes})))
+
+
+def _resolve_ordered(graph, records, values, evidence):
+    from .wiki_temporal_regions import RegionalValue, evaluate_regions
+
+    def classify(frame):
+        active = [row for row in records if frame.active(row)]
+        known = {row.value_json for row in active}
+        if not known:
+            return RegionalValue("absent")
+        if len(known) == 1:
+            return RegionalValue("value", next(iter(known)))
+        collisions = [(first.identity, second.identity) for index, first in enumerate(active)
+                      for second in active[index + 1:] if first.value_json != second.value_json]
+        return RegionalValue("conflict", details={"collisions": collisions})
+
+    resolution = evaluate_regions(graph, classify)
+    states = tuple(sorted({item.value.state for item in resolution.alternatives}))
+    pairs = tuple(sorted({tuple(pair) for item in resolution.alternatives
+                          for pair in (item.value.details or {}).get("collisions", ())}))
+    return StandingResolution(resolution.state, resolution.value_json, values,
+                              tuple(sorted(set(evidence) | set(resolution.evidence))),
+                              pairs if resolution.state == "undetermined" else (), states)

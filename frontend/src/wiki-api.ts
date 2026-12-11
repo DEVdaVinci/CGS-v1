@@ -575,16 +575,18 @@ type EventDetails = {
 }
 type ClaimDate = { tick: number | null; date_precision: EventDatePrecision; start_tick: number | null; end_tick: number | null }
 export type WikiHistoryPosition = { kind: 'tick'; tick: number } | { kind: 'event'; event_id: string }
+  | { kind: 'event_step'; event_id: string; step_id: string }
 type WikiCanonicalBasis = { basis: 'world_authored_canon'; source_id: string; policy?: 'strict' | 'flag' }
 export type WikiCanonicalCommand = WikiCanonicalBasis & (
-  | { op: 'record_canonical_history'; intent: 'canonical_history'; event_id: string; entry_id: string; field: string;
-      qualifier_id?: string | null; value: WikiValue; declaration: 'value' | 'member' | 'end'; persistence: 'standing';
+  | { op: 'record_canonical_history'; intent: 'canonical_history'; event_id: string; step_id?: string; entry_id: string; field: string;
+      qualifier_id?: string | null; value: WikiValue; declaration: 'value' | 'member' | 'end'; persistence: 'standing' | 'instant';
       end_assertion_id: string | null; end_relation?: 'same_boundary'; source_note?: string; author_only?: boolean }
+  | { op: 'record_event_step'; event_id: string; name: string; ordinal: number }
   | { op: 'record_event_order'; before_id: string; after_id: string; revision_id?: string; active?: boolean }
   | { op: 'record_history_coverage'; entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null;
       selection: 'slot' | 'collection'; scope: 'all_producers'; initial_state_complete: boolean;
       from: WikiHistoryPosition; through: WikiHistoryPosition; revision_id?: string; active?: boolean }
-  | { op: 'correct_event_boundary'; intent: 'canonical_history'; revision_id: string; event_id: string;
+  | { op: 'correct_event_boundary'; intent: 'canonical_history'; revision_id: string; event_id: string; step_id?: string;
       active: boolean; end_relation?: 'same_boundary' })
 export type WikiCommand =
   | { op: 'capture_signal'; sensor_id: string; about_tick: number; source_kind: 'assertion' | 'claim' | 'sample'
@@ -688,7 +690,7 @@ export type WikiSourceEventScope = { id: string; kind: 'event'; name: string; da
 export type WikiSourceRecordScope = {
   kind: 'source_record'; record: { id: string; kind: 'assertion' }; value: string
   from_tick: number | null; until_tick: number | null; opened_by: WikiSourceEventScope | null; closed_by: WikiSourceEventScope | null
-  canonical_anchor: { source_id: string; basis: 'world_authored_canon'; persistence: 'standing'; source_edit: number } | null
+  canonical_anchor: { source_id: string; basis: 'world_authored_canon'; persistence: 'standing' | 'instant'; source_edit: number } | null
   boundaries: { id: string; event: WikiSourceEventScope; source_id: string; basis: 'world_authored_canon';
     source_edit: number; active: boolean; supersedes_id: string | null }[]
   applied_end: { id: string; applied_event: WikiSourceEventScope; next_producer_id: string;
@@ -802,10 +804,13 @@ export type WikiTemporalDisclosure = { kind: 'temporal_assessment_disclosure'; v
     coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] };
   support_options: { orders: WikiDisclosedOrder[]; coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] } }
 
-export type WikiHistoryKind = 'assertions' | 'boundaries' | 'orders' | 'coverages' | 'occurrences'
+export type WikiHistoryKind = 'assertions' | 'boundaries' | 'orders' | 'coverages' | 'occurrences' | 'steps'
+export type WikiHistoryStep = { id: string; event_id: string; name: string; ordinal: number; source_id: string; source_edit: number }
 export type WikiOccurrenceOption = { id: string; name: string; date_precision: EventDatePrecision; tick: number | null; start_tick: number | null; end_tick: number | null }
 export type WikiHistoryRecord = {
-  kind: 'assertion' | 'boundary' | 'order' | 'coverage'; id: string; current?: boolean; active?: boolean; source_edit?: number;
+  kind: 'assertion' | 'boundary' | 'order' | 'coverage' | 'step'; id: string; current?: boolean; active?: boolean; source_edit?: number;
+  step_id?: string | null; step_name?: string; step__name?: string; name?: string; ordinal?: number;
+  from_step_id?: string | null; from_step__name?: string; through_step_id?: string | null; through_step__name?: string;
   entry_id?: string; field?: string; qualifier_id?: string | null; value?: WikiValue;
   from_tick?: number | null; until_tick?: number | null; opened_by_id?: string | null; citation_id?: string | null;
   canonical_source_id?: string | null; persistence?: string | null; source_id?: string; source?: string; author_only?: boolean;

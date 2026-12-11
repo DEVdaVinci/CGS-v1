@@ -26,6 +26,7 @@ from .wiki_temporal import SharedPlacement, TemporalProfileExceeded, UpperBound
 from .wiki_temporal_expressions import _QueryFrame, _atom, _point
 from .wiki_temporal_grants import capture_grant_question, prepare_grant_question
 from .wiki_temporal_inventory import prepare_captured_temporal_slot, read_author_inherited_temporal_slot
+from .wiki_temporal_ordered import alias_question
 from .wiki_temporal_reads import QUERY, _term
 from .wiki_temporal_regions import RegionalValue, evaluate_regions
 from .wiki_temporal_work import bounded_temporal_profile, temporal_continuation
@@ -189,7 +190,7 @@ def _prepare(snapshot):
 
     def merge(graph, query):
         def alias(point):
-            return _point(query) if point == QUERY else point
+            return alias_question(_point(query), point)
         points.update(alias(point) for point in graph.points)
         for term in graph.constraints:
             constraints.setdefault((alias(term.left), alias(term.right), term.upper), set()).update(term.evidence)

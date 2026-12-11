@@ -1,4 +1,5 @@
 from collections import defaultdict
+from contextlib import nullcontext
 from decimal import Decimal
 from itertools import chain
 
@@ -346,8 +347,13 @@ def _edit_event(wiki, command):
         ):
             reject("EFFECT_TIME_REQUIRED", "This event has state changes. Use Correct event date to move their effective time.")
         event.date_precision, event.tick = precision, tick
-    _save_event_details(wiki, event, command)
     from .wiki_temporal_validity import temporal_affected_slots
+    from .wiki_temporal_writes import preserve_standing_endings
+    date_fields = {"date_precision", "tick", "start_tick", "end_tick"}
+    checks_endings = event.node_kind != WikiEvent.Kind.GROUP and bool(date_fields & command.keys())
+    guard = preserve_standing_endings(wiki, {event.pk}) if checks_endings else nullcontext()
+    with guard:
+        _save_event_details(wiki, event, command)
     return event.pk, temporal_affected_slots(wiki, event_ids={event.pk}) if before_dates != (event.date_precision, event.tick, event.start_tick, event.end_tick) else set()
 
 
@@ -378,16 +384,18 @@ def _correct_event_date(wiki, command):
             record.until_tick = tick
         if record.until_tick is not None and record.until_tick <= record.from_tick:
             reject("INTERVENING_BOUNDARY", "This date crosses another boundary on the timeline.")
-    WikiAssertion.objects.bulk_update(records, ["from_tick", "until_tick"])
-    offset = tick - event.tick
-    if event.start_tick is not None:
-        event.start_tick += offset
-    if event.end_tick is not None:
-        event.end_tick += offset
-    event.tick = tick
-    event_bounds(event)
-    event.save(update_fields=["tick", "start_tick", "end_tick"])
-    check_event_tree(event)
+    from .wiki_temporal_writes import preserve_standing_endings
+    with preserve_standing_endings(wiki, {event.pk}):
+        WikiAssertion.objects.bulk_update(records, ["from_tick", "until_tick"])
+        offset = tick - event.tick
+        if event.start_tick is not None:
+            event.start_tick += offset
+        if event.end_tick is not None:
+            event.end_tick += offset
+        event.tick = tick
+        event_bounds(event)
+        event.save(update_fields=["tick", "start_tick", "end_tick"])
+        check_event_tree(event)
     return event.pk, affected
 
 
@@ -910,9 +918,11 @@ def apply_candidate(wiki, command, account_id):
     from .wiki_temporal_runtime import HISTORY_OPERATIONS, require_history_runtime
     require_history_runtime(command)
     if command["op"] in HISTORY_OPERATIONS:
-        from .wiki_temporal_writes import record_canonical_history, write_event_order, write_history_coverage, correct_event_boundary
+        from .wiki_temporal_writes import (correct_event_boundary, record_canonical_history, write_event_order,
+                                           write_event_step, write_history_coverage)
         handler = {"record_canonical_history": record_canonical_history, "record_event_order": write_event_order,
-                   "record_history_coverage": write_history_coverage, "correct_event_boundary": correct_event_boundary}[command["op"]]
+                   "record_event_step": write_event_step, "record_history_coverage": write_history_coverage,
+                   "correct_event_boundary": correct_event_boundary}[command["op"]]
         record_id, affected = handler(wiki, command)
     elif command["op"] == "record_event":
         record_id, affected = _record_event(wiki, command, account_id)

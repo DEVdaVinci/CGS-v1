@@ -1,6 +1,7 @@
 """Shared predecessor and first-producer selection for dated W1 changes."""
 from cgs.api import CgsError
 from .wiki_temporal import SharedPlacement, UpperBound, ZERO
+from .wiki_temporal_ordered import compare_positions, decode_condition, event_position
 from .wiki_work_budget import charge_nodes
 
 
@@ -14,19 +15,24 @@ def graph_from(snapshot):
 
 
 def start_of(row):
-    return ({"kind": "event", "event_id": row["opened_by_id"]} if row["from_tick"] is None
-            else {"kind": "tick", "tick": row["from_tick"]})
+    if row["from_tick"] is not None:
+        return {"kind": "tick", "tick": row["from_tick"]}
+    return {"kind": "event", "event_id": row["opened_by_id"],
+            **({"step_id": row["step_id"]} if row.get("step_id") else {})}
 
 
 def relation(graph, left, right, upper=0):
     if left["kind"] == right["kind"] == "tick":
         return "proven" if left["tick"] - right["tick"] <= upper else "refuted"
     if left["kind"] == "tick":
-        term = UpperBound(ZERO, right["event_id"], upper - left["tick"])
+        margin = 0 if right.get("step_id") and upper == -1 else upper
+        term = UpperBound(ZERO, right["event_id"], margin - left["tick"])
     elif right["kind"] == "tick":
-        term = UpperBound(left["event_id"], ZERO, right["tick"] + upper)
+        margin = -1 if left.get("step_id") and upper == 0 else upper
+        term = UpperBound(left["event_id"], ZERO, right["tick"] + margin)
     else:
-        term = UpperBound(left["event_id"], right["event_id"], upper)
+        term = compare_positions(event_position(left["event_id"], left.get("step_id")),
+                                 event_position(right["event_id"], right.get("step_id")), inclusive=upper == 0)
     return graph.decide(term).state
 
 
@@ -35,7 +41,7 @@ def first_future(graph, declarations, tick, *, exclude=()):
     query, candidates, uncertain = {"kind": "tick", "tick": tick}, [], False
     for row in declarations:
         charge_nodes()
-        if row["id"] in exclude:
+        if row["id"] in exclude or row.get("persistence") == "instant":
             continue
         boundary = start_of(row)
         if relation(graph, query, boundary, -1) == "proven":
@@ -61,7 +67,7 @@ def select_transition(resolution, snapshot, tick):
     possible, certain = [], []
     for row in snapshot["records"]:
         charge_nodes()
-        terms = [UpperBound(term["left"], term["right"], term["upper"], tuple(term["evidence"])) for term in row["validity"]]
+        terms = [decode_condition(term) for term in row["validity"]]
         state = graph.conjunction(terms).state
         if state != "refuted":
             possible.append(row["id"])
@@ -72,6 +78,9 @@ def select_transition(resolution, snapshot, tick):
         if len(certain) != 1 or possible != certain:
             raise CgsError(422, "AMBIGUOUS_TRANSITION", "The change needs one independently effective predecessor, even when overlapping records agree.")
         current = next(row for row in snapshot["declarations"] if row["id"] == certain[0])
+        if current.get("persistence") == "instant":
+            current = None
+    if current:
         if relation(graph, {"kind": "tick", "tick": tick}, start_of(current)) == "proven":
             raise CgsError(422, "AMBIGUOUS_TRANSITION", "Another value starts at the same boundary. Review that transition first.")
         boundary = next((row for row in snapshot["boundaries"] if row["assertion_id"] == current["id"] and row["active"]), None)
@@ -82,7 +91,7 @@ def select_transition(resolution, snapshot, tick):
             raise CgsError(422, "HISTORY_END_REVIEW_REQUIRED", message, [{
                 "code": "HISTORY_END_REVIEW_REQUIRED", "message": message,
                 "related_record": {"kind": "history_boundary", "id": boundary["id"], "entry_id": current["entry_id"]}}])
-    elif possible:
+    elif possible and resolution.state != "value":
         raise CgsError(422, "TRANSITION_STATE_UNRESOLVED", "Recorded predecessor applicability remains unresolved.")
     future = first_future(graph, snapshot["declarations"], tick, exclude=[current["id"]] if current else [])
     if future["state"] == "undetermined":

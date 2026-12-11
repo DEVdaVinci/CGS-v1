@@ -7,6 +7,7 @@ from .models import WikiAssertion, WikiAssertionAnchor, WikiAssertionEventBounda
 from .wiki_schema import MAX_CLOCK
 from .wiki_temporal import SOLVER_PROFILE, SharedPlacement, TemporalProfileExceeded, UpperBound
 from .wiki_temporal_projection import PROJECTION_PROFILE, project_exists
+from .wiki_temporal_ordered import QUERY_ORDER, TemporalAlternatives, decode_condition, encode_condition, project_ordered_exists
 from .wiki_temporal_reads import (QUERY, _bad_source, _current, _row_data, _rows, _source,
     capture_temporal_position_graph, compile_temporal_assertions)
 from .wiki_temporal_regions import RegionalValue, evaluate_regions
@@ -26,16 +27,18 @@ class TemporalEdge:
     identity: str
     source: str
     target: str
-    validity: tuple[UpperBound, ...]
+    validity: tuple[UpperBound | TemporalAlternatives, ...]
     evidence: tuple[str, ...] = ()
 
 
 def _term(term):
+    if isinstance(term, TemporalAlternatives):
+        return encode_condition(term)
     return [term.left, term.right, term.upper, list(term.evidence)]
 
 
 def _bound(data):
-    return UpperBound(data[0], data[1], data[2], tuple(data[3]))
+    return decode_condition(data) if isinstance(data, dict) else UpperBound(data[0], data[1], data[2], tuple(data[3]))
 
 
 def assess_hierarchy(graph, edges, sources, *, question=QUERY):
@@ -53,6 +56,9 @@ def assess_hierarchy(graph, edges, sources, *, question=QUERY):
             raise TemporalProfileExceeded("hierarchy edge inventory")
         inventory[edge.source].append(edge)
     retained = project_exists(graph, question)
+    ordered = QUERY_ORDER in retained.points
+    if ordered:
+        retained = project_exists(retained, QUERY_ORDER)
     if retained.conjunction(()).state == "conflict":
         return {"state": "conflict", "scope": "asserted_graph", "cycles": [],
                 "evidence": list(retained.conjunction(()).evidence)}
@@ -67,8 +73,7 @@ def assess_hierarchy(graph, edges, sources, *, question=QUERY):
                 if examined > MAX_PATHS:
                     raise TemporalProfileExceeded("hierarchy path exploration")
                 extended, conditions = (*path, edge), (*terms, *edge.validity)
-                region = graph.fork(conditions)
-                if region.conjunction(()).state == "conflict":
+                if graph.conjunction(conditions).state == "refuted":
                     continue
                 if edge.target == source:
                     ids = tuple(item.identity for item in extended)
@@ -77,11 +82,15 @@ def assess_hierarchy(graph, edges, sources, *, question=QUERY):
                         continue
                     if len(cycles) >= MAX_CYCLES:
                         raise TemporalProfileExceeded("hierarchy cycle inventory")
-                    guard = project_exists(region, question)
-                    relation = retained.conjunction(guard.constraints)
+                    if ordered or any(isinstance(term, TemporalAlternatives) for term in conditions):
+                        _, guard = project_ordered_exists(graph, conditions, (question, QUERY_ORDER))
+                        guard_conditions = (guard,)
+                    else:
+                        guard_conditions = project_exists(graph.fork(conditions), question).constraints
+                    relation = retained.conjunction(guard_conditions)
                     cycles[identity] = {"record_ids": list(ids), "entries": [source, *(item.target for item in extended)],
                         "state": "certain" if relation.state == "proven" else "possible",
-                        "conditions": [_term(term) for term in guard.constraints],
+                        "conditions": [_term(term) for term in guard_conditions],
                         "evidence": sorted({ref for item in extended for ref in item.evidence} | set(relation.evidence))}
                 elif edge.target not in visited:
                     if len(visited) >= MAX_DEPTH:
@@ -142,13 +151,14 @@ def capture_hierarchy(wiki, field, sources, *, assertions=None):
         "field": field, "sources": sorted(map(str, sources)), "question": point, "graph": graph.snapshot(),
         **({"applied_ends": applied} if applied else {}),
         "anchors": [{"declaration_kind": "canonical_history", **_row_data(row,
-            ("assertion_id", "source_id", "basis", "persistence", "source_edit"))} for row in anchors.values()],
+            ("assertion_id", "source_id", "basis", "persistence", "source_edit")),
+            **({"step_id": str(row.step_id)} if row.step_id else {})} for row in anchors.values()],
         "boundaries": [{"id": str(row.pk), "declaration_kind": "canonical_history", **_row_data(row,
-            ("assertion_id", "event_id", "source_id", "basis", "source_edit", "active", "supersedes_id"))}
-            for row in boundaries.values()],
+            ("assertion_id", "event_id", "source_id", "basis", "source_edit", "active", "supersedes_id")),
+            **({"step_id": str(row.step_id)} if row.step_id else {})} for row in boundaries.values()],
         "events": [{"id": str(row.pk), **_row_data(row,
-            ("name", "date_precision", "tick", "start_tick", "end_tick", "requires_exact_date", "source", "citation_id"))}
-            for row in events],
+            ("name", "date_precision", "tick", "start_tick", "end_tick", "requires_exact_date", "source", "citation_id")),
+            **({"ordered_steps": row._ordered_steps} if row._ordered_steps else {})} for row in events],
         "orders": [{"id": str(row.pk), **_row_data(row,
             ("order_id", "before_id", "after_id", "source_id", "basis", "source_edit", "active", "supersedes_id"))}
             for row in orders.values()],

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import {
   getHistoryEvidence, previewWikiState, wikiHref,
   type WikiCanonicalCommand, type WikiCommand, type WikiEntry, type WikiField, type WikiHistoryEvidence,
-  type WikiHistoryKind, type WikiHistoryPosition, type WikiHistoryRecord, type WikiOccurrenceOption,
+  type WikiHistoryKind, type WikiHistoryPosition, type WikiHistoryRecord, type WikiHistoryStep, type WikiOccurrenceOption,
   type WikiStateQuestion, type WikiStateResult, type WikiValue,
 } from './wiki-api'
 import { EntryPicker, ValueInput, formatFieldValue, readValue } from './wiki-forms'
@@ -21,13 +21,20 @@ const valueText = (fields: WikiField[], entries: WikiEntry[], field: string | un
   const definition = fields.find(row => row.key === field)
   return definition?.value_kind === 'reference' ? nameOf(entries, String(value)) : String(value === undefined ? '' : formatFieldValue(definition, value))
 }
-const position = (values: FormData, prefix: string): WikiHistoryPosition => text(values, prefix + '_kind') === 'tick'
-  ? { kind: 'tick', tick: Number(text(values, prefix + '_tick')) } : { kind: 'event', event_id: text(values, prefix + '_event') }
-const positionText = (values: FormData, prefix: string) => text(values, prefix + '_kind') === 'tick'
-  ? 'time ' + text(values, prefix + '_tick') : text(values, prefix + '_event__label') || 'selected occurrence'
+function position(values: FormData, prefix: string): WikiHistoryPosition {
+  if (text(values, prefix + '_kind') === 'tick') return { kind: 'tick', tick: Number(text(values, prefix + '_tick')) }
+  const eventId = text(values, prefix + '_event'), stepId = text(values, prefix + '_event__step')
+  return stepId ? { kind: 'event_step', event_id: eventId, step_id: stepId } : { kind: 'event', event_id: eventId }
+}
+function positionText(values: FormData, prefix: string) {
+  if (text(values, prefix + '_kind') === 'tick') return 'time ' + text(values, prefix + '_tick')
+  return occurrenceText(text(values, prefix + '_event__label') || 'selected occurrence', text(values, prefix + '_event__step__label'))
+}
+const occurrenceText = (event: string, step?: string | null) => step ? event + ' · ' + step : event
 
-function OccurrenceInput({ worldId, label, name, initial, events = [] }: {
-  worldId: string; label: string; name: string; initial?: string; events?: WikiOccurrenceOption[]
+function OccurrenceInput({ worldId, label, name, initial, events = [], withStep, initialStep }: {
+  worldId: string; label: string; name: string; initial?: string; events?: WikiOccurrenceOption[];
+  withStep?: boolean; initialStep?: string
 }) {
   const [query, setQuery] = useState(''), [selected, setSelected] = useState(initial ?? '')
   const [rows, setRows] = useState<WikiOccurrenceOption[]>(events.filter(row => row.id === initial))
@@ -59,18 +66,52 @@ function OccurrenceInput({ worldId, label, name, initial, events = [] }: {
         {row.name}{row.tick === null ? ' · date ' + (row.date_precision === 'bounded' ? 'bounded' : 'unknown') : ' · time ' + row.tick}
       </option>)}</select></label>
     <input type="hidden" name={name + '__label'} value={rows.find(row => row.id === selected)?.name ?? events.find(row => row.id === selected)?.name ?? ''} />
+    {withStep && selected && <StepInput key={selected} worldId={worldId} eventId={selected} name={name + '__step'}
+      label={label + ' position'} initial={selected === initial ? initialStep : undefined} />}
     {more && <button type="button" className="button secondary" onClick={() => void loadMore()}>More occurrences</button>}
     {error && <p role="alert">{error}</p>}
   </div>
 }
 
+function StepInput({ worldId, eventId, name, initial, label }: {
+  worldId: string; eventId: string; name: string; initial?: string; label: string
+}) {
+  const [rows, setRows] = useState<WikiHistoryStep[]>([])
+  const [selected, setSelected] = useState(initial ?? '')
+  const [loading, setLoading] = useState(true), [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    void getHistoryEvidence<WikiHistoryStep>(worldId, 'steps', { event: eventId }, controller.signal).then(page => {
+      if (!controller.signal.aborted) { setRows(page.items); setLoading(false) }
+    }).catch(failure => {
+      if (!controller.signal.aborted) { setError(String(failure)); setLoading(false) }
+    })
+    return () => controller.abort()
+  }, [worldId, eventId])
+  const selectedLabel = rows.find(row => row.id === selected)?.name
+  return <>
+    <label className="field">{label}<select name={name} value={selected} disabled={loading || Boolean(error)}
+      onChange={event => setSelected(event.currentTarget.value)}>
+      <option value="">Occurrence boundary</option>
+      {selected && !selectedLabel && <option value={selected}>Recorded position</option>}
+      {rows.map(row => <option key={row.id} value={row.id}>{row.ordinal}. {row.name}</option>)}
+    </select></label>
+    {(loading || error) && <input type="hidden" name={name} value={selected} />}
+    <input type="hidden" name={name + '__label'} value={selectedLabel ?? (selected ? 'recorded position' : '')} />
+    {error && <p role="alert">{error}</p>}
+  </>
+}
+
+
 function PositionInput({ label, prefix, initial, ...props }: { label: string; prefix: string; initial?: WikiHistoryPosition } &
   Pick<Props, 'worldId' | 'events'>) {
-  const [kind, setKind] = useState(initial?.kind ?? 'event')
+  const [kind, setKind] = useState(initial?.kind === 'tick' ? 'tick' : 'event')
   return <fieldset><legend>{label}</legend>
     <label className="field">{label} boundary<select name={prefix + '_kind'} value={kind} onChange={event => setKind(event.currentTarget.value as 'tick' | 'event')}>
       <option value="event">Named occurrence</option><option value="tick">Exact time</option></select></label>
-    {kind === 'event' ? <OccurrenceInput {...props} label={label + ' occurrence'} name={prefix + '_event'} initial={initial?.kind === 'event' ? initial.event_id : undefined} />
+    {kind === 'event' ? <OccurrenceInput {...props} label={label + ' occurrence'} name={prefix + '_event'}
+        initial={initial?.kind !== 'tick' ? initial?.event_id : undefined}
+        withStep initialStep={initial?.kind === 'event_step' ? initial.step_id : undefined} />
       : <label className="field">{label} time<input name={prefix + '_tick'} type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1} required
         defaultValue={initial?.kind === 'tick' ? initial.tick : undefined} /></label>}
   </fieldset>
@@ -121,6 +162,8 @@ function basis(values: FormData) {
 
 function StatementForm({ props }: { props: Props }) {
   const slot = useSlot(props), [ending, setEnding] = useState(false), [predecessor, setPredecessor] = useState('')
+  const [persistence, setPersistence] = useState<'standing' | 'instant'>('standing')
+  const instant = !ending && persistence === 'instant'
   const [rows, setRows] = useState<WikiHistoryRecord[]>([]), [more, setMore] = useState(false), [offset, setOffset] = useState(0), [error, setError] = useState('')
   useEffect(() => {
     const controller = new AbortController(); setRows([]); setPredecessor('')
@@ -142,29 +185,38 @@ function StatementForm({ props }: { props: Props }) {
   return <ReviewSave props={props} build={values => {
     if (!slot.field) throw new Error('Choose the subject and field.')
     const eventId = props.event?.id ?? text(values, 'declaration_event')
-    const eventLabel = props.event?.name ?? text(values, 'declaration_event__label')
+    const stepId = text(values, 'declaration_event__step')
+    const eventLabel = occurrenceText(props.event?.name ?? text(values, 'declaration_event__label'),
+      text(values, 'declaration_event__step__label'))
     if (!eventId) throw new Error('Choose the occurrence being declared.')
     const value = ending ? prior?.value : readValue(values.get('value'), slot.field)
     if (value === undefined) throw new Error('Choose the exact predecessor to end.')
     return { command: { ...basis(values), op: 'record_canonical_history', intent: 'canonical_history',
-      event_id: eventId, entry_id: slot.subject, field: slot.field.key, qualifier_id: slot.qualifier || null,
-      value, declaration: ending ? 'end' : slot.field.many ? 'member' : 'value', persistence: 'standing',
+      event_id: eventId, ...(stepId ? { step_id: stepId } : {}), entry_id: slot.subject, field: slot.field.key, qualifier_id: slot.qualifier || null,
+      value, declaration: ending ? 'end' : slot.field.many ? 'member' : 'value', persistence: ending ? 'standing' : persistence,
       end_assertion_id: predecessor || null, ...(prior?.until_tick != null ? { end_relation: 'same_boundary' as const } : {}),
       author_only: values.get('author_only') === 'on', source_note: text(values, 'source_note') },
       summary: [nameOf(props.entries, slot.subject) + ' · ' + slot.field.label + ' · ' + valueText(props.fields, props.entries, slot.field.key, value),
-        (ending ? 'Ends the selected recorded value at ' : 'Standing from ') + eventLabel,
+        (ending ? 'Ends the selected recorded value at ' : instant ? 'Applies only at ' : 'Standing from ') + eventLabel,
         predecessor ? 'Ends the exact selected predecessor: ' + valueText(props.fields, props.entries, prior?.field, prior?.value) : 'Independent positive history; no predecessor is ended.',
         ...(prior?.until_tick != null ? ['The occurrence is explicitly the same recorded ending as time ' + prior.until_tick + '.'] : [])] }
   }}>
     <h5>Record canonical history{props.event ? ' at ' + props.event.name : ''}</h5><p>This declares sourced history. It does not apply the dated-change operation or establish complete producer coverage.</p>
-    {!props.event && <OccurrenceInput {...props} label="Declaration occurrence" name="declaration_event" />}
+    {props.event ? <StepInput worldId={props.worldId} eventId={props.event.id} name="declaration_event__step" label="Declaration position" />
+      : <OccurrenceInput {...props} label="Declaration occurrence" name="declaration_event" withStep />}
     {slot.controls}
     <label className="field">Declaration<select value={ending ? 'end' : 'value'} onChange={event => { setEnding(event.currentTarget.value === 'end'); setPredecessor('') }}>
-      <option value="value">{slot.field?.many ? 'Standing membership' : 'Standing value'}</option><option value="end">End a recorded value</option></select></label>
+      <option value="value">{slot.field?.many ? 'Record membership' : 'Record value'}</option><option value="end">End a recorded value</option></select></label>
+    {!ending && <label className="field">Persistence<select value={persistence} onChange={event => {
+      setPersistence(event.currentTarget.value === 'instant' ? 'instant' : 'standing')
+      setPredecessor('')
+    }}>
+      <option value="standing">Standing until an explicit end</option><option value="instant">At this position only</option>
+    </select></label>}
     {!ending && slot.field && <ValueInput key={slot.subject + slot.field.key + slot.qualifier} field={slot.field} entries={props.entries} entryId={slot.subject} name="value" />}
-    {(!slot.field?.many || ending) && <label className="field">Recorded predecessor<select value={predecessor} required={ending} onChange={event => setPredecessor(event.currentTarget.value)}>
+    {!instant && (!slot.field?.many || ending) && <label className="field">Recorded predecessor<select value={predecessor} required={ending} onChange={event => setPredecessor(event.currentTarget.value)}>
       <option value="">{ending ? 'Choose the exact record to end' : 'Declare independently'}</option>
-      {rows.map(row => <option key={row.id} value={row.id}>{valueText(props.fields, props.entries, row.field, row.value)} · {row.from_tick === null ? 'named occurrence' : 'from ' + row.from_tick} · {row.id.slice(0, 8)}</option>)}</select></label>}
+      {rows.filter(row => row.persistence !== 'instant').map(row => <option key={row.id} value={row.id}>{valueText(props.fields, props.entries, row.field, row.value)} · {row.from_tick === null ? 'named occurrence' : 'from ' + row.from_tick} · {row.id.slice(0, 8)}</option>)}</select></label>}
     {more && <button type="button" className="button secondary" onClick={() => void loadMore()}>Load more predecessors</button>}
     {prior?.until_tick != null && <label><input type="checkbox" required /> This occurrence is the same recorded ending as time {prior.until_tick}; the expiry is preserved.</label>}
     <label className="field">History note<input name="source_note" maxLength={500} /></label>
@@ -172,6 +224,22 @@ function StatementForm({ props }: { props: Props }) {
     {error && <p role="alert">{error}</p>}
   </ReviewSave>
 }
+
+function StepForm({ props }: { props: Props }) {
+  return <ReviewSave props={props} build={values => {
+    const eventId = props.event?.id ?? text(values, 'step_event')
+    const name = text(values, 'step_name')
+    const ordinal = Number(text(values, 'step_ordinal'))
+    return { command: { ...basis(values), op: 'record_event_step', event_id: eventId, name, ordinal },
+      summary: [(props.event?.name ?? text(values, 'step_event__label')) + ' · Position ' + ordinal + ' · ' + name] }
+  }}>
+    <h5>Add an ordered position</h5>
+    {!props.event && <OccurrenceInput {...props} name="step_event" label="Position occurrence" />}
+    <label className="field">Position name<input name="step_name" required maxLength={100} /></label>
+    <label className="field">Order within occurrence<input name="step_ordinal" type="number" min={1} max={64} step={1} required /></label>
+  </ReviewSave>
+}
+
 
 function OrderForm({ props, record }: { props: Props; record?: WikiHistoryRecord }) {
   return <ReviewSave props={props} source={record?.source_id} build={values => ({
@@ -186,12 +254,16 @@ function OrderForm({ props, record }: { props: Props; record?: WikiHistoryRecord
   </ReviewSave>
 }
 
+function recordedPosition(tick?: number | null, eventId?: string | null, stepId?: string | null): WikiHistoryPosition {
+  if (!eventId) return { kind: 'tick', tick: tick! }
+  return stepId ? { kind: 'event_step', event_id: eventId, step_id: stepId } : { kind: 'event', event_id: eventId }
+}
+
 function CoverageForm({ props, record }: { props: Props; record?: WikiHistoryRecord }) {
   const slot = useSlot(props, record), [collection, setCollection] = useState(record?.selection === 'collection')
-  const from: WikiHistoryPosition | undefined = record ? record.from_event_id ? { kind: 'event', event_id: record.from_event_id }
-    : { kind: 'tick', tick: record.from_tick! } : props.event ? { kind: 'event', event_id: props.event.id } : undefined
-  const through: WikiHistoryPosition | undefined = record ? record.through_event_id ? { kind: 'event', event_id: record.through_event_id }
-    : { kind: 'tick', tick: record.through_tick! } : undefined
+  const from: WikiHistoryPosition | undefined = record ? recordedPosition(record.from_tick, record.from_event_id, record.from_step_id)
+    : props.event ? { kind: 'event', event_id: props.event.id } : undefined
+  const through = record && recordedPosition(record.through_tick, record.through_event_id, record.through_step_id)
   return <ReviewSave props={props} source={record?.source_id} build={values => {
     if (!slot.field) throw new Error('Choose a complete-history slot.')
     const whole = Boolean(slot.field.many && collection)
@@ -221,12 +293,14 @@ function EndingForm({ props, record }: { props: Props; record: WikiHistoryRecord
   return <ReviewSave props={props} source={record.source_id} build={values => ({
     command: { ...basis(values), op: 'correct_event_boundary', intent: 'canonical_history', revision_id: record.id,
       event_id: text(values, 'ending'), active: values.get('active') === 'on',
+      ...(text(values, 'ending__step') ? { step_id: text(values, 'ending__step') } : {}),
       ...(values.get('same_boundary') === 'on' ? { end_relation: 'same_boundary' as const } : {}) },
-    summary: [valueText(props.fields, props.entries, record.assertion__field, record.assertion__value) + ' · ending at ' + text(values, 'ending__label'),
+    summary: [valueText(props.fields, props.entries, record.assertion__field, record.assertion__value) + ' · ending at '
+      + occurrenceText(text(values, 'ending__label'), text(values, 'ending__step__label')),
       values.get('active') === 'on' ? 'Correct the actual-end declaration.' : 'Retract this actual-end declaration. Do not transfer it to another assertion.'],
   })}>
     <h5>Review the independent actual end</h5>
-    <OccurrenceInput {...props} name="ending" label="Ending occurrence" initial={record.event_id} />
+    <OccurrenceInput {...props} name="ending" label="Ending occurrence" initial={record.event_id} withStep initialStep={record.step_id ?? undefined} />
     <label><input name="active" type="checkbox" defaultChecked={record.active} /> Retain this actual-end declaration</label>
     <label><input name="same_boundary" type="checkbox" /> If a finite numeric expiry is recorded, this is explicitly that same boundary.</label>
   </ReviewSave>
@@ -315,14 +389,18 @@ export function CanonicalHistoryPanel(props: Props) {
   const events = [...new Map([...(props.events ?? []), ...(page?.occurrences ?? []), ...(props.event ? [props.event] : [])].map(row => [row.id, row])).values()]
   const formProps = { ...props, entries, events }
   const eventName = (id?: string | null) => events.find(row => row.id === id)?.name ?? 'Recorded occurrence'
-  const point = (tick?: number | null, event?: string | null) => event ? eventName(event) : 'time ' + tick
+  const point = (tick?: number | null, event?: string | null, step?: string | null) => event
+    ? occurrenceText(eventName(event), step) : 'time ' + tick
   function describe(row: WikiHistoryRecord) {
+    if (row.kind === 'step') return row.ordinal + '. ' + row.name
     if (row.kind === 'assertion') return (props.fields.find(field => field.key === row.field)?.label ?? row.field) + ' · ' + valueText(props.fields, entries, row.field, row.value)
-      + ' · From ' + point(row.from_tick, row.opened_by_id) + (row.until_tick === null ? '' : ' until time ' + row.until_tick)
-    if (row.kind === 'boundary') return valueText(props.fields, entries, row.assertion__field, row.assertion__value) + ' ends at ' + eventName(row.event_id)
+      + (row.persistence === 'instant' ? ' · At ' + point(row.from_tick, row.opened_by_id, row.step_name) + ' only'
+        : ' · From ' + point(row.from_tick, row.opened_by_id, row.step_name) + (row.until_tick === null ? '' : ' until time ' + row.until_tick))
+    if (row.kind === 'boundary') return valueText(props.fields, entries, row.assertion__field, row.assertion__value) + ' ends at ' + occurrenceText(eventName(row.event_id), row.step__name)
     if (row.kind === 'order') return eventName(row.before_id) + ' before ' + eventName(row.after_id)
     return (props.fields.find(field => field.key === row.field)?.label ?? row.field) + ' · ' + (row.selection === 'collection' ? 'Whole collection' : row.member_value != null ? 'Member ' + valueText(props.fields, entries, row.field, row.member_value) : 'This slot')
-      + ' · From ' + point(row.from_tick, row.from_event_id) + ' through ' + point(row.through_tick, row.through_event_id)
+      + ' · From ' + point(row.from_tick, row.from_event_id, row.from_step__name)
+      + ' through ' + point(row.through_tick, row.through_event_id, row.through_step__name)
       + ' · Initial state ' + (row.initial_state_complete ? 'accounted for' : 'not certified')
   }
   async function more() {
@@ -338,25 +416,28 @@ export function CanonicalHistoryPanel(props: Props) {
     <p>Declarations, actual ends, ordering and complete-history evidence have separate meanings.</p>
     <div className="form-actions">
       {props.onSave && <button type="button" className="button secondary" disabled={props.busy} onClick={() => open('statement')}>Record canonical history</button>}
+      {props.onSave && <button type="button" className="button secondary" disabled={props.busy} onClick={() => open('step')}>Add position in occurrence</button>}
       {props.onSave && <button type="button" className="button secondary" disabled={props.busy} onClick={() => open('order')}>Record ordering</button>}
       {props.onSave && <button type="button" className="button secondary" disabled={props.busy} onClick={() => open('coverage')}>Record complete history</button>}
       <button type="button" className="button secondary" disabled={props.busy} onClick={() => open('assess')}>Assess canonical state</button>
       {mode && <button type="button" className="button secondary" disabled={props.busy} onClick={() => open('')}>Close history form</button>}
     </div>
     {mode === 'statement' && <StatementForm key={'statement' + props.sourceEdit} props={formProps} />}
+    {mode === 'step' && <StepForm props={formProps} />}
     {mode === 'order' && <OrderForm key={record?.id ?? 'new-order'} props={formProps} record={record} />}
     {mode === 'coverage' && <CoverageForm key={record?.id ?? 'new-coverage'} props={formProps} record={record} />}
     {mode === 'ending' && record && <EndingForm key={record.id} props={formProps} record={record} />}
     {mode === 'assess' && <StateForm props={formProps} />}
     <label className="field wiki-history-evidence">History evidence<select value={kind} onChange={event => setKind(event.currentTarget.value as WikiHistoryKind)}>
       <option value="assertions">Recorded values</option><option value="boundaries">Actual-end declarations</option>
+      {props.event && <option value="steps">Positions within the occurrence</option>}
       <option value="orders">Ordering evidence</option><option value="coverages">Complete-history evidence</option></select></label>
     {focus && kind === 'boundaries' && <button type="button" className="button secondary" onClick={() => setFocus(undefined)}>Show all ending declarations</button>}
     {page && <ul className="wiki-records">{page.items.map(row => <li className="wiki-record" key={row.id} id={(row.kind === 'boundary' ? 'wiki-boundary-' : 'wiki-history-') + row.id}>
       <strong>{describe(row)}</strong>
       <p>{row.source_id || row.canonical_source_id || row.citation_id ? 'Source: ' + nameOf(entries, row.source_id ?? row.canonical_source_id ?? row.citation_id) : row.source ?? ''}
         {row.active !== undefined && (row.active ? ' · Active' : ' · Retracted')}{row.current === false && ' · Earlier revision'}</p>
-      {props.onSave && row.current !== false && row.kind !== 'assertion' && <button type="button" className="button secondary" disabled={props.busy}
+      {props.onSave && row.current !== false && row.kind !== 'assertion' && row.kind !== 'step' && <button type="button" className="button secondary" disabled={props.busy}
         onClick={() => open(row.kind === 'boundary' ? 'ending' : row.kind, row)}>Review this {row.kind === 'boundary' ? 'ending' : row.kind}</button>}
       {(row.entry_id || row.assertion__entry_id) && <a className="wiki-reference" href={wikiHref(props.worldId, { at: null, viewAs: '', entryId: row.entry_id ?? row.assertion__entry_id!, history: true })
         + (row.kind === 'boundary' ? '#wiki-boundary-' + row.id : '')}>Open subject History</a>}

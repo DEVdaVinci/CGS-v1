@@ -11,7 +11,8 @@ from psycopg import sql
 
 
 RUNTIME_FENCE_PROFILE = "cgs.retired-runtime-logins.v1"
-HISTORY_OPERATIONS = frozenset(("record_canonical_history", "record_event_order", "record_history_coverage", "correct_event_boundary"))
+HISTORY_OPERATIONS = frozenset(("record_canonical_history", "record_event_step", "record_event_order",
+                                "record_history_coverage", "correct_event_boundary"))
 
 
 class RuntimeFenceUnavailable(RuntimeError):

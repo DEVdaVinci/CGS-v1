@@ -163,6 +163,9 @@ class SharedPlacement:
 
     def decide(self, condition):
         if not isinstance(condition, UpperBound):
+            from .wiki_temporal_ordered import TemporalAlternatives
+            if isinstance(condition, TemporalAlternatives):
+                return self._decide_alternatives(condition)
             raise ValueError("Use a typed temporal predicate.")
         if condition.left not in self._nodes or condition.right not in self._nodes:
             raise ValueError("A predicate must use the shared event identities.")
@@ -176,6 +179,49 @@ class SharedPlacement:
             return TemporalDecision("refuted", tuple(sorted(lower_paths[condition.right])))
         return TemporalDecision("undetermined")
 
+    def _decide_alternatives(self, cases):
+        from .wiki_temporal_ordered import negate
+        if not self._check_feasible():
+            return TemporalDecision("conflict", self._conflict)
+
+        def possible(branches):
+            evidence = set()
+            for branch in branches:
+                decision = self.conjunction(branch)
+                evidence.update(decision.evidence)
+                if decision.state != "refuted":
+                    return True, evidence
+            return False, evidence
+
+        valid, evidence = possible(cases)
+        if not valid:
+            return TemporalDecision("refuted", tuple(sorted(evidence)))
+        def counterexample(region, remaining):
+            for index, branch in enumerate(remaining):
+                charge_nodes()
+                decision = region.conjunction(branch)
+                evidence.update(decision.evidence)
+                if decision.state == "refuted":
+                    continue
+                if decision.state == "proven":
+                    return False
+                # A false disjunction needs one false atom in every viable
+                # branch. Eliminate fixed branches before exploring their
+                # complement instead of constructing an exponential table.
+                for term in branch:
+                    opposite = negate(term)
+                    decision = region.decide(opposite)
+                    evidence.update(decision.evidence)
+                    if decision.state != "refuted" and counterexample(
+                            region.fork([opposite]), remaining[index + 1:]):
+                        return True
+                return False
+            return True
+
+        if counterexample(self, cases):
+            return TemporalDecision("undetermined")
+        return TemporalDecision("proven", tuple(sorted(evidence)))
+
     def conjunction(self, conditions):
         # Preserve correlations when the conjunction is impossible even though
         # none of its individual predicates is refuted in the base frame.
@@ -185,6 +231,9 @@ class SharedPlacement:
             items.append(condition)
             if len(items) > MAX_CONSTRAINTS:
                 raise TemporalProfileExceeded("temporal predicates")
+        if any(not isinstance(item, UpperBound) for item in items):
+            from .wiki_temporal_ordered import all_alternatives
+            return self._decide_alternatives(all_alternatives(items))
         if not self._check_feasible():
             return TemporalDecision("conflict", self._conflict)
         decisions = [self.decide(condition) for condition in items]

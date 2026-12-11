@@ -58,6 +58,11 @@ class RegionFrame:
 
     def test(self, condition):
         charge_nodes()
+        if not isinstance(condition, UpperBound):
+            from .wiki_temporal_ordered import TemporalAlternatives
+            if not isinstance(condition, TemporalAlternatives):
+                raise ValueError("Use a typed regional condition.")
+            return any(all(self.test(atom) for atom in branch) for branch in condition)
         decision = self.graph.decide(condition)
         if decision.state == "undetermined":
             # This is a branch assumption, not newly authored order evidence.

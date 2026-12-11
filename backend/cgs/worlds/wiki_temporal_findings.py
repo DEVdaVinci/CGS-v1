@@ -2,6 +2,7 @@
 
 from .models import WikiAppliedTransitionEnd, WikiAssertionAnchor, WikiAssertionEventBoundary, WikiWorld
 from .wiki_temporal import MAX_CLOCK, ZERO, TemporalProfileExceeded, UpperBound
+from .wiki_temporal_ordered import QUERY_ORDER, TemporalAlternatives, project_ordered_exists
 from .wiki_temporal_reads import MAX_RECORDS, _bad_source, _current, _rows, _source, _term
 from .wiki_temporal_source import temporal_visible_source
 from .wiki_work_budget import charge_nodes
@@ -44,11 +45,15 @@ def _pair_scope(visible, declarations, graph, point, first, second):
     # exactly when each possible lower bound is at most each upper bound.
     # Projecting before testing entailment keeps "can intersect" distinct
     # from "must intersect somewhere", without assigning any event a date.
-    lower = [UpperBound(ZERO, point, 0), *(term for term in terms if term.right == point)]
-    upper = [UpperBound(point, ZERO, MAX_CLOCK), *(term for term in terms if term.left == point)]
-    projected = [UpperBound(start.left, end.right, start.upper + end.upper)
-                 for start in lower for end in upper]
-    decision = graph.conjunction(projected)
+    if any(isinstance(term, TemporalAlternatives) for term in terms):
+        retained, guard = project_ordered_exists(graph, terms, (point, QUERY_ORDER))
+        decision = retained.decide(guard)
+    else:
+        lower = [UpperBound(ZERO, point, 0), *(term for term in terms if term.right == point)]
+        upper = [UpperBound(point, ZERO, MAX_CLOCK), *(term for term in terms if term.left == point)]
+        projected = [UpperBound(start.left, end.right, start.upper + end.upper)
+                     for start in lower for end in upper]
+        decision = graph.conjunction(projected)
     if decision.state == "refuted":
         return None
     identities = {first.identity, second.identity}

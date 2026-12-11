@@ -537,8 +537,9 @@ search routes, revealed the stable IDs and reopened the linked source. It
 found that the article loading transition discarded the previous query.
 52b0721 lifts the return query to the account-and-world workspace. The
 older world-library browser cases also require their two named fixture
-accounts. Keep the first result and verify its repair in the exact fresh
-candidate. R01's moderated task, zoom and screen-reader exercises remain
+accounts. With those accounts provisioned, all four Chrome cases passed
+on 52b0721, including the 375-pixel Wiki and keyboard return. R01's
+moderated task, zoom and screen-reader exercises remain
 qualification gates.
 
 ### Phase 4 — Relevant work and shared architecture, R03
@@ -573,3 +574,22 @@ reached its older dedicated-lab guard before any fixture write. The
 final candidate still needs both author scenarios, unrelated typed
 controls, the relief transfer, retained upgrades and recovery, plus
 independent review.
+
+### Ordered history and structural correction follow-up, E08
+
+Start in an article's History, create a named position within a known or
+undated event, and record an instantaneous fact at that position. A
+state assessment can select the named position. A query that spans
+several possible positions retains the unresolved ordering. Canonical
+ending corrections and later changes to date or order refuse a newly
+proven reversed interval, including in a flag-default world. Earlier
+reports and actor observations retain their captured testimony.
+
+The original build refused the instant wire form and accepted a proven
+reversed flag interval. The corrected ordered-history suite passed 28
+PostgreSQL cases. The separate correction run passed 31 controls and
+then the date-route case with its supported command fields. The matched
+Chrome pass verified the ordinary article path, the named undated point
+and exact historical readback. Migration 0081 preserves prior records.
+The complete integrated migration and actor teaching of position-aware
+evidence are still covered by the open qualification gate.

@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 
 from .wiki_temporal import SharedPlacement, TemporalProfileExceeded, UpperBound
+from .wiki_temporal_ordered import alias_question, substitute_condition
 from .wiki_temporal_inventory import prepare_captured_temporal_slot
 from .wiki_temporal_reads import QUERY
 from .wiki_temporal_regions import RegionalValue, evaluate_regions
@@ -71,8 +72,7 @@ class _AliasedFrame:
         self.frame, self.point = frame, point
 
     def test(self, term):
-        return self.frame.test(UpperBound(self.point if term.left == QUERY else term.left,
-            self.point if term.right == QUERY else term.right, term.upper, term.evidence))
+        return self.frame.test(substitute_condition(term, lambda name: alias_question(self.point, name)))
 
     def active(self, record):
         return all(self.test(term) for term in record.validity)
@@ -137,7 +137,7 @@ class CanonicalReadPlan:
                         if record_key in records and records[record_key] != row:
                             raise ValueError("Do not combine incompatible meanings of the same captured record.")
                         records[record_key] = row
-            alias = lambda name: point if name == QUERY else name
+            alias = lambda name: alias_question(point, name)
             points.update(alias(name) for name in graph.points)
             for term in graph.constraints:
                 refs = constraints.setdefault((alias(term.left), alias(term.right), term.upper), set())
@@ -235,13 +235,14 @@ def evaluate_author_read_plan(world_id, account_id, *, source_edit, initial_keys
                     from .wiki_temporal_collections import collection_plan_input
                     from .wiki_temporal_reads import capture_author_temporal_collection
                     capture = capture_author_temporal_collection(world_id, account_id, key.entry_id, key.field,
-                        source_edit=source_edit, qualifier_id=key.qualifier_id, tick=query.get("tick"), occurrence_id=query.get("id"))
+                        source_edit=source_edit, qualifier_id=key.qualifier_id, tick=query.get("tick"), occurrence_id=query.get("id"),
+                        step_id=query.get("step_id"))
                     kind = WikiEntry.objects.get(wiki_id=world_id, pk=key.entry_id).kind
                     capture = collection_plan_input(capture, kind)
                 else:
                     _, capture = read_author_inherited_temporal_slot(world_id, account_id, key.entry_id, key.field,
                         source_edit=source_edit, qualifier_id=key.qualifier_id, member_value=json.loads(key.member_json),
-                        tick=query.get("tick"), occurrence_id=query.get("id"))
+                        tick=query.get("tick"), occurrence_id=query.get("id"), step_id=query.get("step_id"))
                 if TemporalReadKey.from_snapshot(capture) != key:
                     raise ValueError("Retain the exact normalized read identity.")
                 captures[key] = capture

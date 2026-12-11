@@ -6,7 +6,7 @@ from django.db.models import Exists, OuterRef, Q
 from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
 from .models import (WikiAssertion, WikiAssertionEventBoundary, WikiEntry, WikiEvent,
-                     WikiEventOrderEvidence, WikiSlotHistoryCoverage, WikiWorld)
+                     WikiEventOrderEvidence, WikiEventStep, WikiSlotHistoryCoverage, WikiWorld)
 from .wiki import entry_for, wiki_access
 from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, retain_output, work_budget
 
@@ -35,6 +35,18 @@ def read_history_evidence(world_id, account_id, *, kind, subject=None, event=Non
                     raise resource_unavailable()
             if event and not WikiEvent.objects.filter(pk=event, wiki=wiki).exclude(node_kind="group").exists():
                 raise resource_unavailable()
+            if kind == "steps":
+                rows = list(WikiEventStep.objects.filter(event_id=event, event__wiki=wiki, source_edit__lte=wiki.edit_counter)
+                    .order_by("ordinal", "id").values("id", "event_id", "name", "ordinal", "source_id", "source_edit")[:64])
+                items = [{"kind": "step", **row, "id": str(row["id"]), "source_id": str(row["source_id"]),
+                          "event_id": str(row["event_id"])} for row in rows]
+                sources = set(item["source_id"] for item in items)
+                result = {"kind": kind, "version": 1, "source_edit": wiki.edit_counter, "items": items,
+                          "more": False, "next_offset": len(items), "occurrences": [],
+                          "references": list(WikiEntry.objects.filter(wiki=wiki, id__in=sources)
+                                             .order_by("pk").values("id", "name", "kind"))}
+                retain_output(result)
+                return result
             if kind == "occurrences":
                 query = WikiEvent.objects.filter(wiki=wiki).exclude(node_kind="group")
                 if q:
@@ -54,12 +66,15 @@ def read_history_evidence(world_id, account_id, *, kind, subject=None, event=Non
                 if event:
                     query = query.filter(opened_by_id=event)
                 fields = ("id", "entry_id", "field", "qualifier_id", "value", "from_tick", "until_tick",
-                          "opened_by_id", "citation_id", "source", "author_only", "event_anchor__source_id", "event_anchor__persistence")
+                          "opened_by_id", "citation_id", "source", "author_only", "event_anchor__source_id",
+                          "event_anchor__persistence", "event_anchor__step_id", "event_anchor__step__name")
                 rows = list(query.order_by("field", "pk").values(*fields)[offset:offset + 21])
                 items = [{**{key: str(row[key]) if key.endswith("_id") and row[key] is not None or key == "id" else row[key]
                               for key in fields if not key.startswith("event_anchor__")},
                     "kind": "assertion", "canonical_source_id": str(row["event_anchor__source_id"]) if row["event_anchor__source_id"] else None,
-                    "persistence": row["event_anchor__persistence"]} for row in rows[:20]]
+                    "persistence": row["event_anchor__persistence"],
+                    **({"step_id": str(row["event_anchor__step_id"]), "step_name": row["event_anchor__step__name"]}
+                       if row["event_anchor__step_id"] else {})} for row in rows[:20]]
             else:
                 model = {"boundaries": WikiAssertionEventBoundary, "orders": WikiEventOrderEvidence, "coverages": WikiSlotHistoryCoverage}[kind]
                 query = model.objects.filter(**{"assertion__entry__wiki" if kind == "boundaries" else "wiki" if kind == "orders" else "entry__wiki": wiki},
@@ -74,7 +89,7 @@ def read_history_evidence(world_id, account_id, *, kind, subject=None, event=Non
                     if boundary:
                         query = query.filter(pk=boundary)
                     fields = ("id", "assertion_id", "assertion__entry_id", "assertion__field", "assertion__value",
-                              "event_id", "source_id", "source_edit", "active", "supersedes_id")
+                              "event_id", "source_id", "source_edit", "active", "supersedes_id", "step_id", "step__name")
                 elif kind == "orders":
                     if subject:
                         # Only orders actually connected to a declaration or
@@ -95,7 +110,8 @@ def read_history_evidence(world_id, account_id, *, kind, subject=None, event=Non
                         query = query.filter(Q(from_event_id=event) | Q(through_event_id=event))
                     fields = ("id", "coverage_id", "entry_id", "field", "qualifier_id", "member_value", "selection",
                         "initial_state_complete", "from_tick", "from_event_id", "through_tick", "through_event_id",
-                        "source_id", "scope", "source_edit", "active", "supersedes_id")
+                        "source_id", "scope", "source_edit", "active", "supersedes_id", "from_step_id", "through_step_id",
+                        "from_step__name", "through_step__name")
                 rows = list(query.annotate(_superseded=Exists(model.objects.filter(supersedes_id=OuterRef("pk"))))
                     .order_by("-source_edit", "pk").values(*fields, "_superseded")[offset:offset + 21])
                 items = [{**{key: str(row[key]) if key.endswith("_id") and row[key] is not None or key == "id" else row[key]

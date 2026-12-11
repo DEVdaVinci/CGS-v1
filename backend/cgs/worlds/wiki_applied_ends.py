@@ -7,11 +7,12 @@ from .models import WikiAppliedTransitionEnd, WikiAssertion, WikiAssertionAnchor
 from .services import digest_json
 from .wiki_schema import FIELDS
 from .wiki_temporal import SharedPlacement, UpperBound, ZERO
+from .wiki_temporal_ordered import QUERY_ORDER, compare_positions, event_clock, event_position
 from .wiki_temporal_transitions import APPLIED_END_PROFILE, first_future
 from .wiki_work_budget import charge_nodes
 
 
-def compile_temporal_source(wiki, visible, facts, anchors, boundaries, seeds, *, tick=None, occurrence_id=None, unbound_query=False):
+def compile_temporal_source(wiki, visible, facts, anchors, boundaries, seeds, *, tick=None, occurrence_id=None, step_id=None, unbound_query=False):
     """One compiler for reader, observation, findings and hierarchy consumers.
 
     Independent actual ends keep their own meaning. A derived W1 expiry is a
@@ -19,7 +20,7 @@ def compile_temporal_source(wiki, visible, facts, anchors, boundaries, seeds, *,
     retained separately for replay/audit.
     """
     from .wiki_temporal_reads import (_bad_source, _current, _rows, MAX_RECORDS,
-        capture_temporal_position_graph, compile_temporal_assertions)
+        capture_temporal_position_graph, compile_temporal_assertions, include_occurrence_steps)
     requested = [row.pk for row in facts]
     ends = _rows(WikiAppliedTransitionEnd.objects.filter(assertion_id__in=requested, source_edit__lte=visible)
         .select_related("assertion__entry", "applied_event", "next_producer__entry", "boundary_event").order_by("id"),
@@ -55,7 +56,10 @@ def compile_temporal_source(wiki, visible, facts, anchors, boundaries, seeds, *,
         seeds.update(str(row.event_id) for row in boundaries.values() if row.active)
     points, constraints, events, orders, point = capture_temporal_position_graph(
         wiki, visible, seeds, tick=tick, occurrence_id=occurrence_id, unbound_query=unbound_query)
-    records, declarations, intrinsic = compile_temporal_assertions(inventory, anchors, boundaries, point)
+    point = include_occurrence_steps(wiki, visible, points, constraints, events, point, step_id=step_id)
+    records, declarations, intrinsic = compile_temporal_assertions(inventory, anchors, boundaries, point, points=points)
+    query_order = QUERY_ORDER if QUERY_ORDER in points else None
+    clock_point = event_clock(point)
     constraints = [*constraints, *intrinsic]
     if not ends:
         return records, declarations, SharedPlacement(points, constraints), events, orders, point, []
@@ -86,14 +90,16 @@ def compile_temporal_source(wiki, visible, facts, anchors, boundaries, seeds, *,
             unresolved = "@applied-end:" + str(end.pk)
             points.add(unresolved)
             boundary = {"kind": "unresolved", "point": unresolved}
-            term = UpperBound(point, unresolved, -1, refs)
+            term = UpperBound(clock_point, unresolved, -1, refs)
             constraints.append(UpperBound(ZERO, unresolved, -fact.from_tick - 1, refs))
         elif selected["state"] == "selected":
             if boundary["kind"] == "tick":
-                term = UpperBound(point, ZERO, boundary["tick"] - 1, refs)
+                term = UpperBound(clock_point, ZERO, boundary["tick"] - 1, refs)
             else:
-                term = UpperBound(point, boundary["event_id"], -1, refs)
-                constraints.append(UpperBound(ZERO, boundary["event_id"], -fact.from_tick - 1, refs))
+                cap = event_position(boundary["event_id"], boundary.get("step_id"))
+                term = compare_positions(point, cap, inclusive=False, evidence=refs, left_order=query_order)
+                coarse = 0 if boundary.get("step_id") else -1
+                constraints.append(UpperBound(ZERO, boundary["event_id"], -fact.from_tick + coarse, refs))
         else:
             term = None
         original = records_by_id[str(fact.pk)]
