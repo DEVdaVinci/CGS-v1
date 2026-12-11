@@ -68,7 +68,7 @@ class HistoricalUnitTests(TransactionTestCase):
         person = self.entry("Holder", "person")
         other = self.entry("Other holder", "person")
         before = ("worlds", "0081_occurrence_point_facts")
-        after = ("worlds", "0082_wiki_historical_units")
+        after = ("worlds", "0083_unit_conversion_knowledge")
         executor = MigrationExecutor(connection)
         executor.migrate([before])
         try:
@@ -338,7 +338,7 @@ class HistoricalUnitTests(TransactionTestCase):
         person = self.entry("Holder", "person")
         value = self.fact(person, "resource_amount", "12", qualifier_id=resource)
         before = ("worlds", "0081_occurrence_point_facts")
-        after = ("worlds", "0082_wiki_historical_units")
+        after = ("worlds", "0083_unit_conversion_knowledge")
         self.assertTrue(WikiAssertion.objects.get(pk=value).unit_is_intrinsic)
         executor = MigrationExecutor(connection)
         executor.migrate([before])

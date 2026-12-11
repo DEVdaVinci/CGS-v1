@@ -355,7 +355,9 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
             capture = capture_conversion(operand, target, context)
             dependencies.append({"unit_conversion": capture})
             amount = apply_captured_conversion(operand["decimal"], capture)
+            taught_evidence = capture.get("evidence_refs")
             if amount is None:
+                evidence = [*evidence, *(taught_evidence or ())]
                 codes = {"conflict": "UNIT_CONVERSION_CONFLICT", "outside": "UNIT_CONVERSION_OUTSIDE",
                     "missing": "UNIT_CONVERSION_MISSING", "undetermined": "UNIT_CONVERSION_UNRESOLVED"}
                 reason(node, UNRESOLVED_UNIT, operand, evidence=evidence,
@@ -363,7 +365,8 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
                 return UNRESOLVED_UNIT, evidence
             value = {"kind": "quantity", "decimal": amount, **target,
                 **({"unit_label": capture["to_label"]} if capture.get("to_label") else {})}
-            added = [{"id": capture["revision_id"], "kind": "unit_conversion_revision"},
+            added = taught_evidence if taught_evidence is not None else [
+                {"id": capture["revision_id"], "kind": "unit_conversion_revision"},
                 {"id": capture["source_id"], "kind": "source"}]
             evidence = [*evidence, *added]
             reason(node, value, operand, value, evidence, code="UNIT_CONVERSION_APPLIED")

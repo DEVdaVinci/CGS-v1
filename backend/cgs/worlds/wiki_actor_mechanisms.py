@@ -19,6 +19,7 @@ from .wiki_operational_rules import entry_kinds, field_type
 from .wiki_rule_revisions import matches_rule_time
 from .wiki_schema import ENTITY_KINDS, FIELDS
 from .wiki_work_budget import charge_nodes
+from .wiki_unit_knowledge import CapturedUnitRates
 
 
 MECHANISM_PROFILE = "actor-mechanism-v2.2"
@@ -53,12 +54,12 @@ class ActorWorkingFrame(WorkingFrame):
         return None
 
     def capture_unit_conversion(self, source, target, context):
-        # An actor frame cannot consult the author's contextual rate histories.
-        return {"state": "missing"}
+        return self.unit_rates.at(self.tick, source, target, context)
 
-    def __init__(self, wiki, bindings, tick, reader):
+    def __init__(self, wiki, bindings, tick, reader, unit_rates):
         super().__init__(wiki, bindings, tick)
         self.reader = reader
+        self.unit_rates = unit_rates
 
     def read(self, subject, field, qualifier):
         key = self.key(subject, field, qualifier)
@@ -211,7 +212,8 @@ def evaluate_actor_mechanism(world_id, account_id, request):
             "computation": "complete", "outcome": None, "reasons": [], "effects": [], "coverage": "complete", "outstanding": [], "visible_dependencies": []}
         wiki = WikiWorld.objects.get(pk=world_id)
         compiler = CapturedCompiler(wiki, actor, request, lessons, reader, captured, artifacts)
-        frame = ActorWorkingFrame(wiki, request["bindings"], request["tick"], reader)
+        unit_rates = CapturedUnitRates(lessons, reader, captured, artifacts)
+        frame = ActorWorkingFrame(wiki, request["bindings"], request["tick"], reader, unit_rates)
         frame.describe_conditional_values = request.get("_conditional_value_profile") == CONDITIONAL_VALUE_PROFILE
         frame.conditional_literal = frame.permitted_conditional_literal
         try:
@@ -286,7 +288,7 @@ def evaluate_actor_mechanism(world_id, account_id, request):
         evidence = sorted(reader.evidence.values(), key=lambda item: item["id"])
         result["context"]["evidence_version"] = digest_json({"profile": profile, "request": public_request, "artifacts": captured, "values": evidence})
         extra_pages = partition_actor_reasons(result)
-        authorization = {"fingerprint_version": 4 if reader.unit_capture else 2,
+        authorization = {"fingerprint_version": reader.fingerprint_version,
             "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)

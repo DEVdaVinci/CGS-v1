@@ -1167,6 +1167,7 @@ class WikiArtifactObservation(CreatedRecord):
     ability_grant = models.ForeignKey(WikiLearnedAbility, null=True, on_delete=models.RESTRICT)
     property_value = models.ForeignKey("WikiPropertyValue", null=True, on_delete=models.RESTRICT)
     temporal_evaluation = models.ForeignKey("WikiRuleEvaluation", null=True, on_delete=models.RESTRICT)
+    unit_conversion_revision = models.ForeignKey(WikiUnitConversionRevision, null=True, on_delete=models.RESTRICT, related_name="+")
     format_version = models.PositiveSmallIntegerField(default=1, db_default=1)
     snapshot = models.JSONField()
     public_refs = models.JSONField(default=list)
@@ -1179,11 +1180,14 @@ class WikiArtifactObservation(CreatedRecord):
     class Meta:
         indexes = [models.Index(fields=["observer", "learned_at", "id"], name="wiki_artifact_knowledge")]
         constraints = [models.CheckConstraint(condition=(
-            Q(definition_revision__isnull=False, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)
-            | Q(definition_revision__isnull=True, quest_award__isnull=False, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)
-            | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=False, property_value__isnull=True, temporal_evaluation__isnull=True)
-            | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=False, temporal_evaluation__isnull=True)
-            | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=False)), name="wiki_artifact_one_source"),
+            (Q(unit_conversion_revision__isnull=True) & ~Q(format_version=7) & (
+                Q(definition_revision__isnull=False, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)
+                | Q(definition_revision__isnull=True, quest_award__isnull=False, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)
+                | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=False, property_value__isnull=True, temporal_evaluation__isnull=True)
+                | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=False, temporal_evaluation__isnull=True)
+                | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=False)
+            )) | Q(format_version=7, unit_conversion_revision__isnull=False, definition_revision__isnull=True,
+                quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)), name="wiki_artifact_one_source"),
             models.CheckConstraint(condition=Q(format_version__gte=1), name="wiki_artifact_format_positive")]
 
 

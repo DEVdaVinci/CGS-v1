@@ -1185,7 +1185,7 @@ class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
     source_kind = serializers.ChoiceField(choices=("definition_revision", "authority_definition", "quest_award", "grant_assessment",
-        "property_value", "temporal_assessment", "effective_property_assessment"))
+        "property_value", "temporal_assessment", "effective_property_assessment", "unit_conversion_revision"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)

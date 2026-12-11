@@ -41,13 +41,16 @@ def _unit(row):
         "label": row.label, "source_edit": row.source_edit, **row.snapshot, "author_only": row.author_only}
 
 
-def _rate(row, base_edit):
+def _rate(row, base_edit, protected_entries):
     successor = getattr(row, "successor", None)
     return {"id": str(row.pk), "conversion_id": str(row.conversion_id), "from_unit": _unit(row.from_unit),
         "to_unit": _unit(row.to_unit), "to_entry_id": str(row.to_unit.declaration.entry_id),
         "source_id": str(row.source_id), "source_name": row.source.name, "source_edit": row.source_edit,
         "effective": row.effective, "context_ids": row.context, "numerator": format(row.numerator, "f"),
-        "denominator": format(row.denominator, "f"), "replaced": bool(successor and successor.source_edit <= base_edit)}
+        "denominator": format(row.denominator, "f"), "replaced": bool(successor and successor.source_edit <= base_edit),
+        "requires_author_only": row.from_unit.author_only or row.to_unit.author_only or row.source.author_only
+            or bool(protected_entries.intersection((str(row.from_unit.declaration.entry_id),
+                str(row.to_unit.declaration.entry_id), *row.context)))}
 
 
 class WikiUnitHistoryView(CgsView):
@@ -72,8 +75,12 @@ class WikiUnitHistoryView(CgsView):
                 args.get("after"), args.get("focus"))
             rates, next_rate = _page(WikiUnitConversionRevision.objects.filter(
                 from_unit__declaration__entry=entry, to_unit__declaration__entry__wiki=wiki, source__wiki=wiki,
-                source_edit__lte=base_edit).select_related("from_unit", "to_unit__declaration", "source", "successor"),
+                source_edit__lte=base_edit).select_related("from_unit__declaration", "to_unit__declaration", "source", "successor"),
                 args.get("rates_after"))
+            rate_refs = {identity for row in rates for identity in (row.from_unit.declaration.entry_id,
+                row.to_unit.declaration.entry_id, *row.context)}
+            protected = {str(identity) for identity in WikiEntry.objects.filter(wiki=wiki, pk__in=rate_refs,
+                author_only=True).values_list("pk", flat=True)}
             return Response({"kind": "unit_history", "version": 1, "base_edit": base_edit,
-                "units": [_unit(row) for row in units], "rates": [_rate(row, base_edit) for row in rates],
+                "units": [_unit(row) for row in units], "rates": [_rate(row, base_edit, protected) for row in rates],
                 "next_unit": next_unit, "next_rate": next_rate})

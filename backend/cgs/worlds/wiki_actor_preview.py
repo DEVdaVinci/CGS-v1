@@ -78,15 +78,18 @@ def authorize_result(world_id, account_id, request, authorization):
 def evidence_fingerprint(actor, authorization):
     from .models import WikiArtifactObservation, WikiObservation, WikiEventReport
     version = authorization.get("fingerprint_version", 1)
-    if version not in (1, 2, 3, 4):
+    if version not in (1, 2, 3, 4, 5):
         raise CgsError(422, "COMPATIBLE_READER_REQUIRED", "This evidence capture requires a compatible reader.")
     # Small SQL hashes preserve complete snapshots without transferring their bodies
     # through result/status control callers. This fence is private audit metadata.
+    artifact_fields = ["id", "snapshot_hash", "format_version", "learned_at", "author_only", "public_refs"]
+    if version == 5:
+        artifact_fields.append("unit_conversion_revision_id")
     artifacts = WikiArtifactObservation.objects.filter(observer=actor, pk__in=authorization["artifacts"]).annotate(
-        snapshot_hash=JsonbFingerprint("snapshot")).order_by("pk").values("id", "snapshot_hash", "format_version", "learned_at", "author_only", "public_refs")
+        snapshot_hash=JsonbFingerprint("snapshot")).order_by("pk").values(*artifact_fields)
     observation_fields = ["id", "value", "recorded_unit", "about_tick", "learned_at", "author_only", "assertion_id", "claim_id"]
     belief_fields = ["id", "subject_id", "field", "qualifier_id", "value", "recorded_unit", "about_tick", "from_tick", "evidence_id", "author_only"]
-    if version == 4:
+    if version in (4, 5):
         observation_fields.extend(("unit_version_id", "unit_is_intrinsic"))
         belief_fields.extend(("unit_version_id", "unit_is_intrinsic"))
     observations = WikiObservation.objects.filter(observer=actor, pk__in=authorization["observations"]).order_by(
@@ -104,10 +107,15 @@ def evidence_fingerprint(actor, authorization):
 
 
 class ActorReader:
+    @property
+    def fingerprint_version(self):
+        return 5 if self.rate_capture else 4 if self.unit_capture else 2
+
     def __init__(self, actor, request, known):
         self.actor, self.request, self.known = actor, request, known
         self.evidence, self.observations, self.beliefs, self.entries = {}, set(), set(), {str(actor.pk)}
         self.unit_capture = False
+        self.rate_capture = False
 
     def value_type(self, ref, key, qualifier):
         return field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None,
@@ -335,7 +343,12 @@ def evaluate_actor(world_id, account_id, request):
                         pending.extend(node["args"]); pending.extend(node["bindings"].values())
                         if node["operator"] == "O07":
                             node["bindings"]["coverage"] = {"kind": "const", "value": UNKNOWN}
-                value, reasons, _ = evaluate_expression(expression, bindings, reader.read)
+                from .wiki_unit_knowledge import CapturedUnitRates
+                unit_rates = CapturedUnitRates(lessons, reader, captured, artifacts)
+                def capture_unit_rate(source, target, context):
+                    return unit_rates.at(request["tick"], source, target, context)
+
+                value, reasons, _ = evaluate_expression(expression, bindings, reader.read, capture_conversion=capture_unit_rate)
                 if quest is not None:
                     value = {"kind": "boolean", "value": True} if quest.get("value") is True or value.get("value") is True else UNKNOWN
                 result["outcome"] = {"type": definition.get("result_domain", "eligibility"), "value": value}
@@ -351,7 +364,7 @@ def evaluate_actor(world_id, account_id, request):
         result["context"]["evidence_version"] = digest_json({"profile": ACTOR_PROFILE, "request": public_request,
             "artifacts": captured, "values": sorted(reader.evidence.values(), key=lambda item: item["id"])})
         extra_pages = partition_actor_reasons(result)
-        authorization = {"fingerprint_version": 4 if reader.unit_capture else 2,
+        authorization = {"fingerprint_version": reader.fingerprint_version,
             "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)

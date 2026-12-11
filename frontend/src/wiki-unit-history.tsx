@@ -15,7 +15,7 @@ function versionLabel(unit: WikiUnitRevision) {
   return unit.label + ' · version ' + unit.revision + ' · ' + start + (unit.source ? ' · ' + unit.source : '')
 }
 
-function useUnitHistory({ worldId, sourceEdit }: UnitWorkspace, entryId: string) {
+export function useUnitHistory({ worldId, sourceEdit }: UnitWorkspace, entryId: string) {
   const [history, setHistory] = useState<WikiUnitHistory>()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)

@@ -602,7 +602,7 @@ export type WikiUnitRevision = {
 export type WikiUnitRate = {
   id: string; conversion_id: string; from_unit: WikiUnitRevision; to_unit: WikiUnitRevision; to_entry_id: string
   source_id: string; source_name: string; source_edit: number; numerator: string; denominator: string
-  effective: { from: WikiRateTime; until: WikiRateTime | null }; context_ids: string[]; replaced: boolean
+  effective: { from: WikiRateTime; until: WikiRateTime | null }; context_ids: string[]; replaced: boolean; requires_author_only?: boolean
 }
 export type WikiUnitHistory = {
   kind: 'unit_history'; version: 1; base_edit: number; units: WikiUnitRevision[]; rates: WikiUnitRate[]
@@ -617,7 +617,7 @@ export type WikiCommand =
   | { op: 'deliver_signal'; capture_id: string; link_id: string; learned_at: number; observer_id: string; transport: SignalTransport }
   | { op: 'record_position'; subject_id: string; tick: number; place_id: string; point_id: string; source_id: string; occurrence_id?: string }
   | WikiCanonicalCommand
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment' | 'unit_conversion_revision'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
@@ -808,7 +808,13 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
   state: 'queued' | 'leased' | 'expired' | 'computed' | 'failed' | 'stale' | 'historical' | 'cancelled'
   continuation_available: boolean; outstanding: string[]
 }
-export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'effective_property_assessment' | 'unsupported_artifact'; learned_at: number;
+export type WikiTaughtRate = {
+  conversion_id: string; revision_id: string; from_unit_id: string; from_entry_id: string; from_label: string
+  to_unit_id: string; to_entry_id: string; to_label: string; context_ids: string[]
+  from_tick: number; until_tick: number | null; numerator: string; denominator: string
+}
+export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'effective_property_assessment' | 'unit_conversion' | 'unsupported_artifact';
+  rate?: WikiTaughtRate; learned_at: number;
   profile?: string; lineage?: { revision: number; supersedes: string | null };
   learning_note?: string; learning_source_id?: string | null; author_only?: boolean; revision?: string; entry?: string;
   purpose?: string; roles?: Record<string, string>; holder?: string; ability?: string; issuer?: string;
