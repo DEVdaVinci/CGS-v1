@@ -13,6 +13,7 @@ from .wiki_schema import ACTORS, ENTITY_KINDS
 from .wiki_position_knowledge import POSITION_LESSON, POSITION_LESSON_PROFILE
 from .wiki_work_budget import charge_nodes
 from .wiki_unit_knowledge import UNIT_RATE_LESSON, UNIT_RATE_PROFILE
+from .wiki_ordered_rate_knowledge import ORDERED_RATE_PROFILE
 
 
 def _walk(value):
@@ -89,7 +90,7 @@ def record_artifact_observation(wiki, command, account_id):
     format_version = 1
     if command["source_kind"] == "unit_conversion_revision":
         from .wiki_unit_knowledge import prepare_unit_rate_lesson
-        unit_conversion, snapshot, refs = prepare_unit_rate_lesson(wiki, command)
+        unit_conversion, snapshot, refs = prepare_unit_rate_lesson(wiki, observer, command)
         format_version = UNIT_RATE_LESSON
     elif command["source_kind"] == "authority_definition":
         from .wiki_authority_knowledge import prepare_authority_lesson
@@ -198,7 +199,7 @@ def public_artifact(row, known_ids=()):
             or row.format_version == POSITION_LESSON and (not row.snapshot.get("_audit", {}).get("work")
                 or row.snapshot.get("kind") != "temporal_assessment" or row.snapshot.get("profile") != POSITION_LESSON_PROFILE)
             or row.format_version == UNIT_RATE_LESSON and (not row.unit_conversion_revision_id
-                or row.snapshot.get("kind") != "unit_conversion" or row.snapshot.get("profile") != UNIT_RATE_PROFILE)):
+                or row.snapshot.get("kind") != "unit_conversion" or row.snapshot.get("profile") not in (UNIT_RATE_PROFILE, ORDERED_RATE_PROFILE))):
         return {"id": str(row.pk), "kind": "unsupported_artifact", "learned_at": row.learned_at}
     snapshot = deepcopy(row.snapshot)
     snapshot.pop("_audit", None)
@@ -253,7 +254,7 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
                 row["format_version"] == POSITION_LESSON and row["snapshot___audit__work"]
                 and row["snapshot__kind"] == "temporal_assessment" and row["snapshot__profile"] == POSITION_LESSON_PROFILE) or (
                 row["format_version"] == UNIT_RATE_LESSON and row["unit_conversion_revision_id"]
-                and row["snapshot__kind"] == "unit_conversion" and row["snapshot__profile"] == UNIT_RATE_PROFILE) else "unsupported_artifact"}
+                and row["snapshot__kind"] == "unit_conversion" and row["snapshot__profile"] in (UNIT_RATE_PROFILE, ORDERED_RATE_PROFILE)) else "unsupported_artifact"}
         if data["kind"] == "definition_revision":
             data.update(revision=row["snapshot__revision"], entry=row["snapshot__definition__entry"],
                 purpose=row["snapshot__definition__purpose"], roles=row["snapshot__definition__roles"])

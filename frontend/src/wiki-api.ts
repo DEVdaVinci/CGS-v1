@@ -618,6 +618,7 @@ export type WikiCommand =
   | { op: 'record_position'; subject_id: string; tick: number; place_id: string; point_id: string; source_id: string; occurrence_id?: string }
   | WikiCanonicalCommand
   | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment' | 'unit_conversion_revision' | 'named_position_assessment'; source_id: string; position_question?: number; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
+      unit_position_lesson_id?: string;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
@@ -811,8 +812,14 @@ export type WikiPreviewWork = ({ kind: 'work_status'; version: 1; source_edit: n
 export type WikiTaughtRate = {
   conversion_id: string; revision_id: string; from_unit_id: string; from_entry_id: string; from_label: string
   to_unit_id: string; to_entry_id: string; to_label: string; context_ids: string[]
-  from_tick: number; until_tick: number | null; numerator: string; denominator: string
+  from_tick?: number; until_tick?: number | null; numerator: string; denominator: string; position_mode?: 'reviewed'
 }
+export type WikiTaughtRatePosition = { lesson_id: string; event_id: string; step_id: string; event_name: string; step_name: string }
+export type WikiOrderedRateReview = { kind: 'ordered_unit_rate_review'; version: 1; digest: string;
+  rate: WikiTaughtRate; position: WikiTaughtRatePosition; source_id: string }
+export type WikiOrderedRateResult = { kind: 'actor_ordered_unit_rate'; version: 1; state: 'value' | 'unresolved' | 'conflict' | 'unsupported' | 'superseded';
+  amount?: string; unit_label?: string; unit_version_id?: string; position?: WikiTaughtRatePosition; rate_lesson_id?: string;
+  rate_revision_id?: string; learned_by?: number }
 export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 'quest_award' | 'grant_assessment' | 'property_reading' | 'temporal_assessment' | 'effective_property_assessment' | 'unit_conversion' | 'unsupported_artifact';
   rate?: WikiTaughtRate; learned_at: number;
   profile?: string; lineage?: { revision: number; supersedes: string | null };
@@ -1222,6 +1229,25 @@ export function getWikiUnitHistory(worldId: string, entryId: string, baseEdit: n
   const params = new URLSearchParams({ base_edit: String(baseEdit), ordered_rates: 'true', ...more })
   return request<WikiUnitHistory>(wikiPath(worldId) + '/entries/' + entryId + '/unit-history?' + params,
     { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
+}
+
+function postOrderedRate<T>(worldId: string, actorId: string, token: string, action: 'review' | 'check', data: object, signal: AbortSignal) {
+  return request<T>(wikiPath(worldId) + '/entries/' + actorId + '/ordered-rate-' + action, {
+    method: 'POST', signal, body: JSON.stringify(data),
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
+  })
+}
+
+export function reviewOrderedRate(worldId: string, actorId: string, token: string, data: {
+  source_id: string; unit_position_lesson_id: string; learned_at: number; author_only: boolean; expected_edit: number
+}, signal: AbortSignal) {
+  return postOrderedRate<WikiOrderedRateReview>(worldId, actorId, token, 'review', data, signal)
+}
+
+export function checkOrderedRate(worldId: string, actorId: string, token: string, data: {
+  rate_lesson_id: string; position_lesson_id: string; learned_by: number; amount: string
+}, signal: AbortSignal) {
+  return postOrderedRate<WikiOrderedRateResult>(worldId, actorId, token, 'check', data, signal)
 }
 
 export function getWikiPropertyModifierHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {

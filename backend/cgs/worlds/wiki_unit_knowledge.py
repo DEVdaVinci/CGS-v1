@@ -11,30 +11,38 @@ UNIT_RATE_LESSON = 7
 UNIT_RATE_PROFILE = "cgs.captured-unit-conversion.v1"
 
 
-def prepare_unit_rate_lesson(wiki, command):
-    row = WikiUnitConversionRevision.objects.filter(pk=command["source_id"], source__wiki=wiki,
+def load_unit_rate_source(wiki, identity, author_only):
+    row = WikiUnitConversionRevision.objects.filter(pk=identity, source__wiki=wiki,
         from_unit__declaration__entry__wiki=wiki, to_unit__declaration__entry__wiki=wiki,
         source_edit__lte=wiki.edit_counter).select_related(
             "source", "from_unit__declaration", "to_unit__declaration").first()
     if row is None:
         raise resource_unavailable()
-    start, end = row.effective["from"], row.effective["until"]
-    if start["kind"] != "tick" or end is not None and end["kind"] != "tick":
-        reject("UNIT_RATE_CHRONOLOGY_UNAVAILABLE",
-            "This conversion needs disclosed occurrence timing before it can be taught.")
-    if not command["author_only"] and (row.from_unit.author_only or row.to_unit.author_only or row.source.author_only):
+    if not author_only and (row.from_unit.author_only or row.to_unit.author_only or row.source.author_only):
         reject("PRIVATE_KNOWLEDGE_REFERENCE", "Mark this lesson author only to include a protected unit or source.")
-    from_entry = str(row.from_unit.declaration.entry_id)
-    to_entry = str(row.to_unit.declaration.entry_id)
-    refs = sorted({from_entry, to_entry, *row.context})
+    refs = sorted({str(row.from_unit.declaration.entry_id), str(row.to_unit.declaration.entry_id), *row.context})
     if WikiEntry.objects.filter(wiki=wiki, pk__in=refs).count() != len(refs):
         raise resource_unavailable()
-    snapshot = {"kind": "unit_conversion", "profile": UNIT_RATE_PROFILE, "rate": {
-        "conversion_id": str(row.conversion_id), "revision_id": str(row.pk),
-        "from_unit_id": str(row.from_unit_id), "from_entry_id": from_entry, "from_label": row.from_unit.label,
-        "to_unit_id": str(row.to_unit_id), "to_entry_id": to_entry, "to_label": row.to_unit.label,
-        "context_ids": row.context, "from_tick": start["tick"], "until_tick": end["tick"] if end else None,
-        "numerator": format(row.numerator, "f"), "denominator": format(row.denominator, "f")},
+    return row, refs
+
+
+def rate_record(row):
+    return {"conversion_id": str(row.conversion_id), "revision_id": str(row.pk),
+        "from_unit_id": str(row.from_unit_id), "from_entry_id": str(row.from_unit.declaration.entry_id), "from_label": row.from_unit.label,
+        "to_unit_id": str(row.to_unit_id), "to_entry_id": str(row.to_unit.declaration.entry_id), "to_label": row.to_unit.label,
+        "context_ids": row.context, "numerator": format(row.numerator, "f"), "denominator": format(row.denominator, "f")}
+
+
+def prepare_unit_rate_lesson(wiki, actor, command):
+    if command.get("unit_position_lesson_id"):
+        from .wiki_ordered_rate_knowledge import prepare_ordered_rate_lesson
+        return prepare_ordered_rate_lesson(wiki, actor, command)
+    row, refs = load_unit_rate_source(wiki, command["source_id"], command["author_only"])
+    start, end = row.effective["from"], row.effective["until"]
+    if start["kind"] != "tick" or end is not None and end["kind"] != "tick":
+        reject("UNIT_RATE_CHRONOLOGY_UNAVAILABLE", "Review this conversion with an independently taught named position.")
+    snapshot = {"kind": "unit_conversion", "profile": UNIT_RATE_PROFILE,
+        "rate": {**rate_record(row), "from_tick": start["tick"], "until_tick": end["tick"] if end else None},
         "_audit": {"source_id": str(row.source_id), "rate_edit": row.source_edit}}
     return row, snapshot, refs
 

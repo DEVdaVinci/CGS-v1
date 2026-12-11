@@ -54,7 +54,7 @@ import { EffectivePropertyFields, PropertyReadingFields, type EffectivePropertyL
 import { TemporalAssessmentFields, TemporalConclusion, TemporalEvidence, type TemporalLessonFields } from './wiki-temporal-knowledge'
 import { AuthorityLessonPicker, type AuthorityLessonFields } from './wiki-authority-knowledge'
 import { authorityReasonLabels } from './wiki-authority-result'
-import { UnitRateLessonPicker, type UnitRateLessonFields } from './wiki-unit-knowledge'
+import { OrderedRateCheck, UnitRateLessonPicker, type UnitRateLessonFields } from './wiki-unit-knowledge'
 
 type ActorDraft = { selected: string; tick: string; learnedBy: string; bindings: Record<string, string>; inputs?: Record<string, WikiRuleValue>; key: string; work?: WikiPreviewWork; queryMode?: 'response' }
 function queryRoles(lesson?: WikiArtifactKnowledge): Record<string, string> {
@@ -277,9 +277,14 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
         {item.learning_note && <p>{item.learning_note}</p>}
         {item.lineage && <p>Captured family revision {item.lineage.revision}{item.lineage.supersedes ? ' · Prior revision reference: ' + item.lineage.supersedes : ' · Initial recorded revision'}</p>}
         {item.learning_source_id && <p>Learning source: {name(item.learning_source_id)}</p>}
-        {item.kind === 'unit_conversion' && item.rate && <p>× {item.rate.numerator}/{item.rate.denominator} · Effective from {item.rate.from_tick}
-          {item.rate.until_tick === null ? '' : ' until ' + item.rate.until_tick}
-          {item.rate.context_ids.length > 0 && ' · ' + item.rate.context_ids.map(name).join(', ')}</p>}
+        {item.kind === 'unit_conversion' && item.rate && <>
+          <p>× {item.rate.numerator}/{item.rate.denominator}
+            {item.rate.position_mode === 'reviewed' ? ' · Reviewed named position' : ' · Effective from ' + item.rate.from_tick}
+            {item.rate.until_tick == null ? '' : ' until ' + item.rate.until_tick}
+            {item.rate.context_ids.length > 0 && ' · ' + item.rate.context_ids.map(name).join(', ')}</p>
+          {item.rate.position_mode === 'reviewed' && !item.author_only && <OrderedRateCheck worldId={worldId}
+            token={token} actorId={article.entry.id} rateLesson={item} lessons={lessons} initialTime={at ?? item.learned_at} />}
+        </>}
         {item.kind === 'property_reading' && <p>Captured {valueText(item.value)}.</p>}
         {item.kind === 'effective_property_assessment' && <p>{item.state === 'value' ? valueText(item.value) : 'Assessment ' + item.state}</p>}
         {item.kind === 'temporal_assessment' && item.assessment && <>
@@ -340,7 +345,8 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
         <label className="field">Captured definition<select required value={revision} disabled={loading} onChange={event => setRevision(event.currentTarget.value)}>
           <option value="">{loading ? 'Loading definitions…' : 'Choose a definition'}</option>{rules.map(item => <option key={item.id} value={item.id}>{item.definition.purpose} · revision {item.revision}</option>)}</select></label>
       </> : kind === 'unit_conversion_revision' && sourceEdit !== undefined ? <UnitRateLessonPicker worldId={worldId}
-        sourceEdit={sourceEdit} entries={entries} onChange={setUnitRateFields} onProtectionChange={setProtectedReading} />
+        sourceEdit={sourceEdit} entries={entries} actorId={article.entry.id} token={token} lessons={lessons}
+        learnedAt={learned} authorOnly={privateLesson} onChange={setUnitRateFields} onProtectionChange={setProtectedReading} />
         : kind === 'temporal_assessment' ? <TemporalAssessmentFields worldId={worldId} token={token} observer={article.entry.id}
         entries={entries} fields={fields} lessons={lessons} onChange={setTemporalFields} onProtectionChange={setProtectedReading} />
         : kind === 'effective_property_assessment' && sourceEdit !== undefined ? <EffectivePropertyFields worldId={worldId}

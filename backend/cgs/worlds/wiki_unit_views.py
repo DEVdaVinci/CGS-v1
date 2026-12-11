@@ -11,8 +11,9 @@ from .drafts import _scoped_read
 from .models import WikiEntry, WikiEvent, WikiEventStep, WikiUnitConversionRevision, WikiUnitDeclarationRevision, WikiWorld
 from .wiki import wiki_access
 from .wiki_read_contract import require_compatible_reader
-from .wiki_schema import WikiHistoryPageQuery, WikiRef
+from .wiki_schema import ExactClock, StrictSerializer, WikiHistoryPageQuery, WikiRef
 from .wiki_unit_conversions import rate_interval
+from .wiki_ordered_rate_knowledge import actor_ordered_rate, preview_ordered_rate_lesson
 
 
 PAGE_SIZE = 20
@@ -100,3 +101,37 @@ class WikiUnitHistoryView(CgsView):
                 "units": [_unit(row) for row in units], "rates": [_rate(row, interval, base_edit, protected) for row, interval in intervals],
                 **({"rate_steps": steps} if steps else {}), **({"rate_events": events} if events else {}),
                 "next_unit": next_unit, "next_rate": next_rate})
+
+
+
+class OrderedRateReviewInput(StrictSerializer):
+    source_id = WikiRef()
+    unit_position_lesson_id = WikiRef()
+    learned_at = ExactClock()
+    author_only = serializers.BooleanField(default=False)
+    expected_edit = ExactClock()
+
+
+class ActorOrderedRateInput(StrictSerializer):
+    rate_lesson_id = WikiRef()
+    position_lesson_id = WikiRef()
+    learned_by = ExactClock()
+    amount = serializers.RegexField(r"^-?(?:0|[1-9][0-9]{0,49})(?:[.][0-9]{1,50})?$", max_length=102)
+
+
+class WikiOrderedRateReviewView(CgsView):
+    def post(self, request, world_id, entry_id):
+        require_compatible_reader(request)
+        body = OrderedRateReviewInput(data=request.data)
+        body.is_valid(raise_exception=True)
+        return Response(preview_ordered_rate_lesson(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(entry_id, "entry_id"), body.validated_data))
+
+
+class WikiActorOrderedRateView(CgsView):
+    def post(self, request, world_id, entry_id):
+        require_compatible_reader(request)
+        body = ActorOrderedRateInput(data=request.data)
+        body.is_valid(raise_exception=True)
+        return Response(actor_ordered_rate(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(entry_id, "entry_id"), body.validated_data))

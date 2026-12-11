@@ -1208,12 +1208,18 @@ class RecordArtifactObservation(StrictSerializer):
     supersedes = WikiRef(required=False, allow_null=True)
     temporal_snapshot_id = WikiRef(required=False)
     temporal_question_id = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+    unit_position_lesson_id = WikiRef(required=False)
     disclosed_order_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
     disclosed_coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
     position_question = serializers.IntegerField(min_value=0, max_value=7, required=False)
 
     def validate(self, attrs):
         temporal_fields = ("temporal_snapshot_id", "temporal_question_id", "disclosed_order_ids", "disclosed_coverage_ids")
+        if "unit_position_lesson_id" in attrs:
+            if (attrs["source_kind"] != "unit_conversion_revision" or "disclosure_digest" not in attrs
+                    or any(key in attrs for key in (*temporal_fields, "position_question", "property_subject_id", "about_tick", "assessment_tick", "supersedes"))):
+                raise serializers.ValidationError("Review the exact conversion and selected taught position together.")
+            return attrs
         if attrs["source_kind"] == "named_position_assessment":
             if any(key not in attrs for key in ("position_question", "disclosure_digest")) or any(
                     key in attrs for key in ("temporal_snapshot_id", "temporal_question_id", "assessment_tick",
