@@ -941,6 +941,12 @@ export function continueWikiPreview<T>(worldId: string, workId: string, token: s
   })
 }
 
+export function cancelWikiRepairPreview(worldId: string, workId: string, token: string) {
+  return request<void>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', {
+    method: 'DELETE', headers: { 'X-CSRFToken': token },
+  })
+}
+
 export function getWiki(worldId: string, location: WikiLocation, signal: AbortSignal) {
   const params = location.at === null ? new URLSearchParams({ overview: 'true' }) : new URLSearchParams({ at: String(location.at) })
   if (location.viewAs) params.set('view_as', location.viewAs)
@@ -948,12 +954,6 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
     signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
   }).then(view => {
-export function cancelWikiRepairPreview(worldId: string, workId: string, token: string) {
-  return request<void>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', {
-    method: 'DELETE', headers: { 'X-CSRFToken': token },
-  })
-}
-
     if (view.read_version !== wikiReadVersion) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })
