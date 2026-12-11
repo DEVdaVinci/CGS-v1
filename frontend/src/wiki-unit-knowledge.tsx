@@ -17,7 +17,6 @@ type AuthorScope = LessonScope & { learnedAt: string; authorOnly: boolean }
 
 const numericRate = (rate: WikiUnitRate) => rate.effective.from.kind === 'tick'
   && (rate.effective.until === null || rate.effective.until.kind === 'tick')
-const orderedRate = (rate: WikiUnitRate) => rate.effective.from.kind === 'event_step' || rate.effective.until?.kind === 'event_step'
 const clock = (item: string) => item !== '' && Number.isSafeInteger(Number(item)) && Number(item) >= 0
 const positionLessons = (lessons: WikiArtifactKnowledge[], through: string) => clock(through)
   ? lessons.filter(lesson => lesson.kind === 'temporal_assessment' && lesson.profile === 'cgs.captured-temporal-state-lesson.v2'
@@ -104,7 +103,7 @@ function RateChoices({ workspace, entryId, entries, onChange, onProtectionChange
       onProtectionChange(Boolean(candidate?.requires_author_only))
     }}>
       <option value="">{loading ? 'Loading rates…' : 'Choose an exact rate revision'}</option>
-      {rates.map(item => <option key={item.id} value={item.id} disabled={!numericRate(item) && !orderedRate(item)}>
+      {rates.map(item => <option key={item.id} value={item.id}>
         {item.from_unit.label} → {item.to_unit.label} · × {item.numerator}/{item.denominator} · {item.source_name}
         {item.replaced ? ' · superseded' : ''}{!numericRate(item) ? ' · requires a reviewed named position' : ''}
       </option>)}
@@ -117,7 +116,7 @@ function RateChoices({ workspace, entryId, entries, onChange, onProtectionChange
       {rate.context_ids.length > 0 && ' · ' + rate.context_ids.map(name).join(', ')}
       {rate.requires_author_only && ' · Choose Author only to record this protected rate.'}
     </p>}
-    {rate && orderedRate(rate) && <OrderedRateReview key={rate.id} {...scope} workspace={workspace} rate={rate} onChange={onChange} />}
+    {rate && !numericRate(rate) && <OrderedRateReview key={rate.id} {...scope} workspace={workspace} rate={rate} onChange={onChange} />}
     {history?.next_rate && <button type="button" className="button secondary" disabled={loading}
       onClick={() => void more('rates')}>Load older conversion revisions</button>}
     {error && <p role="alert">{error}</p>}

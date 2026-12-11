@@ -67,9 +67,9 @@ class PairedOrderedRateTests(TransactionTestCase):
             "source_kind": "named_position_assessment", "source_id": str(work.pk), "position_question": 0,
             "learned_at": learned_at, "disclosure_digest": review.json()["digest"]})
 
-    def save_rate(self, step, multiplier, **changes):
+    def save_rate(self, step, multiplier, *, from_time=None, **changes):
         return self.apply({"op": "save_unit_conversion", "from_unit_id": self.tokens, "to_unit_id": self.marks,
-            "source_id": self.source, "from_time": self.anchor(step), "context_ids": [self.market],
+            "source_id": self.source, "from_time": from_time or self.anchor(step), "context_ids": [self.market],
             "numerator": multiplier, "denominator": "1", **changes})
 
     def review(self, rate, position, learned_at):
@@ -122,6 +122,20 @@ class PairedOrderedRateTests(TransactionTestCase):
             self.assertEqual(self.check(taught, bell_lesson, 8)["state"], "superseded")
             self.assertEqual(self.check(taught, bell_lesson, 6), old)
             self.assertEqual(self.check(revision_lesson, bell_lesson, 8)["amount"], "18")
+
+
+    def test_a_whole_occurrence_rate_can_be_taught_at_a_proven_inner_position(self):
+        with temporal.TemporalAuthoringTests.runtime(self) as (admin, _, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            self.inline_preview_adapter.stop()
+            bell, _ = self.seed_positions()
+            position = self.teach_position(bell, 4)
+            rate = self.save_rate(bell, "2", from_time={"kind": "event", "event_id": self.event})
+            taught = self.teach_rate(rate, position, 6)
+            result = self.check(taught, position, 6)
+            self.assertEqual((result["amount"], result["rate_revision_id"]), ("12", rate))
+            self.assertEqual(result["position"]["step_id"], bell)
+            self.assertEqual(self.check(taught, position, 5)["state"], "unresolved")
 
     def test_ambiguous_author_review_and_equal_scope_actor_lessons_fail_closed(self):
         with temporal.TemporalAuthoringTests.runtime(self) as (admin, _, retired):

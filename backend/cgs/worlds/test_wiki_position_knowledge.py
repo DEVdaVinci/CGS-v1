@@ -10,22 +10,22 @@ from django.test import TransactionTestCase, override_settings
 from .models import WikiArtifactObservation, WikiEntry, WikiRuleWork, WorldAccess
 from .services import create_world
 from .tests import provision
-from .test_wiki import WikiTests
-from .test_wiki_occurrence_positions import OccurrencePersistenceTests
+from . import test_wiki as fixtures
+from . import test_wiki_occurrence_positions as positions
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
 class NamedPositionKnowledgeTests(TransactionTestCase):
-    setUp = WikiTests.setUp
-    sign_in = WikiTests.sign_in
-    post = WikiTests.post
-    apply = WikiTests.apply
-    entry = WikiTests.entry
-    article = WikiTests.article
-    history = OccurrencePersistenceTests.history
-    event = OccurrencePersistenceTests.event
-    step = OccurrencePersistenceTests.step
-    declaration = OccurrencePersistenceTests.declaration
+    setUp = fixtures.WikiTests.setUp
+    sign_in = fixtures.WikiTests.sign_in
+    post = fixtures.WikiTests.post
+    apply = fixtures.WikiTests.apply
+    entry = fixtures.WikiTests.entry
+    article = fixtures.WikiTests.article
+    history = positions.OccurrencePersistenceTests.history
+    event = positions.OccurrencePersistenceTests.event
+    step = positions.OccurrencePersistenceTests.step
+    declaration = positions.OccurrencePersistenceTests.declaration
 
     def preview(self, occurrence, step):
         result = self.browser.post(self.path + "/state-assessments", {

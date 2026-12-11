@@ -38,7 +38,7 @@ def _review(wiki, actor, command, *, captured_at):
     row, refs = load_unit_rate_source(wiki, command["source_id"], command["author_only"])
     if not command["author_only"] and WikiEntry.objects.filter(wiki=wiki, pk__in=refs, author_only=True).exists():
         reject("PRIVATE_KNOWLEDGE_REFERENCE", "Mark this lesson author only to include a protected identity.")
-    if not any(boundary and boundary["kind"] == "event_step" for boundary in row.effective.values()):
+    if not any(boundary and boundary["kind"] != "tick" for boundary in row.effective.values()):
         reject("UNIT_RATE_REVIEW_NOT_NEEDED", "Use the dated rate lesson for a conversion with numeric bounds.")
     position, position_digest = _position_evidence(actor, command["learned_at"], command["unit_position_lesson_id"],
         captured_at=captured_at)
