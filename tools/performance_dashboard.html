@@ -4,35 +4,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CGS Performance</title>
 <style>
-  :root { color-scheme: light; font: 15px/1.5 system-ui,sans-serif; color:#172c2b; background:#f4f6f2 }
+  :root { color-scheme:light; font:15px/1.5 system-ui,sans-serif; color:#172c2b; background:#f4f6f2 }
   * { box-sizing:border-box }
   body { margin:0 }
   main { max-width:1260px; margin:auto; padding:32px clamp(16px,4vw,48px) }
   h1 { font-size:clamp(30px,5vw,44px); margin:0 }
   h2 { font-size:20px; margin:0 0 8px }
   p { margin:6px 0; color:#425b57 }
-  .filters { display:flex; flex-wrap:wrap; gap:12px; margin:24px 0 }
-  label { display:grid; gap:5px; font-weight:600; flex:1 1 150px }
-  select,button { font:inherit; color:inherit; border:1px solid #aabcb5; background:#fff; border-radius:5px; padding:8px }
+  .filters,.facts { display:flex; flex-wrap:wrap; gap:12px }
+  .filters { margin:24px 0 }
+  label { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; font-weight:600; flex:1 1 155px; min-width:0 }
+  select,button { font:inherit; color:inherit; border:1px solid #8da69e; background:#fff; border-radius:5px; padding:8px; max-width:100% }
+  select { width:100%; min-width:0 }
   button { cursor:pointer }
   button[aria-pressed=true] { color:white; background:#176458; border-color:#176458 }
-  section { background:white; border:1px solid #d1ded7; border-radius:10px; padding:20px; margin-bottom:16px; min-width:0 }
-  .layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(265px,1fr); gap:16px }
+  section { background:#fff; border:1px solid #d1ded7; border-radius:10px; padding:18px; margin-bottom:16px; min-width:0 }
+  .layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(255px,1fr); gap:16px }
+  .facts { margin:12px 0 }
+  .facts div { background:#f4f6f2; border-radius:3px; padding:6px 10px }
+  .facts dt { color:#425b57; font-size:.87rem }
+  .facts dd { font-weight:650; margin:0 }
+  .issues { color:#78561e }
   .runs { display:grid; gap:6px; max-height:360px; overflow:auto; padding:3px }
-  .runs button { text-align:left }
+  .runs button { text-align:left; overflow-wrap:anywhere }
   canvas { display:block; width:100%; height:270px }
   .scroll { overflow:auto }
   table { width:100%; border-collapse:collapse; text-align:left }
   th,td { border-bottom:1px solid #e2e9e4; padding:7px 10px; white-space:nowrap }
-  td.duration { width:32%; min-width:150px }
-  .track { background:#edf1ed; position:relative; height:12px; border-radius:2px }
-  .bar { position:absolute; min-width:2px; height:100%; background:#267e79; border-radius:2px }
-  .bar.wait { background:#b57724 }
+  td.duration { width:29%; min-width:110px }
+  .track { background:#edf1ed; position:relative; height:10px; border-radius:2px }
+  .bar { position:absolute; height:100%; background:#267e79; border-radius:2px }
+  .stage .bar { background:#568883 }
   :focus-visible { outline:3px solid #227b99; outline-offset:2px }
-  @media(max-width:700px) { .layout { grid-template-columns:minmax(0,1fr) } }
+  @media(max-width:700px) { .layout { grid-template-columns:minmax(0,1fr); gap:0 } }
 </style>
 <main>
   <h1>CGS Performance</h1>
+  <section aria-labelledby="capture-heading">
+    <h2 id="capture-heading">Capture quality</h2>
+    <dl id="quality" class="facts"></dl>
+    <p id="quality-note"></p>
+  </section>
   <div class="filters">
     <label>Environment<select id="environment"></select></label>
     <label>Build<select id="build"></select></label>
@@ -43,16 +55,17 @@
       <option value="interactive_checks">Interactive checks completed</option>
     </select></label>
     <label>Measure<select id="metric">
-      <option value="request">Request duration</option>
-      <option value="validation">Time spent validating</option>
-      <option value="completion">Time to publication</option>
+      <option value="request">First request response</option>
+      <option value="validation">Observed validation work</option>
+      <option value="publication">Publication stage</option>
+      <option value="server_to_publication">Server time to publication</option>
     </select></label>
   </div>
   <div class="layout">
     <section>
-      <h2 id="chart-title">Request duration by workload</h2>
+      <h2 id="chart-title">Response duration by workload</h2>
       <p id="samples" aria-live="polite"></p>
-      <canvas id="chart" aria-label="Scatter chart of elapsed time by the selected workload factor">Measurements are listed with each run.</canvas>
+      <canvas id="chart" role="img" aria-label="Scatter chart. Select a captured run for the same measurements.">Measurements are listed with each captured run.</canvas>
     </section>
     <section>
       <h2>Captured runs</h2>
@@ -62,201 +75,219 @@
   <section>
     <h2>Operation timeline</h2>
     <p id="detail" aria-live="polite">Select a run to inspect its timings.</p>
-    <p id="largest-stage"></p>
-    <div class="scroll">
+    <p id="run-issues" class="issues"></p>
+    <dl id="metrics" class="facts"></dl>
+    <p>Self time excludes observed nested spans and can include waits. Browser completion and reopened availability require an independent observation.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Scrollable operation timings">
       <table>
-        <thead><tr><th>Stage</th><th>Timeline</th><th>Elapsed</th><th>SQL calls</th><th>SQL time</th></tr></thead>
+        <thead><tr><th scope="col">Span or stage</th><th scope="col">Timeline</th><th scope="col">Elapsed</th><th scope="col">Self time</th><th scope="col">SQL calls</th><th scope="col">SQL time</th></tr></thead>
         <tbody id="timeline"></tbody>
       </table>
     </div>
   </section>
 </main>
 <script>
-const events = /* CGS_PERFORMANCE_EVENTS */[];
+const report = /* CGS_PERFORMANCE_REPORT */{};
+const runs = report.runs || []
 const $ = id => document.getElementById(id)
-const time = ms => ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms.toFixed(1) + " ms"
-const label = name => name?.replaceAll("_", " ") ?? ""
-const timestamp = event => Date.parse(event.started_at)
-function operation(event) {
-  const name = event.operation || event.route || event.work_kind || event.name
-  return event.save_path === "existing_receipt" ? name + " (receipt replay)" : name
+const time = ms => !Number.isFinite(ms) ? "Unobserved" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms.toFixed(1) + " ms"
+const bytes = amount => Number.isFinite(amount) ? (amount / (1024 * 1024)).toFixed(1) + " MiB" : "Unobserved"
+const label = name => (name || "").replaceAll("_", " ")
+const issues = {
+  missing_attempt_generations: "attempt generations absent",
+  missing_submission: "initial submission absent",
+  ambiguous_worker_links: "ambiguous worker links",
+  child_capture_unavailable: "child capture unavailable",
+  unobserved_child_spans: "expected child spans unobserved",
+  orphan_child_spans: "child spans without a matching supervisor",
+  publication_span_unobserved: "completed worker publication span unobserved",
+  clock_not_comparable: "clocks cannot be compared across these events",
+  wall_clock_skew: "wall-clock offset detected; shared monotonic time used",
+  partial_stage_records: "events with incomplete stage detail",
 }
-const chronological = (a, b) => timestamp(a) - timestamp(b)
-const valid = events.filter(event => Number.isFinite(timestamp(event)) && Number.isFinite(event.duration_ms))
-const linked = Map.groupBy(valid.filter(event => event.work_id),
-  event => JSON.stringify([event.environment, event.build, event.work_id]))
-const runs = valid.filter(event => !event.work_id).map(event => ({ initial:event, events:[event] }))
-for (const group of linked.values()) {
-  group.sort(chronological)
-  const initial = group.find(event => event.name === "request" && event.save_path !== "existing_receipt")
-    || group.find(event => event.name === "request") || group[0]
-  runs.push({ initial, events:group })
+function facts(target, entries) {
+  $(target).replaceChildren()
+  for (const [name, value] of entries) {
+    const group = document.createElement("div"), term = document.createElement("dt"), data = document.createElement("dd")
+    term.textContent = name
+    data.textContent = value
+    group.append(term, data)
+    $(target).append(group)
+  }
 }
-runs.sort((a, b) => chronological(b.initial, a.initial))
+const quality = report.quality || {}
+const skipped = (quality.invalid_events || 0) + (quality.unsupported_schema || 0)
+facts("quality", [
+  ["Trace lines", quality.trace_lines || 0],
+  ["Kept events", quality.kept_events || 0],
+  ["Duplicate records", quality.duplicate_events || 0],
+  ["ID collisions", quality.event_id_collisions || 0],
+  ["Quarantined events", quality.quarantined_events || 0],
+  ["Unreadable or unsupported events", skipped],
+  ["Invalid or omitted stages", (quality.invalid_stages || 0) + (quality.omitted_stages || 0)],
+  ["Logger drops reported", quality.reported_logger_drops || 0],
+])
+$("quality-note").textContent = "Counts cover the supplied logs. Missing events without surviving evidence may have no count."
 for (const [id, values] of [
-  ["environment", valid.map(event => event.environment)],
-  ["build", valid.map(event => event.build)],
-  ["operation", runs.map(run => operation(run.initial))],
+  ["environment", runs.map(run => run.initial.environment)],
+  ["build", runs.map(run => run.initial.build)],
+  ["operation", runs.map(run => run.operation)],
 ]) {
   $(id).add(new Option("All", ""))
   for (const value of [...new Set(values)].sort()) $(id).add(new Option(label(value), value))
 }
 
-function factor(run, key) {
-  if (run.initial.name !== "request") return undefined
-  if (key === "contexts") {
-    const completed = run.events.findLast(event => event.name === "worker_attempt" && event.outcome === "complete")
-    return completed?.contexts_processed ??
-      (run.initial.context_count_complete ? run.initial.contexts_found : undefined)
-  }
-  return run.initial[key]
-}
-
-function duration(run, metric) {
-  if (metric === "request") return run.initial.name === "request" ? run.initial.duration_ms : undefined
-  const stages = run.events.flatMap(event => (event.stages || []).map(stage => ({ event, ...stage })))
-  if (metric === "validation") {
-    const matches = stages.filter(stage => stage.name.startsWith("validate_") && stage.name !== "validate_request")
-    return matches.length ? matches.reduce((sum, stage) => sum + stage.duration_ms, 0) : undefined
-  }
-  if (run.initial.name !== "request" || run.initial.save_path === "existing_receipt") return undefined
-  if (run.initial.status === 200 && run.initial.route === "wiki-change") return run.initial.duration_ms
-  const complete = run.events.findLast(event => event.name === "worker_attempt" && event.outcome === "complete")
-  const publish = complete && stages.findLast(stage => stage.name === "publish" &&
-    stage.event.generation === complete.generation)
-  return publish && timestamp(publish.event) + publish.offset_ms + publish.duration_ms - timestamp(run.initial)
-}
-
 let visible = [], selected, dots = []
 function drawChart() {
-  const canvas = $("chart")
-  const width = canvas.clientWidth, height = canvas.clientHeight, scale = window.devicePixelRatio || 1
+  const canvas = $("chart"), width = canvas.clientWidth, height = canvas.clientHeight
+  const scale = window.devicePixelRatio || 1
   canvas.width = width * scale
   canvas.height = height * scale
   const ctx = canvas.getContext("2d")
+  if (!ctx) return
   ctx.scale(scale, scale)
-  const key = $("factor").value, metric = $("metric").value
+  const factor = $("factor").value, metric = $("metric").value
   $("chart-title").textContent = $("metric").selectedOptions[0].text + " by workload"
-  const points = visible.map(run => ({ run, x:factor(run, key), y:duration(run, metric) }))
-    .filter(point => Number.isFinite(point.x) && Number.isFinite(point.y) && point.y >= 0)
-  const kinds = new Set(points.map(point => operation(point.run.initial)))
-  $("samples").textContent = `${points.length} plotted out of ${visible.length} matching runs. ` +
-    (kinds.size > 1 ? "Filter to one operation for a like-for-like comparison." : "Each point opens its timing record.")
+  const points = visible.map(run => ({ run, x:run.factors[factor], y:run.metrics[metric] }))
+    .filter(point => Number.isFinite(point.x) && Number.isFinite(point.y))
+  const kinds = new Set(points.map(point => point.run.operation))
+  const builds = new Set(points.map(point => point.run.initial.build))
+  $("samples").textContent = points.length + " plotted out of " + visible.length + " matching runs. " +
+    (kinds.size > 1 || builds.size > 1 ? "Filter to one build and operation for a direct comparison." : "Select a captured run for its details.")
   dots = []
   if (!points.length) {
     ctx.fillStyle = "#425b57"
     ctx.font = "14px system-ui"
-    ctx.fillText("No samples with this workload factor.", 14, 32)
+    ctx.fillText("No samples for this comparison.", 10, 28)
     return
   }
-  const xMax = Math.max(1, ...points.map(point => point.x)) * 1.05
-  const yMax = Math.max(1, ...points.map(point => point.y)) * 1.1
-  const left = 64, right = width - 15, top = 12, bottom = height - 42
+  const xMax = points.reduce((max, point) => Math.max(max, point.x), 1) * 1.05
+  const yMax = points.reduce((max, point) => Math.max(max, point.y), 1) * 1.1
+  const left = Math.min(64, width / 3), right = width - 13, top = 12, bottom = height - 42
   ctx.strokeStyle = "#dae4df"
   ctx.fillStyle = "#425b57"
   ctx.font = "12px system-ui"
   for (let i = 0; i <= 4; i++) {
     const y = bottom - i * (bottom - top) / 4
-    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke()
-    ctx.textAlign = "right"; ctx.fillText(time(i * yMax / 4), left - 8, y + 4)
-    ctx.textAlign = "center"; ctx.fillText(Math.round(i * xMax / 4), left + i * (right - left) / 4, bottom + 17)
+    ctx.beginPath()
+    ctx.moveTo(left, y)
+    ctx.lineTo(right, y)
+    ctx.stroke()
+    ctx.textAlign = "right"
+    ctx.fillText(time(i * yMax / 4), left - 5, y + 4)
+    ctx.textAlign = "center"
+    ctx.fillText(Math.round(i * xMax / 4), left + i * (right - left) / 4, bottom + 17)
   }
   ctx.fillText($("factor").selectedOptions[0].text, (left + right) / 2, height - 5)
   dots = points.map(point => {
     const x = left + point.x / xMax * (right - left), y = bottom - point.y / yMax * (bottom - top)
-    ctx.fillStyle = point.run === selected ? "#b57724" : "#267e79"
-    ctx.beginPath(); ctx.arc(x, y, point.run === selected ? 7 : 5, 0, Math.PI * 2); ctx.fill()
+    ctx.fillStyle = point.run === selected ? "#a66a24" : "#267e79"
+    ctx.beginPath()
+    ctx.arc(x, y, point.run === selected ? 7 : 5, 0, Math.PI * 2)
+    ctx.fill()
     return { x, y, run:point.run }
   })
 }
 
-function tableRow(target, name, start, row, scale, wait=false) {
+function tableRow(target, name, start, row, windowMs, stage=false) {
   const tr = target.insertRow()
+  if (stage) tr.className = "stage"
   tr.insertCell().textContent = name
   const duration = tr.insertCell()
   duration.className = "duration"
   const track = document.createElement("div"), bar = document.createElement("div")
-  track.className = "track"; bar.className = wait ? "bar wait" : "bar"
-  bar.style.left = `${Math.max(0, start) / scale * 100}%`
-  bar.style.width = `${row.duration_ms / scale * 100}%`
-  track.title = `${time(start)} from the first observed event`
-  track.append(bar); duration.append(track)
+  track.className = "track"
+  bar.className = "bar"
+  const left = Math.min(100, Math.max(0, start / windowMs * 100))
+  bar.style.left = left + "%"
+  bar.style.width = Math.min(100 - left, row.duration_ms / windowMs * 100) + "%"
+  track.title = time(start) + " from the first observed event"
+  track.append(bar)
+  duration.append(track)
   tr.insertCell().textContent = time(row.duration_ms)
+  tr.insertCell().textContent = time(row.self_ms)
   tr.insertCell().textContent = row.name === "worker_attempt" ? "—" : row.sql_count ?? "—"
-  tr.insertCell().textContent = row.name === "worker_attempt" || row.sql_ms == null ? "—" : time(row.sql_ms)
+  tr.insertCell().textContent = row.name === "worker_attempt" ? "—" : time(row.sql_ms)
 }
 
 function drawTimeline() {
   const table = $("timeline")
   table.replaceChildren()
-  $("largest-stage").textContent = ""
+  $("run-issues").textContent = ""
   if (!selected) {
     $("detail").textContent = "No matching runs."
+    facts("metrics", [])
     return
   }
-  const rows = [...selected.events].sort(chronological), first = timestamp(rows[0])
-  const last = Math.max(...rows.map(row => timestamp(row) + row.duration_ms))
-  const attempts = rows.filter(row => row.name === "worker_attempt")
-  const state = attempts.at(-1)?.outcome ?? (selected.initial.status === 202 ? "queued" : null)
-  $("detail").textContent = `${label(operation(selected.initial))} · ${selected.initial.environment} · ${selected.initial.build}` +
-    (state ? ` · ${label(state)}` : "") + " · " + time(last - first) + " observed"
-  const totals = new Map()
-  for (const row of rows) {
-    for (const stage of row.stages || []) totals.set(stage.name, (totals.get(stage.name) || 0) + stage.duration_ms)
-  }
-  const longest = [...totals].sort((a, b) => b[1] - a[1])[0]
-  if (longest) $("largest-stage").textContent = `Largest measured stage · ${label(longest[0])} · ${time(longest[1])} across the recorded attempts`
-  const scale = Math.max(1, last - first)
-  let observedUntil = first
-  for (const row of rows) {
-    const offset = timestamp(row) - first
-    if (row.name === "worker_attempt" && timestamp(row) > observedUntil) {
-      tableRow(table, "Gap before worker attempt", observedUntil - first,
-        { duration_ms:timestamp(row) - observedUntil }, scale, true)
+  const clock = { shared_monotonic: "shared monotonic clock", recorded_wall: "wall-clock placement only", one_event: "single measured event" }
+  const run = selected
+  $("detail").textContent = [label(run.operation), run.initial.environment, run.initial.build, label(run.state),
+    time(run.window_ms) + " observed window", clock[run.basis]].filter(Boolean).join(" · ")
+  $("run-issues").textContent = Object.entries(run.issues).map(([key, count]) => issues[key] + " (" + count + ")").join(" · ")
+  const latest = run.trace.map(item => item.row).filter(row => row.name === "worker_attempt").at(-1)
+  const summary = [
+    ["Requests captured", run.requests],
+    ["Receipt replay requests", run.same_request_replays],
+    ["First request response", time(run.metrics.request)],
+    ["First request SQL", run.initial.sql_count == null ? "Unobserved" :
+      run.initial.sql_count + " calls · " + time(run.initial.sql_ms)],
+    ["Observed validation work", time(run.metrics.validation)],
+    ["Publication stage", time(run.metrics.publication)],
+    ["Server time to publication", time(run.metrics.server_to_publication)],
+  ]
+  if (latest) {
+    summary.push(["Latest ready wait", time(latest.ready_wait_ms)])
+    if (latest.worker_peak_rss_measurement) {
+      summary.push(["Latest worker RSS peak", bytes(latest.peak_memory_bytes)])
+      if (latest.worker_rss_lower_bound_bytes != null) summary.push(["Observed lower bound on worker RSS", bytes(latest.worker_rss_lower_bound_bytes)])
+      summary.push(["Supervisor RSS peak", bytes(latest.supervisor_peak_rss_bytes)],
+        ["Wait4 RSS including pre-exec", bytes(latest.wait4_peak_rss_bytes)],
+        ["Virtual address-space limit", bytes(latest.memory_limit_bytes)])
     }
-    let name = label(row.name) + (row.generation ? ` ${row.generation}` : "")
-    if (row.outcome) name += " · " + label(row.outcome)
-    else if (row.status) name += " · HTTP " + row.status
-    if (row.queue_reason) name += " · queue reason " + label(row.queue_reason)
-    if (row.contexts_in_batch != null) name += ` · ${row.contexts_in_batch} contexts`
-    if (row.name === "worker_attempt" && row.contexts_processed != null) name += ` · ${row.contexts_processed} processed`
-    if (row.ready_wait_ms != null) name += ` · ready wait ${time(row.ready_wait_ms)}`
-    tableRow(table, name, offset, row, scale)
-    for (const stage of row.stages || []) tableRow(table, "↳ " + label(stage.name),
-      offset + stage.offset_ms, stage, scale)
-    observedUntil = Math.max(observedUntil, timestamp(row) + row.duration_ms)
+  }
+  facts("metrics", summary)
+  const windowMs = Math.max(1, run.window_ms)
+  for (const { row, start_ms } of run.trace) {
+    const fields = [label(row.name) + (row.generation ? " " + row.generation : ""), label(row.outcome)]
+    if (row.status) fields.push("HTTP " + row.status)
+    if (row.save_path === "existing_receipt") fields.push("receipt replay")
+    if (row.queue_reason) fields.push("queue reason " + label(row.queue_reason))
+    if (row.ready_wait_ms != null) fields.push("ready wait " + time(row.ready_wait_ms))
+    tableRow(table, fields.filter(Boolean).join(" · "), start_ms, row, windowMs)
+    for (const stage of row.stages) {
+      const indent = stage.parent_stage_id ? "↳ ↳ " : "↳ "
+      tableRow(table, indent + label(stage.name), start_ms + stage.offset_ms, stage, windowMs, true)
+    }
   }
 }
 
 function select(run) {
   selected = run
-  for (const button of $("runs").children) button.setAttribute("aria-pressed", button.value === run?.initial.id)
+  for (const button of $("runs").children) button.setAttribute("aria-pressed", button.value === JSON.stringify(run?.key))
   drawChart()
   drawTimeline()
 }
 
 function refresh() {
   visible = runs.filter(run => ["environment", "build", "operation"].every(key =>
-    !$(key).value || $(key).value === (key === "operation" ? operation(run.initial) : run.initial[key])))
+    !$(key).value || $(key).value === (key === "operation" ? run.operation : run.initial[key])))
   $("runs").replaceChildren()
   for (const run of visible) {
-    const row = run.initial, button = document.createElement("button")
-    const x = factor(run, $("factor").value)
-    const elapsed = duration(run, $("metric").value)
-    button.value = row.id
-    button.textContent = `${label(operation(row))} · ${elapsed == null ? "No sample for this measure" : time(elapsed)}` +
-      (x == null ? "" : ` · ${x} ${$("factor").selectedOptions[0].text.toLowerCase()}`) +
-      ` · ${new Date(row.started_at).toLocaleTimeString()}`
+    const button = document.createElement("button")
+    button.value = JSON.stringify(run.key)
+    button.textContent = label(run.operation) + " · " + time(run.metrics[$("metric").value]) + " · " +
+      new Date(run.initial.wall_ms).toLocaleTimeString()
     button.onclick = () => select(run)
     $("runs").append(button)
   }
   select(visible.includes(selected) ? selected : visible[0])
 }
-
 $("chart").onclick = event => {
-  const near = dots.map(dot => [Math.hypot(dot.x - event.offsetX, dot.y - event.offsetY), dot])
-    .sort((a, b) => a[0] - b[0])[0]
-  if (near?.[0] < 12) select(near[1].run)
+  const near = dots.reduce((best, dot) => {
+    const distance = Math.hypot(dot.x - event.offsetX, dot.y - event.offsetY)
+    return distance < best.distance ? { distance, run:dot.run } : best
+  }, { distance:12 })
+  if (near.run) select(near.run)
 }
 for (const id of ["environment", "build", "operation", "factor", "metric"]) $(id).onchange = refresh
 new ResizeObserver(drawChart).observe($("chart"))
