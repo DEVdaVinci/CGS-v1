@@ -574,14 +574,14 @@ Domain modules own what the result means and when it becomes available.
 | Reader or contract | Owner and affected paths | Transition, dependency and compatibility controls |
 | --- | --- | --- |
 | Worlds list, detail and search | `views.py` and `search_text.py` own author-scoped pagination, stable names and identity. `worlds.tsx` and the Wiki navigation share the visible query and account lifecycle. | Search cursors bind account and term. Check duplicate and invisible names, normalized text, pagination after create, a lost save reply, late account responses and sign-out or expiry. |
-| Wiki home, global search and historical evidence selector | `wiki_reads.py` owns scoped article/catalog readers. `wiki_history_authoring.py` owns bounded picker results. `wiki-workspace.tsx` carries return context into article history, linked identities and Timeline. | Read at an explicit date; keep identical labels separately linkable. Check protected subjects, empty and duplicate paths, invalid ranges, independent Timeline dates, back navigation and retained focus. |
-| Current modifier and paged operational evidence | `wiki_property_modifier_history.py` and `wiki_rule_history.py` own current selection, immutable history and stable continuation. Consumers include conditional stage/property reads, linked article data, and history cards. | A newer edit invalidates a stale page head; older evidence retains stable IDs. Check the 102-record modifier page, missing object, fresh versus initialized world, same filter or cursor, and read-only disclosure scope. |
+| Wiki home, global search and historical evidence selector | `wiki_reads.py` owns scoped article/catalog readers. `wiki_history_authoring.py` owns bounded picker results. `wiki-workspace.tsx` carries return context into article history, linked identities and Timeline. | Read at an explicit date and keep identical labels separately linkable. Check protected subjects, empty and duplicate paths, invalid ranges, independent Timeline dates, back navigation and retained focus. |
+| Current modifier and paged operational evidence | `wiki_property_modifier_history.py` and `wiki_rule_history.py` own current selection, immutable history and stable continuation. Consumers include conditional stage/property reads, linked article data, and history cards. | A newer edit invalidates a stale page head. Older evidence retains stable IDs. Check the 102-record modifier page, missing object, fresh versus initialized world, same filter or cursor, and read-only disclosure scope. |
 | Unit registration, rates and ordered occurrence points | `wiki_unit_views.py`, `wiki_unit_conversions.py` and the temporal evidence modules own immutable versions, directed rates and definite versus unresolved selection. Consumers include author history, property and rule proof, and optional taught knowledge. | Compare correction and earlier replay, reverse direction, missing and competing scopes, ordered steps and legacy tick/event controls. A compatible reader is required when a downgrade cannot retain rate or knowledge evidence. |
 | Knowledge and saved actor responses | `wiki_artifact_knowledge.py`, `wiki_actor_preview.py`, `wiki_actor_mechanisms.py` and `wiki_unit_knowledge.py` own permitted capture and versioned result evidence. Consumers include Character History, response review, actor lessons and reopened saved reasoning. | Check receiver, visibility and learned date independently of canon. Exercise private corrections, explicitly taught revisions, multiple valid arms, protected inputs, old result readers and pessimistic handling of incomplete captures. |
-| Durable save, status and continuation | `wiki_pending_saves.py`, `wiki_work_queue.py` and `wiki_work_control.py` own receipt and publication transitions; `process_rule_work.py` owns orchestration. Wiki article/Timeline, maps and analysis-index publication share those consistency rules. | Test exact receipt replay, process restart, authorization epoch change, stale head and rejected publication. Keep durable validation and publication separate and preserve the raw submitted command where a new deliberate action is needed. |
-| Repair preview, result and application history | `wiki_preview_work.py` owns result reservation, pages and cancellation; `wiki_retention_repair_history.py` owns retained-page compatibility; repair domain modules own the proposed changes and strict save postconditions. Callers are grant, continuing and operational audit cards. | Check expired, cancelled, stale and access-lost outputs, a retained typed result for a compatible reader, archived history and unchanged canon until explicit authorized application. |
+| Durable save, status and continuation | `wiki_pending_saves.py`, `wiki_work_queue.py` and `wiki_work_control.py` own receipt and publication transitions. `process_rule_work.py` owns orchestration. Wiki article/Timeline, maps and analysis-index publication share those consistency rules. | Test exact receipt replay, process restart, authorization epoch change, stale head and rejected publication. Keep durable validation and publication separate and preserve the raw submitted command where a new deliberate action is needed. |
+| Repair preview, result and application history | `wiki_preview_work.py` owns result reservation, pages and cancellation. `wiki_retention_repair_history.py` owns retained-page compatibility. Repair modules own the proposed changes and strict save postconditions. Callers are grant, continuing and operational audit cards. | Check expired, cancelled, stale and access-lost outputs, a retained typed result for a compatible reader, archived history and unchanged canon until explicit authorized application. |
 | Draft and rule record history | `draft_views.py` and the draft identity service own world, revision, collection and record keys. Existing fact/rule consumers and cross-revision readers use these pins. | Prove edit, removal, replacement and restoration separately, including cross-world denial, a populated migration and reopening the originally referenced version. |
-| Diagnostics and offline dashboard | `cgs/performance.py` owns event correlation fields; the API, supervisor and child separately emit their stages. `tools/render_performance_dashboard.py` and its bundled HTML own the offline projection. | Stage durations overlap; interrupted or malformed producers stay visible as incomplete. Check unavailable memory, valid independently measured worker peak, duplicate attempt, a missing child, and dashboard sampling without live data. |
+| Diagnostics and offline dashboard | `cgs/performance.py` owns event correlation fields. The API, supervisor and child separately emit their stages. `tools/render_performance_dashboard.py` and its bundled HTML own the offline projection. | Stage durations overlap. Interrupted or malformed producers stay visible as incomplete. Check unavailable memory, valid independently measured worker peak, duplicate attempt, a missing child, and dashboard sampling without live data. |
 
 The separate evidence records distinguish failed fixture setup (runtime
 login and relay), product rework (the created world disappearing), and
@@ -906,3 +906,53 @@ scoped endpoint. The test compared retained archive fields, queue state
 and chunk bytes and restored the original typed result without an
 attempt. The first combined run had 37 successful cases and one error
 because the full article read touched columns introduced in 0082.
+
+### Author rates at named positions, E09
+
+In Resource History, the author can choose a named occurrence position
+as the inclusive rate start or exclusive end. The same position graph
+used for canonical history establishes applicability. The stored rate
+preserves exact declaration, position, direction, ratio, scope and
+citation identities. Ordinary arrivals keep their established meaning.
+
+The independent browser authored a rate at Market bell in Exchange
+session and reopened both labels. It corrected 2/1 to 3/1, added the
+named expiry, and reopened the unchanged superseded rate. A compatible
+reader returned the exact stored positions. An older reader requesting
+the same page received 426. Four matching native cases covered selected
+and uncertain positions, the held downgrade after creation of a named
+rate, reversible ordinary rates and the previously taught numeric
+rate. The reviewed actor route for a taught named position and rate
+remains part of qualification.
+
+The fresh cec1e4c build also passed the intact Thermal and Warming
+browser journey in 2.3 minutes. It authored the shared response, used it
+from both emitters, and reopened revisions and interception while
+retaining the original typed history.
+
+### Populated recovery on the ordered-rate candidate
+
+The exact cec1e4c build reopened the same ordered author rate and
+the numeric rate lesson through the ordinary browser. Without a
+lesson, the actor could establish no conversion. With the permitted
+2/1 lesson and its source window, the actor proposed 25 to 13 marks
+while the canonical balance remained 25.
+
+A separate paired recovery captured a populated undated fact, both
+endpoints of a named rate, the numeric rate, a captured actor lesson,
+an attached image and a pending work generation under the intended
+roles. Altered encrypted archives were rejected. A truncated dump
+left zero application tables. After the target database restarted,
+historical reads succeeded with media still absent. Restored media
+matched the original bytes, and ordered history, both rate histories
+and the learned-rate read matched their captured projections.
+Nonmember reads stayed scoped. The original task stayed pending at
+the same generation, and a new write published once and replayed
+the same receipt.
+
+The first fixture put an undated instant in a slot already occupied
+by dated facts, which correctly made the control uncertain. The
+repaired fixture keeps those as separate controls. A second attempt
+stopped before restore provisioning because Docker's default
+address pool was full. The rerun reused capacity from a completed
+private lab. The installed environment was outside all three runs.
