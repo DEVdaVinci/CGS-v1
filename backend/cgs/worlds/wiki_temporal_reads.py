@@ -205,6 +205,12 @@ def compile_temporal_assertions(facts, anchors, boundaries, point, *, points=Non
     """Compile point facts and half-open standing intervals from the same evidence."""
     query_order = QUERY_ORDER if point == QUERY and points and QUERY_ORDER in points else None
     clock_point = event_clock(point)
+    from .wiki_unit_declarations import authored_unit_field
+
+    legacy = {fact.qualifier_id for fact in facts if authored_unit_field(fact.field)
+        and FIELDS[fact.field].qualifier_kind == "resource" and not fact.unit_version_id and not fact.unit_is_intrinsic}
+    declared = set(WikiAssertion.objects.filter(entry_id__in=legacy, field="unit").values_list("entry_id", flat=True))
+    intrinsic_legacy = legacy - declared
     constraints = []
     records, raw = [], []
     for fact in facts:
@@ -259,7 +265,12 @@ def compile_temporal_assertions(facts, anchors, boundaries, point, *, points=Non
                 constraints.append(UpperBound(str(fact.opened_by_id), end_clock, coarse, boundary_refs) if anchor
                                    else UpperBound(ZERO, end_clock, -fact.from_tick + coarse, boundary_refs))
             refs.extend(boundary_refs)
-        record = StandingRecord.capture(str(fact.pk), {"value": fact.value, "unit": fact.recorded_unit}, validity, refs)
+        packet = {"value": fact.value, "unit": fact.recorded_unit}
+        if authored_unit_field(fact.field):
+            packet["unit_pins"] = [{"unit_version": str(fact.unit_version_id) if fact.unit_version_id else None,
+                "unit_is_intrinsic": fact.unit_is_intrinsic or fact.qualifier_id in intrinsic_legacy,
+                "unit_label": fact.recorded_unit}]
+        record = StandingRecord.capture(str(fact.pk), packet, validity, refs)
         records.append(record)
         raw.append({"id": str(fact.pk), **_row_data(fact, ("entry_id", "field", "qualifier_id", "value", "recorded_unit",
             "from_tick", "until_tick", "opened_by_id", "closed_by_id", "source", "citation_id", "author_only")),

@@ -1012,6 +1012,27 @@ class RecordPropertyModifier(StrictSerializer):
     supersedes = WikiRef(allow_null=True, default=None)
 
 
+class SaveUnitConversion(StrictSerializer):
+    op = serializers.ChoiceField(choices=("save_unit_conversion",))
+    from_unit_id = WikiRef()
+    to_unit_id = WikiRef()
+    source_id = WikiRef()
+    from_time = TemporalPosition()
+    until_time = TemporalPosition(required=False)
+    context_ids = serializers.ListField(child=WikiRef(), max_length=8, default=list)
+    numerator = serializers.RegexField(r"^[1-9][0-9]{0,49}$")
+    denominator = serializers.RegexField(r"^[1-9][0-9]{0,49}$")
+    supersedes = WikiRef(required=False)
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
+
+    def validate(self, attrs):
+        if any(attrs.get(name, {}).get("kind") == "event_step" for name in ("from_time", "until_time")):
+            raise serializers.ValidationError("Choose a tick or occurrence for each conversion boundary.")
+        if len(set(attrs["context_ids"])) != len(attrs["context_ids"]):
+            raise serializers.ValidationError("Choose each conversion context once.")
+        return attrs
+
+
 class ResponsePreviewInput(StrictSerializer):
     emission_revision = WikiRef()
     targets = serializers.ListField(child=WikiRef(), max_length=128, default=list)
@@ -1495,6 +1516,7 @@ COMMANDS = {
     "set_rule_policy": SetRulePolicy,
     "record_property_value": RecordPropertyValue,
     "record_property_modifier": RecordPropertyModifier,
+    "save_unit_conversion": SaveUnitConversion,
     "record_response_evidence": RecordResponseEvidence,
     "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,

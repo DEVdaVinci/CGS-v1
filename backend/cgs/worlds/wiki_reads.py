@@ -167,10 +167,22 @@ def _id(value):
     return str(value) if value is not None else None
 
 
+def _authored_unit_pin(record):
+    from .wiki_unit_declarations import authored_unit_field
+
+    if not authored_unit_field(record.field):
+        return {}
+    if record.unit_version_id:
+        return {"unit_version_id": str(record.unit_version_id)}
+    if record.unit_is_intrinsic:
+        return {}
+    return {"unit_review_required": True}
+
+
 def _serialize_assertion(fact):
     return {
         "id": str(fact.pk), "field": fact.field, "value": fact.value,
-        "unit": fact.recorded_unit,
+        "unit": fact.recorded_unit, **_authored_unit_pin(fact),
         "from_tick": fact.from_tick, "until_tick": fact.until_tick, "source": fact.source,
         "citation_id": _id(fact.citation_id),
         "author_only": fact.author_only, "event_id": _id(fact.opened_by_id),
@@ -181,7 +193,7 @@ def _serialize_assertion(fact):
 def _serialize_claim(claim):
     data = {
         "id": str(claim.pk), "field": claim.field, "value": claim.value,
-        "unit": claim.recorded_unit,
+        "unit": claim.recorded_unit, **_authored_unit_pin(claim),
         "tick": claim.tick, "speaker_id": _id(claim.speaker_id),
         "date_precision": claim.date_precision, "start_tick": claim.start_tick, "end_tick": claim.end_tick,
         "source": claim.source, "citation_id": _id(claim.citation_id), "author_only": claim.author_only,

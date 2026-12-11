@@ -20,8 +20,9 @@ def literal(kind, **values):
     return {"kind": "const", "value": {"kind": kind, **values}}
 
 
-def quantity(amount, unit):
-    return {"kind": "quantity", "decimal": format(Decimal(amount), "f"), "unit": unit}
+def quantity(amount, unit, unit_version=None, unit_label=None):
+    return {"kind": "quantity", "decimal": format(Decimal(amount), "f"), "unit": unit,
+        **({"unit_version": unit_version} if unit_version else {}), **({"unit_label": unit_label} if unit_label else {})}
 
 
 def ref_value(ref):
@@ -65,7 +66,8 @@ def compile_action(definition, *, input_types=None, special_type=None, effect_ca
         raise InvalidExpression("Declare typed roles, a character holder and proposed effects.")
 
     def pure(node):
-        return validate_expression(node, field_type, roles, typed_read=slot_type, special_type=special_type)
+        return validate_expression(node, field_type, roles, typed_read=slot_type, special_type=special_type,
+            authored_conversions=True)
 
     def subject(node):
         kind = pure(node)
@@ -186,8 +188,13 @@ def compile_action(definition, *, input_types=None, special_type=None, effect_ca
 
 
 def validate_action(wiki, definition):
+    from .wiki_unit_conversions import authorize_unit_operand
+
     if definition.get("format_version") == 2:
-        from .wiki_mechanisms import MechanismCompiler
+        from .wiki_mechanisms import MechanismCompiler, nodes, roots
+        for root in roots(definition):
+            for node in nodes(root):
+                authorize_unit_operand(wiki, node)
         compiler = MechanismCompiler(wiki)
         return compiler, compiler.definition(definition)
     compile_action(definition)
@@ -195,6 +202,7 @@ def validate_action(wiki, definition):
     pending = [definition["expression"]]
     while pending:
         node = pending.pop()
+        authorize_unit_operand(wiki, node)
         if node["kind"] == "const" and node["value"]["kind"] == "ref":
             ref = node["value"]["ref"]
             if entry_for(wiki, ref["id"]).kind not in entry_kinds(ref["kind"]):
@@ -245,31 +253,37 @@ class WorkingFrame:
                 from .wiki_fixed_temporal import NeedsJointFrameRead, slot_has_history
                 if slot_has_history(self.wiki, entry, field, qualifier["id"] if qualifier else None, tick=self.tick):
                     raise NeedsJointFrameRead()
-            facts = at_tick(WikiAssertion.objects.filter(entry=entry), self.tick)
-            rows = [row for row in effective_values(entry, facts, self.tick, evidence_field=field)
-                    if row["field"] == field and row.get("qualifier_id") == key[2]]
-            ids = sorted({identity for row in rows for identity in row.get("assertion_ids", [])})
-            evidence = [{"id": identity, "kind": "assertion"} for identity in ids]
-            atoms = []
-            descriptor = FIELDS[field]
-            for row in rows:
-                if row["state"] != "value":
-                    continue
-                if descriptor.value_kind == "reference":
-                    target = self.entry_for(row["value"])
-                    atom = ref_value({"id": str(target.pk), "kind": descriptor.target_kind or target.kind})
-                elif descriptor.value_kind in ("integer", "decimal"):
-                    unit = qualifier["id"] if field in ("resource_amount", "movement_amount") else field_type(subject["kind"], field,
-                        ("ref", qualifier["kind"]) if qualifier else None)[1]
-                    atom = quantity(row["value"], unit)
-                else:
-                    atom = {"kind": "text", "value": row["value"]}
-                if atom not in atoms:
-                    atoms.append(atom)
-            # Unknown/conflict rows must not disappear beside a known candidate.
-            if any(row["state"] == "conflict" or (row["state"] != "value" and row.get("assertion_ids")) for row in rows):
-                atoms.append({"kind": "unknown", "reason": "The field contains unresolved evidence."})
-            self.cache[key] = atoms, evidence
+            from .wiki_unit_declarations import authored_unit_field
+            if authored_unit_field(field):
+                from .wiki_fixed_temporal import capture_numeric_read
+                atoms, captured, _ = capture_numeric_read(entry, subject, field, qualifier, self.tick)
+                self.cache[key] = atoms, [{"id": item["id"], "kind": "assertion"} for item in captured]
+            else:
+                facts = at_tick(WikiAssertion.objects.filter(entry=entry), self.tick)
+                rows = [row for row in effective_values(entry, facts, self.tick, evidence_field=field)
+                        if row["field"] == field and row.get("qualifier_id") == key[2]]
+                ids = sorted({identity for row in rows for identity in row.get("assertion_ids", [])})
+                evidence = [{"id": identity, "kind": "assertion"} for identity in ids]
+                atoms = []
+                descriptor = FIELDS[field]
+                for row in rows:
+                    if row["state"] != "value":
+                        continue
+                    if descriptor.value_kind == "reference":
+                        target = self.entry_for(row["value"])
+                        atom = ref_value({"id": str(target.pk), "kind": descriptor.target_kind or target.kind})
+                    elif descriptor.value_kind in ("integer", "decimal"):
+                        unit = qualifier["id"] if field in ("resource_amount", "movement_amount") else field_type(subject["kind"], field,
+                            ("ref", qualifier["kind"]) if qualifier else None)[1]
+                        atom = quantity(row["value"], unit)
+                    else:
+                        atom = {"kind": "text", "value": row["value"]}
+                    if atom not in atoms:
+                        atoms.append(atom)
+                # Unknown/conflict rows must not disappear beside a known candidate.
+                if any(row["state"] == "conflict" or (row["state"] != "value" and row.get("assertion_ids")) for row in rows):
+                    atoms.append({"kind": "unknown", "reason": "The field contains unresolved evidence."})
+                self.cache[key] = atoms, evidence
         atoms, evidence = self.cache[key]
         if self.read_hook is not None:
             self.read_hook(key, atoms)
@@ -287,9 +301,17 @@ class WorkingFrame:
                         atoms.append(atom)
         return atoms, evidence, dependency
 
+    def capture_unit_conversion(self, source, target, context):
+        from .wiki_temporal_source import temporal_visible_source
+        from .wiki_unit_conversions import capture_conversion
+
+        visible = temporal_visible_source(self.wiki.pk, self.wiki.edit_counter, nested=connection.in_atomic_block)
+        return capture_conversion(self.wiki, visible, source["unit_version"], target["unit_version"],
+            [ref["id"] for ref in context], {"kind": "tick", "tick": self.tick})
+
     def value(self, node):
         value, reasons, dependencies = evaluate_expression(node, self.bindings, self.expression_read,
-            special_value=self.special_value, lookup_audit=self.lookup_hook)
+            special_value=self.special_value, lookup_audit=self.lookup_hook, capture_conversion=self.capture_unit_conversion)
         self.reasons.extend(reasons)
         self.dependencies.extend(dependencies)
         return value
@@ -380,7 +402,7 @@ class WorkingFrame:
                 raw = int(amount)
             else:
                 raw = format(amount, "f")
-            atom = quantity(amount, unit)
+            atom = quantity(amount, unit, value.get("unit_version"), value.get("unit_label"))
         elif value["kind"] == "ref":
             raw, atom = value["ref"]["id"], value
         else:
@@ -448,24 +470,36 @@ class WorkingFrame:
                 raise IncompleteProposal("PAYMENT_AUTHORITY_REQUIRED", clause, True)
             before, evidence = self.one(payer, "resource_amount", resource, clause, "BALANCE_UNRESOLVED")
             self.actual, self.expected, self.evidence = before, values["amount"], evidence
-            cost = Decimal(values["amount"]["decimal"])
+            from .wiki_expressions import aligned_quantity
+            cost = aligned_quantity(values["amount"], before)
+            if cost is None:
+                raise IncompleteProposal("UNIT_CONVERSION_UNRESOLVED", clause, True)
             if cost < 0:
                 raise IncompleteProposal("NEGATIVE_COST", clause)
             if Decimal(before["decimal"]) < cost:
                 raise IncompleteProposal("INSUFFICIENT_RESOURCE", clause)
             after = self.validate_value(payer, "resource_amount", resource,
-                                        quantity(Decimal(before["decimal"]) - cost, resource["id"]))
+                quantity(Decimal(before["decimal"]) - cost, resource["id"], before.get("unit_version"), before.get("unit_label")))
             self.write(payer, "resource_amount", resource, [after], "adjust", clause)
             output_operator = "O18"
             arguments = {"holder": ref_value(payer), "resource": ref_value(resource), "before": before,
-                         "delta": quantity(-cost, resource["id"]), "after": after}
+                         "delta": quantity(-cost, resource["id"], before.get("unit_version"), before.get("unit_label")), "after": after}
         elif op in ("O17", "O18"):
             subject, field = refs("subject"), values["field"]["value"]
             before, evidence = self.one(subject, field, qualifier, clause)
             self.actual, self.expected, self.evidence = before, values.get("value", values.get("delta")), evidence
-            after = values["value"] if op == "O17" else quantity(
-                Decimal(before["decimal"]) + (Decimal(values["delta"]["decimal"]) if before["unit"] == values["delta"]["unit"]
-                    else Decimal(values["delta"]["decimal"]) * UNITS[values["delta"]["unit"]][1] / UNITS[before["unit"]][1]), before["unit"])
+            operand = values["value"] if op == "O17" else values["delta"]
+            if before.get("unit_version") or operand.get("unit_version"):
+                if before.get("unit_version") != operand.get("unit_version") or before["unit"] != operand["unit"]:
+                    raise IncompleteProposal("UNIT_CONVERSION_UNRESOLVED", clause, True)
+            after = operand
+            if op == "O18":
+                from .wiki_expressions import aligned_quantity
+                delta = aligned_quantity(operand, before)
+                if delta is None:
+                    raise IncompleteProposal("UNIT_CONVERSION_UNRESOLVED", clause, True)
+                after = quantity(Decimal(before["decimal"]) + delta, before["unit"],
+                    before.get("unit_version"), before.get("unit_label"))
             after = self.validate_value(subject, field, qualifier, after)
             if field == "resource_amount" and Decimal(after["decimal"]) < 0:
                 raise IncompleteProposal("RESOURCE_BALANCE_POLICY_REQUIRED", clause, True)

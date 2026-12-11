@@ -1,7 +1,7 @@
 """Bounded typed predicates and exact arithmetic shared across rule domains."""
 
 from decimal import Decimal, DecimalException, Inexact, localcontext
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 from .wiki_work_budget import charge_nodes
 
 
@@ -17,6 +17,54 @@ UNITS = {"g": ("mass", Decimal("0.001")), "kg": ("mass", Decimal(1)),
          "tonne": ("mass", Decimal(1000)), "cm": ("length", Decimal("0.01")),
          "m": ("length", Decimal(1))}
 COMPARISONS = {"EQ", "NE", "LT", "LE", "GT", "GE"}
+UNRESOLVED_UNIT = {"kind": "unknown", "reason": "Required unit version or explicit conversion is unresolved."}
+
+
+def aligned_quantity(value, target, *, units=UNITS):
+    """Convert a fixed built-in unit, or compare exactly matching denomination pins."""
+    number = Decimal(value["decimal"])
+    version, target_version = value.get("unit_version"), target.get("unit_version")
+    if version or target_version:
+        return number if version == target_version and value["unit"] == target["unit"] else None
+    if value["unit"] == target["unit"]:
+        return number
+    if not compatible(("quantity", value["unit"]), ("quantity", target["unit"]), units=units):
+        return None
+    return number * units[value["unit"]][1] / units[target["unit"]][1]
+
+
+def _uuid(value):
+    try:
+        return str(UUID(value))
+    except (AttributeError, TypeError, ValueError) as error:
+        raise InvalidExpression("Choose the exact authored unit and declaration version.") from error
+
+
+def authored_conversion_target(bindings):
+    if not {"unit", "unit_version"} <= bindings.keys() or bindings.keys() - {"unit", "unit_version", "context"}:
+        raise InvalidExpression("Choose a target unit version and optional explicit conversion context.")
+    target = {}
+    for key in ("unit", "unit_version"):
+        node = bindings[key]
+        if node.get("kind") != "const" or node.get("value", {}).get("kind") != "text":
+            raise InvalidExpression("Choose the exact authored unit and declaration version.")
+        target[key] = _uuid(node["value"]["value"])
+    return target
+
+
+def _conversion_context(node):
+    if node is None:
+        return []
+    if node.get("kind") != "const":
+        raise InvalidExpression("Choose explicit Wiki references as conversion context.")
+    value = node["value"]
+    items = value["members"] if value["kind"] == "collection" else [value]
+    if len(items) > 8 or any(item["kind"] != "ref" for item in items):
+        raise InvalidExpression("Choose up to eight Wiki references as conversion context.")
+    refs = [item["ref"] for item in items]
+    if len({ref["id"] for ref in refs}) != len(refs):
+        raise InvalidExpression("Choose each conversion context once.")
+    return refs
 
 
 def compatible(left, right, *, units=UNITS):
@@ -39,6 +87,9 @@ def signature(value):
         number = Decimal(value["decimal"])
         if not number.is_finite() or len(number.as_tuple().digits) > 50 or abs(number.adjusted()) > 100:
             raise InvalidExpression("Quantity is outside the exact numeric profile.")
+        if "unit_version" in value:
+            _uuid(value["unit_version"])
+            _uuid(value["unit"])
         return kind, value["unit"]
     if kind == "ref":
         return kind, value["ref"]["kind"]
@@ -55,7 +106,8 @@ def signature(value):
     raise InvalidExpression("Choose a supported typed literal.")
 
 
-def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None, special_type=None):
+def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None, special_type=None,
+                        authored_conversions=False):
     remaining = 512
 
     def visit(node, depth=0):
@@ -123,6 +175,13 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
             ):
                 raise InvalidExpression("Use compatible quantities or a dimensionless scalar.")
             return types[0]
+        if op == "O08" and len(types) == 1 and "unit_version" in bindings and authored_conversions:
+            target = authored_conversion_target(bindings)
+            _conversion_context(bindings.get("context"))
+            if types[0][0] != "quantity":
+                raise InvalidExpression("Convert a typed quantity with its pinned denomination.")
+            _uuid(types[0][1])
+            return "quantity", target["unit"]
         if op == "O08" and len(types) == 1 and set(bindings) == {"unit"}:
             unit = bindings["unit"]
             if unit["kind"] != "const" or unit["value"]["kind"] != "text":
@@ -144,18 +203,16 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
-def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None, lookup_audit=None):
+def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None,
+                        lookup_audit=None, capture_conversion=None):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
 
-    def convert(value, unit):
-        number = Decimal(value["decimal"])
-        return number if value["unit"] == unit else number * units[value["unit"]][1] / units[unit][1]
-
-    def reason(node, value, actual=None, expected=None, evidence=()):
-        code = "INPUT_UNRESOLVED" if value["kind"] == "unknown" else (
-            "CONDITION_MET" if value.get("value") else "CONDITION_UNMET")
+    def reason(node, value, actual=None, expected=None, evidence=(), *, code=None):
+        if code is None:
+            code = "INPUT_UNRESOLVED" if value["kind"] == "unknown" else (
+                "CONDITION_MET" if value.get("value") else "CONDITION_UNMET")
         reasons.append({"id": str(uuid5(NAMESPACE_URL, node["clause"] + code)), "clause": node["clause"],
                         "code": code, "actual": actual, "expected": expected, "evidence": list(evidence), "parents": []})
 
@@ -237,19 +294,55 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
         elif op.startswith("O03."):
             left, right = values
             if left["kind"] == "quantity":
-                x, y = Decimal(left["decimal"]), convert(right, left["unit"])
+                x, y = Decimal(left["decimal"]), aligned_quantity(right, left, units=units)
+                if y is None:
+                    reason(node, UNRESOLVED_UNIT, left, right, evidence)
+                    return UNRESOLVED_UNIT, evidence
             elif left["kind"] == "ref":
                 x, y = left["ref"], right["ref"]
             else:
                 x, y = left["value"], right["value"]
             value = {"kind": "boolean", "value": compare(op[4:], x, y)}
+        elif op == "O08" and "unit_version" in bindings:
+            from .wiki_unit_conversions import apply_captured_conversion
+
+            target = authored_conversion_target(bindings)
+            operand = values[0]
+            if not operand.get("unit_version") or capture_conversion is None:
+                reason(node, UNRESOLVED_UNIT, operand, evidence=evidence)
+                return UNRESOLVED_UNIT, evidence
+            context = _conversion_context(bindings.get("context"))
+            capture = capture_conversion(operand, target, context)
+            dependencies.append({"unit_conversion": capture})
+            amount = apply_captured_conversion(operand["decimal"], capture)
+            if amount is None:
+                codes = {"conflict": "UNIT_CONVERSION_CONFLICT", "outside": "UNIT_CONVERSION_OUTSIDE",
+                    "missing": "UNIT_CONVERSION_MISSING", "undetermined": "UNIT_CONVERSION_UNRESOLVED"}
+                reason(node, UNRESOLVED_UNIT, operand, evidence=evidence,
+                    code=codes.get(capture["state"], "UNIT_CONVERSION_UNRESOLVED"))
+                return UNRESOLVED_UNIT, evidence
+            value = {"kind": "quantity", "decimal": amount, **target,
+                **({"unit_label": capture["to_label"]} if capture.get("to_label") else {})}
+            added = [{"id": capture["revision_id"], "kind": "unit_conversion_revision"},
+                {"id": capture["source_id"], "kind": "source"}]
+            evidence = [*evidence, *added]
+            reason(node, value, operand, value, evidence, code="UNIT_CONVERSION_APPLIED")
         else:
-            unit = bindings["unit"]["value"]["value"] if op == "O08" else values[0]["unit"]
+            target = {"unit": bindings["unit"]["value"]["value"]} if op == "O08" else {
+                key: values[0][key] for key in ("unit", "unit_version", "unit_label") if key in values[0]}
             x = Decimal(values[0]["decimal"])
-            y = convert(values[1], unit) if op in ("O09", "O10") else Decimal(values[1]["decimal"]) if len(values) > 1 else None
-            amount = {"O08": lambda: convert(values[0], unit), "O09": lambda: x + y, "O10": lambda: x - y,
-                      "O11": lambda: x * y, "O12": lambda: x / y}[op]()
-            value = {"kind": "quantity", "decimal": format(amount, "f"), "unit": unit}
+            if op == "O08":
+                amount = aligned_quantity(values[0], target, units=units)
+            elif op in ("O09", "O10"):
+                y = aligned_quantity(values[1], values[0], units=units)
+                amount = (x + y if op == "O09" else x - y) if y is not None else None
+            else:
+                y = Decimal(values[1]["decimal"])
+                amount = x * y if op == "O11" else x / y
+            if amount is None:
+                reason(node, UNRESOLVED_UNIT, values[0], values[1] if len(values) > 1 else None, evidence)
+                return UNRESOLVED_UNIT, evidence
+            value = {"kind": "quantity", "decimal": format(amount, "f"), **target}
             signature(value)
         # Captured evaluations replay these operands exactly. Readers label Boolean inputs.
         if value["kind"] in ("boolean", "unknown"):

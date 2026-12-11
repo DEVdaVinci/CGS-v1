@@ -51,6 +51,10 @@ class ActorWorkingFrame(WorkingFrame):
         # Place knowledge alone does not disclose a measured position or a route.
         return None
 
+    def capture_unit_conversion(self, source, target, context):
+        # An actor frame cannot consult the author's contextual rate histories.
+        return {"state": "missing"}
+
     def __init__(self, wiki, bindings, tick, reader):
         super().__init__(wiki, bindings, tick)
         self.reader = reader
@@ -94,7 +98,7 @@ class ActorWorkingFrame(WorkingFrame):
                 raw = int(amount)
             else:
                 raw = format(amount, "f")
-            result = quantity(amount, unit)
+            result = quantity(amount, unit, value.get("unit_version"), value.get("unit_label"))
         elif value["kind"] == "ref":
             raw, result = value["ref"]["id"], value
         else:
@@ -256,7 +260,8 @@ def evaluate_actor_mechanism(world_id, account_id, request):
         evidence = sorted(reader.evidence.values(), key=lambda item: item["id"])
         result["context"]["evidence_version"] = digest_json({"profile": profile, "request": public_request, "artifacts": captured, "values": evidence})
         extra_pages = partition_actor_reasons(result)
-        authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
+        authorization = {"fingerprint_version": 4 if reader.unit_capture else 2,
+            "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
         return {"public": result, "reason_pages": extra_pages, "authorization": authorization, "capture": {"profile": profile, "artifacts": captured, "values": evidence}}

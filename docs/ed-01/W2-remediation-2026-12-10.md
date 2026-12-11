@@ -614,3 +614,24 @@ byte for byte. The authenticated account without world membership received
 distinguished the article heading from its authority card and used the
 History time selector for the dated map relation. Repeat this journey on
 the final integrated candidate when the remaining patches are complete.
+
+### Historical denominations, conversions and rollback, E09
+
+Open a Resource or Trait article to review the saved Unit declarations and
+author a sourced, directed conversion for an explicit context. The rule
+editor offers an explicit O08 conversion. A recorded amount keeps its
+denomination version when the current declaration changes. Named event
+positions use the evidence applicable at that position, without inserting
+a clock reading. Intrinsic legacy amounts remain distinguishable from
+unresolved denomination evidence. Actor views retain captured readings.
+
+The normal Chrome workflow reopened 6 tokens in the original version,
+authored a 2-to-1 sourced rate and saved 12 marks. An independent
+PostgreSQL readback linked the original value, declaration, rate and
+result. After a rate correction the affected calculation reopened as
+18 while the exact earlier result remained 12. Three date and occurrence
+unit-pin checks included the named-step case that originally selected
+the enclosing event's earlier unit. Five rollback and re-upgrade checks
+covered intrinsic evidence, the hold for versioned evidence, and retained
+position, signal and actor grant history. Authoring rates at internal
+event positions and explicitly teaching a rate remain unqualified.

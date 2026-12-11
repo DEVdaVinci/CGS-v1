@@ -1,3 +1,4 @@
+import { UnitHistoryPanel } from './wiki-unit-history'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type SignedInSession } from './api'
 import { WorkspaceLink } from './home-masthead'
@@ -1086,6 +1087,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                     <div>
                       <strong>{fieldLabel(view, fact.field)}</strong>
                       <div><ValueText {...display} field={fact.field} value={fact.value} unit={fact.unit} /></div>
+                      {fact.unit_review_required && <p className="muted">Recorded unit version needs review.</p>}
                       <p className="muted">{assertionIntervalText(fact)}{fact.author_only ? ' · Author only' : ''}</p>
                       {fact.history_declaration && <p>Canonical history declaration · standing evidence</p>}
                       {fact.effective_interval.end.kind === 'occurrence' && <button type="button" className="wiki-reference"
@@ -1128,6 +1130,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                     <strong>{fieldLabel(view, claim.field)}</strong>
                     {claim.qualifier_id && <> · <EntryReference {...display} id={claim.qualifier_id} /></>}
                       <div><ValueText {...display} field={claim.field} value={claim.value} unit={claim.unit} /></div>
+                      {claim.unit_review_required && <p className="muted">Recorded unit version needs review.</p>}
                       <p className="muted">{claim.speaker_id ? entryName(view, claim.speaker_id) : 'Unknown speaker'}
                         {claim.tick !== null ? ' at time ' + claim.tick : claim.start_tick !== null
                           ? ' · Possible time ' + claim.start_tick + ' to ' + claim.end_tick : ' · Statement date unknown'}
@@ -1880,6 +1883,7 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {editing?.kind === 'operational-rule' && view.edit_counter !== undefined &&
                     <DraftPreview onStale={staleDraft} worldId={worldId} token={account.csrf_token} edit={view.edit_counter} entries={view.entries} fields={view.fields} at={view.at}>
                       {onDraft => <OperationalRuleForm {...actions} onDraft={onDraft}
+                        unitWorkspace={view.edit_counter === undefined ? undefined : { worldId, sourceEdit: view.edit_counter }}
                         entries={view.entries} fields={view.fields} entry={activeArticle?.entry} revision={editing.revision} at={view.at} />}
                     </DraftPreview>}
                   {editing?.kind === 'authority-definition' && view.edit_counter !== undefined && <AuthorityEditor {...actions}
@@ -1954,6 +1958,10 @@ export function Wiki({ account, worldId, onAuthError }: {
                       {!editing && activeArticle && (
                         <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined} onPreview={canAnalyze ? beginEdit : undefined}
                           canonicalPanel={!view.viewpoint && showingHistory && view.edit_counter !== undefined && <>
+                            {['resource', 'trait'].includes(activeArticle.entry.kind) && <UnitHistoryPanel
+                              key={activeArticle.entry.id + ':' + view.edit_counter} workspace={{ worldId, sourceEdit: view.edit_counter }}
+                              entry={activeArticle.entry} entries={view.entries} events={activeArticle.events ?? []}
+                              onSave={canBuild ? save : undefined} busy={navigationLocked} />}
                             <SignalHistory key={'signal/' + activeArticle.entry.id + '/' + view.edit_counter + '/' + view.at}
                               article={activeArticle} entries={view.entries} fields={view.fields} at={view.at} href={entryHref}
                               busy={navigationLocked} onSave={canBuild ? save : undefined} />

@@ -139,7 +139,7 @@ def typed_value(entry, field, value):
     return value
 
 
-def unit_at(field, qualifier_id, tick, *, occurrence_id=None):
+def unit_at(field, qualifier_id, tick, *, occurrence_id=None, step_id=None):
     if field not in MEASURED_FIELDS or qualifier_id is None or (tick is None) == (occurrence_id is None):
         return None, None
     from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
@@ -157,7 +157,7 @@ def unit_at(field, qualifier_id, tick, *, occurrence_id=None):
         return None, None
     if tick is None or any(row.from_tick is None or row._wiki_temporal_boundary_present for row in rows):
         from .wiki_temporal_validity import assertion_validities_at
-        states = assertion_validities_at(rows[0].entry.wiki, rows, tick=tick, occurrence_id=occurrence_id)
+        states = assertion_validities_at(rows[0].entry.wiki, rows, tick=tick, occurrence_id=occurrence_id, step_id=step_id)
         if any(state not in ("proven", "refuted") for state in states):
             return None, None
         rows = [row for row, state in zip(rows, states, strict=True) if state == "proven"]
@@ -166,10 +166,12 @@ def unit_at(field, qualifier_id, tick, *, occurrence_id=None):
 
 
 def visible_unit(record):
-    return record.recorded_unit if record.unit_source_id and not record.unit_source.author_only else None
+    from .wiki_unit_declarations import public_unit_declaration
+
+    return record.recorded_unit if public_unit_declaration(record) else None
 
 
-def typed_assertion(entry, field, value, qualifier_id=None, *, tick, occurrence_id=None):
+def typed_assertion(entry, field, value, qualifier_id=None, *, tick, occurrence_id=None, step_id=None):
     definition = FIELDS[field]
     qualifier = None
     if qualifier_id is not None:
@@ -178,10 +180,14 @@ def typed_assertion(entry, field, value, qualifier_id=None, *, tick, occurrence_
         qualifier = entry_for(entry.wiki, qualifier_id, definition.qualifier_kind)
     elif definition.qualifier_required:
         reject("INVALID_QUALIFIER", f"Choose a {definition.qualifier_kind.replace('_', ' ')} for {definition.label}.")
-    unit, unit_source_id = unit_at(field, qualifier.pk if qualifier else None, tick, occurrence_id=occurrence_id)
+    from .wiki_unit_declarations import measurement_unit
+
+    unit, unit_source_id, unit_version_id, unit_is_intrinsic = measurement_unit(
+        field, qualifier.pk if qualifier else None, tick, occurrence_id=occurrence_id, step_id=step_id)
     return {
         "entry": entry, "field": field, "value": typed_value(entry, field, value),
         "qualifier": qualifier, "recorded_unit": unit, "unit_source_id": unit_source_id,
+        "unit_version_id": unit_version_id, "unit_is_intrinsic": unit_is_intrinsic,
     }
 
 

@@ -6,6 +6,7 @@ from .models import WikiAssertion, WikiClaim, WikiEntry, WikiObservation, WikiSi
 from .wiki import entry_for, reject, typed_assertion
 from .wiki_schema import FIELDS
 from .wiki_temporal_validity import assertion_validity_at
+from .wiki_unit_declarations import public_unit_declaration
 
 
 def _enabled():
@@ -29,7 +30,9 @@ def capture_signal(wiki, command):
         subject = entry_for(wiki, sample["entry_id"])
         field = sample["field"]
         typed = typed_assertion(subject, field, sample["value"], sample.get("qualifier_id"), tick=tick)
-        value, unit, unit_source = typed["value"], typed["recorded_unit"], typed["unit_source_id"]
+        value, unit = typed["value"], typed["recorded_unit"]
+        unit_source, unit_version = typed["unit_source_id"], typed["unit_version_id"]
+        intrinsic = typed["unit_is_intrinsic"]
         qualifier = typed["qualifier"]
         restricted = sample["author_only"]
     else:
@@ -44,7 +47,9 @@ def capture_signal(wiki, command):
         if not valid:
             reject("SIGNAL_SOURCE_TIME", "The selected source does not establish a reading at this time.")
         subject, field, qualifier = source.entry, source.field, source.qualifier
-        value, unit, unit_source = source.value, source.recorded_unit, source.unit_source_id
+        value, unit = source.value, source.recorded_unit
+        unit_source, unit_version = source.unit_source_id, source.unit_version_id
+        intrinsic = source.unit_is_intrinsic
         restricted = source.author_only
     refs = [subject]
     if qualifier:
@@ -57,7 +62,8 @@ def capture_signal(wiki, command):
         "field": field, "qualifier_id": _id(qualifier.pk if qualifier else None), "value": value, "unit": unit,
         "author_only": restricted or any(row.author_only for row in refs), "refs": sorted({str(row.pk) for row in refs})}
     row = WikiSignalCapture.objects.create(subject=subject, sensor=sensor, assertion=assertion, claim=claim,
-        citation=citation, unit_source_id=unit_source, about_tick=tick, source_edit=wiki.edit_counter + 1, snapshot=snapshot)
+        citation=citation, unit_source_id=unit_source, unit_version_id=unit_version, unit_is_intrinsic=intrinsic,
+        about_tick=tick, source_edit=wiki.edit_counter + 1, snapshot=snapshot)
     return row.pk, set()
 
 
@@ -86,6 +92,7 @@ def deliver_signal(wiki, command):
     if source:
         observation = WikiObservation.objects.create(observer=viewer, assertion=capture.assertion, claim=capture.claim,
             value=packet["value"], recorded_unit=packet["unit"], unit_source_id=capture.unit_source_id,
+            unit_version_id=capture.unit_version_id, unit_is_intrinsic=capture.unit_is_intrinsic,
             about_tick=capture.about_tick, learned_at=learned)
     row = WikiSignalDelivery.objects.create(capture=capture, observer=viewer, learned_at=learned, link=link,
         observation=observation, source_edit=wiki.edit_counter + 1, evidence={"version": 1, "transport": policy,
@@ -125,7 +132,7 @@ def eligible_samples(observer, tick, *, captured_at=None):
 
 def delivered_samples(observer, tick, visible_ids):
     rows = eligible_samples(observer, tick).select_related(
-            "capture", "capture__unit_source").order_by("learned_at", "id")
+            "capture", "capture__unit_source", "capture__unit_version").order_by("learned_at", "id")
     for row in rows:
         captured = row.capture
         packet = captured.snapshot
@@ -133,5 +140,4 @@ def delivered_samples(observer, tick, visible_ids):
             continue
         yield {"id": str(row.pk), "entry_id": str(captured.subject_id), "field": packet["field"],
             "qualifier_id": packet["qualifier_id"], "value": packet["value"], "about_tick": captured.about_tick,
-            "learned_at": row.learned_at, "unit": packet["unit"] if captured.unit_source_id and
-                not captured.unit_source.author_only else None}
+            "learned_at": row.learned_at, "unit": packet["unit"] if public_unit_declaration(captured) else None}

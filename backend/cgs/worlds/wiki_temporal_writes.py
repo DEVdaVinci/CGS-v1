@@ -230,7 +230,7 @@ def record_canonical_history(wiki, data):
     if persistence == "instant" and (mode == "end" or data.get("end_assertion_id") is not None or data.get("end_relation")):
         reject("INSTANT_HAS_NO_END", "An instantaneous fact cannot have or declare a separate ending.")
     values = typed_assertion(entry, field, data["value"], data.get("qualifier_id"), tick=None,
-        occurrence_id=event.pk if mode != "end" else None)
+        occurrence_id=event.pk if mode != "end" else None, step_id=step.pk if step and mode != "end" else None)
     predecessor = None
     if data.get("end_assertion_id") is not None:
         predecessor = WikiAssertion.objects.filter(entry__wiki=wiki, pk=data["end_assertion_id"]).first()

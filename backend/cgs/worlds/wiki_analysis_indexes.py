@@ -137,6 +137,8 @@ class Dependencies:
                     return
                 self.temporal = True
                 self.temporal_events.update(identities)
+            if operator == "O08" and "unit_version" in values:
+                self.add("unit-rate-target:" + values["unit_version"]["value"]["value"])
             if operator == "O24" and "definition" in values:
                 self.mechanism(values["definition"]["value"]["ref"]["id"],
                     {key: value for key, value in values.items() if key not in ("definition", "output")}, bindings, start, end, depth)
@@ -239,19 +241,25 @@ def _operational_dependencies(deps, check):
     from .wiki_temporal_dependencies import captured_addresses
     for snapshot in check.snapshots:
         if snapshot.get("kind") == "canonical_temporal_expression_snapshot":
-            if snapshot.get("version") not in (1, 2, 3):
+            if snapshot.get("version") not in (1, 2, 3, 4):
                 raise ValueError("Retain the compatible temporal dependency reader.")
             captured_addresses(deps, snapshot)
             bindings.update({key: [value["id"]] for key, value in snapshot.get("bindings", {}).items()
                              if isinstance(value, dict) and "id" in value})
     for revision in selected:
         deps.tree(revision.definition["expression"], bindings, start, end)
-    for read in check.dependencies:
+    slot_reads = [read for read in check.dependencies if "field" in read]
+    for read in slot_reads:
         deps.field(read["subject"]["id"], read["field"], start, end)
+    for read in check.dependencies:
+        conversion = read.get("unit_conversion")
+        if conversion and conversion.get("events"):
+            deps.temporal = True
+            deps.temporal_events.update(conversion["events"])
     for snapshot in check.snapshots:
         if "entry_id" not in snapshot:
             continue
-        for read in check.dependencies:
+        for read in slot_reads:
             deps.field(snapshot["entry_id"], read["field"], start, end)
 
 
@@ -503,6 +511,8 @@ class Impact:
             add("property:" + command["property_id"], command["subject_id"], start, end)
             if old:
                 add("property:" + command["property_id"], command["subject_id"], *old)
+        if op == "save_unit_conversion":
+            add("unit-rate-target:" + command["to_unit_id"])
         if op == "record_quest_award":
             add(f"quest:{command['ability_id']}:{command['issuer_id']}", command["holder_id"], command["from_tick"], command.get("until_tick"))
         if op == "save_definition_revision":

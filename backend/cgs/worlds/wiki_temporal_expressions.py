@@ -32,6 +32,7 @@ from .wiki_work_budget import WorkBudget, candidate_check, charge_nodes, profile
 TEMPORAL_REGISTRY_V1 = "00000000-0000-4000-8000-000000000020"
 EXPRESSION_PROFILE = "cgs.shared-temporal-expression.v1"
 PROGRESSION_PROFILE = "cgs.occurrence-progression.v1"
+AUTHORED_UNIT_PROFILE = "cgs.authored-unit-expression.v1"
 MAX_READS = 64
 
 
@@ -72,6 +73,9 @@ def validate_temporal_definition(wiki, definition):
         if source["kind"] != "source":
             reject("INVALID_RULE_SOURCE", "Choose a Source record for rule provenance.")
         entry_for(wiki, source["id"], "source")
+    from .wiki_unit_conversions import authorize_unit_operand
+    from .wiki_unit_declarations import unit_slot_type
+
     root = definition["expression"]
     if progression and (not _scope(root) or set(roles) != {"subject", "occurrence"}
             or roles["occurrence"] != "occurrence" or root["bindings"].get("occurrence") != {"kind": "role", "name": "occurrence"}):
@@ -79,6 +83,10 @@ def validate_temporal_definition(wiki, definition):
     pending = [root]
     while pending:
         node = pending.pop()
+        try:
+            authorize_unit_operand(wiki, node)
+        except InvalidExpression as error:
+            reject("INVALID_TYPED_EXPRESSION", str(error))
         if node["kind"] == "const" and node["value"]["kind"] == "ref":
             ref = node["value"]["ref"]
             if ref["kind"] == "occurrence":
@@ -89,8 +97,8 @@ def validate_temporal_definition(wiki, definition):
         if node["kind"] == "call":
             pending.extend((*node["args"], *node["bindings"].values()))
     try:
-        signature = validate_expression(root, field_type, roles,
-            special_type=lambda node, visit: _scope_type(node, visit, qualification=progression and node is root))
+        signature = validate_expression(root, field_type, roles, typed_read=unit_slot_type,
+            authored_conversions=True, special_type=lambda node, visit: _scope_type(node, visit, qualification=progression and node is root))
         if progression and signature[0] != "quantity":
             raise InvalidExpression("A progression assessment must return a quantity.")
         if not progression and signature != ("boolean", None):
@@ -103,6 +111,31 @@ class _NeedRead(Exception):
     def __init__(self, key, ref, field, qualifier, query, member_value=None, link=False):
         self.key, self.ref, self.field, self.qualifier, self.query = key, ref, field, qualifier, query
         self.member_value, self.link = member_value, link
+
+
+class _NeedConversion(Exception):
+    def __init__(self, key, from_unit, to_unit, context, position):
+        self.key, self.from_unit, self.to_unit = key, from_unit, to_unit
+        self.context, self.position = context, position
+
+
+def _uses_authored_units(root):
+    from .wiki_unit_declarations import authored_unit_field
+
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node["kind"] == "const" and node["value"].get("unit_version"):
+            return True
+        if node["kind"] != "call":
+            continue
+        if node["operator"] == "O08" and "unit_version" in node["bindings"]:
+            return True
+        field = node["bindings"].get("field", {}).get("value", {}).get("value")
+        if isinstance(field, str) and authored_unit_field(field):
+            return True
+        pending.extend((*node["args"], *node["bindings"].values()))
+    return False
 
 
 def _read_key(ref, field, qualifier, query, member_value=None, link=False):
@@ -127,7 +160,11 @@ class _QueryFrame:
 def _atom(packet, kind):
     value = packet["value"]
     if kind[0] == "quantity":
-        return {"kind": "quantity", "decimal": format(Decimal(value), "f"), "unit": kind[1]}
+        decimal = format(Decimal(value), "f")
+        if "unit_pins" in packet:
+            from .wiki_unit_declarations import measurement_atom
+            return measurement_atom(decimal, kind[1], packet["unit_pins"])
+        return {"kind": "quantity", "decimal": decimal, "unit": kind[1]}
     if kind[0] == "ref":
         return {"kind": "ref", "ref": {"id": value, "kind": kind[1]}}
     return {"kind": kind[0], "value": value}
@@ -138,15 +175,18 @@ def replay_temporal_expression(snapshot, *, progress=None):
     from .wiki_fixed_temporal import FIXED_EXPRESSION_PROFILE
     from .wiki_rule_eligibility import RATING_REGISTRY_V1
     variant = snapshot.get("version"), snapshot.get("profile"), snapshot.get("definition", {}).get("registry")
-    fixed = variant == (2, FIXED_EXPRESSION_PROFILE, RATING_REGISTRY_V1)
-    progression_capture = variant == (3, PROGRESSION_PROFILE, TEMPORAL_REGISTRY_V1)
+    units = variant[:2] == (4, AUTHORED_UNIT_PROFILE) and variant[2] in (RATING_REGISTRY_V1, TEMPORAL_REGISTRY_V1)
+    fixed = variant == (2, FIXED_EXPRESSION_PROFILE, RATING_REGISTRY_V1) or (units and variant[2] == RATING_REGISTRY_V1)
+    progression_capture = variant == (3, PROGRESSION_PROFILE, TEMPORAL_REGISTRY_V1) or (
+        units and snapshot["definition"]["purpose"] == "progression")
     if (snapshot.get("kind") != "canonical_temporal_expression_snapshot" or
-            not (fixed or progression_capture or variant == (1, EXPRESSION_PROFILE, TEMPORAL_REGISTRY_V1))
+            not (fixed or units or progression_capture or variant == (1, EXPRESSION_PROFILE, TEMPORAL_REGISTRY_V1))
             or (fixed and snapshot["frame"]["time"]["kind"] != "constraints")
             or progression_capture != (snapshot["definition"]["purpose"] == "progression")):
         raise ValueError("Retain the compatible temporal expression provider.")
     points, constraints, readers = set(), {}, {}
     fixed_reads = {row["key"]: row for row in snapshot.get("fixed_reads", [])} if fixed else {}
+    conversions = snapshot["unit_conversions"] if units else {}
 
     def merge(graph, query):
         def alias(name):
@@ -259,8 +299,18 @@ def replay_temporal_expression(snapshot, *, progress=None):
                     "search_disposition": "matching" if target in values else "uncertain" if any(value["kind"] == "unknown" for value in values) else "searched_no_match",
                     "coverage_operand": clause["bindings"]["coverage"], "coverage_evaluated": certificate is not None,
                     "coverage": certificate})
+            def conversion(source, target, scope):
+                if position is None:
+                    return {"state": "undetermined"}
+                from_unit, to_unit = source["unit_version"], target["unit_version"]
+                identities = sorted(ref["id"] for ref in scope)
+                key = json.dumps([from_unit, to_unit, identities, position], sort_keys=True, separators=(",", ":"))
+                if key not in conversions:
+                    raise _NeedConversion(key, from_unit, to_unit, identities, position)
+                return conversions[key]
+
             result = evaluate_expression(node, roles, read, scoped_evaluation=scoped, lookup=lookup,
-                lookup_audit=audit_lookup if fixed else None)
+                lookup_audit=audit_lookup if fixed else None, capture_conversion=conversion if units else None)
             if fixed:
                 lookup_traces.extend(lookups)
             return result
@@ -354,6 +404,9 @@ def temporal_operational_result(world_id, account_id, definition, bindings, fram
                 "revision_candidates": list(revision_candidates), "field_catalog": {}}
             if fixed_registry:
                 snapshot["fixed_reads"] = []
+            if any(_uses_authored_units(item["expression"]) for item in
+                    [definition, *(row["definition"] for row in revision_candidates)]):
+                snapshot.update(version=4, profile=AUTHORED_UNIT_PROFILE, unit_conversions={})
             snapshot = json.loads(json.dumps(snapshot))
             from .wiki_temporal_work import temporal_continuation
             cache = temporal_continuation()
@@ -394,11 +447,23 @@ def temporal_operational_result(world_id, account_id, definition, bindings, fram
                     resolution, applicability, diagnostics = replay_temporal_expression(snapshot,
                         progress=cache.progress() if cache is not None else None)
                     break
+                except _NeedConversion as needed:
+                    from .wiki_unit_conversions import capture_conversion
+                    if len(snapshot["unit_conversions"]) >= MAX_READS:
+                        raise TemporalProfileExceeded("temporal unit conversions")
+                    position = needed.position if needed.position["kind"] == "tick" else {
+                        "kind": "event", "event_id": needed.position["id"]}
+                    snapshot["unit_conversions"][needed.key] = capture_conversion(wiki, visible, needed.from_unit,
+                        needed.to_unit, needed.context, position)
+                    if cache is not None:
+                        cache.capture_inventory(snapshot)
                 except _NeedRead as needed:
+                    from .wiki_unit_declarations import authored_unit_field
                     if len(snapshot["reads"]) + len(snapshot.get("fixed_reads", [])) >= MAX_READS:
                         raise TemporalProfileExceeded("temporal expression reads")
-                    kind = field_type(needed.ref["kind"], needed.field,
-                        ("ref", needed.qualifier["kind"]) if needed.qualifier else None, needed.link)
+                    kind = (("quantity", needed.qualifier["id"]) if authored_unit_field(needed.field) else
+                        field_type(needed.ref["kind"], needed.field,
+                            ("ref", needed.qualifier["kind"]) if needed.qualifier else None, needed.link))
                     entry = entry_for(wiki, needed.ref["id"])
                     if fixed_registry and not slot_has_history(wiki, entry, needed.field, needed.qualifier["id"] if needed.qualifier else None, tick=needed.query.get("tick")):
                         values, evidence, dependency = capture_numeric_read(entry, needed.ref, needed.field, needed.qualifier, needed.query["tick"])

@@ -25,6 +25,7 @@ class InheritedFact:
     unit: str | None
     standing: bool
     record: StandingRecord
+    unit_pin: tuple | None = None
 
     def proxy(self):
         return SimpleNamespace(pk=self.record.identity, entry_id=self.entry_id, field=self.field,
@@ -56,7 +57,7 @@ def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
         raise ValueError("Choose an authorized typed inventory and coverage resolver.")
     if len(entry_kinds) > MAX_INVENTORY_ENTRIES:
         raise TemporalProfileExceeded("inheritance entries")
-    grouped, count = {}, 0
+    grouped, pins, count = {}, {}, 0
     for fact in facts:
         charge_nodes()
         count += 1
@@ -65,6 +66,8 @@ def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
         if not isinstance(fact, InheritedFact) or fact.entry_id not in entry_kinds:
             raise ValueError("Every fact must belong to the authorized inventory.")
         grouped.setdefault(fact.entry_id, []).append(fact)
+        if fact.unit_pin is not None:
+            pins[fact.record.identity] = fact.unit_pin
     desired = (field, qualifier_id, member_value if field_catalog[field].many else None)
 
     def evaluate(frame):
@@ -150,7 +153,12 @@ def prepare_inherited_inventory(subject_id, field, facts, entry_kinds, coverage,
         if not values:
             return RegionalValue("absent", evidence=tuple(sorted(evidence)), details={"search_disposition": "searched_no_match"} if lookup_search else None)
         value, unit = next(iter(values))
-        return RegionalValue.known({"value": value, "unit": unit}, tuple(sorted(evidence)))
+        packet = {"value": value, "unit": unit}
+        if any(identity in pins for _, _, _, identity in candidates):
+            selected = {pins.get(identity, (None, False, None)) for _, _, _, identity in candidates}
+            packet["unit_pins"] = [{"unit_version": version, "unit_is_intrinsic": intrinsic, "unit_label": label}
+                for version, intrinsic, label in sorted(selected, key=lambda pin: (pin[0] or "", pin[1], pin[2] or ""))]
+        return RegionalValue.known(packet, tuple(sorted(evidence)))
 
     return evaluate
 

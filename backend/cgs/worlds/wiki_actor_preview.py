@@ -77,16 +77,21 @@ def authorize_result(world_id, account_id, request, authorization):
 
 def evidence_fingerprint(actor, authorization):
     from .models import WikiArtifactObservation, WikiObservation, WikiEventReport
-    if authorization.get("fingerprint_version", 1) not in (1, 2, 3):
+    version = authorization.get("fingerprint_version", 1)
+    if version not in (1, 2, 3, 4):
         raise CgsError(422, "COMPATIBLE_READER_REQUIRED", "This evidence capture requires a compatible reader.")
     # Small SQL hashes preserve complete snapshots without transferring their bodies
     # through result/status control callers. This fence is private audit metadata.
     artifacts = WikiArtifactObservation.objects.filter(observer=actor, pk__in=authorization["artifacts"]).annotate(
         snapshot_hash=JsonbFingerprint("snapshot")).order_by("pk").values("id", "snapshot_hash", "format_version", "learned_at", "author_only", "public_refs")
-    observations = WikiObservation.objects.filter(observer=actor, pk__in=authorization["observations"]).order_by("pk").values(
-        "id", "value", "recorded_unit", "about_tick", "learned_at", "author_only", "assertion_id", "claim_id")
+    observation_fields = ["id", "value", "recorded_unit", "about_tick", "learned_at", "author_only", "assertion_id", "claim_id"]
     belief_fields = ["id", "subject_id", "field", "qualifier_id", "value", "recorded_unit", "about_tick", "from_tick", "evidence_id", "author_only"]
-    if authorization.get("fingerprint_version", 1) == 1:
+    if version == 4:
+        observation_fields.extend(("unit_version_id", "unit_is_intrinsic"))
+        belief_fields.extend(("unit_version_id", "unit_is_intrinsic"))
+    observations = WikiObservation.objects.filter(observer=actor, pk__in=authorization["observations"]).order_by(
+        "pk").values(*observation_fields)
+    if version == 1:
         belief_fields.append("until_tick")
     beliefs = WikiProposition.objects.filter(holder=actor, pk__in=authorization["beliefs"]).order_by("pk").values(*belief_fields)
     support = WikiProposition.additional_evidence.through.objects.filter(wikiproposition_id__in=authorization["beliefs"]).order_by(
@@ -102,6 +107,7 @@ class ActorReader:
     def __init__(self, actor, request, known):
         self.actor, self.request, self.known = actor, request, known
         self.evidence, self.observations, self.beliefs, self.entries = {}, set(), set(), {str(actor.pk)}
+        self.unit_capture = False
 
     def value_type(self, ref, key, qualifier):
         return field_type(ref["kind"], key, ("ref", qualifier["kind"]) if qualifier else None,
@@ -119,7 +125,14 @@ class ActorReader:
             assertion__field=key, assertion__qualifier_id=qualifier["id"] if qualifier else None)
         # A heard claim is not automatically an accepted belief. Observed assertions
         # retain their captured value; explicit propositions represent the actor's stance.
-        observations = observations.only("id", "value", "recorded_unit", "about_tick", "learned_at")
+        from .wiki_unit_declarations import authored_unit_field, measurement_atom
+
+        authored = authored_unit_field(key)
+        fields = ["id", "value", "recorded_unit", "about_tick", "learned_at"]
+        if authored:
+            self.unit_capture = True
+            fields.extend(("unit_version_id", "unit_is_intrinsic"))
+        observations = observations.only(*fields)
         beliefs = permitted_beliefs(self.actor, self.request).filter(subject_id=ref["id"], field=key,
             qualifier_id=qualifier["id"] if qualifier else None).prefetch_related("additional_evidence").order_by("id")
         if member is not None:
@@ -145,7 +158,15 @@ class ActorReader:
             if row.value is None:
                 atom = UNKNOWN
             elif kind == "quantity":
-                atom = {"kind": kind, "decimal": format(Decimal(row.value), "f"), "unit": unit}
+                decimal = format(Decimal(row.value), "f")
+                if authored:
+                    # Actor knowledge uses only this permitted observation's
+                    # immutable pin. A later unit declaration cannot bind it.
+                    pinned = str(row.unit_version_id) if row.unit_version_id and not row.unit_version.author_only else None
+                    atom = measurement_atom(decimal, unit, [
+                        {"unit_version": pinned, "unit_is_intrinsic": row.unit_is_intrinsic, "unit_label": row.recorded_unit}])
+                else:
+                    atom = {"kind": kind, "decimal": decimal, "unit": unit}
             elif kind == "ref":
                 atom = {"kind": kind, "ref": {"id": row.value, "kind": unit}}
                 self.entries.add(row.value)
@@ -330,7 +351,8 @@ def evaluate_actor(world_id, account_id, request):
         result["context"]["evidence_version"] = digest_json({"profile": ACTOR_PROFILE, "request": public_request,
             "artifacts": captured, "values": sorted(reader.evidence.values(), key=lambda item: item["id"])})
         extra_pages = partition_actor_reasons(result)
-        authorization = {"fingerprint_version": 2, "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
+        authorization = {"fingerprint_version": 4 if reader.unit_capture else 2,
+            "entries": sorted(reader.entries), "artifacts": sorted(artifacts),
             "observations": sorted(reader.observations), "beliefs": sorted(reader.beliefs)}
         authorization["fingerprint"] = evidence_fingerprint(actor, authorization)
         return {"public": result, "authorization": authorization, "reason_pages": extra_pages,

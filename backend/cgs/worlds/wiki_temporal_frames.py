@@ -23,7 +23,7 @@ from .wiki_mechanisms import MechanismCompiler, MechanismRuntime, bind_inputs, c
 from .wiki_preview_profiles import AUTHOR_FRAME_PROFILE
 from .wiki_schema import FIELDS
 from .wiki_temporal import SharedPlacement, TemporalProfileExceeded, UpperBound
-from .wiki_temporal_expressions import _QueryFrame, _atom, _point
+from .wiki_temporal_expressions import _QueryFrame, _atom, _point, _uses_authored_units
 from .wiki_temporal_grants import capture_grant_question, prepare_grant_question
 from .wiki_temporal_inventory import prepare_captured_temporal_slot, read_author_inherited_temporal_slot
 from .wiki_temporal_ordered import alias_question
@@ -115,7 +115,21 @@ class CapturedCompiler(MechanismCompiler):
         return self.cache[identity]
 
 
+AUTHORED_UNIT_FRAME = "cgs.authored-unit-working-frame.v1"
+
+
 class CapturedFrame(WorkingFrame):
+    def capture_unit_conversion(self, source, target, context):
+        if self.snapshot["profile"] != AUTHORED_UNIT_FRAME:
+            return {"state": "missing"}
+        from_unit, to_unit = source["unit_version"], target["unit_version"]
+        scope = sorted(ref["id"] for ref in context)
+        key = json.dumps([from_unit, to_unit, scope], separators=(",", ":"))
+        captures = self.snapshot["unit_conversions"]
+        if key not in captures:
+            raise _NeedInput("conversion", (key, from_unit, to_unit, scope))
+        return captures[key]
+
     def traversal(self, subject, connection):
         key = f"{subject}/{connection}"
         routes = self.snapshot.get("traversals", {})
@@ -183,8 +197,8 @@ class CapturedFrame(WorkingFrame):
 
 
 def _prepare(snapshot):
-    if (snapshot.get("kind"), snapshot.get("version"), snapshot.get("profile")) != (
-            "canonical_working_frame_question", 1, AUTHOR_FRAME_PROFILE):
+    if snapshot.get("kind") != "canonical_working_frame_question" or (
+        snapshot.get("version"), snapshot.get("profile")) not in ((1, AUTHOR_FRAME_PROFILE), (2, AUTHORED_UNIT_FRAME)):
         raise ValueError("Retain the compatible captured working-frame reader.")
     points, constraints, readers, gates = set(), {}, {}, []
 
@@ -362,11 +376,16 @@ def compute_working_frame(world_id, account_id, definition, bindings, tick, sour
         descriptor = {"kind": "canonical_working_frame_question", "version": 1, "profile": AUTHOR_FRAME_PROFILE,
             "world": str(world_id), "principal": str(account_id), "source_edit": source_edit,
             "definition": definition, "bindings": bindings, "tick": tick, "inputs": inputs}
+        from .wiki_mechanisms import roots
+        if any(_uses_authored_units(root) for root in roots(definition)):
+            descriptor.update(version=2, profile=AUTHORED_UNIT_FRAME)
         if cache is not None:
             cache.bind(descriptor)
         snapshot = cache.inventory() if cache is not None else None
         if snapshot is None:
             snapshot = {**descriptor, "entries": {}, "library": {}, "reads": {}, "gates": [], "grant_code": None}
+            if descriptor["profile"] == AUTHORED_UNIT_FRAME:
+                snapshot["unit_conversions"] = {}
             if cache is not None:
                 cache.capture_inventory(snapshot)
         if definition["purpose"] == "use" and len(snapshot["gates"]) < 2:
@@ -391,7 +410,7 @@ def compute_working_frame(world_id, account_id, definition, bindings, tick, sour
                     raise CgsError(409, "STALE_WIKI", "The proposal source changed while it was read.")
                 return result, capture
             except _NeedInput as need:
-                if sum(len(snapshot.get(key, {})) for key in ("entries", "library", "reads", "traversals")) >= 512:
+                if sum(len(snapshot.get(key, {})) for key in ("entries", "library", "reads", "traversals", "unit_conversions")) >= 512:
                     raise TemporalProfileExceeded("working-frame captured inputs")
                 if need.kind == "entry":
                     entry = entry_for(wiki, need.identity)
@@ -400,19 +419,27 @@ def compute_working_frame(world_id, account_id, definition, bindings, tick, sour
                     from .wiki_layouts import traversal_snapshot
                     key, subject, connection_id = need.identity
                     snapshot.setdefault("traversals", {})[key] = traversal_snapshot(wiki, subject, connection_id, tick)
+                elif need.kind == "conversion":
+                    from .wiki_unit_conversions import capture_conversion
+                    key, from_unit, to_unit, scope = need.identity
+                    snapshot["unit_conversions"][key] = capture_conversion(wiki, source_edit, from_unit, to_unit,
+                        scope, {"kind": "tick", "tick": tick})
                 elif need.kind == "revision":
                     revision = WikiRuleRevision.objects.filter(pk=need.identity, family__entry__wiki=wiki, source_edit__lte=source_edit).first()
                     if revision is None or revision.definition["purpose"] != "mechanism":
                         raise InvalidExpression("Choose a captured mechanism revision in this Wiki.")
                     snapshot["library"][need.identity] = revision.definition
                 else:
+                    from .wiki_unit_declarations import authored_unit_field
                     identity, subject, field, qualifier = need.identity
                     entry = entry_for(wiki, subject["id"])
+                    if authored_unit_field(field) and snapshot["profile"] != AUTHORED_UNIT_FRAME:
+                        snapshot.update(version=2, profile=AUTHORED_UNIT_FRAME, unit_conversions={})
                     if slot_has_history(wiki, entry, field, qualifier["id"] if qualifier else None, tick=tick):
                         many = FIELDS[field].many
                         _, cap = read_author_inherited_temporal_slot(world_id, account_id, subject["id"], field,
                             source_edit=source_edit, qualifier_id=qualifier["id"] if qualifier else None, tick=tick, _whole_collection=many)
-                        kind = (("quantity", qualifier["id"]) if field in ("resource_amount", "movement_amount") else
+                        kind = (("quantity", qualifier["id"]) if authored_unit_field(field) else
                             field_type(subject["kind"], field, ("ref", qualifier["kind"]) if qualifier else None,
                                        many or len(FIELDS[field].target_kinds) > 1))
                         snapshot["reads"][identity] = {"kind": "collection" if many else "temporal", "snapshot": cap, "type": kind}

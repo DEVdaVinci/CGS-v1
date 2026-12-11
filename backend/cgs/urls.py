@@ -4,6 +4,7 @@ from django.urls import path
 from cgs.accounts import views as sessions
 from cgs.worlds.wiki_views import WikiRetentionRepairView, WikiRetentionRepairHistoryView
 from cgs.worlds.wiki_property_modifier_history import WikiPropertyModifierHistoryView
+from cgs.worlds.wiki_unit_views import WikiUnitHistoryView
 from cgs.web import world_library
 from cgs.worlds import views as worlds
 from cgs.worlds.draft_views import DraftEditsView, DraftRecordView, DraftView
@@ -62,6 +63,7 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/responses/preview", WikiResponsePreviewView.as_view(), name="wiki-response-preview"),
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/response-history", WikiResponseHistoryView.as_view(), name="wiki-response-history"),
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/modifier-history", WikiPropertyModifierHistoryView.as_view(), name="wiki-modifier-history"),
+    path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/unit-history", WikiUnitHistoryView.as_view(), name="wiki-unit-history"),
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>/operational-history", WikiOperationalHistoryView.as_view(), name="wiki-operational-history"),
     path("api/v1/worlds/<str:world_id>/wiki/grants/<str:grant_id>/history", WikiGrantHistoryView.as_view(), name="wiki-grant-history"),
     path("api/v1/worlds/<str:world_id>/wiki/events/<str:event_id>/rules", WikiEventDiscoveryView.as_view(), name="wiki-event-discovery"),

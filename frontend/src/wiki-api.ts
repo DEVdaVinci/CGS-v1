@@ -77,6 +77,8 @@ export type WikiAssertion = {
   citation_id: string | null
   qualifier_id?: string | null
   unit?: string | null
+  unit_version_id?: string
+  unit_review_required?: boolean
 }
 export function effectiveIntervalText(interval: WikiEffectiveInterval) {
   const point = (value: WikiTemporalPoint | WikiUnresolvedEnd) => value.kind === 'unresolved' ? 'an unresolved next change' : value.kind === 'tick' ? 'time ' + value.tick
@@ -97,6 +99,8 @@ export type WikiClaim = {
   additional_citation_ids?: string[]
   qualifier_id?: string | null
   unit?: string | null
+  unit_version_id?: string
+  unit_review_required?: boolean
 }
 export type WikiObservation = {
   learning_source_id?: string
@@ -338,7 +342,7 @@ export type WikiStage = {
   outputs: { name: string; domain: string; multiplicity: 'one' | 'optional' | 'many' }[]
   support: Expr[]; completion: Expr; interrupt_effects: Expr[]
 }
-export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; reason?: string; ref?: { id: string; kind: string }; members?: WikiRuleValue[] }
+export type WikiRuleValue = { kind: string; value?: string | boolean; decimal?: string; unit?: string; unit_version?: string; unit_label?: string; reason?: string; ref?: { id: string; kind: string }; members?: WikiRuleValue[] }
 export type WikiRuleResult = {
   effects?: { operator: string; arguments: Record<string, WikiRuleValue> }[]
   coverage?: string; outstanding?: string[]; revisions?: string[]
@@ -588,7 +592,25 @@ export type WikiCanonicalCommand = WikiCanonicalBasis & (
       from: WikiHistoryPosition; through: WikiHistoryPosition; revision_id?: string; active?: boolean }
   | { op: 'correct_event_boundary'; intent: 'canonical_history'; revision_id: string; event_id: string; step_id?: string;
       active: boolean; end_relation?: 'same_boundary' })
+export type WikiRateTime = { kind: 'tick'; tick: number } | { kind: 'event'; event_id: string }
+export type WikiUnitRevision = {
+  id: string; declaration_id: string; revision: number; label: string; source_edit: number | null; author_only: boolean
+  from_tick: number | null; until_tick: number | null; opened_by_id: string | null; closed_by_id: string | null
+  source: string; citation_id: string | null
+}
+export type WikiUnitRate = {
+  id: string; conversion_id: string; from_unit: WikiUnitRevision; to_unit: WikiUnitRevision; to_entry_id: string
+  source_id: string; source_name: string; source_edit: number; numerator: string; denominator: string
+  effective: { from: WikiRateTime; until: WikiRateTime | null }; context_ids: string[]; replaced: boolean
+}
+export type WikiUnitHistory = {
+  kind: 'unit_history'; version: 1; base_edit: number; units: WikiUnitRevision[]; rates: WikiUnitRate[]
+  next_unit: string | null; next_rate: string | null
+}
+
 export type WikiCommand =
+  | { op: 'save_unit_conversion'; from_unit_id: string; to_unit_id: string; source_id: string; from_time: WikiRateTime
+      until_time?: WikiRateTime; context_ids: string[]; numerator: string; denominator: string; supersedes?: string }
   | { op: 'capture_signal'; sensor_id: string; about_tick: number; source_kind: 'assertion' | 'claim' | 'sample'
       source_id: string; sample?: { entry_id: string; field: string; qualifier_id?: string; value: WikiValue; author_only: boolean } }
   | { op: 'deliver_signal'; capture_id: string; link_id: string; learned_at: number; observer_id: string; transport: SignalTransport }
@@ -1167,6 +1189,13 @@ export function getOperationalRepairHistory(worldId: string, finding: string, si
       signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
     })
 }
+export function getWikiUnitHistory(worldId: string, entryId: string, baseEdit: number, signal: AbortSignal,
+  more?: { after: string } | { rates_after: string } | { focus: string }) {
+  const params = new URLSearchParams({ base_edit: String(baseEdit), ...more })
+  return request<WikiUnitHistory>(wikiPath(worldId) + '/entries/' + entryId + '/unit-history?' + params,
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
+}
+
 export function getWikiPropertyModifierHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after })
   return request<WikiHistoryPage<WikiPropertyModifierHistoryEntry>>(

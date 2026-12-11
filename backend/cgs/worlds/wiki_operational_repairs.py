@@ -150,6 +150,8 @@ def _linear(node, reads, variable):
     charge_nodes()
     if node["kind"] == "const" and node["value"]["kind"] == "quantity":
         value = node["value"]
+        if value.get("unit_version"):
+            return None
         return value["unit"], Fraction(0), Fraction(Decimal(value["decimal"]))
     if node["kind"] != "call":
         return None
@@ -167,7 +169,7 @@ def _linear(node, reads, variable):
             return None
         key = (subject, operands["field"]["value"]["value"], qualifier)
         values, _, dependency = reads.read(*key, replacing=False)
-        if len(values) != 1 or values[0]["kind"] != "quantity":
+        if len(values) != 1 or values[0]["kind"] != "quantity" or values[0].get("unit_version"):
             return None
         unit = values[0]["unit"]
         if dependency["evidence"] == [variable]:
@@ -183,6 +185,8 @@ def _linear(node, reads, variable):
         return None
     unit, slope, offset = parts[0]
     if operator == "O08":
+        if "unit_version" in operands:
+            return None
         target = operands["unit"]["value"]["value"]
         ratio = _scale(unit)[1] / _scale(target)[1]
         return _safe_affine(target, slope * ratio, offset * ratio, reads.domain)

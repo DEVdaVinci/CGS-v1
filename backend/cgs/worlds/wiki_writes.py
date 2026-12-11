@@ -17,7 +17,7 @@ from .models import (
 from .services import digest_json
 from .wiki import (
     at_tick, check_health_records, check_hierarchies, check_interval, contains_tick, date_window_bounds, entry_for, reject, typed_assertion,
-    probability_range_bounds, typed_value, unit_at, value_slot, wiki_access,
+    probability_range_bounds, typed_value, value_slot, wiki_access,
 )
 from .wiki_events import (
     attach_event, check_event_tree, event_bounds, organize_event, update_event_causes, update_event_references,
@@ -25,6 +25,8 @@ from .wiki_events import (
 from .wiki_grant_evaluations import record_grant_evaluation, record_quest_award, refresh_grant_evaluations
 from .wiki_layouts import record_position, save_connection, save_layout, save_waypoint
 from .wiki_signals import capture_signal, deliver_signal
+from .wiki_unit_declarations import measurement_unit
+from .wiki_unit_conversions import save_unit_conversion
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
 from .wiki_rule_revisions import save_rule_revision
@@ -215,11 +217,15 @@ def _correct_fact(wiki, command):
         fact.citation = _citation(wiki, command["citation_id"])
     fact.author_only = command.get("author_only", fact.author_only)
     if command.get("bind_unit"):
-        fact.recorded_unit, fact.unit_source_id = unit_at(fact.field, fact.qualifier_id, fact.from_tick,
-            occurrence_id=fact.opened_by_id if fact.from_tick is None else None)
-        if fact.recorded_unit is None:
+        anchor = getattr(fact, "event_anchor", None) if fact.from_tick is None else None
+        unit, declaration, version, intrinsic = measurement_unit(fact.field, fact.qualifier_id, fact.from_tick,
+            occurrence_id=fact.opened_by_id if fact.from_tick is None else None, step_id=anchor.step_id if anchor else None)
+        fact.recorded_unit, fact.unit_source_id, fact.unit_version_id, fact.unit_is_intrinsic = (
+            unit, declaration, version, intrinsic)
+        if fact.unit_version_id is None:
             reject("UNIT_UNAVAILABLE", "Define one applicable unit on the measurement's Resource or Trait before rebinding it.")
-    fact.save(update_fields=["from_tick", "value", "source", "citation", "author_only", "recorded_unit", "unit_source"])
+    fact.save(update_fields=["from_tick", "value", "source", "citation", "author_only", "recorded_unit", "unit_source",
+        "unit_version", "unit_is_intrinsic"])
     return fact.pk, {_field_of(fact)}
 
 
@@ -462,12 +468,16 @@ def _correct_claim(wiki, command):
     if not claim.speaker_id and not claim.citation_id:
         reject("CLAIM_ATTRIBUTION_REQUIRED", "Keep a source article for this claim while its speaker is unknown.")
     if command.get("bind_unit"):
-        claim.recorded_unit, claim.unit_source_id = unit_at(claim.field, claim.qualifier_id, dates["tick"])
-        if claim.recorded_unit is None:
+        unit, declaration, version, intrinsic = measurement_unit(
+            claim.field, claim.qualifier_id, dates["tick"])
+        claim.recorded_unit, claim.unit_source_id, claim.unit_version_id, claim.unit_is_intrinsic = (
+            unit, declaration, version, intrinsic)
+        if claim.unit_version_id is None:
             reject("UNIT_UNAVAILABLE", "Choose an exact statement time with one applicable unit before rebinding it.")
     for name, value in dates.items():
         setattr(claim, name, value)
-    claim.save(update_fields=["value", "source", "author_only", "citation", "anchor_event", "recorded_unit", "unit_source", *dates])
+    claim.save(update_fields=["value", "source", "author_only", "citation", "anchor_event", "recorded_unit", "unit_source",
+        "unit_version", "unit_is_intrinsic", *dates])
     _save_claim_citations(wiki, claim, command)
     return claim.pk, {_field_of(claim)}
 
@@ -527,7 +537,9 @@ def _record_observation(wiki, command):
     observation = WikiObservation.objects.create(
         observer=observer, assertion=source if is_assertion else None, claim=source if not is_assertion else None,
         value=source.value, recorded_unit=source.recorded_unit, unit_source_id=source.unit_source_id,
-        about_tick=about_tick, learned_at=learned, learning_note=command.get("learning_note", ""),
+        unit_version_id=source.unit_version_id, unit_is_intrinsic=source.unit_is_intrinsic,
+        about_tick=about_tick, learned_at=learned,
+        learning_note=command.get("learning_note", ""),
         learning_source=learning_source, author_only=author_only,
     )
     return observation.pk, set()
@@ -603,11 +615,15 @@ def _save_proposition(wiki, command):
     if not existing or binding_changed:
         proposition.recorded_unit = values["recorded_unit"]
         proposition.unit_source_id = values["unit_source_id"]
+        proposition.unit_version_id = values["unit_version_id"]
+        proposition.unit_is_intrinsic = values["unit_is_intrinsic"]
         if evidence and evidence.value == values["value"] and (about is None or about == evidence.about_tick):
             source = evidence.assertion or evidence.claim
             if (source.entry_id, source.field, source.qualifier_id) == measurement_slot:
                 proposition.recorded_unit = evidence.recorded_unit
                 proposition.unit_source_id = evidence.unit_source_id
+                proposition.unit_version_id = evidence.unit_version_id
+                proposition.unit_is_intrinsic = evidence.unit_is_intrinsic
     proposition.holder, proposition.subject = holder, subject
     proposition.field, proposition.value, proposition.qualifier = values["field"], values["value"], values["qualifier"]
     proposition.about_tick = about
@@ -727,6 +743,7 @@ def _record_ability_assignment(wiki, command):
 OPERATIONS = {
     "record_property_value": record_property_value,
     "record_property_modifier": record_property_modifier,
+    "save_unit_conversion": save_unit_conversion,
     "apply_repair": apply_reviewed_repair,
     "save_definition_revision": save_rule_revision,
     "record_quest_award": record_quest_award,

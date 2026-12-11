@@ -12,6 +12,7 @@ import { TemporalEvidence } from './wiki-temporal-evidence'
 import { AuthorityFindingEvidence } from './wiki-authority-finding'
 import { authorityReasonLabels, reasonOperands } from './wiki-authority-result'
 import { SavedOperationalRepair } from './wiki-operational-repairs'
+import { UnitVersionSelect, type UnitWorkspace } from './wiki-unit-history'
 
 export type Expr = { kind: 'call'; operator: string; clause: string; args: Expr[]; bindings: Record<string, Expr> }
   | { kind: 'const'; value: WikiRuleValue } | { kind: 'role'; name: string }
@@ -37,6 +38,7 @@ function fresh(operator: string, role = 'subject'): Expr {
       call('O02', [], { subject: ref(), field: text('status') }), text('Complete'),
     ]) } : {}),
   })
+  if (operator === 'O08.context') return call('O08', [fresh('O02', role)], { unit: text(''), unit_version: text('') })
   if (operator === 'O08') return call(operator, [quantity()], { unit: text('kg') })
   if (operator === 'O06') return call(operator, [fresh('boolean', role)])
   if (operator === 'O15') return call(operator, [fresh('boolean', role), quantity(), quantity()])
@@ -52,15 +54,17 @@ const operators = [
 ]
 
 export function ExpressionEditor({ node, onChange, entries, fields, subjectKind, depth = 0, label = 'Condition', disabled = false,
-  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds, stages, mechanisms, governing = false }: {
+  roles = [{ name: 'subject', label: 'Bound subject' }], unitChoices, roleKinds, stages, mechanisms, governing = false, unitWorkspace }: {
   node: Expr; onChange: (node: Expr) => void; entries: WikiEntry[]; fields: WikiField[]; subjectKind: string; depth?: number; label?: string; disabled?: boolean
   roles?: { name: string; label: string }[]; unitChoices?: { value: string; label: string }[]
   roleKinds?: Record<string, string>
   stages?: WikiStage[]; mechanisms?: WikiRuleRevision[]
   governing?: boolean
+  unitWorkspace?: UnitWorkspace
 }) {
-  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, stages, mechanisms, governing, depth: depth + 1 }
-  const selected = node.kind === 'call' ? node.operator : node.kind === 'role' ? 'role.' + node.name : node.kind === 'const' ? node.value.kind : node.kind
+  const context = { entries, fields, subjectKind, disabled, roles, unitChoices, roleKinds, stages, mechanisms, governing, unitWorkspace, depth: depth + 1 }
+  const authoredConversion = node.kind === 'call' && node.operator === 'O08' && Boolean(node.bindings.unit_version)
+  const selected = node.kind === 'call' ? (authoredConversion ? 'O08.context' : node.operator) : node.kind === 'role' ? 'role.' + node.name : node.kind === 'const' ? node.value.kind : node.kind
   const unitControl = (value: string, update: (unit: string) => void) => unitChoices ? <select required value={value} onChange={event => update(event.currentTarget.value)}>
     <option value="">Choose a unit</option>{unitChoices.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
   </select> : <input required value={value} onChange={event => update(event.currentTarget.value)} />
@@ -84,6 +88,7 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
       else onChange(fresh(choice, roles[0]?.name ?? 'subject'))
     }}>
       {operators.filter(([value]) => value !== 'subject').map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      {(unitWorkspace || authoredConversion) && <option value="O08.context">Convert using an authored rate</option>}
       {roles.map(role => <option key={role.name} value={'role.' + role.name}>{role.label}</option>)}
       {governing && <option value="O14.requirement">Requirement with an explicit waiver disposition</option>}
       {stages && <><option value="stage_output">Stage output</option><option value="stage_milestone">Stage milestone</option><option value="O01.available">Named output is available</option><option value="O01.first_resolved">Prefer first available stage output</option><option value="O04.at_least">At least K distinct stages</option></>}
@@ -94,8 +99,24 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
       {node.value.kind === 'quantity' && <>
         <label className="field">Amount<input required inputMode="decimal" value={node.value.decimal ?? ''}
           onChange={event => onChange(constant({ ...node.value, decimal: event.currentTarget.value }))} /></label>
-        <label className="field">Unit{unitControl(node.value.unit ?? '', unit => onChange(constant({ ...node.value, unit })))}</label>
-        {!unitChoices && <p className="muted">Built-in units: g, kg, tonne for mass; cm, m for length; rating_level for rating levels; scalar for a dimensionless value.</p>}
+        {unitWorkspace && <label className="checkbox"><input type="checkbox" checked={node.value.unit_version !== undefined}
+          onChange={event => {
+            const { unit_version, ...amount } = node.value
+            onChange(constant(event.currentTarget.checked ? { ...amount, unit: '', unit_version: '' } : { ...amount, unit: 'kg' }))
+          }} /> Choose an authored denomination</label>}
+        {unitWorkspace && node.value.unit_version !== undefined ? <>
+          <label className="field">Resource or Trait<select required value={node.value.unit ?? ''}
+            onChange={event => onChange(constant({ ...node.value, unit: event.currentTarget.value, unit_version: '' }))}>
+            <option value="">Choose a Resource or Trait</option>
+            {entries.filter(entry => ['resource', 'trait'].includes(entry.kind)).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+          </select></label>
+          <UnitVersionSelect key={node.value.unit} workspace={unitWorkspace} entryId={node.value.unit ?? ''}
+            value={node.value.unit_version} onChange={unit_version => onChange(constant({ ...node.value, unit_version }))}
+            label="Declaration version" />
+        </> : <>
+          <label className="field">Unit{unitControl(node.value.unit ?? '', unit => onChange(constant({ ...node.value, unit })))}</label>
+          {!unitChoices && <p className="muted">Built-in units: g, kg, tonne for mass; cm, m for length; rating_level for rating levels; scalar for a dimensionless value.</p>}
+        </>}
       </>}
       {node.value.kind === 'text' && <label className="field">Text value<input required value={String(node.value.value ?? '')}
         onChange={event => onChange(text(event.currentTarget.value))} /></label>}
@@ -193,15 +214,36 @@ export function ExpressionEditor({ node, onChange, entries, fields, subjectKind,
         {node.operator === 'O04.at_least' && <label className="field">Required distinct branches<input type="number" min="1" step="1"
           value={node.bindings.count.kind === 'const' ? node.bindings.count.value.decimal : ''}
           onChange={event => binding('count', constant({ kind: 'quantity', decimal: event.currentTarget.value, unit: 'scalar' }))} /></label>}
-        {node.operator === 'O08' && <label className="field">Convert to unit{unitControl(
+        {node.operator === 'O08' && !authoredConversion && <label className="field">Convert to unit{unitControl(
           node.bindings.unit.kind === 'const' ? String(node.bindings.unit.value.value) : '', unit => binding('unit', text(unit)))}</label>}
+        {authoredConversion && unitWorkspace && (() => {
+          const target = node.bindings.unit.kind === 'const' ? String(node.bindings.unit.value.value ?? '') : ''
+          const version = node.bindings.unit_version.kind === 'const' ? String(node.bindings.unit_version.value.value ?? '') : ''
+          const context = node.bindings.context
+          const selectedIds = context?.kind === 'const' ? (context.value.members ?? [context.value]).flatMap(value => value.ref?.id ?? []) : []
+          return <>
+            <label className="field">Convert to a Resource or Trait<select required value={target} onChange={event =>
+              onChange({ ...node, bindings: { ...node.bindings, unit: text(event.currentTarget.value), unit_version: text('') } })}>
+              <option value="">Choose a Resource or Trait</option>
+              {entries.filter(entry => ['resource', 'trait'].includes(entry.kind)).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+            </select></label>
+            <UnitVersionSelect key={target} workspace={unitWorkspace} entryId={target} value={version}
+              onChange={version => binding('unit_version', text(version))} label="Target declaration version" />
+            <label className="field">Named conversion context<select multiple size={3} value={selectedIds} onChange={event => {
+              const ids = Array.from(event.currentTarget.selectedOptions, option => option.value)
+              const members = entries.filter(entry => ids.includes(entry.id)).map(entry =>
+                ({ kind: 'ref', ref: { id: entry.id, kind: entry.kind } }))
+              binding('context', constant({ kind: 'collection', members }))
+            }}>{entries.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+          </>
+        })()}
       </>}
     </> : <p>Use the {roles.find(role => role.name === node.name)?.label.toLowerCase() ?? node.name} selected when this rule is evaluated.</p>}
   </fieldset>
 }
 
-export function OperationalRuleForm({ entries, fields, entry, revision, at, ...actions }: DefinitionActions & {
-  entries: WikiEntry[]; fields: WikiField[]; entry?: WikiEntry; revision?: WikiRuleRevision; at: number | null
+export function OperationalRuleForm({ entries, fields, entry, revision, at, unitWorkspace, ...actions }: DefinitionActions & {
+  entries: WikiEntry[]; fields: WikiField[]; entry?: WikiEntry; revision?: WikiRuleRevision; at: number | null; unitWorkspace?: UnitWorkspace
 }) {
   const [owner, setOwner] = useState(revision?.definition.entry ?? entry?.id ?? '')
   const savedPurpose = revision?.definition.purpose
@@ -249,9 +291,9 @@ export function OperationalRuleForm({ entries, fields, entry, revision, at, ...a
     </select></label>
     <RuleFrame frame={frame} entries={entries} disabled={actions.busy} />
     {progression && <ExpressionEditor node={qualification} onChange={setQualification} entries={entries}
-      fields={fields} subjectKind={subjectKind} disabled={actions.busy} label="Qualifies when" />}
+      fields={fields} subjectKind={subjectKind} disabled={actions.busy} label="Qualifies when" unitWorkspace={unitWorkspace} />}
     <ExpressionEditor node={expression} onChange={setExpression} entries={entries} fields={fields} subjectKind={subjectKind}
-      disabled={actions.busy} label={progression ? 'Proficiency result' : 'Condition'} />
+      disabled={actions.busy} label={progression ? 'Proficiency result' : 'Condition'} unitWorkspace={unitWorkspace} />
     <label className="field">Save policy<select name="policy" disabled={actions.busy}><option value="strict">Block contradictions and incomplete validation</option>
       <option value="flag">Save and flag affected checks</option></select></label>
     <Actions {...actions} submit="Save operational rule" />
@@ -279,11 +321,16 @@ const codes: Record<string, string> = {
   PROGRESSION_OUTSIDE: 'Progression does not apply at this time',
   TEMPORAL_VALUE_UNDETERMINED: 'Conclusion remains undetermined',
   TEMPORAL_INPUT_CONFLICT: 'Inconsistent temporal evidence',
+  UNIT_CONVERSION_APPLIED: 'Authored conversion applied',
+  UNIT_CONVERSION_CONFLICT: 'Competing authored rates',
+  UNIT_CONVERSION_OUTSIDE: 'No rate applies at this time',
+  UNIT_CONVERSION_MISSING: 'No sourced rate for this direction and context',
+  UNIT_CONVERSION_UNRESOLVED: 'Rate applicability remains unresolved',
   TEMPORAL_CONDITIONAL_CONFLICT: 'Conflicting evidence in a possible history',
 }
 function showValue(value: WikiRuleValue | null, entries: WikiEntry[]): string {
   if (!value) return '—'
-  if (value.kind === 'quantity') return `${value.decimal} ${entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
+  if (value.kind === 'quantity') return `${value.decimal} ${value.unit_label ?? entries.find(entry => entry.id === value.unit)?.name ?? value.unit}`
   if (value.kind === 'collection') return '[' + (value.members ?? []).map(member => showValue(member, entries)).join(', ') + ']'
   if (value.kind === 'ref') return entries.find(item => item.id === value.ref?.id)?.name ?? 'Referenced entry'
   if (value.kind === 'unknown') return value.reason ?? 'Unresolved'
@@ -317,7 +364,9 @@ export function RuleResult({ result, entries }: { result: WikiRuleResult; entrie
         onClick={() => setPage({ result, start: end })}>Next reasons</button>
     </div>}
     <ul aria-label="Evaluation reasons">{result.reasons.slice(start, end).map(reason => {
-      const operands = reasonOperands(reason, value => showValue(value, entries))
+      const operands = reason.code === 'UNIT_CONVERSION_APPLIED'
+        ? showValue(reason.actual, entries) + ' converted to ' + showValue(reason.expected, entries)
+        : reasonOperands(reason, value => showValue(value, entries))
       return <li key={reason.id}>{codes[reason.code] ?? authorityReasonLabels[reason.code] ?? reason.code}
         {operands && ' · ' + operands}
       </li>

@@ -23,7 +23,7 @@ def assertion_validity_at(wiki, fact, tick):
     return assertion_validities_at(wiki, [fact], tick=tick)[0]
 
 
-def assertion_validities_at(wiki, facts, *, tick=None, occurrence_id=None):
+def assertion_validities_at(wiki, facts, *, tick=None, occurrence_id=None, step_id=None):
     """Classify an already authorized slot's assertions against one placement."""
     visible = temporal_visible_source(wiki.pk, wiki.edit_counter, nested=True)
     ids = [fact.pk for fact in facts]
@@ -56,7 +56,7 @@ def assertion_validities_at(wiki, facts, *, tick=None, occurrence_id=None):
         seeds.add(str(occurrence_id))
     from .wiki_applied_ends import compile_temporal_source
     records, _, graph, _, _, point, _ = compile_temporal_source(
-        wiki, visible, facts, anchors, boundaries, seeds, tick=tick, occurrence_id=occurrence_id)
+        wiki, visible, facts, anchors, boundaries, seeds, tick=tick, occurrence_id=occurrence_id, step_id=step_id)
     states = []
     for fact, record in zip(facts, records, strict=True):
         state = graph.conjunction(record.validity).state

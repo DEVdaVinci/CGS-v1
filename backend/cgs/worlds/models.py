@@ -982,6 +982,8 @@ class WikiAssertion(CreatedRecord):
     value = models.JSONField()
     recorded_unit = models.CharField(max_length=500, null=True, blank=True)
     unit_source = models.ForeignKey("self", on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_version = models.ForeignKey("WikiUnitDeclarationRevision", on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_is_intrinsic = models.BooleanField(default=False, db_default=False)
     from_tick = models.PositiveBigIntegerField(null=True)
     until_tick = models.PositiveBigIntegerField(null=True)
     source = models.CharField(max_length=500, blank=True)
@@ -1009,6 +1011,43 @@ class WikiAssertion(CreatedRecord):
         ]
 
 
+class WikiUnitDeclarationRevision(CreatedRecord):
+    id = models.UUIDField(primary_key=True, editable=False)
+    declaration = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, related_name="unit_revisions")
+    revision = models.PositiveIntegerField()
+    source_edit = models.PositiveBigIntegerField(null=True)
+    label = models.CharField(max_length=500)
+    author_only = models.BooleanField()
+    snapshot = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["declaration", "revision"], name="wiki_unit_declaration_revision"),
+            models.CheckConstraint(condition=Q(revision__gt=0), name="wiki_unit_positive_revision"),
+        ]
+
+
+class WikiUnitConversionRevision(CreatedRecord):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    conversion_id = models.UUIDField(default=uuid4, editable=False)
+    supersedes = models.OneToOneField("self", on_delete=models.RESTRICT, null=True, related_name="successor")
+    from_unit = models.ForeignKey(WikiUnitDeclarationRevision, on_delete=models.RESTRICT, related_name="+")
+    to_unit = models.ForeignKey(WikiUnitDeclarationRevision, on_delete=models.RESTRICT, related_name="+")
+    source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="+")
+    source_edit = models.PositiveBigIntegerField()
+    effective = models.JSONField()
+    context = models.JSONField(default=list)
+    numerator = models.DecimalField(max_digits=50, decimal_places=0)
+    denominator = models.DecimalField(max_digits=50, decimal_places=0)
+
+    class Meta:
+        indexes = [models.Index(fields=["from_unit", "to_unit", "-source_edit"], name="wiki_unit_conversion_pair")]
+        constraints = [
+            models.CheckConstraint(condition=Q(numerator__gt=0, denominator__gt=0), name="wiki_unit_positive_rate"),
+            models.CheckConstraint(condition=~Q(from_unit=F("to_unit")), name="wiki_unit_conversion_distinct"),
+        ]
+
+
 class WikiClaim(CreatedRecord):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     entry = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT)
@@ -1021,6 +1060,8 @@ class WikiClaim(CreatedRecord):
     value = models.JSONField()
     recorded_unit = models.CharField(max_length=500, null=True, blank=True)
     unit_source = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_version = models.ForeignKey("WikiUnitDeclarationRevision", on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_is_intrinsic = models.BooleanField(default=False, db_default=False)
     tick = models.PositiveBigIntegerField(null=True)
     date_precision = models.CharField(max_length=7, choices=WikiEvent.Precision, default="exact", db_default="exact")
     start_tick = models.PositiveBigIntegerField(null=True)
@@ -1056,6 +1097,8 @@ class WikiObservation(CreatedRecord):
     value = models.JSONField()
     recorded_unit = models.CharField(max_length=500, null=True, blank=True)
     unit_source = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_version = models.ForeignKey("WikiUnitDeclarationRevision", on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_is_intrinsic = models.BooleanField(default=False, db_default=False)
     about_tick = models.PositiveBigIntegerField(null=True)
     learned_at = models.PositiveBigIntegerField()
     learning_note = models.CharField(max_length=500, blank=True, default="")
@@ -1086,6 +1129,8 @@ class WikiSignalCapture(CreatedRecord):
     claim = models.ForeignKey(WikiClaim, null=True, on_delete=models.RESTRICT)
     citation = models.ForeignKey(WikiEntry, null=True, on_delete=models.RESTRICT, related_name="+")
     unit_source = models.ForeignKey(WikiAssertion, null=True, on_delete=models.RESTRICT, related_name="+")
+    unit_version = models.ForeignKey("WikiUnitDeclarationRevision", on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_is_intrinsic = models.BooleanField(default=False, db_default=False)
     about_tick = models.PositiveBigIntegerField()
     source_edit = models.PositiveBigIntegerField()
     snapshot = models.JSONField()
@@ -1153,6 +1198,8 @@ class WikiProposition(CreatedRecord):
     value = models.JSONField()
     recorded_unit = models.CharField(max_length=500, null=True, blank=True)
     unit_source = models.ForeignKey(WikiAssertion, on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_version = models.ForeignKey("WikiUnitDeclarationRevision", on_delete=models.RESTRICT, null=True, related_name="+")
+    unit_is_intrinsic = models.BooleanField(default=False, db_default=False)
     about_tick = models.PositiveBigIntegerField(null=True)
     from_tick = models.PositiveBigIntegerField()
     until_tick = models.PositiveBigIntegerField(null=True)

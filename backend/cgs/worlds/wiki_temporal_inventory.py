@@ -69,9 +69,11 @@ def _reconstruct(snapshot):
         for row in capture["records"]:
             declaration = declarations[row["id"]]
             packet = json.loads(row["value_json"])
+            pin = packet["unit_pins"][0] if "unit_pins" in packet else None
             fact = InheritedFact(declaration["entry_id"], declaration["field"], declaration["qualifier_id"], packet["unit"],
                 row["id"] in anchors, StandingRecord.capture(row["id"], packet["value"],
-                (_decode(term) for term in row["validity"]), row["evidence"]))
+                (_decode(term) for term in row["validity"]), row["evidence"]),
+                (pin["unit_version"], pin["unit_is_intrinsic"], pin.get("unit_label")) if pin is not None else None)
             if row["id"] in facts and facts[row["id"]] != fact:
                 raise ValueError("One source cannot give a fact incompatible captured meanings.")
             facts[row["id"]] = fact

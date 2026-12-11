@@ -298,6 +298,14 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 2048
+            },
+            "unit_version": {
+              "$ref": "#/$defs/Id"
+            },
+            "unit_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
             }
           },
           "required": [

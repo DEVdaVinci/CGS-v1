@@ -85,9 +85,16 @@ def validate_operational_definition(wiki, definition):
         entry_for(wiki, source["id"], "source")
         if source["kind"] != "source":
             reject("INVALID_RULE_SOURCE", "Choose a Source record for rule provenance.")
+    from .wiki_unit_conversions import authorize_unit_operand
+    from .wiki_unit_declarations import unit_slot_type
+
     pending = [definition["expression"]]
     while pending:
         node = pending.pop()
+        try:
+            authorize_unit_operand(wiki, node)
+        except InvalidExpression as error:
+            reject("INVALID_TYPED_EXPRESSION", str(error))
         if node["kind"] == "const" and node["value"]["kind"] == "ref":
             ref = node["value"]["ref"]
             entry = entry_for(wiki, ref["id"])
@@ -97,7 +104,8 @@ def validate_operational_definition(wiki, definition):
             pending.extend(node["args"])
             pending.extend(node["bindings"].values())
     try:
-        result = validate_expression(definition["expression"], field_type, definition["roles"])
+        result = validate_expression(definition["expression"], field_type, definition["roles"],
+            typed_read=unit_slot_type, authored_conversions=True)
         if definition["purpose"] == "classification":
             if result[0] != "ref":
                 raise InvalidExpression("A classification must return a typed classification entry.")
@@ -152,8 +160,16 @@ def evaluate_operational(world_id, account_id, definition, bindings, tick, expec
 
         if not matches_rule_time(definition["effective"]["terms"], tick):
             return None, [], [], "outside"
+        from .wiki_temporal_source import temporal_visible_source
+        from .wiki_unit_conversions import capture_conversion
+
+        def conversion(source, target, context):
+            return capture_conversion(wiki, temporal_visible_source(world_id, expected_edit, nested=True),
+                source["unit_version"], target["unit_version"], [ref["id"] for ref in context], {"kind": "tick", "tick": tick})
+
         try:
-            value, reasons, dependencies = evaluate_expression(definition["expression"], bindings, read)
+            value, reasons, dependencies = evaluate_expression(
+                definition["expression"], bindings, read, capture_conversion=conversion)
         except InvalidExpression as error:
             raise CgsError(422, "RULE_CALCULATION_FAILED", str(error)) from error
         return value, reasons, dependencies, "applies"
@@ -184,8 +200,8 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
     if captured_reads:
         snapshots.update(captured_reads)
     for reason in reasons:
-        reason["evidence"] = [{"id": identity, "kind": "assertion"}
-                              for identity in dict.fromkeys(item["id"] for item in reason["evidence"])]
+        refs = {item["id"]: item.get("kind", "assertion") for item in reason["evidence"]}
+        reason["evidence"] = [{"id": identity, "kind": kind} for identity, kind in refs.items()]
     # The first 100 reasons are a UI page. Result v1 can carry up to 512.
     exhausted = len(reasons) > 512 or len(snapshots) > 512
     return {
@@ -194,7 +210,8 @@ def operational_result(world_id, account_id, definition, bindings, frame, revisi
         "outcome": {"type": operational_domain(definition["purpose"]), "value": value} if value and not exhausted else None,
         "reasons": reasons[:512], "effects": [], "coverage": "partial" if exhausted else "complete",
         "outstanding": ["Diagnostic or evidence projection limit reached."] if exhausted else [],
-        "visible_dependencies": [{"id": identity, "kind": "assertion"} for identity in list(snapshots)[:512]],
+        "visible_dependencies": [{"id": identity, "kind": snapshots[identity].get("kind", "assertion")}
+            for identity in list(snapshots)[:512]],
     }, list(snapshots.values()), dependencies
 
 

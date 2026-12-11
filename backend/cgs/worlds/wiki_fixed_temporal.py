@@ -54,6 +54,9 @@ def slot_has_history(wiki, entry, field, qualifier=None, *, tick=None):
 def capture_numeric_read(entry, ref, field, qualifier, tick):
     """Retain the existing complete exact-time search on an unaffected path."""
     from .wiki_operational_rules import field_type
+    from .wiki_unit_declarations import authored_unit_field, measurement_atom, resource_unit_is_intrinsic
+
+    authored = authored_unit_field(field)
     all_values = effective_values(entry, at_tick(WikiAssertion.objects.filter(entry=entry), tick), tick, evidence_field=field)
     values = [row for row in all_values if row["field"] == field and row.get("qualifier_id") == (qualifier["id"] if qualifier else None)]
     unresolved_parent = FIELDS[field].inherited and any(row["field"] in ("character_class", "species", "inherits_from")
@@ -61,12 +64,16 @@ def capture_numeric_read(entry, ref, field, qualifier, tick):
     ids = {identity for value in values for identity in value.get("assertion_ids", [])}
     evidence = [{"id": str(fact.pk), "kind": "assertion", "entry_id": str(fact.entry_id), "value": fact.value,
         "from_tick": fact.from_tick, "until_tick": fact.until_tick, "source": fact.source,
-        "citation_id": str(fact.citation_id) if fact.citation_id else None}
+        "citation_id": str(fact.citation_id) if fact.citation_id else None,
+        **({"unit_version": str(fact.unit_version_id) if fact.unit_version_id else None,
+            "unit_is_intrinsic": fact.unit_is_intrinsic, "unit_label": fact.recorded_unit} if authored else {})}
         for fact in WikiAssertion.objects.filter(pk__in=ids).order_by("pk")]
-    kind, unit = (("quantity", qualifier["id"]) if field in ("resource_amount", "movement_amount") else
+    kind, unit = (("quantity", qualifier["id"]) if authored else
         field_type(ref["kind"], field, ("ref", qualifier["kind"]) if qualifier else None,
                    FIELDS[field].many or len(FIELDS[field].target_kinds) > 1))
     atoms = []
+    by_id = {row["id"]: row for row in evidence}
+    legacy_intrinsic = authored and resource_unit_is_intrinsic(field, qualifier["id"])
     for value in values:
         # W1 emits a scalar "unknown" placeholder when the scoped search
         # found no value. O07 must still be able to consult its own coverage
@@ -75,6 +82,9 @@ def capture_numeric_read(entry, ref, field, qualifier, tick):
             continue
         if value["state"] != "value":
             atom = {"kind": "unknown", "reason": "The selected canonical field is conflicting or unresolved."}
+        elif authored:
+            atom = measurement_atom(format(Decimal(value["value"]), "f"), unit,
+                [by_id[identity] for identity in value.get("assertion_ids", [])], legacy_intrinsic=legacy_intrinsic)
         elif kind == "quantity":
             atom = {"kind": kind, "decimal": format(Decimal(value["value"]), "f"), "unit": unit}
         elif kind == "ref":

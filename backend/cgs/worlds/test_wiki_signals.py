@@ -168,8 +168,12 @@ class SignalTests(TransactionTestCase):
             connection.settings_dict.update(schema)
             latest = MigrationExecutor(connection).loader.graph.leaf_nodes("worlds")
             try:
-                MigrationExecutor(connection).migrate([("worlds", "0071_subject_position")])
-                self.assertEqual(WikiObservation.objects.values().get(), observation)
+                target = [("worlds", "0071_subject_position")]
+                downgrade = MigrationExecutor(connection)
+                downgrade.migrate(target)
+                historical = downgrade.loader.project_state(target).apps.get_model("worlds", "WikiObservation")
+                stored = historical.objects.values().get()
+                self.assertEqual(stored, {key: observation[key] for key in stored})
                 with connection.cursor() as cursor:
                     for model in models:
                         table = model._meta.db_table
