@@ -190,6 +190,14 @@ intact. The migration parity check found no outstanding model changes.
 Installed queued-record counts and the versioned upgrade rehearsal remain
 open.
 
+Three later role-separated rollback controls passed. The generic scoped
+grant lookup now defers newer writer fields so older readers can reopen
+retained preview and repair evidence. The queued save preserved its
+request, refused the original authorization after rollback replaced its
+stamp, and published through the native worker only after explicit
+resubmission. The earlier test expected automatic reuse and is
+superseded by owner decision 1.
+
 ### Phase 2 — Unit pins, dependent findings, joins and rule inputs
 
 Measurements at an exact time or named occurrence now pin a proven unit

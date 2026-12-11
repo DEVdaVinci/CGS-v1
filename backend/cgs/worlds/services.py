@@ -24,7 +24,9 @@ def visible_worlds(account_id):
 
 
 def get_membership(account_id, world_id, *, include_draft=False):
-    memberships = visible_worlds(account_id)
+    # Generic scoped readers can reopen retained records on the older schema.
+    # The title and queued publication writers select their own current fields.
+    memberships = visible_worlds(account_id).defer("wiki_write_epoch", "world__title_revision")
     if include_draft:
         memberships = memberships.select_related("world__draft")
     try:

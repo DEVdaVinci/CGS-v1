@@ -278,7 +278,7 @@ class RetentionRepairTests(TransactionTestCase):
         self.assertEqual(self.post(command, key=key).json(), response.json())
         self.assertEqual(WikiRetentionRepairApplication.objects.count(), 1)
 
-    def test_pending_retention_save_survives_role_separated_rollback_then_actual_child_publication(self):
+    def test_pending_retention_save_preserves_evidence_and_requires_resubmit_after_epoch_rollback(self):
         from uuid import uuid4
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor
@@ -320,6 +320,15 @@ class RetentionRepairTests(TransactionTestCase):
                 work.refresh_from_db()
                 self.assertEqual((work.kind, work.state), ("save_validation", "pending"))
                 self.assertEqual((work.payload, work.result, work.cursor), stored)
+                stopped = self.post(command, key=key)
+                self.assertEqual(stopped.status_code, 409, stopped.json())
+                self.assertEqual(stopped.json()["code"], "PUBLICATION_AUTHORIZATION_CHANGED")
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
+                self.assertFalse(WikiRetentionRepairApplication.objects.exists())
+                old = WikiRuleWork.objects.get(pk=work.pk)
+                self.assertEqual(old.payload, stored[0])
+                self.assertEqual(old.cursor.get("phase"), stored[2].get("phase"))
+                key = uuid4()
                 for step in range(32):
                     self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, head)
                     self.assertFalse(WikiRetentionRepairApplication.objects.exists())
@@ -328,9 +337,10 @@ class RetentionRepairTests(TransactionTestCase):
                         break
             self.assertEqual(response.status_code, 200, response.json())
             application = WikiRetentionRepairApplication.objects.get(pk=response.json()["record_id"])
-            self.assertEqual(str(application.receipt_id), receipt_id)
+            self.assertNotEqual(str(application.receipt_id), receipt_id)
             self.assertEqual(application.successor_evaluation.status, "passed")
-            self.assertTrue(work.process_attempts.filter(pid__isnull=False, return_code=0, receipt_id=receipt_id).exists())
+            self.assertTrue(WikiRuleWork.objects.get(original_receipt_id=application.receipt_id).process_attempts
+                .filter(pid__isnull=False, return_code=0, receipt_id=application.receipt_id).exists())
             self.assertEqual(self.post(command, key=key).json(), response.json())
         with connection.cursor() as cursor:
             cursor.execute("SELECT current_user")
