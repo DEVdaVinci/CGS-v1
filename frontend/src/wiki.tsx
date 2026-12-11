@@ -1559,7 +1559,7 @@ export function Wiki({ account, worldId, onAuthError }: {
         stopSave(pending, {
           state: sourceChanged ? 'stale' : error.status === 422 ? 'failed' : 'unavailable',
           message: error.fieldErrors.map(field => field.message).join(' ') || (
-            sourceChanged ? 'The Wiki changed during validation. Refresh and review the submitted draft.'
+            sourceChanged ? 'The Wiki changed during validation. Your submitted draft was retained.'
             : error.status === 422 ? 'Validation rejected this save. Review the submitted draft before trying again.'
             : unavailableSaveStatus.message),
           related: error.fieldErrors.find(field => field.related_record?.kind === 'history_boundary')?.related_record,
@@ -1662,7 +1662,9 @@ export function Wiki({ account, worldId, onAuthError }: {
       setResult({ key, view: latest })
       setStale(false)
       setSaveError('')
-      setNotice('Draft retained. Review the latest Wiki and preview again before saving. The save will recheck the current rules.')
+      setNotice(stop?.state === 'stale'
+        ? 'Wiki refreshed. Review the submitted draft before submitting it again.'
+        : 'Draft retained. Review the latest Wiki and preview again before saving. The save will recheck the current rules.')
     } catch (error) {
       if (!controller.signal.aborted && !onAuthError(error)) setSaveError('Could not refresh the Wiki. Your draft is still here.')
     } finally {

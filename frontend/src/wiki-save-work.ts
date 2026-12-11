@@ -75,7 +75,7 @@ export function interpretSaveWork(work: WikiSaveWork, options: { expectedReceipt
   } }
   if (work.state === 'stale') return { kind: 'stopped', stop: {
     state: 'stale',
-    message: reason || 'The Wiki changed during validation. Refresh the current records and review your draft before submitting again.',
+    message: reason || 'The Wiki changed during validation. Your submitted draft was retained.',
     receiptPending: work.receipt_pending === true,
   } }
   if (work.state === 'expired') return { kind: 'stopped', stop: {

@@ -205,6 +205,8 @@ test('a stale save checks its original receipt and resubmits the reviewed draft 
   await page.getByRole('button', { name: 'Refresh and keep draft', exact: true }).click()
   const submit = page.getByRole('button', { name: 'Submit reviewed draft', exact: true })
   await expect(submit).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('Wiki refreshed. Review the submitted draft before submitting it again.')
+  await expect(page.getByRole('alert')).not.toContainText('Refresh and review the submitted draft')
   expect(saves).toHaveLength(2)
   const last = page.waitForResponse(response => response.url().endsWith('/wiki/changes'))
   await submit.click()
