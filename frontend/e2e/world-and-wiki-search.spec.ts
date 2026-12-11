@@ -67,6 +67,7 @@ test('finds comparable world and article names and returns keyboard focus to the
   const facts = page.getByRole('complementary', { name: 'Article facts', exact: true })
   await expect(facts.getByRole('link', { name: 'Road ledger', exact: true })).toBeVisible()
   const returnButton = page.getByRole('button', { name: 'Return to search results', exact: true })
+  await expect(returnButton).toBeVisible()
   await returnButton.focus()
   await returnButton.press('Enter')
   await expect(input).toBeFocused()

@@ -289,7 +289,7 @@ export function WorldLibrary({
       )}
       {listLoading && <p className="muted" role="status">Loading worlds…</p>}
       {!listLoading && !listFailed && worlds.length === 0 && (
-        <p className="empty-state" role="status">{query ? 'No worlds match. Try part of the title or the world ID.' : 'No worlds yet. Create one to get started.'}</p>
+        <p className="empty-state" role="status">{query ? 'No worlds match your search. Try part of the title or the world ID.' : 'No worlds yet. Create one to get started.'}</p>
       )}
       {!listLoading && !listFailed && nextCursor && (
         <button className="button secondary load-more" onClick={() => void loadPage(nextCursor)}>Load more</button>

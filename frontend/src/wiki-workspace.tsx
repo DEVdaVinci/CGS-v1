@@ -309,14 +309,13 @@ export function WikiDirectory({ section, entries, currentId, disabled, hrefFor, 
   )
 }
 
-export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAuthError }: {
-  worldId: string; revision: number; disabled: boolean
+export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAuthError, previous, onRemember }: {
+  worldId: string; revision: number; disabled: boolean; previous: string; onRemember: (query: string) => void
   hrefFor: (entry: WikiEntry) => string
   onOpen: (entry: WikiEntry) => void; onAuthError: (error: unknown) => boolean
 }) {
   const [input, setInput] = useState('')
   const [query, setQuery] = useState('')
-  const [previous, setPrevious] = useState('')
   const [result, setResult] = useState<{ entries: WikiEntry[] } | { error: true } | null>(null)
   const field = useRef<HTMLInputElement>(null)
 
@@ -358,14 +357,14 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
       <div className="wiki-card-heading">
         <h2>Search results</h2>
         <button type="button" className="wiki-reference" onClick={() => {
-          setInput(''); setQuery(''); setPrevious(''); setResult(null); field.current?.focus()
+          setInput(''); setQuery(''); onRemember(''); setResult(null); field.current?.focus()
         }}>Clear</button>
       </div>
       {!result ? <p role="status" className="muted">Searching…</p>
         : 'error' in result ? <p role="alert" className="error-message">Search unavailable. Clear and try again.</p>
           : result.entries.length ? <><p className="visually-hidden" role="status">{result.entries.length} articles found.</p>
             <EntryList entries={result.entries} disabled={disabled} hrefFor={hrefFor}
-              onOpen={(entry) => { setPrevious(query); setInput(''); setQuery(''); onOpen(entry) }} /></>
+              onOpen={(entry) => { onRemember(query); setInput(''); setQuery(''); onOpen(entry) }} /></>
             : <p className="muted" role="status">No matching articles. Try part of a title, an alias, or the article ID.</p>}
     </section>}
   </div>

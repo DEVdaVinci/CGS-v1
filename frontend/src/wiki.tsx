@@ -1213,6 +1213,7 @@ export function Wiki({ account, worldId, onAuthError }: {
   const [attempt, setAttempt] = useState(() => readWikiAttempt(account.account_id, worldId))
   const [location, setLocation] = useState(() => attempt?.location ?? initialLocation())
   const [refresh, setRefresh] = useState(0)
+  const [returnToSearch, setReturnToSearch] = useState('')
   const [result, setResult] = useState<{ key: string; view?: WikiView; error?: 'unavailable' | 'connection' | 'reader' } | null>(null)
   const [editing, setEditing] = useState<WikiEdit | null>(null)
   const [saving, setSaving] = useState(false)
@@ -1695,6 +1696,7 @@ export function Wiki({ account, worldId, onAuthError }: {
               <p>{view.world_name}</p>
             </div>
             {view.can_edit && !view.viewpoint && <WikiSearch worldId={worldId} revision={refresh} disabled={navigationLocked} onAuthError={onAuthError}
+              previous={returnToSearch} onRemember={setReturnToSearch}
               hrefFor={(entry) => articleHref(entry, sectionFor(entry), at)} onOpen={(entry) => openArticle(entry, sectionFor(entry), at)} />}
             <div className="form-actions wiki-workspace-actions">
               {view.can_edit && <div className="wiki-mode" role="group" aria-label="Wiki mode">
