@@ -13,7 +13,7 @@ from cgs.worlds.wiki_views import (
     WikiSavedEvaluationView,
     WikiOperationalRepairPreviewView,
     WikiOperationalRepairHistoryView,
-    WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiHistoryEvidenceView, WikiGrantTemporalProofView, WikiWorkingHistoryView, WikiAuthorityEvidenceView, WikiAuthorityCatalogView, WikiResponseTemporalHistoryView, WikiResponsePreviewKeyView,
+    WikiChangeView, WikiGrantRepairView, WikiHomeView, WikiMapImageView, WikiMapUploadView, WikiRulePreviewView, WikiActorPreviewView, WikiStateAssessmentView, WikiPositionLessonDisclosureView, WikiActorPositionLessonView, WikiHistoryEvidenceView, WikiGrantTemporalProofView, WikiWorkingHistoryView, WikiAuthorityEvidenceView, WikiAuthorityCatalogView, WikiResponseTemporalHistoryView, WikiResponsePreviewKeyView,
     WikiEventDiscoveryView, WikiResponsePreviewView, WikiResponseHistoryView, WikiGrantHistoryView, WikiOperationalHistoryView, WikiRuleRevisionView, WikiRuleWorkView, WikiPreviewResultView, WikiSearchView, WikiView, WikiArtifactKnowledgeView, WikiGrantDisclosureView,
 )
 
@@ -43,6 +43,8 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/wiki/entries/<str:entry_id>", WikiView.as_view(), name="wiki-entry"),
     path("api/v1/worlds/<str:world_id>/wiki/changes", WikiChangeView.as_view(), name="wiki-change"),
     path("api/v1/worlds/<str:world_id>/wiki/state-assessments", WikiStateAssessmentView.as_view(), name="wiki-state-assessment"),
+    path("api/v1/worlds/<str:world_id>/wiki/state-assessments/position-disclosure", WikiPositionLessonDisclosureView.as_view(), name="wiki-position-lesson-disclosure"),
+    path("api/v1/worlds/<str:world_id>/wiki/actor-position-lessons/<str:actor_id>/<str:lesson_id>", WikiActorPositionLessonView.as_view(), name="wiki-actor-position-lesson"),
     path("api/v1/worlds/<str:world_id>/wiki/history-evidence", WikiHistoryEvidenceView.as_view(), name="wiki-history-evidence"),
     path("api/v1/worlds/<str:world_id>/wiki/grant-temporal-proofs/<str:proof_id>", WikiGrantTemporalProofView.as_view(), name="wiki-grant-temporal-proof"),
     path("api/v1/worlds/<str:world_id>/wiki/rule-work/<str:work_id>", WikiRuleWorkView.as_view(), name="wiki-rule-work"),

@@ -74,6 +74,32 @@ class WikiStateAssessmentView(CgsView):
             "preview_rule", data, data["source_edit"], _preview_key(request)))
 
 
+class WikiPositionLessonDisclosureView(CgsView):
+    def post(self, request, world_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        _author_query(request)
+        from .wiki_schema import PositionLessonDisclosureInput
+        from .wiki_position_knowledge import review_position_lesson
+        form = PositionLessonDisclosureInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        return Response(review_position_lesson(world_id, request.user.pk, **form.validated_data))
+
+
+class WikiActorPositionLessonView(CgsView):
+    def get(self, request, world_id, actor_id, lesson_id):
+        world_id = parse_id(world_id, "world_id")
+        wiki_access(world_id, request.user.pk)
+        require_compatible_reader(request)
+        from .wiki_schema import ActorPositionLessonQuery
+        from .wiki_position_knowledge import check_position_lesson
+        form = ActorPositionLessonQuery(data=request.query_params.dict())
+        form.is_valid(raise_exception=True)
+        return Response(check_position_lesson(world_id, request.user.pk,
+            parse_id(actor_id, "actor_id"), parse_id(lesson_id, "lesson_id"), **form.validated_data))
+
+
 class WikiGrantTemporalProofView(CgsView):
     def get(self, request, world_id, proof_id):
         world_id = parse_id(world_id, "world_id")

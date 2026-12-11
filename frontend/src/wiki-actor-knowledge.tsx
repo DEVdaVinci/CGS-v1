@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getActorReasonPage, type ActorReasonPage } from './wiki-api'
 import { ConditionalValues } from './wiki-conditional-values'
+import { ActorPositionLesson } from './wiki-position-knowledge'
 
 const moreReasons = 'More permitted reasons are available.'
 
@@ -284,7 +285,10 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
         {item.kind === 'temporal_assessment' && item.assessment && <>
           <TemporalConclusion assessment={item.assessment} entries={entries} fields={fields} />
           <p>{item.orders?.length ?? 0} ordering records and {item.coverages?.length ?? 0} coverage records disclosed.</p>
-          <TemporalEvidence orders={item.orders ?? []} coverages={item.coverages ?? []} occurrences={item.occurrences ?? []} entries={entries} fields={fields} />
+          <TemporalEvidence orders={item.orders ?? []} coverages={item.coverages ?? []} occurrences={item.occurrences ?? []}
+            positions={item.positions} entries={entries} fields={fields} />
+          {item.assessment.query.step_id && !item.author_only && <ActorPositionLesson worldId={worldId}
+            actor={article.entry.id} learnedBy={at ?? item.learned_at} lesson={item} entries={entries} fields={fields} />}
           {item.supersedes && <p><a href={'#wiki-record-' + item.supersedes}>Replaces the earlier temporal assessment</a></p>}
         </>}
         {item.kind === 'quest_award' && item.effective && <p>Effective from {item.effective.from_tick}{item.effective.until_tick === null ? '' : ' until ' + item.effective.until_tick}</p>}

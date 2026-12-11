@@ -7,6 +7,7 @@ import {
 } from './wiki-api'
 import { EntryPicker, ValueInput, formatFieldValue, readValue } from './wiki-forms'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
+import { PositionLessonForm } from './wiki-position-knowledge'
 
 type Props = {
   worldId: string; accountId: string; token: string; sourceEdit: number; entries: WikiEntry[]; fields: WikiField[];
@@ -311,9 +312,11 @@ function StateForm({ props }: { props: Props }) {
   const cacheKey = 'cgs.wiki-state.' + props.accountId + '.' + props.worldId
   const [last, setLast] = useState<Draft | undefined>(() => { try { return JSON.parse(sessionStorage.getItem(cacheKey) ?? 'null') ?? undefined } catch { return undefined } })
   const [label, setLabel] = useState('')
+  const [teaching, setTeaching] = useState(false)
   const [storageError, setStorageError] = useState('')
   function run(draft: Draft) {
     setLabel(draft.label)
+    setTeaching(false)
     void preview.run((key, signal) => previewWikiState(props.worldId, props.token, draft.source, [draft.question], key, signal), draft.key)
   }
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -347,7 +350,7 @@ function StateForm({ props }: { props: Props }) {
     setLast(undefined)
     setStorageError('')
   }
-  return <form className="wiki-form" onSubmit={submit} onChangeCapture={preview.reset}>
+  return <><form className="wiki-form" onSubmit={submit} onChangeCapture={() => { setTeaching(false); preview.reset() }}>
     <h5>Assess canonical state</h5><p>This read-only assessment covers the selected slot. It does not apply a change, spend resources or teach an actor.</p>
     {slot.controls}
     {slot.field?.many && <ValueInput key={slot.subject + slot.field.key + slot.qualifier} field={slot.field} entries={props.entries} entryId={slot.subject} name="member" label="Assessed member" />}
@@ -363,8 +366,14 @@ function StateForm({ props }: { props: Props }) {
         undetermined: 'Not determined',
       }[row.state] ?? row.state)}</strong></p>)}
       <p>Captured review {preview.result.source_edit} · Selected slot only. Earlier captures keep their original conclusions.</p>
+      {preview.result.work_id && props.onSave && <button type="button" className="button secondary"
+        onClick={() => setTeaching(true)} disabled={props.busy || teaching}>Review as actor lesson</button>}
     </section>}
   </form>
+    {teaching && preview.result?.work_id && props.onSave && <PositionLessonForm key={preview.result.work_id}
+      worldId={props.worldId} token={props.token} workId={preview.result.work_id} entries={props.entries} fields={props.fields}
+      busy={props.busy} onSave={props.onSave} onClose={() => setTeaching(false)} />}
+  </>
 }
 
 export function CanonicalHistoryPanel(props: Props) {

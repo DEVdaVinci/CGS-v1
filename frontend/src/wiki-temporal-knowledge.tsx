@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getTemporalDisclosures, previewTemporalDisclosure, type WikiArtifactKnowledge, type WikiDisclosureAssessment,
-  type WikiEntry, type WikiField, type WikiTemporalAssessment, type WikiTemporalDisclosure } from './wiki-api'
+  type WikiDisclosedPosition, type WikiEntry, type WikiField, type WikiTemporalAssessment, type WikiTemporalDisclosure } from './wiki-api'
 import { fieldName } from './wiki-forms'
 
 export type TemporalLessonFields = { source_kind: 'temporal_assessment'; source_id: string; temporal_snapshot_id: string;
@@ -25,17 +25,21 @@ export function TemporalConclusion({ assessment, entries, fields }: { assessment
       {assessment.qualifier_id && <> · {name(assessment.qualifier_id)}</>}
       {assessment.member_value !== null && <> · {typeof assessment.member_value === 'string' && entries.some(item => item.id === assessment.member_value)
         ? name(assessment.member_value) : String(assessment.member_value)}</>}
-      {' · At '}{assessment.query.name}</p>
+      {' · At '}{assessment.query.name}{assessment.query.step_name && <> · {assessment.query.step_name}</>}</p>
     <p>Captured conclusion: <strong>{conclusion}</strong></p>
   </div>
 }
 
-export function TemporalEvidence({ orders, coverages, occurrences, entries, fields }: {
+export function TemporalEvidence({ orders, coverages, occurrences, positions = [], entries, fields }: {
   orders: WikiTemporalDisclosure['disclosure']['orders']; coverages: WikiTemporalDisclosure['disclosure']['coverages'];
-  occurrences: WikiTemporalDisclosure['disclosure']['occurrences']; entries: WikiEntry[]; fields: WikiField[]
+  occurrences: WikiTemporalDisclosure['disclosure']['occurrences']; positions?: WikiDisclosedPosition[]; entries: WikiEntry[]; fields: WikiField[]
 }) {
   const name = (id: string) => entries.find(item => item.id === id)?.name ?? 'Recorded entry'
-  const occurrence = (id: string | null) => occurrences.find(item => item.id === id)?.name ?? 'Recorded occurrence'
+  const occurrence = (id: string | null, stepId?: string | null) => {
+    const event = occurrences.find(item => item.id === id)?.name ?? 'Recorded occurrence'
+    const step = positions.find(position => position.event_id === id && position.step_id === stepId)
+    return step ? event + ' · ' + step.name : event
+  }
   return <div aria-label="Disclosed temporal support">
     {!orders.length && !coverages.length ? <p>No ordering or coverage support disclosed.</p> : <>
       <ul>{orders.map(row => <li key={row.id}>{occurrence(row.before_id)} before {occurrence(row.after_id)} · Source {name(row.source_id)}</li>)}</ul>
@@ -44,8 +48,8 @@ export function TemporalEvidence({ orders, coverages, occurrences, entries, fiel
         {row.qualifier_id && <> · {name(row.qualifier_id)}</>}
         {row.selection === 'collection' ? ' · Whole collection' : row.member_value === null ? ' · This slot'
           : ' · Member ' + (entries.some(item => item.id === row.member_value) ? name(String(row.member_value)) : String(row.member_value))}
-        {' · From '}{row.from_tick === null ? occurrence(row.from_event_id) : 'time ' + row.from_tick}
-        {' through '}{row.through_tick === null ? occurrence(row.through_event_id) : 'time ' + row.through_tick}
+        {' · From '}{row.from_tick === null ? occurrence(row.from_event_id, row.from_step_id) : 'time ' + row.from_tick}
+        {' through '}{row.through_tick === null ? occurrence(row.through_event_id, row.through_step_id) : 'time ' + row.through_tick}
         {' · Initial state '}{row.initial_state_complete ? 'accounted for' : 'not certified'} · Source {name(row.source_id)}</li>)}</ul>
       <p className="muted">A history scope does not supply undisclosed initial members or producers.</p>
     </>}

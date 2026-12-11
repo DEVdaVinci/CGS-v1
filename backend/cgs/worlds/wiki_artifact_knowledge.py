@@ -3,12 +3,14 @@ from copy import deepcopy
 import json
 
 from django.db.models import BooleanField, F, Func, Q
+from django.db.models.fields.json import KeyTransform
 from cgs.api import resource_unavailable
 from .models import (WikiArtifactObservation, WikiAssertion, WikiEntry, WikiEvent,
                      WikiQuestAward, WikiRuleFamily, WikiRuleRevision)
 from .wiki import entry_for, reject
 from .wiki_operational_rules import entry_kinds
 from .wiki_schema import ACTORS, ENTITY_KINDS
+from .wiki_position_knowledge import POSITION_LESSON, POSITION_LESSON_PROFILE
 from .wiki_work_budget import charge_nodes
 from .wiki_unit_knowledge import UNIT_RATE_LESSON, UNIT_RATE_PROFILE
 
@@ -111,6 +113,10 @@ def record_artifact_observation(wiki, command, account_id):
         from .wiki_effective_property import prepare_effective_property_lesson
         revision, snapshot, refs = prepare_effective_property_lesson(wiki, command, account_id)
         format_version = 6
+    elif command["source_kind"] == "named_position_assessment":
+        from .wiki_position_knowledge import prepare_position_lesson
+        snapshot, refs = prepare_position_lesson(wiki, observer, command, account_id)
+        format_version = POSITION_LESSON
     elif command["source_kind"] == "temporal_assessment":
         from .wiki_temporal_knowledge import prepare_temporal_lesson
         temporal_evaluation, snapshot, refs = prepare_temporal_lesson(wiki, observer, command)
@@ -155,6 +161,9 @@ class VisibleArtifactReferences(Func):
 
 
 def permitted_artifact_sources(query):
+    position_refs = KeyTransform("visibility_refs", KeyTransform("_audit", "snapshot"))
+    query = query.alias(_position_visibility=VisibleArtifactReferences(position_refs, F("observer__wiki_id"))).filter(
+        ~Q(format_version=POSITION_LESSON) | Q(_position_visibility=True))
     return query.filter(Q(property_value__isnull=True) | Q(property_value__author_only=False,
         property_value__subject__author_only=False, property_value__property__author_only=False,
         property_value__subject__wiki_id=F("observer__wiki_id"), property_value__property__wiki_id=F("observer__wiki_id")))
@@ -177,7 +186,7 @@ def artifact_visible(row, available):
 
 
 def public_artifact(row, known_ids=()):
-    if (row.format_version not in (1, 2, 3, 4, 5, 6, UNIT_RATE_LESSON) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
+    if (row.format_version not in (1, 2, 3, 4, 5, 6, UNIT_RATE_LESSON, POSITION_LESSON) or row.format_version == 2 and row.snapshot.get("kind") != "grant_assessment"
             or row.format_version == 3 and (not row.property_value_id or row.snapshot.get("kind") != "property_reading")
             or row.format_version == 4 and (not row.temporal_evaluation_id or row.snapshot.get("kind") != "temporal_assessment"
                 or row.snapshot.get("profile") != "cgs.captured-temporal-state-lesson.v1")
@@ -186,6 +195,8 @@ def public_artifact(row, known_ids=()):
             or row.format_version == 6 and (not row.definition_revision_id
                 or row.snapshot.get("kind") != "effective_property_assessment"
                 or row.snapshot.get("profile") != "cgs.captured-effective-property.v1")
+            or row.format_version == POSITION_LESSON and (not row.snapshot.get("_audit", {}).get("work")
+                or row.snapshot.get("kind") != "temporal_assessment" or row.snapshot.get("profile") != POSITION_LESSON_PROFILE)
             or row.format_version == UNIT_RATE_LESSON and (not row.unit_conversion_revision_id
                 or row.snapshot.get("kind") != "unit_conversion" or row.snapshot.get("profile") != UNIT_RATE_PROFILE)):
         return {"id": str(row.pk), "kind": "unsupported_artifact", "learned_at": row.learned_at}
@@ -207,7 +218,7 @@ def describe_artifact(row, *, author=False, known_ids=()):
         definition = data.pop("definition")
         data.update(entry=definition["entry"], purpose=definition["purpose"], roles=definition["roles"])
     if author:
-        data.update(source_id=str(row.definition_revision_id or row.quest_award_id or row.ability_grant_id or row.property_value_id or row.temporal_evaluation_id or row.unit_conversion_revision_id), source_edit=row.source_edit,
+        data.update(source_id=str(row.definition_revision_id or row.quest_award_id or row.ability_grant_id or row.property_value_id or row.temporal_evaluation_id or row.unit_conversion_revision_id or row.snapshot.get("_audit", {}).get("work")), source_edit=row.source_edit,
             learning_source_id=str(row.learning_source_id) if row.learning_source_id else None, author_only=row.author_only)
     return data
 
@@ -215,13 +226,13 @@ def describe_artifact(row, *, author=False, known_ids=()):
 def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100):
     """Project a bounded metadata page without transferring stored expression trees."""
     fields = ("id", "format_version", "learned_at", "learning_note", "learning_source_id", "author_only",
-        "source_edit", "definition_revision_id", "quest_award_id", "ability_grant_id", "property_value_id", "temporal_evaluation_id", "unit_conversion_revision_id", "snapshot__kind", "snapshot__revision",
+        "source_edit", "definition_revision_id", "quest_award_id", "ability_grant_id", "property_value_id", "temporal_evaluation_id", "unit_conversion_revision_id", "snapshot___audit__work", "snapshot__kind", "snapshot__revision",
         "snapshot__definition__entry", "snapshot__definition__purpose", "snapshot__definition__roles",
         "snapshot__holder", "snapshot__ability", "snapshot__issuer", "snapshot__effective", "snapshot__grant",
         "snapshot__acquired_at", "snapshot__ended_at", "snapshot__assessment_tick", "snapshot__acquisition",
         "snapshot__retention", "snapshot__status", "snapshot__reason", "snapshot__supersedes",
         "snapshot__subject", "snapshot__property", "snapshot__value", "snapshot__about_tick", "snapshot__state",
-        "snapshot__profile", "snapshot__lineage", "snapshot__rate", "snapshot__assessment", "snapshot__orders", "snapshot__coverages", "snapshot__occurrences",
+        "snapshot__profile", "snapshot__lineage", "snapshot__rate", "snapshot__assessment", "snapshot__orders", "snapshot__coverages", "snapshot__occurrences", "snapshot__positions",
         "snapshot__definition__expression__bindings__stimulus__value__ref__id")
     if not author:
         query = permitted_artifact_sources(query.filter(author_only=False)).alias(_visible_refs=VisibleArtifactReferences(F("public_refs"), F("observer__wiki_id"))).filter(_visible_refs=True)
@@ -239,6 +250,8 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
                 and row["snapshot__profile"] == "cgs.captured-authority-definition-lesson.v1") or (
                 row["format_version"] == 6 and row["definition_revision_id"] and row["snapshot__kind"] == "effective_property_assessment"
                 and row["snapshot__profile"] == "cgs.captured-effective-property.v1") or (
+                row["format_version"] == POSITION_LESSON and row["snapshot___audit__work"]
+                and row["snapshot__kind"] == "temporal_assessment" and row["snapshot__profile"] == POSITION_LESSON_PROFILE) or (
                 row["format_version"] == UNIT_RATE_LESSON and row["unit_conversion_revision_id"]
                 and row["snapshot__kind"] == "unit_conversion" and row["snapshot__profile"] == UNIT_RATE_PROFILE) else "unsupported_artifact"}
         if data["kind"] == "definition_revision":
@@ -259,11 +272,13 @@ def artifact_metadata(query, *, author=False, available=(), offset=0, limit=100)
             data.update({key: row["snapshot__" + key] for key in ("subject", "property", "value", "about_tick", "profile", "state")})
         elif data["kind"] == "temporal_assessment":
             data.update({key: row["snapshot__" + key] for key in ("profile", "assessment", "orders", "coverages", "occurrences", "supersedes")})
+            if row["format_version"] == POSITION_LESSON:
+                data["positions"] = row["snapshot__positions"]
         elif data["kind"] == "unit_conversion":
             data.update(profile=row["snapshot__profile"], rate=row["snapshot__rate"])
         source = str(row["learning_source_id"]) if row["learning_source_id"] else None
         if author:
-            data.update(source_id=str(row["definition_revision_id"] or row["quest_award_id"] or row["ability_grant_id"] or row["property_value_id"] or row["temporal_evaluation_id"] or row["unit_conversion_revision_id"]), source_edit=row["source_edit"],
+            data.update(source_id=str(row["definition_revision_id"] or row["quest_award_id"] or row["ability_grant_id"] or row["property_value_id"] or row["temporal_evaluation_id"] or row["unit_conversion_revision_id"] or row["snapshot___audit__work"]), source_edit=row["source_edit"],
                 learning_source_id=source, author_only=row["author_only"])
         elif source in available:
             data["learning_source_id"] = source

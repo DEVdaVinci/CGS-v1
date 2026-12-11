@@ -5,6 +5,7 @@ import json
 from uuid import NAMESPACE_URL, uuid5
 
 from .wiki_temporal_knowledge import ACTOR_TEMPORAL_PROFILE, TEMPORAL_LESSON_PROFILE
+from .wiki_position_knowledge import POSITION_LESSON_PROFILE
 from .wiki_work_budget import charge_nodes
 
 
@@ -51,7 +52,8 @@ def known_occurrences(actor, learned_by, *, offset=0, captured_at=None):
 
 def _question(assessment):
     return (assessment["subject"]["id"], assessment["field"], assessment["qualifier_id"],
-            json.dumps(assessment["member_value"], sort_keys=True), assessment["query"]["kind"], assessment["query"]["id"])
+            json.dumps(assessment["member_value"], sort_keys=True), assessment["query"]["kind"], assessment["query"]["id"],
+            assessment["query"].get("step_id"))
 
 
 def disclosed_temporal_state(packets, question):
@@ -59,7 +61,7 @@ def disclosed_temporal_state(packets, question):
     matching = {}
     for packet in packets:
         charge_nodes()
-        if (packet.get("kind") == "temporal_assessment" and packet.get("profile") == TEMPORAL_LESSON_PROFILE
+        if (packet.get("kind") == "temporal_assessment" and packet.get("profile") in (TEMPORAL_LESSON_PROFILE, POSITION_LESSON_PROFILE)
                 and _question(packet["assessment"]) == _question(question)):
             matching[packet["id"]] = packet
     replaced = {packet["supersedes"] for packet in matching.values() if packet.get("supersedes")}

@@ -33,7 +33,8 @@ def require_history_runtime(command):
     authority_fence = require_authority_runtime(command)
     enabled = getattr(settings, "WIKI_SYMBOLIC_HISTORY_WRITES", False)
     if not enabled:
-        if command["op"] in HISTORY_OPERATIONS:
+        if command["op"] in HISTORY_OPERATIONS or (
+                command["op"] == "record_artifact_observation" and command.get("source_kind") == "named_position_assessment"):
             raise CgsError(503, "HISTORY_AUTHORING_UNAVAILABLE", "Canonical history authoring requires the compatible deployment and retired server credentials.")
         return
     try:

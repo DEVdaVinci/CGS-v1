@@ -1179,11 +1179,22 @@ class TemporalDisclosureInput(StrictSerializer):
     coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
 
 
+class PositionLessonDisclosureInput(StrictSerializer):
+    work_id = WikiRef()
+    position_question = serializers.IntegerField(min_value=0, max_value=7)
+    order_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+    coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+
+
+class ActorPositionLessonQuery(StrictSerializer):
+    learned_by = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+
+
 class RecordArtifactObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_artifact_observation",))
     observer_id = WikiRef()
     source_kind = serializers.ChoiceField(choices=("definition_revision", "authority_definition", "quest_award", "grant_assessment",
-        "property_value", "temporal_assessment", "effective_property_assessment", "unit_conversion_revision"))
+        "property_value", "temporal_assessment", "effective_property_assessment", "unit_conversion_revision", "named_position_assessment"))
     source_id = WikiRef()
     learned_at = ExactClock()
     learning_source_id = WikiRef(required=False, allow_null=True)
@@ -1199,9 +1210,20 @@ class RecordArtifactObservation(StrictSerializer):
     temporal_question_id = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     disclosed_order_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
     disclosed_coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
+    position_question = serializers.IntegerField(min_value=0, max_value=7, required=False)
 
     def validate(self, attrs):
         temporal_fields = ("temporal_snapshot_id", "temporal_question_id", "disclosed_order_ids", "disclosed_coverage_ids")
+        if attrs["source_kind"] == "named_position_assessment":
+            if any(key not in attrs for key in ("position_question", "disclosure_digest")) or any(
+                    key in attrs for key in ("temporal_snapshot_id", "temporal_question_id", "assessment_tick",
+                                             "about_tick", "property_subject_id")):
+                raise serializers.ValidationError("Review the exact captured named position before teaching it.")
+            attrs.setdefault("disclosed_order_ids", [])
+            attrs.setdefault("disclosed_coverage_ids", [])
+            return attrs
+        if "position_question" in attrs:
+            raise serializers.ValidationError("A named position question applies only to a named-position lesson.")
         if attrs["source_kind"] == "effective_property_assessment":
             if (any(key not in attrs for key in ("property_subject_id", "about_tick", "disclosure_digest"))
                     or any(key in attrs for key in (*temporal_fields, "assessment_tick", "supersedes"))):

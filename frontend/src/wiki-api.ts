@@ -617,7 +617,7 @@ export type WikiCommand =
   | { op: 'deliver_signal'; capture_id: string; link_id: string; learned_at: number; observer_id: string; transport: SignalTransport }
   | { op: 'record_position'; subject_id: string; tick: number; place_id: string; point_id: string; source_id: string; occurrence_id?: string }
   | WikiCanonicalCommand
-  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment' | 'unit_conversion_revision'; source_id: string; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
+  | { op: 'record_artifact_observation'; observer_id: string; source_kind: 'definition_revision' | 'authority_definition' | 'quest_award' | 'grant_assessment' | 'property_value' | 'temporal_assessment' | 'effective_property_assessment' | 'unit_conversion_revision' | 'named_position_assessment'; source_id: string; position_question?: number; learned_at: number; learning_note: string; learning_source_id: string | null; author_only: boolean; property_subject_id?: string;
       temporal_snapshot_id?: string; temporal_question_id?: string; disclosed_order_ids?: string[]; disclosed_coverage_ids?: string[];
       assessment_tick?: number; about_tick?: number; disclosure_digest?: string; supersedes?: string | null }
   | { op: 'rebuild_analysis_indexes'; work_id?: string | null; lease_generation?: number | null }
@@ -821,16 +821,18 @@ export type WikiArtifactKnowledge = { id: string; kind: 'definition_revision' | 
   effective?: { from_tick: number; until_tick: number | null }; grant?: string; acquired_at?: number; ended_at?: number | null;
   assessment_tick?: number; acquisition?: string; retention?: string; status?: string; reason?: string; supersedes?: string | null;
   subject?: { id: string; kind: string }; property?: string; value?: WikiRuleValue; about_tick?: number; stimulus?: string; state?: string;
-  assessment?: WikiTemporalAssessment; orders?: WikiDisclosedOrder[]; coverages?: WikiDisclosedCoverage[]; occurrences?: WikiDisclosedOccurrence[] }
+  assessment?: WikiTemporalAssessment; orders?: WikiDisclosedOrder[]; coverages?: WikiDisclosedCoverage[]; occurrences?: WikiDisclosedOccurrence[];
+  positions?: WikiDisclosedPosition[] }
 export type WikiDisclosedOccurrence = { id: string; name: string }
+export type WikiDisclosedPosition = { event_id: string; step_id: string; name: string }
 export type WikiTemporalQuestion = { id: string; subject: { id: string; kind: string }; field: string; qualifier_id: string | null;
-  member_value: WikiValue | null; query: { kind: 'occurrence'; id: string; name: string } }
+  member_value: WikiValue | null; query: { kind: 'occurrence'; id: string; name: string; step_id?: string; step_name?: string } }
 export type WikiTemporalAssessment = Omit<WikiTemporalQuestion, 'id'> & {
   state: 'value' | 'absent' | 'undetermined' | 'conflict' | 'conditional_conflict'; value: WikiRuleValue | null }
 export type WikiDisclosedOrder = { id: string; before_id: string; after_id: string; source_id: string; basis: string; active: true }
 export type WikiDisclosedCoverage = { id: string; entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null;
   selection: 'slot' | 'collection'; initial_state_complete: boolean; from_tick: number | null; from_event_id: string | null;
-  through_tick: number | null; through_event_id: string | null; scope: 'all_producers'; source_id: string; basis: string; active: true }
+  through_tick: number | null; through_event_id: string | null; from_step_id?: string | null; through_step_id?: string | null; scope: 'all_producers'; source_id: string; basis: string; active: true }
 export type WikiTemporalDisclosure = { kind: 'temporal_assessment_disclosure'; version: 1; source_edit: number; digest: string; requires_author_only: boolean;
   disclosure: { kind: 'temporal_assessment'; profile: string; assessment: WikiTemporalAssessment; orders: WikiDisclosedOrder[];
     coverages: WikiDisclosedCoverage[]; occurrences: WikiDisclosedOccurrence[] };
@@ -861,13 +863,30 @@ export function getHistoryEvidence<T = WikiHistoryRecord>(worldId: string, kind:
     { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }
 export type WikiStateQuestion = { entry_id: string; field: string; qualifier_id: string | null; member_value: WikiValue | null; query: WikiHistoryPosition }
-export type WikiStateResult = { kind: 'canonical_slot_states'; version: 1; source_edit: number; computation: 'complete';
+export type WikiStateResult = { kind: 'canonical_slot_states'; version: 1; source_edit: number; computation: 'complete'; work_id?: string;
   slots: { state: string; value: { value: WikiValue; unit: string | null } | null; evidence: string[] }[]; capture: unknown }
 export function previewWikiState(worldId: string, token: string, sourceEdit: number, questions: WikiStateQuestion[], key: string, signal?: AbortSignal) {
   return request<PreviewReply<WikiStateResult>>(wikiPath(worldId) + '/state-assessments', { method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'Idempotency-Key': key },
     body: JSON.stringify({ kind: 'state_assessment', version: 1, source_edit: sourceEdit, questions }) })
 }
+export type WikiPositionDisclosure = Omit<WikiTemporalDisclosure, 'kind' | 'disclosure' | 'support_options'> & {
+  kind: 'named_position_disclosure'
+  disclosure: WikiTemporalDisclosure['disclosure'] & { positions: WikiDisclosedPosition[] }
+  support_options: WikiTemporalDisclosure['support_options'] & { positions: WikiDisclosedPosition[] }
+}
+export type WikiActorNamedPosition = { kind: 'actor_named_position_state'; version: 1; actor: string; learned_by: number;
+  assessment: WikiTemporalAssessment; coverage: 'complete' | 'partial'; evidence: { id: string; kind: 'artifact_observation' }[] }
+export function reviewNamedPositionLesson(worldId: string, token: string, workId: string, orders: string[], coverages: string[], signal?: AbortSignal) {
+  return request<WikiPositionDisclosure>(wikiPath(worldId) + '/state-assessments/position-disclosure', { method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+    body: JSON.stringify({ work_id: workId, position_question: 0, order_ids: orders, coverage_ids: coverages }) })
+}
+export function checkNamedPositionLesson(worldId: string, actor: string, lesson: string, learnedBy: number, signal?: AbortSignal) {
+  return request<WikiActorNamedPosition>(wikiPath(worldId) + '/actor-position-lessons/' + encodeURIComponent(actor) + '/'
+    + encodeURIComponent(lesson) + '?' + new URLSearchParams({ learned_by: String(learnedBy) }), { signal })
+}
+
 export type WikiDisclosureAssessment = { id: string; source_edit: number; status: string; snapshots: { id: string; questions: WikiTemporalQuestion[] }[] }
 export function getTemporalDisclosures(worldId: string, subject: string, offset: number, signal: AbortSignal) {
   return request<{ assessments: WikiDisclosureAssessment[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/artifact-disclosures?'

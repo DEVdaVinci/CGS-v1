@@ -233,7 +233,11 @@ def preview_result(world_id, account_id, work_id, *, historical=False, replay_pr
                 conflict_revision=error.get("conflict_revision"))
         if work.state == "complete":
             field = "outputs__public" if work.control_actor_scope else "outputs"
-            return WikiRuleWorkChunk.objects.values_list(field, flat=True).get(work=work, position=0)
+            result = WikiRuleWorkChunk.objects.values_list(field, flat=True).get(work=work, position=0)
+            if result.get("kind") == "canonical_slot_states" and any(
+                    row["slot"]["query"].get("step_id") for row in result["slots"]):
+                return {**result, "work_id": str(work.pk)}
+            return result
         return describe_preview(work)
 
 

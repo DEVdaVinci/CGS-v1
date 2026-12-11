@@ -1180,14 +1180,19 @@ class WikiArtifactObservation(CreatedRecord):
     class Meta:
         indexes = [models.Index(fields=["observer", "learned_at", "id"], name="wiki_artifact_knowledge")]
         constraints = [models.CheckConstraint(condition=(
-            (Q(unit_conversion_revision__isnull=True) & ~Q(format_version=7) & (
+            (Q(unit_conversion_revision__isnull=True) & ~Q(format_version__in=(7, 8)) & (
                 Q(definition_revision__isnull=False, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)
                 | Q(definition_revision__isnull=True, quest_award__isnull=False, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)
                 | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=False, property_value__isnull=True, temporal_evaluation__isnull=True)
                 | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=False, temporal_evaluation__isnull=True)
                 | Q(definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=False)
-            )) | Q(format_version=7, unit_conversion_revision__isnull=False, definition_revision__isnull=True,
-                quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)), name="wiki_artifact_one_source"),
+            )) | Q(format_version=7, unit_conversion_revision__isnull=False,
+                definition_revision__isnull=True, quest_award__isnull=True, ability_grant__isnull=True, property_value__isnull=True,
+                temporal_evaluation__isnull=True) | Q(format_version=8, snapshot__kind="temporal_assessment",
+                snapshot__profile="cgs.captured-temporal-state-lesson.v2", snapshot__has_key="_audit",
+                snapshot___audit__has_keys=("work", "source_edit", "question", "disclosure_digest", "visibility_refs"),
+                unit_conversion_revision__isnull=True, definition_revision__isnull=True, quest_award__isnull=True,
+                ability_grant__isnull=True, property_value__isnull=True, temporal_evaluation__isnull=True)), name="wiki_artifact_one_source"),
             models.CheckConstraint(condition=Q(format_version__gte=1), name="wiki_artifact_format_positive")]
 
 
