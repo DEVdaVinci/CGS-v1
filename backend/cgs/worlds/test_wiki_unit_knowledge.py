@@ -133,14 +133,15 @@ class UnitConversionKnowledgeTests(TransactionTestCase):
         self.assert_missing(self.preview(), "UNIT_CONVERSION_MISSING")
 
         first = self.teach(self.rate)
-        self.teach(self.rate)
+        duplicate = self.teach(self.rate)
         one = self.preview()
         self.assertTrue(one["effects"], one)
         self.assertEqual(one["effects"][0]["arguments"]["after"]["decimal"], "13")
         separate = self.teach(self.save_rate(numerator="3"))
         result = self.preview()
         self.assert_missing(result, "UNIT_CONVERSION_CONFLICT")
-        self.assertTrue({first, separate} <= {ref["id"] for ref in result["visible_dependencies"]})
+        cited = {ref["id"] for ref in result["visible_dependencies"]}
+        self.assertEqual(cited & {first, duplicate, separate}, {min(first, duplicate), separate})
         self.assertNotIn(private_source, str(result))
 
     def test_downgrade_and_legacy_writer_preserve_existing_artifacts(self):

@@ -2,11 +2,12 @@
 from copy import deepcopy
 import json
 
-from django.db.models import BooleanField, F, Func, Q
-from django.db.models.fields.json import KeyTransform
+from django.db.models import BooleanField, Case, Exists, F, Func, OuterRef, Q, UUIDField, When
+from django.db.models.functions import Cast
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from cgs.api import resource_unavailable
 from .models import (WikiArtifactObservation, WikiAssertion, WikiEntry, WikiEvent,
-                     WikiQuestAward, WikiRuleFamily, WikiRuleRevision)
+                     WikiQuestAward, WikiRuleFamily, WikiRuleRevision, WikiUnitDeclarationRevision)
 from .wiki import entry_for, reject
 from .wiki_operational_rules import entry_kinds
 from .wiki_schema import ACTORS, ENTITY_KINDS
@@ -163,8 +164,16 @@ class VisibleArtifactReferences(Func):
 
 def permitted_artifact_sources(query):
     position_refs = KeyTransform("visibility_refs", KeyTransform("_audit", "snapshot"))
-    query = query.alias(_position_visibility=VisibleArtifactReferences(position_refs, F("observer__wiki_id"))).filter(
-        ~Q(format_version=POSITION_LESSON) | Q(_position_visibility=True))
+    unit_version = KeyTextTransform("unit_version", KeyTransform("value", KeyTransform("assessment", "snapshot")))
+    visible_unit = WikiUnitDeclarationRevision.objects.filter(pk=OuterRef("_position_unit_id"),
+        author_only=False, declaration__author_only=False, declaration__entry__wiki_id=OuterRef("observer__wiki_id"),
+        declaration__field="unit")
+    uuid_text = r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    query = query.alias(_position_visibility=VisibleArtifactReferences(position_refs, F("observer__wiki_id")),
+        _position_unit_version=unit_version).alias(_position_unit_id=Case(
+            When(_position_unit_version__regex=uuid_text, then=Cast(F("_position_unit_version"), UUIDField())),
+            output_field=UUIDField())).filter(~Q(format_version=POSITION_LESSON) | (Q(_position_visibility=True) &
+                (Q(_position_unit_version__isnull=True) | Q(Exists(visible_unit)))))
     return query.filter(Q(property_value__isnull=True) | Q(property_value__author_only=False,
         property_value__subject__author_only=False, property_value__property__author_only=False,
         property_value__subject__wiki_id=F("observer__wiki_id"), property_value__property__wiki_id=F("observer__wiki_id")))

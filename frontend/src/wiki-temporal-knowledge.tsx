@@ -15,8 +15,8 @@ export function TemporalConclusion({ assessment, entries, fields }: { assessment
   const name = (id: string) => entries.find(item => item.id === id)?.name ?? 'Recorded entry'
   const value = assessment.value
   const conclusion = assessment.state === 'value' && value
-    ? value.kind === 'ref' ? name(value.ref!.id) : value.kind === 'quantity' ? value.decimal + ' ' + (value.unit === 'rating_level'
-      ? 'rating levels' : entries.find(item => item.id === value.unit)?.name ?? value.unit) : String(value.value)
+    ? value.kind === 'ref' ? name(value.ref!.id) : value.kind === 'quantity' ? value.decimal + ' ' + (value.unit_label ?? (value.unit === 'rating_level'
+      ? 'rating levels' : entries.find(item => item.id === value.unit)?.name ?? value.unit)) : String(value.value)
     : assessment.state === 'absent' ? 'Established absent for this exact question'
       : assessment.state === 'conflict' ? 'Conflicting evidence' : assessment.state === 'conditional_conflict'
         ? 'Conflicting in some possible histories' : 'Not determined'

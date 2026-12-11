@@ -6,7 +6,7 @@ from django.db import transaction
 
 from cgs.api import CgsError, resource_unavailable
 from .drafts import _scoped_read
-from .models import WikiArtifactObservation, WikiEntry, WikiRuleWorkChunk, WikiWorld
+from .models import WikiArtifactObservation, WikiEntry, WikiRuleWorkChunk, WikiUnitDeclarationRevision, WikiWorld
 from .services import digest_json
 from .wiki import can_edit, reject, wiki_access
 from .wiki_schema import ACTORS, FIELDS
@@ -24,7 +24,8 @@ _COMPLETED_STATE_CAPTURE = "canonical_slot_states_capture"
 def _slot_conclusion(capture, row, event, step):
     from .wiki_operational_rules import field_type
     from .wiki_temporal_expressions import _atom
-    from .wiki_expressions import InvalidExpression
+    from .wiki_expressions import InvalidExpression, UNRESOLVED_UNIT
+    from .wiki_unit_declarations import authored_unit_field
 
     slot = row["slot"]
     field, subject = slot["field"], slot["entry_id"]
@@ -36,15 +37,36 @@ def _slot_conclusion(capture, row, event, step):
     if result["state"] != "value":
         return result
     packet = row["value"]
-    if not isinstance(packet, dict) or "value" not in packet or "unit_pins" in packet:
-        raise ValueError("This measured reading needs its compatible captured-unit disclosure.")
-    qualifier = ("ref", FIELDS[field].qualifier_kind) if slot["qualifier_id"] else None
-    try:
-        kind = field_type(subject_kind, field, qualifier, FIELDS[field].many)
-    except InvalidExpression as error:
-        raise ValueError("Choose a temporal slot supported by the typed disclosure provider.") from error
-    result["value"] = _atom(packet, kind)
+    if not isinstance(packet, dict) or "value" not in packet:
+        raise ValueError("Choose an exact typed measurement or scalar state.")
+    qualifier_id = slot["qualifier_id"]
+    if authored_unit_field(field):
+        if not qualifier_id or not packet.get("unit_pins"):
+            raise ValueError("Retain the exact captured unit for this measured reading.")
+        kind = ("quantity", qualifier_id)
+    else:
+        qualifier = ("ref", FIELDS[field].qualifier_kind) if qualifier_id else None
+        try:
+            kind = field_type(subject_kind, field, qualifier, FIELDS[field].many)
+        except InvalidExpression as error:
+            raise ValueError("Choose a temporal slot supported by the typed disclosure provider.") from error
+    atom = _atom(packet, kind)
+    if atom == UNRESOLVED_UNIT:
+        raise ValueError("The captured unit is unresolved. Review an exact intrinsic or declared unit before teaching this quantity.")
+    result["value"] = atom
     return result
+
+
+def _unit_visibility(wiki, value, source_edit):
+    """Validate a named measurement's immutable version and keep its proof private."""
+    if value is None or not value.get("unit_version"):
+        return [], False
+    unit = WikiUnitDeclarationRevision.objects.filter(pk=value["unit_version"], declaration__entry_id=value["unit"],
+        declaration__entry__wiki=wiki, declaration__field="unit").select_related("declaration").first()
+    if unit is None or (unit.source_edit is not None and unit.source_edit > source_edit) or unit.label != value.get("unit_label"):
+        raise ValueError("Retain the exact captured unit version and label before teaching this quantity.")
+    citation = unit.snapshot.get("citation_id")
+    return [citation] if citation else [], unit.author_only or unit.declaration.author_only
 
 
 def _inventory(capture):
@@ -127,7 +149,8 @@ def _packet(wiki, account_id, work_id, question, order_ids, coverage_ids):
         for event_id, step_id in sorted(visible_positions)]
     refs = _disclosure_refs(public)
     # Authorization anchors never become taught Source references.
-    visibility = sorted({positions[key]["source_id"] for key in visible_positions})
+    unit_refs, unit_protected = _unit_visibility(wiki, public["assessment"]["value"], record.work.source_edit)
+    visibility = sorted({positions[key]["source_id"] for key in visible_positions} | set(unit_refs))
     identities = set(refs) | set(visibility)
     found = dict((str(key), protected) for key, protected in WikiEntry.objects.filter(wiki=wiki, pk__in=identities)
         .values_list("pk", "author_only"))
@@ -140,7 +163,7 @@ def _packet(wiki, account_id, work_id, question, order_ids, coverage_ids):
                    for identity, chosen in sorted(records.items())] for key, records in support.items()}
     options["occurrences"] = [{"id": identity, "name": name} for identity, name in sorted(labels.items())]
     options["positions"] = available_positions
-    return record.work, public, refs, visibility, any(found.values()), options
+    return record.work, public, refs, visibility, unit_protected or any(found.values()), options
 
 
 def _review(wiki, account_id, work_id, question, order_ids, coverage_ids):

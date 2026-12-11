@@ -27,10 +27,10 @@ class NamedPositionKnowledgeTests(TransactionTestCase):
     step = positions.OccurrencePersistenceTests.step
     declaration = positions.OccurrencePersistenceTests.declaration
 
-    def preview(self, occurrence, step):
+    def preview(self, occurrence, step, *, field="status", qualifier=None):
         result = self.browser.post(self.path + "/state-assessments", {
             "kind": "state_assessment", "version": 1, "source_edit": self.edit, "questions": [{
-                "entry_id": self.door, "field": "status", "qualifier_id": None, "member_value": None,
+                "entry_id": self.door, "field": field, "qualifier_id": qualifier, "member_value": None,
                 "query": {"kind": "event_step", "event_id": occurrence, "step_id": step},
             }]}, content_type="application/json", headers={"X-CSRFToken": self.token, "Idempotency-Key": str(uuid4())})
         self.assertEqual(result.status_code, 200, result.json())
