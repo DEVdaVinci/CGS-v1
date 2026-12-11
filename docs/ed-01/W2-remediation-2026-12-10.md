@@ -745,3 +745,59 @@ deletion fault and retained a pending intent. Restarting the ordinary
 worker removed the expired unreferenced bytes and kept two saved maps,
 which reopened with their original exact bytes. The fixture advanced the
 retry due time, so this does not measure the natural retry delay.
+
+### Closed-loop integrated checks after the first combined run
+
+The standalone repeat of the full thermal author journey passed in 2.1
+minutes on 5ed08cb with the original timeout and assertions. It reopened
+the same Warming definition for both emitters, verified the custom
+revision and exercised both formula arms. The timed-out batch remains in
+the local evidence. The integrated PostgreSQL history and authority
+groups finished 25 and 57 cases respectively. The latter added current
+and retired authorization controls, rollback of a published signal,
+exact draft identity replay, and a recheck against 2,000 unrelated
+contexts without increasing the affected-context query count.
+
+### Clause follow-through
+
+Use the owner-approved audit Clause-status identifiers and its intent
+crosswalk below. The tests establish the named workflows and their
+controls. They leave the unexercised input profiles in the original
+audit visible. The detailed independent challenge gives the condition
+of each E and R finding at 5ed08cb. Later bounded results appear above.
+
+| Audit clauses | Representative evidence in this delivery |
+| --- | --- |
+| F01a, F01b, F01d, X01a | Worlds and Wiki search retain focus, identity and date. Actual 200% Chrome zoom and browser accessibility roles were checked in the conflict workflow. Moderated assistive-technology use remains open. |
+| F01c, F02a, F03c, G03a | Named/undated instantaneous points, structural date reversal, both insertion orders and cautious coarse bounds. Broad actor teaching and the compatible unknown-order cases require their own evidence. |
+| F02b, G01c, G04a, G06c | Typed author quantities, separate exact denominations, contextual rational conversions, proof and correction replay. The actor lesson and rate scope require the separate integrated checks. |
+| F02c, G01b, X02a, X02b | Exact draft references, permanent fact IDs, ordered term source identity, consumed operands, historic compatibility and explicit replacement/restoration. |
+| F03a, F03b, F04a, G02c, X01c | Corrections following source relations for geography, inventory, measured mass, signal and position, plus independent height and immutable captured observations. |
+| F04b, G01e, G02a, G02b, X01b | Missing proof is kept distinct from rule-free and outside scope. Owner and restricted actor histories reopened, including saved teaching and historical correction controls. |
+| G01a, G01d, G01f, G06b, X02c | Correlated Boolean obligations, impossible and guaranteed stages, typed author alternatives and unselected branch behavior. Full actor and mixed-unit projections remain separately verifiable. |
+| G03b, G04b, G05a, G07a, G07b | Explicit event tuple changes, independent role bindings, source-ordered retained declarations, and strict and flagged map admission. Browser and native tests include ordinary alternate paths. |
+| G03c | Canonical ordering, scoped proofs and earlier actor observations retained through recovery and subsequent independent reads. |
+| G03d, X04a | Bounded joint rating alternatives, protected inputs, recursive conflicts, real publication postconditions and read-only cancellable previews. Flagged results retain the evidence chain. |
+| G05b, G05c | Durable media cleanup and reopened bytes after an independent worker restart, same-key HTTP and storage receipt agreement, authorization continuity and fresh deliberate resubmission. |
+| G06a | Ordered authored conditions and citations survive a no-op and later revisions with exact IDs. |
+| X03a, X03b | Separate diagnostic emission, request/worker/publication attribution and offline browser inspection. Resource and latency limits come from the recorded environments. |
+| X04b | Exact source, built image and runtime logins, protected and synthetic restore, an old fixture path and a repeated upgrade. Dependency freeze belongs to the final build verification. |
+| X05a, X05b | Verified W2 dependencies and the delegated relief transfer at the audited W3 boundary. W3 remains a separate owner decision. |
+
+### Frozen build inputs, X04
+
+The Docker build now uses the same verified Node and Python base
+manifests by digest. It installs the exact previously resolved Python
+packages using the Docker lock and checks the artifact hashes. The
+native development requirements entry point remains available. A
+cache-free linux/amd64 build matched all distribution versions and all
+four generated frontend file hashes, and the package consistency check
+passed. Independent verification used the published artifact metadata
+and retained the original and pinned image attestations locally.
+
+The offline diagnostics reader already covers the demonstrated O1 task,
+so no in-app view was needed for this correction. O2 remains under the
+owner's stated sequence. The R03 work measurement did not justify a
+separate worker service for O3. O4 covers bounded W2 repair and rule
+reasoning in this sprint. Wider optimization remains a separate owner
+decision.
