@@ -593,7 +593,7 @@ export type WikiCanonicalCommand = WikiCanonicalBasis & (
       from: WikiHistoryPosition; through: WikiHistoryPosition; revision_id?: string; active?: boolean }
   | { op: 'correct_event_boundary'; intent: 'canonical_history'; revision_id: string; event_id: string; step_id?: string;
       active: boolean; end_relation?: 'same_boundary' })
-export type WikiRateTime = { kind: 'tick'; tick: number } | { kind: 'event'; event_id: string }
+export type WikiRateTime = WikiHistoryPosition
 export type WikiUnitRevision = {
   id: string; declaration_id: string; revision: number; label: string; source_edit: number | null; author_only: boolean
   from_tick: number | null; until_tick: number | null; opened_by_id: string | null; closed_by_id: string | null
@@ -606,7 +606,7 @@ export type WikiUnitRate = {
 }
 export type WikiUnitHistory = {
   kind: 'unit_history'; version: 1; base_edit: number; units: WikiUnitRevision[]; rates: WikiUnitRate[]
-  next_unit: string | null; next_rate: string | null
+  next_unit: string | null; next_rate: string | null; rate_steps?: Record<string, string>; rate_events?: Record<string, string>
 }
 
 export type WikiCommand =
@@ -1200,7 +1200,7 @@ export function getOperationalRepairHistory(worldId: string, finding: string, si
 }
 export function getWikiUnitHistory(worldId: string, entryId: string, baseEdit: number, signal: AbortSignal,
   more?: { after: string } | { rates_after: string } | { focus: string }) {
-  const params = new URLSearchParams({ base_edit: String(baseEdit), ...more })
+  const params = new URLSearchParams({ base_edit: String(baseEdit), ordered_rates: 'true', ...more })
   return request<WikiUnitHistory>(wikiPath(worldId) + '/entries/' + entryId + '/unit-history?' + params,
     { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
 }

@@ -144,7 +144,7 @@ class UnitConversionKnowledgeTests(TransactionTestCase):
         self.assertNotIn(private_source, str(result))
 
     def test_downgrade_and_legacy_writer_preserve_existing_artifacts(self):
-        head = ("worlds", "0083_unit_conversion_knowledge")
+        head = ("worlds", "0084_ordered_unit_rate_compatibility")
         previous = ("worlds", "0082_wiki_historical_units")
         self.addCleanup(lambda: MigrationExecutor(connection).migrate([head]))
         executor = MigrationExecutor(connection)

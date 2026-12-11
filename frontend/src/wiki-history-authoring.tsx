@@ -21,7 +21,7 @@ const valueText = (fields: WikiField[], entries: WikiEntry[], field: string | un
   const definition = fields.find(row => row.key === field)
   return definition?.value_kind === 'reference' ? nameOf(entries, String(value)) : String(value === undefined ? '' : formatFieldValue(definition, value))
 }
-function position(values: FormData, prefix: string): WikiHistoryPosition {
+export function position(values: FormData, prefix: string): WikiHistoryPosition {
   if (text(values, prefix + '_kind') === 'tick') return { kind: 'tick', tick: Number(text(values, prefix + '_tick')) }
   const eventId = text(values, prefix + '_event'), stepId = text(values, prefix + '_event__step')
   return stepId ? { kind: 'event_step', event_id: eventId, step_id: stepId } : { kind: 'event', event_id: eventId }
@@ -32,7 +32,7 @@ function positionText(values: FormData, prefix: string) {
 }
 const occurrenceText = (event: string, step?: string | null) => step ? event + ' · ' + step : event
 
-function OccurrenceInput({ worldId, label, name, initial, events = [], withStep, initialStep }: {
+export function OccurrenceInput({ worldId, label, name, initial, events = [], withStep, initialStep }: {
   worldId: string; label: string; name: string; initial?: string; events?: WikiOccurrenceOption[];
   withStep?: boolean; initialStep?: string
 }) {

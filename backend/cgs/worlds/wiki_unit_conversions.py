@@ -7,25 +7,60 @@ from cgs.api import CgsError, resource_unavailable
 from .models import WikiEntry, WikiUnitConversionRevision, WikiUnitDeclarationRevision
 from .wiki import entry_for, reject
 from .wiki_temporal import SharedPlacement, UpperBound, ZERO
-from .wiki_temporal_reads import _rows, capture_temporal_position_graph
+from .wiki_temporal_ordered import compare_positions, event_position
+from .wiki_temporal_reads import _rows, capture_temporal_position_graph, include_occurrence_steps
 
 
 MAX_CONVERSION_REVISIONS = 64
 
 
-def _point(bound):
-    return (ZERO, bound["tick"]) if bound["kind"] == "tick" else (bound["event_id"], 0)
+def _stored_boundary(boundary):
+    if boundary is None or boundary["kind"] != "event_step":
+        return boundary
+    # A worker which only understands occurrence arrivals must fail closed
+    # on this format. A step is never stored as the enclosing arrival.
+    return {"kind": "event_step", "anchor": {"event_id": boundary["event_id"], "step_id": boundary["step_id"]}}
+
+
+def rate_boundary(boundary):
+    if boundary is None or boundary["kind"] != "event_step":
+        return boundary
+    return {"kind": "event_step", **boundary["anchor"]}
+
+
+def rate_interval(row):
+    return {key: rate_boundary(row.effective[key]) for key in ("from", "until")}
+
+
+def _point(boundary):
+    return (ZERO, boundary["tick"]) if boundary["kind"] == "tick" else (boundary["event_id"], 0)
+
+
+def _ordered_point(boundary):
+    return ("@rate-tick:" + str(boundary["tick"]) if boundary["kind"] == "tick"
+            else event_position(boundary["event_id"], boundary.get("step_id")))
 
 
 def _before(left, right, *, inclusive, evidence=()):
+    if "event_step" in (left["kind"], right["kind"]):
+        return compare_positions(_ordered_point(left), _ordered_point(right), inclusive=inclusive, evidence=evidence)
     source, start = _point(left)
     target, end = _point(right)
     return UpperBound(source, target, int(inclusive) - 1 - start + end, evidence)
 
 
 def _placement(wiki, visible_edit, positions):
-    seeds = {position["event_id"] for position in positions if position["kind"] == "event"}
-    points, constraints, _, _, _ = capture_temporal_position_graph(wiki, visible_edit, seeds, tick=0)
+    seeds = {position["event_id"] for position in positions if position["kind"] != "tick"}
+    points, constraints, events, _, query = capture_temporal_position_graph(wiki, visible_edit, seeds, tick=0)
+    ordered = [position for position in positions if position["kind"] == "event_step"]
+    if ordered:
+        include_occurrence_steps(wiki, visible_edit, points, constraints, events, query)
+        if any(_ordered_point(position) not in points for position in ordered):
+            raise resource_unavailable()
+        for tick in {position["tick"] for position in positions if position["kind"] == "tick"}:
+            point = _ordered_point({"kind": "tick", "tick": tick})
+            points.add(point)
+            constraints.extend((UpperBound(point, ZERO, tick), UpperBound(ZERO, point, -tick)))
     return SharedPlacement(points, constraints)
 
 
@@ -60,7 +95,7 @@ def save_unit_conversion(wiki, command):
 
     row = WikiUnitConversionRevision.objects.create(
         from_unit=from_unit, to_unit=to_unit, source=source, source_edit=source_edit, context=context,
-        effective={"from": start, "until": end}, numerator=Decimal(command["numerator"]),
+        effective={"from": _stored_boundary(start), "until": _stored_boundary(end)}, numerator=Decimal(command["numerator"]),
         denominator=Decimal(command["denominator"]), supersedes=previous,
         **({"conversion_id": previous.conversion_id} if previous else {}),
     )
@@ -77,19 +112,16 @@ def capture_conversion(wiki, visible_edit, from_unit_id, to_unit_id, context, po
         MAX_CONVERSION_REVISIONS, "unit conversion candidates")
     if not rows:
         return {"state": "missing"}
-    positions = [position]
-    for row in rows:
-        positions.append(row.effective["from"])
-        if row.effective["until"]:
-            positions.append(row.effective["until"])
+    intervals = [(row, rate_interval(row)) for row in rows]
+    positions = [position, *(bound for _, interval in intervals for bound in interval.values() if bound is not None)]
     graph = _placement(wiki, visible_edit, positions)
-    events = sorted({item["event_id"] for item in positions if item["kind"] == "event"})
+    events = sorted({item["event_id"] for item in positions if item["kind"] != "tick"})
     proven, possible = [], []
-    for row in rows:
+    for row, interval in intervals:
         evidence = (str(row.pk), str(row.source_id))
-        limits = [_before(row.effective["from"], position, inclusive=True, evidence=evidence)]
-        if row.effective["until"]:
-            limits.append(_before(position, row.effective["until"], inclusive=False, evidence=evidence))
+        limits = [_before(interval["from"], position, inclusive=True, evidence=evidence)]
+        if interval["until"]:
+            limits.append(_before(position, interval["until"], inclusive=False, evidence=evidence))
         result = graph.conjunction(limits)
         if result.state == "conflict":
             return {"state": "conflict", "events": events, "evidence": list(result.evidence)}

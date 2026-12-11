@@ -1,4 +1,5 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { OccurrenceInput, position } from './wiki-history-authoring'
 import {
   getWikiUnitHistory, type WikiCommand, type WikiEntry, type WikiEvent, type WikiRateTime,
   type WikiUnitHistory, type WikiUnitRate, type WikiUnitRevision,
@@ -7,8 +8,11 @@ import {
 export type UnitWorkspace = { worldId: string; sourceEdit: number }
 
 const nameOf = (entries: WikiEntry[], id: string) => entries.find(entry => entry.id === id)?.name ?? 'Archived entry'
-const dateOf = (time: WikiRateTime, events: WikiEvent[]) => time.kind === 'tick' ? String(time.tick)
-  : events.find(event => event.id === time.event_id)?.name ?? 'Recorded occurrence'
+const dateOf = (time: WikiRateTime, events: WikiEvent[], history: WikiUnitHistory) => {
+  if (time.kind === 'tick') return String(time.tick)
+  const occurrence = history.rate_events?.[time.event_id] ?? events.find(event => event.id === time.event_id)?.name ?? 'Recorded occurrence'
+  return time.kind === 'event_step' ? occurrence + ' · ' + (history.rate_steps?.[time.step_id] ?? 'Recorded position') : occurrence
+}
 
 function versionLabel(unit: WikiUnitRevision) {
   const start = unit.from_tick === null ? 'at an occurrence' : 'from time ' + unit.from_tick
@@ -38,7 +42,8 @@ export function useUnitHistory({ worldId, sourceEdit }: UnitWorkspace, entryId: 
         kind === 'units' ? { after: cursor } : { rates_after: cursor })
       setHistory(previous => previous && (kind === 'units'
         ? { ...previous, units: [...previous.units, ...page.units], next_unit: page.next_unit }
-        : { ...previous, rates: [...previous.rates, ...page.rates], next_rate: page.next_rate }))
+        : { ...previous, rates: [...previous.rates, ...page.rates], next_rate: page.next_rate,
+            rate_steps: { ...previous.rate_steps, ...page.rate_steps }, rate_events: { ...previous.rate_events, ...page.rate_events } }))
     } catch {
       setError('Could not load older records.')
     } finally {
@@ -76,23 +81,23 @@ export function UnitVersionSelect({ workspace, entryId, value, onChange, label }
   </>
 }
 
-function RateTime({ label, value, events, onChange }: {
-  label: string; value: WikiRateTime; events: WikiEvent[]; onChange: (value: WikiRateTime) => void
+function RateTime({ label, name, initial, events, worldId }: {
+  label: string; name: string; initial: WikiRateTime; events: WikiEvent[]; worldId: string
 }) {
-  const eventsId = useId()
+  const [numeric, setNumeric] = useState(initial.kind === 'tick')
   return <div className="wiki-form-row">
     <label className="field">{label}
-      <select value={value.kind} onChange={event => onChange(event.currentTarget.value === 'event'
-        ? { kind: 'event', event_id: '' } : { kind: 'tick', tick: 0 })}>
-        <option value="tick">Exact time</option><option value="event">Occurrence</option>
+      <select name={name + '_kind'} value={numeric ? 'tick' : 'event'}
+        onChange={event => setNumeric(event.currentTarget.value === 'tick')}>
+        <option value="tick">Exact time</option><option value="event">Occurrence or named position</option>
       </select>
     </label>
-    {value.kind === 'tick'
-      ? <label className="field">{label} time<input required min="0" step="1" type="number" value={value.tick}
-          onChange={event => onChange({ kind: 'tick', tick: Number(event.currentTarget.value) })} /></label>
-      : <label className="field">{label} occurrence<input required list={eventsId} value={value.event_id}
-          onChange={event => onChange({ kind: 'event', event_id: event.currentTarget.value })} /></label>}
-    {value.kind === 'event' && <datalist id={eventsId}>{events.map(event => <option key={event.id} value={event.id}>{event.name}</option>)}</datalist>}
+    {numeric
+      ? <label className="field">{label} time<input name={name + '_tick'} required min="0" step="1" type="number"
+          defaultValue={initial.kind === 'tick' ? initial.tick : 0} /></label>
+      : <OccurrenceInput worldId={worldId} label={label + ' occurrence'} name={name + '_event'}
+          initial={initial.kind === 'tick' ? undefined : initial.event_id}
+          initialStep={initial.kind === 'event_step' ? initial.step_id : undefined} events={events} withStep />}
   </div>
 }
 
@@ -103,14 +108,13 @@ function RateForm({ workspace, entry, entries, events, rate, onSave }: {
   const [from, setFrom] = useState(rate?.from_unit.id ?? '')
   const [target, setTarget] = useState(rate?.to_entry_id ?? entry.id)
   const [to, setTo] = useState(rate?.to_unit.id ?? '')
-  const [start, setStart] = useState<WikiRateTime>(rate?.effective.from ?? { kind: 'tick', tick: 0 })
-  const [end, setEnd] = useState<WikiRateTime | null>(rate?.effective.until ?? null)
+  const [expiry, setExpiry] = useState(Boolean(rate?.effective.until))
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     if (!from || !to) return
-    onSave({ op: 'save_unit_conversion', from_unit_id: from, to_unit_id: to, from_time: start,
-      ...(end ? { until_time: end } : {}), ...(rate ? { supersedes: rate.id } : {}),
+    onSave({ op: 'save_unit_conversion', from_unit_id: from, to_unit_id: to, from_time: position(data, 'rate_from'),
+      ...(expiry ? { until_time: position(data, 'rate_until') } : {}), ...(rate ? { supersedes: rate.id } : {}),
       source_id: String(data.get('source')), context_ids: rate?.context_ids ?? data.getAll('context').map(String),
       numerator: String(data.get('numerator')), denominator: String(data.get('denominator')) })
   }
@@ -136,10 +140,12 @@ function RateForm({ workspace, entry, entries, events, rate, onSave }: {
       <option value="">Choose a source</option>
       {entries.filter(choice => choice.kind === 'source').map(choice => <option value={choice.id} key={choice.id}>{choice.name}</option>)}
     </select></label>
-    <RateTime label="Effective start" value={start} events={events} onChange={setStart} />
-    <label className="wiki-checkbox"><input type="checkbox" checked={end !== null}
-      onChange={event => setEnd(event.currentTarget.checked ? { kind: 'tick', tick: 1 } : null)} /> Set an expiry</label>
-    {end && <RateTime label="Expiry" value={end} events={events} onChange={setEnd} />}
+    <RateTime label="Effective start" name="rate_from" initial={rate?.effective.from ?? { kind: 'tick', tick: 0 }}
+      events={events} worldId={workspace.worldId} />
+    <label className="wiki-checkbox"><input type="checkbox" checked={expiry}
+      onChange={event => setExpiry(event.currentTarget.checked)} /> Set an expiry</label>
+    {expiry && <RateTime label="Expiry" name="rate_until" initial={rate?.effective.until ?? { kind: 'tick', tick: 1 }}
+      events={events} worldId={workspace.worldId} />}
     <button className="button" type="submit">Save conversion</button>
   </form>
 }
@@ -163,8 +169,8 @@ export function UnitHistoryPanel({ workspace, entry, entries, events, onSave, bu
       {history.next_unit && <button className="button secondary" type="button" onClick={() => void more('units')}>Load older unit versions</button>}
       {history.rates.map(rate => <div key={rate.id} className="wiki-card-heading">
         <p>{versionLabel(rate.from_unit)} → {versionLabel(rate.to_unit)} · × {rate.numerator}/{rate.denominator}
-          {' · '}{rate.source_name}{' · from '}{dateOf(rate.effective.from, events)}
-          {rate.effective.until && ' until ' + dateOf(rate.effective.until, events)}
+          {' · '}{rate.source_name}{' · from '}{dateOf(rate.effective.from, events, history)}
+          {rate.effective.until && ' until ' + dateOf(rate.effective.until, events, history)}
           {rate.context_ids.length > 0 && ' · ' + rate.context_ids.map(id => nameOf(entries, id)).join(', ')}
           {rate.replaced && ' · superseded'}</p>
         {onSave && !rate.replaced && <button className="button secondary" type="button" disabled={busy}

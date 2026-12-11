@@ -1036,8 +1036,6 @@ class SaveUnitConversion(StrictSerializer):
     policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
 
     def validate(self, attrs):
-        if any(attrs.get(name, {}).get("kind") == "event_step" for name in ("from_time", "until_time")):
-            raise serializers.ValidationError("Choose a tick or occurrence for each conversion boundary.")
         if len(set(attrs["context_ids"])) != len(attrs["context_ids"]):
             raise serializers.ValidationError("Choose each conversion context once.")
         return attrs

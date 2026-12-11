@@ -2,15 +2,17 @@
 
 from django.db import transaction
 from django.db.models import Q
+from rest_framework import serializers
 from rest_framework.response import Response
 
 from cgs.api import CgsError, CgsView, parse_id, resource_unavailable
 
 from .drafts import _scoped_read
-from .models import WikiEntry, WikiUnitConversionRevision, WikiUnitDeclarationRevision, WikiWorld
+from .models import WikiEntry, WikiEvent, WikiEventStep, WikiUnitConversionRevision, WikiUnitDeclarationRevision, WikiWorld
 from .wiki import wiki_access
 from .wiki_read_contract import require_compatible_reader
 from .wiki_schema import WikiHistoryPageQuery, WikiRef
+from .wiki_unit_conversions import rate_interval
 
 
 PAGE_SIZE = 20
@@ -18,6 +20,7 @@ PAGE_SIZE = 20
 
 class UnitHistoryQuery(WikiHistoryPageQuery):
     rates_after = WikiRef(required=False)
+    ordered_rates = serializers.BooleanField(default=False)
 
 
 def _page(rows, cursor, focus=None):
@@ -41,12 +44,12 @@ def _unit(row):
         "label": row.label, "source_edit": row.source_edit, **row.snapshot, "author_only": row.author_only}
 
 
-def _rate(row, base_edit, protected_entries):
+def _rate(row, interval, base_edit, protected_entries):
     successor = getattr(row, "successor", None)
     return {"id": str(row.pk), "conversion_id": str(row.conversion_id), "from_unit": _unit(row.from_unit),
         "to_unit": _unit(row.to_unit), "to_entry_id": str(row.to_unit.declaration.entry_id),
         "source_id": str(row.source_id), "source_name": row.source.name, "source_edit": row.source_edit,
-        "effective": row.effective, "context_ids": row.context, "numerator": format(row.numerator, "f"),
+        "effective": interval, "context_ids": row.context, "numerator": format(row.numerator, "f"),
         "denominator": format(row.denominator, "f"), "replaced": bool(successor and successor.source_edit <= base_edit),
         "requires_author_only": row.from_unit.author_only or row.to_unit.author_only or row.source.author_only
             or bool(protected_entries.intersection((str(row.from_unit.declaration.entry_id),
@@ -81,6 +84,19 @@ class WikiUnitHistoryView(CgsView):
                 row.to_unit.declaration.entry_id, *row.context)}
             protected = {str(identity) for identity in WikiEntry.objects.filter(wiki=wiki, pk__in=rate_refs,
                 author_only=True).values_list("pk", flat=True)}
+            intervals = [(row, rate_interval(row)) for row in rates]
+            rate_boundaries = [boundary for _, interval in intervals for boundary in interval.values() if boundary is not None]
+            step_ids = {boundary["step_id"] for boundary in rate_boundaries if boundary["kind"] == "event_step"}
+            event_ids = {boundary["event_id"] for boundary in rate_boundaries if boundary["kind"] != "tick"}
+            if step_ids and not args["ordered_rates"]:
+                raise CgsError(426, "COMPATIBLE_READER_REQUIRED", "Reopen unit history in a client that shows named positions.")
+            steps = {str(identity): name for identity, name in WikiEventStep.objects.filter(
+                event__wiki=wiki, pk__in=step_ids, source_edit__lte=base_edit).values_list("pk", "name")}
+            events = {str(identity): name for identity, name in WikiEvent.objects.filter(
+                wiki=wiki, pk__in=event_ids).values_list("pk", "name")}
+            if step_ids != steps.keys() or event_ids != events.keys():
+                raise resource_unavailable()
             return Response({"kind": "unit_history", "version": 1, "base_edit": base_edit,
-                "units": [_unit(row) for row in units], "rates": [_rate(row, base_edit, protected) for row in rates],
+                "units": [_unit(row) for row in units], "rates": [_rate(row, interval, base_edit, protected) for row, interval in intervals],
+                **({"rate_steps": steps} if steps else {}), **({"rate_events": events} if events else {}),
                 "next_unit": next_unit, "next_rate": next_rate})
