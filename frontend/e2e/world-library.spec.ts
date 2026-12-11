@@ -197,19 +197,25 @@ test('keeps a just-created world openable when a refreshed first page excludes i
   await signIn(page, 'e2e-owner', testPassword())
   await expect(page.getByRole('heading', { name: 'Worlds', exact: true })).toBeVisible()
   const root = new URL(page.url()).origin
-  const existing = await page.request.get(root + '/api/v1/worlds')
-  expect(existing.status()).toBe(200)
-  const pageResult = await existing.json()
-  expect(pageResult.items.length).toBeGreaterThan(0)
-  const oldId = pageResult.items[0].id
+  const sessionResponse = await page.request.get(root + '/api/v1/session')
+  expect(sessionResponse.status()).toBe(200)
+  const { csrf_token } = await sessionResponse.json()
+  const control = await page.request.post(root + '/api/v1/worlds', {
+    headers: { 'X-CSRFToken': csrf_token, 'Idempotency-Key': crypto.randomUUID() },
+    data: { name: 'World before refresh ' + crypto.randomUUID().slice(0, 9) },
+  })
+  expect(control.status()).toBe(201)
+  const { world: oldWorld } = await control.json()
   const title = 'Paged world ' + crypto.randomUUID().slice(0, 9)
   const currentFirstPage = (url: URL) => url.pathname === '/api/v1/worlds' && !url.searchParams.has('cursor') && !url.searchParams.has('q')
   await page.route(currentFirstPage, async route => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
     const fresh = await response.json()
-    expect(fresh.items.some((world: { id: string }) => world.id === oldId)).toBeTruthy()
-    await route.fulfill({ response, json: { ...fresh, items: fresh.items.filter((world: { name: string }) => world.name !== title) } })
+    expect(response.status()).toBe(200)
+    const remaining = fresh.items.filter((world: { id: string; name: string }) => world.id !== oldWorld.id && world.name !== title)
+    const items = [oldWorld, ...remaining].slice(0, fresh.items.length)
+    await route.fulfill({ response, json: { ...fresh, items } })
   })
   await page.getByRole('button', { name: 'Create world', exact: true }).click()
   await page.getByLabel('World name', { exact: true }).fill(title)

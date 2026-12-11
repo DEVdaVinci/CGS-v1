@@ -182,7 +182,8 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 assert settings.DATABASES['default']['NAME']=='cgs_w2_clean'
 assert settings.DATABASES['default']['USER']=='cgs_w2_clean_fixture'
-get_user_model().objects.create_user(username='w2-clean-owner',password='$accountPassword')
+for username in ('w2-clean-owner', 'e2e-owner', 'e2e-other'):
+    get_user_model().objects.create_user(username=username, password='$accountPassword')
 "@ | docker @base exec -T -e "CGS_DB_USER=$fixture" -e "CGS_DB_PASSWORD=$fixturePassword" api python manage.py shell
 if($LASTEXITCODE){throw 'Clean account failed'}
 docker @base exec -T api python manage.py verify_history_runtime

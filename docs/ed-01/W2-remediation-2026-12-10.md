@@ -563,6 +563,34 @@ These are bounded synthetic measurements. The separate local report
 retains the seven unforced query-plan pairs, attribution records, both
 fixture setup errors and the measurement limits.
 
+#### R03 contract ownership and reader impact
+
+The [W2 plan](W2-remediation.md) tracks the original finding. Keep ownership
+inside the current API, worker and PostgreSQL application. Each row gives
+the current implementation owner and the callers and checks affected by a
+future reader change. API view modules own the transport and scope.
+Domain modules own what the result means and when it becomes available.
+
+| Reader or contract | Owner and affected paths | Transition, dependency and compatibility controls |
+| --- | --- | --- |
+| Worlds list, detail and search | `views.py` and `search_text.py` own author-scoped pagination, stable names and identity. `worlds.tsx` and the Wiki navigation share the visible query and account lifecycle. | Search cursors bind account and term. Check duplicate and invisible names, normalized text, pagination after create, a lost save reply, late account responses and sign-out or expiry. |
+| Wiki home, global search and historical evidence selector | `wiki_reads.py` owns scoped article/catalog readers. `wiki_history_authoring.py` owns bounded picker results. `wiki-workspace.tsx` carries return context into article history, linked identities and Timeline. | Read at an explicit date; keep identical labels separately linkable. Check protected subjects, empty and duplicate paths, invalid ranges, independent Timeline dates, back navigation and retained focus. |
+| Current modifier and paged operational evidence | `wiki_property_modifier_history.py` and `wiki_rule_history.py` own current selection, immutable history and stable continuation. Consumers include conditional stage/property reads, linked article data, and history cards. | A newer edit invalidates a stale page head; older evidence retains stable IDs. Check the 102-record modifier page, missing object, fresh versus initialized world, same filter or cursor, and read-only disclosure scope. |
+| Unit registration, rates and ordered occurrence points | `wiki_unit_views.py`, `wiki_unit_conversions.py` and the temporal evidence modules own immutable versions, directed rates and definite versus unresolved selection. Consumers include author history, property and rule proof, and optional taught knowledge. | Compare correction and earlier replay, reverse direction, missing and competing scopes, ordered steps and legacy tick/event controls. A compatible reader is required when a downgrade cannot retain rate or knowledge evidence. |
+| Knowledge and saved actor responses | `wiki_artifact_knowledge.py`, `wiki_actor_preview.py`, `wiki_actor_mechanisms.py` and `wiki_unit_knowledge.py` own permitted capture and versioned result evidence. Consumers include Character History, response review, actor lessons and reopened saved reasoning. | Check receiver, visibility and learned date independently of canon. Exercise private corrections, explicitly taught revisions, multiple valid arms, protected inputs, old result readers and pessimistic handling of incomplete captures. |
+| Durable save, status and continuation | `wiki_pending_saves.py`, `wiki_work_queue.py` and `wiki_work_control.py` own receipt and publication transitions; `process_rule_work.py` owns orchestration. Wiki article/Timeline, maps and analysis-index publication share those consistency rules. | Test exact receipt replay, process restart, authorization epoch change, stale head and rejected publication. Keep durable validation and publication separate and preserve the raw submitted command where a new deliberate action is needed. |
+| Repair preview, result and application history | `wiki_preview_work.py` owns result reservation, pages and cancellation; `wiki_retention_repair_history.py` owns retained-page compatibility; repair domain modules own the proposed changes and strict save postconditions. Callers are grant, continuing and operational audit cards. | Check expired, cancelled, stale and access-lost outputs, a retained typed result for a compatible reader, archived history and unchanged canon until explicit authorized application. |
+| Draft and rule record history | `draft_views.py` and the draft identity service own world, revision, collection and record keys. Existing fact/rule consumers and cross-revision readers use these pins. | Prove edit, removal, replacement and restoration separately, including cross-world denial, a populated migration and reopening the originally referenced version. |
+| Diagnostics and offline dashboard | `cgs/performance.py` owns event correlation fields; the API, supervisor and child separately emit their stages. `tools/render_performance_dashboard.py` and its bundled HTML own the offline projection. | Stage durations overlap; interrupted or malformed producers stay visible as incomplete. Check unavailable memory, valid independently measured worker peak, duplicate attempt, a missing child, and dashboard sampling without live data. |
+
+The separate evidence records distinguish failed fixture setup (runtime
+login and relay), product rework (the created world disappearing), and
+reruns (thermal reopen and rollback reader). Stopping the installed
+worker and keeping sensitive evidence local were owner decisions.
+Continuation prompts did not add new product requirements. The records
+report test and recovery times by run. Different package scope and
+concurrent execution prevent a like-for-like productivity comparison.
+
 ### Phase 5 — Interim case rehearsal
 
 The exact 9cdbaaa browser lab authored the shared Thermal and Warming
@@ -783,6 +811,25 @@ of each E and R finding at 5ed08cb. Later bounded results appear above.
 | X03a, X03b | Separate diagnostic emission, request/worker/publication attribution and offline browser inspection. Resource and latency limits come from the recorded environments. |
 | X04b | Exact source, built image and runtime logins, protected and synthetic restore, an old fixture path and a repeated upgrade. Dependency freeze belongs to the final build verification. |
 | X05a, X05b | Verified W2 dependencies and the delegated relief transfer at the audited W3 boundary. W3 remains a separate owner decision. |
+
+Use the original [FR and NFR requirement ledger](W2-remediation.md#candidate-coverage-map)
+for the finer clauses, source paragraphs and initial evidence. This
+qualification crosswalk records bounded December follow-through.
+Every original F/G/X clause ID is represented in the table above.
+
+| Design requirements | December disposition |
+| --- | --- |
+| FR01, FR04 | Typed position and conversion controls, repeated separately identified terms, exact operand admission and distinct physical, belief and authority outcomes. Wider multi-law selectors remain limited to the named cases. |
+| FR02, FR08 | The relief transfer preserved the unapproved occurrence, witnesses and the authorized sibling. The preview and response controls preserve existing balances and require a separate canonical application. Live settlement remains outside W2. |
+| FR03 | Multiple participant tuples, retained historical links, deliberate scope correction, confirmed association, loss of support and discovery continuation passed named controls. Corpus totals remain in the original ledger. |
+| FR05–FR07 | Thermal reused one Warming response across independently reopened revisions, exercised both customized formula arms, reception and interception. Date, resource and exposure comparisons cover the authored scenarios. A live scheduling gate belongs to the later design. |
+| FR09, FR10 | Source-governed corrections, independent values, old reader and actor evidence, and stable IDs have bounded matches. Unsupported identity and temporal alternatives stay explicit. |
+| FR11 | Retained alternatives, protected values, explicit ratings, strict recheck and cancellable preview have separate controls. W2 repair proofs are bounded by the recorded request and search coverage. |
+| FR12 | Provenance, private projection, supported version checks and map/location/history readback have named controls. The synthetic relief scenario exercises the dependency without beginning downstream execution work. |
+| NFR01–NFR03 | Original and independent typed, Boolean and temporal expected outcomes, persisted results and unusual valid repeats are linked per finding. The original operator inventory governs unsupported shapes. |
+| NFR04, NFR07 | Current and historical pinning, source and identity history, held downgrade, exact receipts, alternatives and scoped compatible readers have separate checks. |
+| NFR05, NFR06 | Relevant-work accounting, bounded continuation, explicit authorization epochs, separate account and actor results, and same-head concurrency have named synthetic controls. |
+| NFR08 | The protected-copy and synthetic restore exercises serve different evidence needs. Fresh install, old fixture and typed populated upgrade or rollback evidence identify their individual tested build and supported reader. |
 
 ### Frozen build inputs, X04
 
