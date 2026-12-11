@@ -53,6 +53,34 @@ class TypedExpressionTests(TestCase):
             with self.assertRaises(InvalidExpression):
                 self.run_expression(expression)
 
+    def test_unknown_conditional_preserves_both_arms_without_visiting_them(self):
+        selector = {"kind": "role", "name": "selection"}
+        subject = literal("ref", ref={"id": str(uuid4()), "kind": "item"})
+        mass = call("O02", subject=subject, field=literal("text", value="mass_kg"))
+        declared = quantity("0.500", "kg")
+        expression = call("O15", selector, mass, declared)
+        self.assertEqual(validate_expression(expression, lambda *args: ("quantity", "kg"),
+            {"selection": "boolean"}), ("quantity", "kg"))
+
+        def no_read(*args):
+            self.fail("Unselected value arms must not perform a read.")
+
+        unknown = {"kind": "unknown", "reason": "Selection is unresolved."}
+        value, reasons, dependencies = evaluate_expression(expression, {"selection": unknown}, no_read,
+            describe_conditional_values=True)
+        self.assertEqual(value["kind"], "unknown")
+        self.assertEqual(dependencies, [])
+        reason, = reasons
+        self.assertEqual((reason["code"], reason["clause"], reason["evidence"]),
+            ("CONDITIONAL_VALUE_ALTERNATIVES", expression["clause"], []))
+        self.assertEqual(reason["actual"]["members"], [
+            {"kind": "text", "value": "when_true"}, {"kind": "unknown", "reason": "The O02 expression was not evaluated."},
+            {"kind": "text", "value": "when_false"}, declared["value"],
+        ])
+        self.assertEqual(evaluate_expression(expression, {"selection": unknown}, no_read), (value, [], []))
+        self.assertEqual(evaluate_expression(expression, {"selection": {"kind": "boolean", "value": False}}, no_read,
+            describe_conditional_values=True), (declared["value"], [], []))
+
     def test_division_is_exact_or_explicitly_unsupported(self):
         self.assertEqual(self.run_expression(call("O12", quantity("9"), quantity("2", "scalar")))["decimal"], "4.5")
         for divisor in ("0", "3"):

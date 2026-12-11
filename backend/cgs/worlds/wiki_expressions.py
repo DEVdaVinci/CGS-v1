@@ -203,8 +203,25 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
+def _unevaluated_choice_arm(branch):
+    kind = branch["kind"]
+    if kind == "const":
+        return branch["value"]
+    if kind == "role":
+        source = f"The {branch['name']} input"
+    elif kind == "call":
+        source = f"The {branch['operator']} expression"
+    elif kind == "stage_output":
+        source = f"The {branch['port']} stage output"
+    elif kind == "stage_milestone":
+        source = f"The stage's {branch['milestone'].replace('_', ' ')} milestone"
+    else:
+        source = "This branch"
+    return {"kind": "unknown", "reason": f"{source} was not evaluated."}
+
+
 def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None,
-                        lookup_audit=None, capture_conversion=None):
+                        lookup_audit=None, capture_conversion=None, describe_conditional_values=False):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
@@ -277,6 +294,13 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
         if op == "O15":
             condition, evidence = visit(node["args"][0])
             if condition["kind"] == "unknown":
+                if describe_conditional_values:
+                    when_true, when_false = node["args"][1:]
+                    choices = {"kind": "collection", "members": [
+                        {"kind": "text", "value": "when_true"}, _unevaluated_choice_arm(when_true),
+                        {"kind": "text", "value": "when_false"}, _unevaluated_choice_arm(when_false),
+                    ]}
+                    reason(node, unknown, choices, evidence=evidence, code="CONDITIONAL_VALUE_ALTERNATIVES")
                 return unknown, evidence
             selected, selected_evidence = visit(node["args"][1 if condition["value"] else 2])
             return selected, evidence + selected_evidence

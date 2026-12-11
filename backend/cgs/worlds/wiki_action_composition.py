@@ -225,7 +225,7 @@ class IncompleteProposal(Exception):
 
 
 class WorkingFrame:
-    def __init__(self, wiki, bindings, tick):
+    def __init__(self, wiki, bindings, tick, *, describe_conditional_values=False):
         self.wiki, self.bindings, self.tick = wiki, bindings, tick
         self.cache, self.writes, self.effects, self.reasons, self.dependencies = {}, {}, [], [], []
         self.current_clause = None
@@ -237,6 +237,7 @@ class WorkingFrame:
         self.read_hook = None
         self.lookup_hook = None
         self.temporal_guard = False
+        self.describe_conditional_values = describe_conditional_values
 
     def entry_for(self, identity, kind=None):
         return entry_for(self.wiki, identity, kind)
@@ -311,7 +312,8 @@ class WorkingFrame:
 
     def value(self, node):
         value, reasons, dependencies = evaluate_expression(node, self.bindings, self.expression_read,
-            special_value=self.special_value, lookup_audit=self.lookup_hook, capture_conversion=self.capture_unit_conversion)
+            special_value=self.special_value, lookup_audit=self.lookup_hook, capture_conversion=self.capture_unit_conversion,
+            describe_conditional_values=self.describe_conditional_values)
         self.reasons.extend(reasons)
         self.dependencies.extend(dependencies)
         return value
@@ -556,7 +558,8 @@ class WorkingFrame:
             "clause": clause, "actual": self.actual, "expected": self.expected, "evidence": self.evidence, "parents": []})
 
 
-def evaluate_action_numeric(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None, *, temporal_guard=False):
+def evaluate_action_numeric(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None, *,
+                            temporal_guard=False, describe_conditional_values=False):
     nested = connection.in_atomic_block
     with transaction.atomic():
         if not nested:
@@ -602,7 +605,7 @@ def evaluate_action_numeric(world_id, account_id, definition, bindings, tick, ex
             from .wiki_fixed_temporal import NeedsJointFrameRead
             if grant_needs_history(grant, "acquisition", grant.learned_at) or grant_needs_history(grant, "retention", tick):
                 raise NeedsJointFrameRead()
-        frame = WorkingFrame(wiki, bindings, tick)
+        frame = WorkingFrame(wiki, bindings, tick, describe_conditional_values=describe_conditional_values)
         frame.temporal_guard = history_guard
         return run_action_frame(frame, definition, compiled, typed_bindings, code=code, allowed=allowed,
             classify_calculation=temporal_guard)
@@ -657,9 +660,10 @@ def run_action_frame(frame, definition, compiled=None, typed_bindings=None, *, c
 def evaluate_action(world_id, account_id, definition, bindings, tick, expected_edit, inputs=None, *, provider_profile=None):
     from .wiki_preview_profiles import LEGACY_AUTHOR_FRAME_PROFILE
     from .wiki_fixed_temporal import NeedsJointFrameRead
+    current_provider = provider_profile != LEGACY_AUTHOR_FRAME_PROFILE
     try:
         return evaluate_action_numeric(world_id, account_id, definition, bindings, tick, expected_edit, inputs,
-            temporal_guard=provider_profile != LEGACY_AUTHOR_FRAME_PROFILE)
+            temporal_guard=current_provider, describe_conditional_values=current_provider)
     except NeedsJointFrameRead:
         from .wiki_temporal_frames import evaluate_joint_action
         return evaluate_joint_action(world_id, account_id, definition, bindings, tick, expected_edit, inputs or {})

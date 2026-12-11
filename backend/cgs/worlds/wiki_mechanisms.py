@@ -832,7 +832,8 @@ class MechanismRuntime:
             frame.bindings, frame.special_value, frame.invoke, frame.read_hook, frame.lookup_hook = previous
 
 
-def mechanism_preview_numeric(world_id, account_id, definition, request, revisions, *, temporal_guard=False):
+def mechanism_preview_numeric(world_id, account_id, definition, request, revisions, *,
+                              temporal_guard=False, describe_conditional_values=False):
     from django.db import connection, transaction
     from .drafts import _scoped_read
     from .models import WikiWorld
@@ -859,7 +860,8 @@ def mechanism_preview_numeric(world_id, account_id, definition, request, revisio
             bindings = bind_inputs(wiki, definition, request["bindings"], request.get("inputs", {}))
             if not matches_rule_time(definition["effective"]["terms"], tick):
                 return _result(frame, applicability="outside", revisions=revisions)
-            working = WorkingFrame(wiki, request["bindings"], tick)
+            working = WorkingFrame(wiki, request["bindings"], tick,
+                describe_conditional_values=describe_conditional_values)
             from .wiki_fixed_temporal import world_has_history
             working.temporal_guard = temporal_guard and world_has_history(wiki)
             code = "MECHANISM_READY"
@@ -887,9 +889,10 @@ def mechanism_preview_numeric(world_id, account_id, definition, request, revisio
 def mechanism_preview(world_id, account_id, definition, request, revisions, *, provider_profile=None):
     from .wiki_preview_profiles import LEGACY_AUTHOR_FRAME_PROFILE
     from .wiki_fixed_temporal import NeedsJointFrameRead
+    current_provider = provider_profile != LEGACY_AUTHOR_FRAME_PROFILE
     try:
         return mechanism_preview_numeric(world_id, account_id, definition, request, revisions,
-            temporal_guard=provider_profile != LEGACY_AUTHOR_FRAME_PROFILE)
+            temporal_guard=current_provider, describe_conditional_values=current_provider)
     except NeedsJointFrameRead:
         from .wiki_temporal_frames import compute_working_frame
         from .wiki_rule_preview import project_author_result

@@ -150,6 +150,7 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
   const [unresolved, setUnresolved] = useState<Record<string, boolean>>({})
   const mechanism = revision.definition.purpose === 'mechanism'
   const { result, error, busy } = preview
+  const conditionalValues = result?.reasons.filter(reason => reason.code === 'CONDITIONAL_VALUE_ALTERNATIVES') ?? []
   const name = (id: string) => entries.find(entry => entry.id === id)?.name ?? 'Record'
   const describe = (value: unknown) => {
     const atom = value as { kind: string; decimal?: string; unit?: string; ref?: { id: string }; value?: string }
@@ -271,6 +272,19 @@ export function ActivationPreview({ revision, worldId, token, edit, entries, fie
       {result.reasons.filter(reason => reason.code === 'NAMED_OUTPUTS').map((reason, index) => <section key={index} aria-label="Composition outputs"><h4>Composition outputs</h4>
         <ul>{Object.entries(pairs(reason.actual as WikiRuleValue)).map(([name, value]) => <li key={name}>{name}: {displayValue(value)}</li>)}</ul>
       </section>)}
+      {conditionalValues.length > 0 && <section aria-label="Possible conditional values">
+        <h4>Possible conditional values</h4>
+        {conditionalValues.map((reason, index) => {
+          const arms = pairs(reason.actual as WikiRuleValue)
+          return <dl key={index}>
+            {(['when_true', 'when_false'] as const).map(arm => {
+              const value = arms[arm]
+              return <div key={arm}><dt>{arm === 'when_true' ? 'If the condition is true' : 'If the condition is false'}</dt>
+                <dd>{value?.kind === 'unknown' ? value.reason : value && displayValue(value)}</dd></div>
+            })}
+          </dl>
+        })}
+      </section>}
       {result.reasons.filter(reason => ['PROVISIONAL_STEP', 'POSSIBLE_BRANCH'].includes(reason.code)).map((reason, index) => <p key={index}>
         {reason.code === 'PROVISIONAL_STEP' ? 'Provisional preceding step; excluded from the effects bundle.' : 'Possible branch; unresolved condition.'}
         {Boolean(reason.actual) && <><br /><span>{(() => {

@@ -675,3 +675,23 @@ submit a new request against the current head. The final focused browser
 run passed both stale recovery and index continuation. Unclassified
 native failure backoff and the complete integrated save matrix remain
 open.
+
+### Unresolved typed conditional results, E12
+
+The saved author mechanism preview now lists the true and false value
+arms when the condition remains unresolved. A literal arm retains its
+typed value and unit. A dynamic arm keeps an unevaluated expression
+description. Choosing a known condition evaluates only its selected arm.
+The preview preserves the original definition and authored edit, including
+when the arms give different values.
+
+Independent PostgreSQL verified that the published baseline dropped both
+alternatives while its known branches evaluated correctly. The corrected
+candidate's Chrome author preview showed 1 kg and 0.5 kg together, and
+a separate dynamic calculation remained unevaluated next to its 2 kg
+alternate. Known branches returned their corresponding values, and the
+fresh article retained the exact rule and revision. Mixed-unit inference
+and the actor-facing alternative projection remain separate qualification
+checks. Independent E10 controls also matched the expected movement of
+event-relative mass, retention of independent height and the original
+actor observation after a date correction.
