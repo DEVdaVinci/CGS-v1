@@ -881,3 +881,28 @@ The second account retained its own query, saw no first-account card,
 received the scoped unavailable page on the earlier world route, and
 reopened its own library after an offline search. The native-zoom
 correction also passed in that browser batch.
+
+### Large save, Worlds refresh and populated rollback closure
+
+Exact 4c80ce5 used served Chrome bundle `index-Lbc0b3k3.js`. Six Worlds
+checks passed after the fresh lab provided the two accounts the older
+fixtures request. The new two-path card and direct confirmation check
+also passed with its own in-test control world.
+
+The Chrome large-save journey passed in 4.7 minutes with the fixture
+setup timed separately from the original interactive budget. A real
+257-context correction received a lost 202, continued with the original
+key, receipt and record after reload, and stayed outside canon through
+publication preparation. One 200 later, a fresh response opened the
+changed value and paged exactly 257 preserved original evaluations and
+257 successors. The controlled lab paused its own worker during manual
+continuation and restored it afterward. The distinct native restart
+checks retain the automatic-worker proof.
+
+Under the intended PostgreSQL roles, the populated retention repair
+and typed preview round trip passed in 46.566 seconds. Schema 0067
+returned the explicit compatible-reader history state through the
+scoped endpoint. The test compared retained archive fields, queue state
+and chunk bytes and restored the original typed result without an
+attempt. The first combined run had 37 successful cases and one error
+because the full article read touched columns introduced in 0082.
