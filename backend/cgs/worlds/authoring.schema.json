@@ -1578,6 +1578,9 @@
             "mode": {
               "const": "manual"
             },
+            "expected_draft_id": {
+              "$ref": "#/$defs/Id"
+            },
             "expected_revision": {
               "$ref": "#/$defs/Revision"
             },

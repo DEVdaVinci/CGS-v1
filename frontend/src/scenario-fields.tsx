@@ -119,12 +119,6 @@ export function sameValue(first: unknown, second: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
 }
 
-export function draftValue(source: DraftSource, pointer: string): unknown {
-  return pointer.slice(1).split('/').reduce<unknown>(
-    (value, key) => value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined, source,
-  )
-}
-
 export function recordEdits<T extends EditValue>(prefix: string, before: Record<string, T>, after: Record<string, T>): Edit[] {
   const edits: Edit[] = []
   for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {

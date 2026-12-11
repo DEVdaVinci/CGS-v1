@@ -396,3 +396,23 @@ changed inputs, rate limit, expiry, explicit historical reopen, cancellation,
 combined repairs and a native worker. Four formatter controls and a
 production frontend build passed. Broader retention suites, integrated
 browser and an access-log readback remain open.
+
+### Phase 4 — Version-pinned draft consumers, R05
+
+The audit baseline stored a new meaning under a reused local fact ID. A
+second corrected baseline test showed the ordinary Rules editor saving a
+stale staged rule against the replaced meaning after a refresh. The new
+draft reference pins the world, draft, revision, collection and record ID.
+If the draft changes while the author edits, the form retains the original
+selection and requires review before a superseding draft can receive it.
+Historical diagnostic detail uses the selected snapshot even when its entry
+was absent from the bounded initial response. Old draft routes and receipt
+replay retain compatibility.
+
+Twenty disposable PostgreSQL and seven Chrome cases passed. The original
+reused revision and old meaning remained readable, the stale edit did not
+publish, and deliberate review produced an independently verified new draft.
+Owner decision 9 additionally requires permanent logical identity for new
+fact and rule writes, distinct replacement IDs and deliberate restoration.
+Existing reuse remains readable through the exact resolver. A reuse inventory,
+identity reservation and restoration workflow remain open.

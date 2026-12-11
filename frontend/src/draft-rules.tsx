@@ -120,9 +120,9 @@ function describeRule(rule: Rule) {
 export function DraftRules({ draft, recovery, editable, disabled, onBusy, onSave }: {
   draft: Draft; editable: boolean; disabled: boolean; onBusy: (busy: boolean) => void
   recovery?: WorkspaceRecovery
-  onSave: (edits: Edit[], baseline: DraftSource) => void
+  onSave: (edits: Edit[], base: Draft) => void
 }) {
-  const [panel, setPanel] = useState<{ id?: string; prefill?: Rule; base: DraftSource } | null>(() => {
+  const [panel, setPanel] = useState<{ id?: string; prefill?: Rule; base: Draft } | null>(() => {
     const edit = recovery?.edits[0]
     if (!recovery || !edit || edit.op === 'remove') return null
     const id = edit.pointer.split('/').at(-1)!
@@ -138,19 +138,19 @@ export function DraftRules({ draft, recovery, editable, disabled, onBusy, onSave
       <section className="draft-sheet" aria-label="Action rules">
         <div className="draft-entry-heading">
           <h2>Rules</h2>
-          {editable && <button className="button secondary" type="button" disabled={!canOpen} onClick={() => setPanel({ base: draft.source })}>Add rule</button>}
+          {editable && <button className="button secondary" type="button" disabled={!canOpen} onClick={() => setPanel({ base: draft })}>Add rule</button>}
         </div>
         {options.length ? <RecordRows disabled={!canOpen} rows={options.map(({ value, label }) => ({
           id: value, label, detail: ruleLabel[rules[value].template] + ' · ' + describeRule(rules[value]),
-        }))} onEdit={editable ? (id) => setPanel({ id, base: draft.source }) : undefined} onRemove={editable ? (id) => {
-          if (window.confirm('Remove this rule from the draft?')) onSave([{ op: 'remove', pointer: '/rules/' + id }], draft.source)
+        }))} onEdit={editable ? (id) => setPanel({ id, base: draft }) : undefined} onRemove={editable ? (id) => {
+          if (window.confirm('Remove this rule from the draft?')) onSave([{ op: 'remove', pointer: '/rules/' + id }], draft)
         } : undefined} /> : <p className="muted">No rules yet.</p>}
         <ScenarioIssues problems={draft.problems} prefix="/rules" />
       </section>
       {panel && (
         <section className="draft-sheet" aria-label="Rule details">
           <h2>{panel.id ? 'Edit rule' : 'New rule'}</h2>
-          <RuleForm key={panel.id ?? 'new'} record={panel.prefill ?? (panel.id ? panel.base.rules[panel.id] : undefined)} source={draft.source} disabled={disabled || !editable}
+          <RuleForm key={panel.id ?? 'new'} record={panel.prefill ?? (panel.id ? panel.base.source.rules[panel.id] : undefined)} source={panel.base.source} disabled={disabled || !editable}
             onCancel={() => setPanel(null)} onSave={(rule) => onSave([{ op: panel.id ? 'set' : 'add', pointer: '/rules/' + rule.id, value: rule }], panel.base)} />
         </section>
       )}

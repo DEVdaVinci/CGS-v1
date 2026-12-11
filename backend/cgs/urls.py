@@ -5,7 +5,7 @@ from cgs.accounts import views as sessions
 from cgs.worlds.wiki_views import WikiRetentionRepairView, WikiRetentionRepairHistoryView
 from cgs.web import world_library
 from cgs.worlds import views as worlds
-from cgs.worlds.draft_views import DraftEditsView, DraftView
+from cgs.worlds.draft_views import DraftEditsView, DraftRecordView, DraftView
 from cgs.worlds.wiki_views import (
     WikiAssociationReviewView,
     WikiSavedEvaluationView,
@@ -31,6 +31,10 @@ urlpatterns = [
     path("api/v1/worlds/<str:world_id>/draft/edits", DraftEditsView.as_view(), name="draft-edits"),
     path("api/v1/worlds/<str:world_id>/draft/entries/<str:entry_id>", DraftView.as_view(), name="draft-entry"),
     path("api/v1/worlds/<str:world_id>/wiki", WikiView.as_view(), name="wiki"),
+    path(
+        "api/v1/worlds/<str:world_id>/draft/<str:draft_id>/revisions/<str:revision>/records/"
+        "<str:collection>/<str:record_id>", DraftRecordView.as_view(), name="draft-record",
+    ),
     path("api/v1/worlds/<str:world_id>/wiki/search", WikiSearchView.as_view(), name="wiki-search"),
     path("api/v1/worlds/<str:world_id>/wiki/home", WikiHomeView.as_view(), name="wiki-home"),
     path("api/v1/worlds/<str:world_id>/wiki/timeline", WikiView.as_view(), {"timeline": True}, name="wiki-timeline"),

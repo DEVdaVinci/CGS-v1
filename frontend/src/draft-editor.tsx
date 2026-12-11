@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getWorld, type SignedInSession, type World } from './api'
-import { getDraft, getEntryProblems, readPendingEdit, restoreWorkspace, saveDraft, savePendingEdit, type Draft, type DraftSource, type Edit, type Entry, type PendingEdit, type ScenarioSection, type WorkspaceRecovery } from './draft-api'
+import { getDraft, getEntryProblems, isSameDraftSnapshot, readPendingEdit, restoreWorkspace, saveDraft, savePendingEdit, type Draft, type Edit, type Entry, type PendingEdit, type ScenarioSection, type WorkspaceRecovery } from './draft-api'
 import { EntryForm, LinkForm, entryLabel, entryName, entryOption, linkLabel, visibilityLabel } from './draft-forms'
 import { DraftLayout } from './draft-layout'
 import { DraftRules } from './draft-rules'
 import { DraftStart } from './draft-start'
-import { draftValue, ruleChoices, sameValue } from './scenario-fields'
+import { ruleChoices, sameValue } from './scenario-fields'
 
-type Panel = { mode: 'new' } | { mode: 'edit' | 'link'; entry: Entry }
+type Panel = { mode: 'new'; base: Draft } | { mode: 'edit' | 'link'; entry: Entry; base: Draft }
 type Section = 'entries' | ScenarioSection
 const sectionLabels: Record<Section, string> = {
   entries: 'Entries', layout: 'Layout & facts', rules: 'Rules', start: 'Starting state',
@@ -26,11 +26,25 @@ function issueLabel(pointer?: string) {
   return field ? fieldLabel[field] : undefined
 }
 
-function revisionLink(revision?: number) {
+function revisionLink(draftId?: string, revision?: number) {
   const url = new URL(window.location.href)
-  if (revision === undefined) url.searchParams.delete('revision')
-  else url.searchParams.set('revision', String(revision))
+  if (draftId === undefined || revision === undefined) {
+    url.searchParams.delete('draft')
+    url.searchParams.delete('revision')
+  } else {
+    url.searchParams.set('draft', draftId)
+    url.searchParams.set('revision', String(revision))
+  }
   return url.pathname + url.search
+}
+
+function sortedEntries(draft: Draft) {
+  return Object.values(draft.source.entities)
+    .sort((first, second) => entryName(first).localeCompare(entryName(second)) || first.id.localeCompare(second.id))
+}
+
+function entryHasReferences(entry: Entry) {
+  return Boolean(entry.parent_place_id || entry.role_id || entry.action_rule_ids?.length || entry.policy?.mode === 'alarm_move')
 }
 
 export function DraftEditor({ worldId, account, onAuthError }: {
@@ -38,9 +52,10 @@ export function DraftEditor({ worldId, account, onAuthError }: {
   account: SignedInSession
   onAuthError: (error: unknown) => boolean
 }) {
-  const [revision] = useState(() => {
-    const raw = new URLSearchParams(window.location.search).get('revision')
-    return raw === null ? undefined : Number(raw)
+  const [{ revision, draftId }] = useState(() => {
+    const query = new URLSearchParams(window.location.search)
+    const raw = query.get('revision')
+    return { revision: raw === null ? undefined : Number(raw), draftId: query.get('draft') ?? undefined }
   })
   const [section, setSection] = useState<Section>(() => {
     const value = new URLSearchParams(window.location.search).get('section')
@@ -63,17 +78,20 @@ export function DraftEditor({ worldId, account, onAuthError }: {
   const [workspaceVersion, setWorkspaceVersion] = useState(0)
   const [recovery, setRecovery] = useState<WorkspaceRecovery | null>(null)
   const initialPending = useRef(pending)
+  const pendingBase = useRef<Draft | null>(null)
   const initialSection = useRef(section)
   const resetAfterLoad = useRef(false)
   const draftRequest = useRef<AbortController | null>(null)
   const selectedRevision = data?.draft.problems.length === 100 && selectedId && data.draft.source.entities[selectedId]
     ? data.draft.revision
     : undefined
-  const problemKey = selectedId + ':' + selectedRevision
+  const selectedDraftId = data?.draft.draft_id
+  const problemKey = [worldId, selectedDraftId, selectedRevision, 'entities', selectedId].join(':')
 
   const clearDraft = useCallback(() => {
     draftRequest.current?.abort()
     initialPending.current = null
+    pendingBase.current = null
     resetAfterLoad.current = false
     savePendingEdit(account.account_id, worldId, null)
     setData(null)
@@ -91,9 +109,12 @@ export function DraftEditor({ worldId, account, onAuthError }: {
   }, [account.account_id, worldId])
 
   useEffect(() => {
-    if (!selectedId || selectedRevision === undefined) return
+    if (!selectedId || !selectedDraftId || selectedRevision === undefined) return
     const controller = new AbortController()
-    void getEntryProblems(worldId, selectedId, selectedRevision, controller.signal).then(
+    void getEntryProblems({
+      world_id: worldId, draft_id: selectedDraftId, revision: selectedRevision,
+      collection: 'entities', record_id: selectedId,
+    }, controller.signal).then(
       (reply) => {
         if (!controller.signal.aborted) setEntryProblems({ key: problemKey, problems: reply.problems })
       },
@@ -102,22 +123,27 @@ export function DraftEditor({ worldId, account, onAuthError }: {
       },
     )
     return () => controller.abort()
-  }, [onAuthError, problemKey, selectedId, selectedRevision, worldId])
+  }, [onAuthError, problemKey, selectedDraftId, selectedId, selectedRevision, worldId])
 
   useEffect(() => {
     const controller = new AbortController()
     draftRequest.current = controller
     void Promise.all([
       getWorld(worldId, controller.signal),
-      getDraft(worldId, revision, controller.signal),
+      getDraft(worldId, { revision, draftId, signal: controller.signal }),
     ]).then(
       async ([world, draft]) => {
         if (controller.signal.aborted) return
         const attempt = initialPending.current
-        if (revision === undefined && attempt?.section === initialSection.current) {
+        if (revision === undefined && attempt) {
           try {
-            const base = attempt.revision === draft.revision ? draft : await getDraft(worldId, attempt.revision, controller.signal)
-            if (!controller.signal.aborted) setRecovery(restoreWorkspace(attempt, base.source))
+            const expectedId = attempt.draftId ?? draft.draft_id
+            const base = attempt.revision === draft.revision && expectedId === draft.draft_id
+              ? draft : await getDraft(worldId, { revision: attempt.revision, draftId: expectedId, signal: controller.signal })
+            if (!controller.signal.aborted) {
+              pendingBase.current = base
+              if (attempt.section === initialSection.current) setRecovery(restoreWorkspace(attempt, base))
+            }
           } catch (error: unknown) {
             if (controller.signal.aborted || onAuthError(error)) return
             if (error instanceof ApiError && error.code === 'RESOURCE_UNAVAILABLE') {
@@ -156,7 +182,7 @@ export function DraftEditor({ worldId, account, onAuthError }: {
       },
     )
     return () => controller.abort()
-  }, [clearDraft, loadNumber, onAuthError, revision, worldId])
+  }, [clearDraft, draftId, loadNumber, onAuthError, revision, worldId])
 
   function refreshDraft() {
     setLoading(true)
@@ -190,6 +216,7 @@ export function DraftEditor({ worldId, account, onAuthError }: {
 
   async function submit(attempt: PendingEdit) {
     if (saving || loading) return
+    const base = pendingBase.current
     keepAttempt(attempt)
     setSaving(true)
     setStatus('')
@@ -223,8 +250,8 @@ export function DraftEditor({ worldId, account, onAuthError }: {
           setPanel(null)
           resetAfterLoad.current = true
           refreshDraft()
-        } else if (!panel && edit && edit.op !== 'remove' && edit.value && 'kind' in edit.value && /^\/entities\/[^/]+$/.test(edit.pointer)) {
-          setPanel({ mode: 'edit', entry: edit.value as Entry })
+        } else if (!panel && base && edit && edit.op !== 'remove' && edit.value && 'kind' in edit.value && /^\/entities\/[^/]+$/.test(edit.pointer)) {
+          setPanel({ mode: 'edit', entry: edit.value as Entry, base })
         }
       } else {
         setSaveError('CGS couldn’t confirm the save. Retry to recover the original result.')
@@ -236,18 +263,22 @@ export function DraftEditor({ worldId, account, onAuthError }: {
 
   function commit(edits: Edit[], id?: string) {
     if (!data || pending || conflict !== null) return
-    void submit({ revision: data.draft.revision, key: crypto.randomUUID(), edits, selectedId: id, section: section === 'entries' ? undefined : section })
+    pendingBase.current = data.draft
+    void submit({
+      draftId: data.draft.draft_id, revision: data.draft.revision, key: crypto.randomUUID(),
+      edits, selectedId: id, section: section === 'entries' ? undefined : section,
+    })
   }
 
-  function saveWorkspace(edits: Edit[], baseline: DraftSource) {
-    if (!data) return
-    const latest = data.draft.source
-    if (edits.some(({ pointer }) => !sameValue(draftValue(latest, pointer), draftValue(baseline, pointer)))) {
-      setIssues([])
-      setSaveError('This part of the draft also changed. Review your staged values before discarding them and reopening the latest version.')
-      return
-    }
-    commit(edits)
+  function requireCurrentBase(base: Draft) {
+    if (data && isSameDraftSnapshot(base, data.draft)) return true
+    setIssues([])
+    setSaveError('The draft changed while you were editing. Review the staged values, then reopen the form on the latest revision to select its records.')
+    return false
+  }
+
+  function saveWorkspace(edits: Edit[], base: Draft) {
+    if (requireCurrentBase(base)) commit(edits)
   }
 
   const worldPath = '/worlds/' + worldId + '/'
@@ -265,8 +296,8 @@ export function DraftEditor({ worldId, account, onAuthError }: {
   )
 
   const { world, draft } = data
-  const entries = Object.values(draft.source.entities)
-    .sort((first, second) => entryName(first).localeCompare(entryName(second)) || first.id.localeCompare(second.id))
+  const entries = sortedEntries(draft)
+  const formEntries = panel ? sortedEntries(panel.base) : entries
   const selected = selectedId ? draft.source.entities[selectedId] : undefined
   const links = selected
     ? Object.values(draft.source.links).filter((link) => link.from_id === selected.id || link.to_id === selected.id)
@@ -287,10 +318,10 @@ export function DraftEditor({ worldId, account, onAuthError }: {
           <h1>{world.name}</h1>
           <p className="muted">{current ? 'Draft' : 'Historical draft'} · Revision {draft.revision}</p>
         </div>
-        {canEdit && section === 'entries' && <button className="button primary" disabled={blocked || panel !== null} onClick={() => setPanel({ mode: 'new' })}>Add entry</button>}
+        {canEdit && section === 'entries' && <button className="button primary" disabled={blocked || panel !== null} onClick={() => setPanel({ mode: 'new', base: draft })}>Add entry</button>}
       </div>
       <nav className="draft-history" aria-label="Draft history">
-        {draft.revision > 0 && <a href={revisionLink(draft.revision - 1)}>Previous revision</a>}
+        {draft.revision > 0 && <a href={revisionLink(draft.draft_id, draft.revision - 1)}>Previous revision</a>}
         {!current && <a href={revisionLink()}>Latest draft</a>}
         {current && !canEdit && <span>Read only</span>}
       </nav>
@@ -355,8 +386,8 @@ export function DraftEditor({ worldId, account, onAuthError }: {
               <EntryForm
                 key={panel.mode === 'new' ? 'new' : panel.entry.id}
                 record={panel.mode === 'edit' ? panel.entry : undefined}
-                entries={entries}
-                source={draft.source}
+                entries={formEntries}
+                source={panel.base.source}
                 disabled={blocked}
                 onSave={(entry) => {
                   const latest = draft.source.entities[entry.id]
@@ -364,6 +395,7 @@ export function DraftEditor({ worldId, account, onAuthError }: {
                     setSaveError('This entry also changed in the latest draft. Copy any of your changes you want to keep, then cancel and reopen the entry.')
                     return
                   }
+                  if (entryHasReferences(entry) && !requireCurrentBase(panel.base)) return
                   commit([{
                     op: latest ? 'set' : 'add',
                     pointer: '/entities/' + entry.id,
@@ -379,9 +411,11 @@ export function DraftEditor({ worldId, account, onAuthError }: {
               <LinkForm
                 key={panel.entry.id}
                 source={panel.entry}
-                entries={entries}
+                entries={formEntries}
                 disabled={blocked}
-                onSave={(link) => commit([{ op: 'add', pointer: '/links/' + link.id, value: link }], link.from_id)}
+                onSave={(link) => {
+                  if (requireCurrentBase(panel.base)) commit([{ op: 'add', pointer: '/links/' + link.id, value: link }], link.from_id)
+                }}
                 onClose={() => setPanel(null)}
               />
             </>
@@ -393,7 +427,7 @@ export function DraftEditor({ worldId, account, onAuthError }: {
                   <h2>{entryName(selected)}</h2>
                 </div>
                 {canEdit && (
-                  <button className="button secondary" disabled={blocked} onClick={() => setPanel({ mode: 'edit', entry: selected })}>Edit entry</button>
+                  <button className="button secondary" disabled={blocked} onClick={() => setPanel({ mode: 'edit', entry: selected, base: draft })}>Edit entry</button>
                 )}
               </div>
               {selected.description && <p>{selected.description}</p>}
@@ -413,7 +447,7 @@ export function DraftEditor({ worldId, account, onAuthError }: {
               )}
               <div className="draft-entry-heading">
                 <h3>Links</h3>
-                {canEdit && <button className="button secondary" disabled={blocked} onClick={() => setPanel({ mode: 'link', entry: selected })}>Add link</button>}
+                {canEdit && <button className="button secondary" disabled={blocked} onClick={() => setPanel({ mode: 'link', entry: selected, base: draft })}>Add link</button>}
               </div>
               {links.length === 0 ? <p className="muted">No links yet.</p> : (
                 <ul className="draft-list">

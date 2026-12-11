@@ -127,9 +127,14 @@ export type DraftSource = {
   start: StartState | null
 }
 
-export type Draft = {
-  draft_id: string
-  revision: number
+export type DraftSnapshot = { world_id: string; draft_id: string; revision: number }
+export type DraftRecordCollection = 'entities' | 'links' | 'facts' | 'rules' | 'layout-points' | 'layout-edges'
+export type DraftRecordReference<C extends DraftRecordCollection = DraftRecordCollection> = DraftSnapshot & {
+  collection: C
+  record_id: string
+}
+
+export type Draft = DraftSnapshot & {
   guardrail_version: number
   source: DraftSource
   problems: Issue[]
@@ -141,12 +146,16 @@ export type Edit =
   | { op: 'remove'; pointer: string }
 
 export type ScenarioSection = 'layout' | 'rules' | 'start'
-export type PendingEdit = { revision: number; key: string; edits: Edit[]; selectedId?: string; section?: ScenarioSection }
-export type WorkspaceRecovery = { section: ScenarioSection; base: DraftSource; source: DraftSource; edits: Edit[] }
+export type PendingEdit = { draftId?: string; revision: number; key: string; edits: Edit[]; selectedId?: string; section?: ScenarioSection }
+export type WorkspaceRecovery = { section: ScenarioSection; base: Draft; source: DraftSource; edits: Edit[] }
 
-export function restoreWorkspace(attempt: PendingEdit, base: DraftSource): WorkspaceRecovery | null {
-  if (!attempt.section) return null
-  const source = structuredClone(base)
+export function isSameDraftSnapshot(first: DraftSnapshot, second: DraftSnapshot) {
+  return first.world_id === second.world_id && first.draft_id === second.draft_id && first.revision === second.revision
+}
+
+export function restoreWorkspace(attempt: PendingEdit, base: Draft): WorkspaceRecovery | null {
+  if (!attempt.section || attempt.revision !== base.revision || (attempt.draftId && attempt.draftId !== base.draft_id)) return null
+  const source = structuredClone(base.source)
   for (const edit of attempt.edits) {
     const fields = edit.pointer.slice(1).split('/')
     const field = fields.pop()!
@@ -164,15 +173,19 @@ export function restoreWorkspace(attempt: PendingEdit, base: DraftSource): Works
 
 const draftPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/draft'
 
-export function getDraft(worldId: string, revision?: number, signal?: AbortSignal) {
-  return request<Draft>(draftPath(worldId) + (revision === undefined ? '' : '?revision=' + revision), { signal })
+export function getDraft(worldId: string, { revision, draftId, signal }: {
+  revision?: number; draftId?: string; signal?: AbortSignal
+} = {}) {
+  const query = new URLSearchParams()
+  if (revision !== undefined) query.set('revision', String(revision))
+  if (draftId !== undefined) query.set('draft_id', draftId)
+  return request<Draft>(draftPath(worldId) + (query.size ? '?' + query : ''), { signal })
 }
 
-export function getEntryProblems(worldId: string, entryId: string, revision: number, signal: AbortSignal) {
-  return request<{ problems: Issue[] }>(
-    draftPath(worldId) + '/entries/' + encodeURIComponent(entryId) + '?revision=' + revision,
-    { signal },
-  )
+export function getEntryProblems(reference: DraftRecordReference<'entities'>, signal: AbortSignal) {
+  const { world_id, draft_id, revision, collection, record_id } = reference
+  const path = draftPath(world_id) + '/' + encodeURIComponent(draft_id) + '/revisions/' + revision
+  return request<{ problems: Issue[] }>(path + '/records/' + collection + '/' + encodeURIComponent(record_id), { signal })
 }
 
 export function saveDraft(worldId: string, attempt: PendingEdit, token: string) {
@@ -183,7 +196,7 @@ export function saveDraft(worldId: string, attempt: PendingEdit, token: string) 
       'X-CSRFToken': token,
       'Idempotency-Key': attempt.key,
     },
-    body: JSON.stringify({ mode: 'manual', expected_revision: attempt.revision, edits: attempt.edits }),
+    body: JSON.stringify({ mode: 'manual', expected_draft_id: attempt.draftId, expected_revision: attempt.revision, edits: attempt.edits }),
   })
 }
 
@@ -194,7 +207,8 @@ export function readPendingEdit(accountId: string, worldId: string): PendingEdit
     const attempt: unknown = JSON.parse(sessionStorage.getItem(pendingPrefix(accountId) + worldId) ?? 'null')
     if (
       attempt && typeof attempt === 'object' && 'revision' in attempt && typeof attempt.revision === 'number' &&
-      'key' in attempt && typeof attempt.key === 'string' && 'edits' in attempt && Array.isArray(attempt.edits)
+      'key' in attempt && typeof attempt.key === 'string' && 'edits' in attempt && Array.isArray(attempt.edits) &&
+      (!('draftId' in attempt) || typeof attempt.draftId === 'string')
     ) return attempt as PendingEdit
   } catch {
     // In-page retry is available when browser storage is disabled.

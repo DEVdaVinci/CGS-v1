@@ -21,31 +21,90 @@ def _scoped_read():
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
 
 
-def read_draft(world_id, account_id, revision_number=None, entry_id=None):
+_RECORD_COLLECTIONS = {
+    "entities": ("entities",),
+    "links": ("links",),
+    "facts": ("facts",),
+    "rules": ("rules",),
+    "layout-points": ("layout", "points"),
+    "layout-edges": ("layout", "edges"),
+}
+
+
+def _select_revision(world_id, draft_id, revision_number):
+    drafts = WorldDraft.objects.filter(world_id=world_id)
+    if draft_id is not None:
+        drafts = drafts.filter(pk=draft_id)
+    draft = drafts.first()
+    if draft is None:
+        raise resource_unavailable()
+    revision = draft.head_revision if revision_number is None else revision_number
+    record = DraftRevision.objects.filter(world_id=world_id, draft=draft, revision=revision).first()
+    if record is None:
+        raise CgsError(404, "REVISION_UNAVAILABLE", "This draft revision does not exist.")
+    return draft, record
+
+
+def _snapshot_pin(record):
+    return {"world_id": str(record.world_id), "draft_id": str(record.draft_id), "revision": record.revision}
+
+
+def _find_record(document, collection, key):
+    path = _RECORD_COLLECTIONS.get(collection)
+    if path is None:
+        raise resource_unavailable()
+    rows = document
+    for part in path:
+        rows = rows.get(part) or {}
+    result = rows.get(key)
+    if result is None:
+        raise resource_unavailable()
+    return result
+
+
+def _entry_details(document, key):
+    return {
+        "links": [link for link in document["links"].values() if key in (link["from_id"], link["to_id"])],
+        "problems": draft_problems(document, key),
+    }
+
+
+def read_draft(world_id, account_id, revision_number=None, entry_id=None, *, draft_id=None):
     with transaction.atomic():
         _scoped_read()
         membership = _author(world_id, account_id)
-        draft = WorldDraft.objects.get(world_id=world_id)
-        revision = draft.head_revision if revision_number is None else revision_number
-        record = DraftRevision.objects.filter(world_id=world_id, draft=draft, revision=revision).first()
-        if record is None:
-            raise CgsError(404, "REVISION_UNAVAILABLE", "This draft revision does not exist.")
+        draft, record = _select_revision(world_id, draft_id, revision_number)
+        scope = _snapshot_pin(record)
         if entry_id is not None:
             key = str(entry_id)
-            entity = record.document["entities"].get(key)
-            if entity is None:
-                raise resource_unavailable()
             return {
-                "draft_id": str(draft.id), "revision": revision, "entity": entity,
-                "links": [link for link in record.document["links"].values() if key in (link["from_id"], link["to_id"])],
-                "problems": draft_problems(record.document, key),
+                **scope, "entity": _find_record(record.document, "entities", key),
+                **_entry_details(record.document, key),
             }
         return {
-            "draft_id": str(draft.id), "revision": revision, "auth_epoch": membership.world.auth_epoch,
+            **scope, "auth_epoch": membership.world.auth_epoch,
             "guardrail_version": draft.active_policy_version if revision_number is None else record.policy_version,
             "source": record.document,
             "problems": draft_problems(record.document),
         }
+
+
+def read_draft_record(world_id, account_id, *, draft_id, revision, collection, record_id):
+    with transaction.atomic():
+        _scoped_read()
+        _author(world_id, account_id)
+        if draft_id is None or revision is None:
+            raise resource_unavailable()
+        _, snapshot = _select_revision(world_id, draft_id, revision)
+        key = str(record_id)
+        value = _find_record(snapshot.document, collection, key)
+        result = {
+            "reference": {**_snapshot_pin(snapshot), "collection": collection, "record_id": key},
+            "record": value,
+        }
+        if collection == "entities":
+            result.update(_entry_details(snapshot.document, key))
+        return result
 
 
 def _reserve_new_entries(world, draft, revision, before, after):
@@ -123,6 +182,8 @@ def apply_draft_edits(world_id, account_id, key, raw):
         command = manual_command(raw)
         digest = digest_json(command)
         draft = WorldDraft.objects.get(world=world)
+        if command.get("expected_draft_id", str(draft.id)) != str(draft.id):
+            raise resource_unavailable()
         receipt_scope = {
             "principal_id": account_id, "operation": "apply_draft_edits",
             "scope_key": f"draft:{draft.id}", "request_key": key,
