@@ -377,6 +377,39 @@ class PendingSaveTests(TransactionTestCase):
         work_a.refresh_from_db(); work_b.refresh_from_db()
         self.assertEqual((work_a.state, work_b.state), ("complete", "stale"))
 
+    def test_stale_status_can_settle_the_original_receipt_without_executing_work(self):
+        fact, _, _, _ = self.setup_checks()
+        command = {"op": "correct_fact", "assertion_id": fact, "value": "20"}
+        source = self.edit
+        with override_settings(WIKI_INTERACTIVE_QUERIES=1):
+            key, work, receipt = self.queue(command)
+        self.entry("Competing saved place")
+        path = self.path + "/rule-work/" + str(work.pk)
+        projected = self.browser.get(path).json()
+        self.assertEqual((projected["state"], projected["continuation_available"], projected["receipt_pending"]),
+                         ("stale", False, True))
+        self.assertNotIn("save_outcome", projected)
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.response_status, 202)
+        self.assertFalse(work.process_attempts.exists())
+
+        lookup = self.post(command, key=key, expected=source)
+        self.assertEqual(lookup.status_code, 409)
+        self.assertEqual(lookup.json()["code"], "STALE_VALIDATION_WORK")
+        self.assertEqual(self.post(command, key=key, expected=source).json(), lookup.json())
+        work.refresh_from_db(); receipt.refresh_from_db()
+        self.assertEqual((work.state, receipt.response_status), ("stale", 409))
+        self.assertFalse(work.process_attempts.exists())
+        settled = self.browser.get(path).json()
+        self.assertNotIn("receipt_pending", settled)
+        self.assertEqual(settled["save_outcome"], {"kind": "rejected", "status": 409, "error": lookup.json()})
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "10")
+
+        accepted = self.post(command, key=uuid4())
+        self.assertEqual(accepted.status_code, 200, accepted.json())
+        self.assertEqual(accepted.json()["edit_counter"], source + 2)
+        self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "20")
+
     @override_settings(WIKI_VALIDATION_BATCH=2)
     def test_restart_after_the_last_checkpoint_only_replays_publication(self):
         fact, _, _, _ = self.setup_checks()

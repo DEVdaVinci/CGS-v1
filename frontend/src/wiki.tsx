@@ -1256,6 +1256,8 @@ export function Wiki({ account, worldId, onAuthError }: {
   const activeAttempt = Boolean(view?.can_edit && attempt && (!stop || stop.state === 'published' || stop.state === 'unavailable'))
   const navigationLocked = Boolean(editing || pinEditing || activeAttempt || saving)
   const canBuild = Boolean(view?.can_edit && buildMode)
+  const canSubmitReviewedDraft = Boolean(canBuild && attempt && stop?.state === 'stale' &&
+    !stop.receiptPending && !stale && attempt.command.op !== 'rebuild_analysis_indexes')
   const canAnalyze = Boolean(view && !view.viewpoint && view.edit_counter !== undefined)
   const rememberAttempt = useCallback((next: WikiAttempt | null) => {
     const stored = storeWikiAttempt(account.account_id, worldId, next)
@@ -1507,6 +1509,10 @@ export function Wiki({ account, worldId, onAuthError }: {
     try {
       const saved = await saveWikiChange(worldId, pending, account.csrf_token)
       if (saved.pending) {
+        if (pending.stop?.receiptPending) {
+          setSaveError('The save receipt is still being finalized. Check it again to confirm the outcome.')
+          return
+        }
         const checks = saved.pending.checks ?? saved.pending.processed
         const publication = saved.pending.validation_complete ? saved.pending.publication?.prepared ?? 0 : undefined
         const acknowledged = { ...pending, stop: undefined, validation: {
@@ -1536,12 +1542,14 @@ export function Wiki({ account, worldId, onAuthError }: {
           state: 'failed', requirementFailed: true,
           message: error.fieldErrors.map(field => field.message).join(' '),
         })
-      } else if (error instanceof ApiError && pending.validation?.workId &&
-          (error.status === 422 || error.code === 'STALE_VALIDATION_WORK' || error.status === 403 || error.status === 404)) {
+      } else if (error instanceof ApiError && (pending.validation?.workId || pending.retainedDraft) &&
+          (error.status === 422 || ['STALE_VALIDATION_WORK', 'STALE_WIKI'].includes(error.code) ||
+            error.status === 403 || error.status === 404)) {
+        const sourceChanged = ['STALE_VALIDATION_WORK', 'STALE_WIKI'].includes(error.code)
         stopSave(pending, {
-          state: error.code === 'STALE_VALIDATION_WORK' ? 'stale' : error.status === 422 ? 'failed' : 'unavailable',
+          state: sourceChanged ? 'stale' : error.status === 422 ? 'failed' : 'unavailable',
           message: error.fieldErrors.map(field => field.message).join(' ') || (
-            error.code === 'STALE_VALIDATION_WORK' ? 'The Wiki changed during validation. Refresh and review the submitted draft.'
+            sourceChanged ? 'The Wiki changed during validation. Refresh and review the submitted draft.'
             : error.status === 422 ? 'Validation rejected this save. Review the submitted draft before trying again.'
             : unavailableSaveStatus.message),
           related: error.fieldErrors.find(field => field.related_record?.kind === 'history_boundary')?.related_record,
@@ -1619,6 +1627,12 @@ export function Wiki({ account, worldId, onAuthError }: {
   function save(command: WikiCommand) {
     if (!canBuild || view?.edit_counter === undefined || activeAttempt || saving || stale) return
     void send({ command, edit: view.edit_counter, key: crypto.randomUUID(), location: { ...location, section } })
+  }
+
+  function submitReviewedDraft() {
+    if (!canSubmitReviewedDraft || !attempt || saving || view?.edit_counter === undefined) return
+    void send({ command: attempt.command, edit: view.edit_counter, key: crypto.randomUUID(),
+      location: attempt.location, retainedDraft: true })
   }
 
   async function refreshDraftSource() {
@@ -1731,7 +1745,10 @@ export function Wiki({ account, worldId, onAuthError }: {
               </details>
             </>}
             <div className="form-actions">
-              {stop.state === 'published' && <button className="button primary" type="button" onClick={() => void send(attempt)}>Check save receipt</button>}
+              {(stop.state === 'published' || stop.receiptPending) &&
+                <button className="button primary" type="button" onClick={() => void send(attempt)}>Check save receipt</button>}
+              {canSubmitReviewedDraft &&
+                <button className="button primary" type="button" onClick={submitReviewedDraft}>Submit reviewed draft</button>}
               {stop.state === 'unavailable' && <button className="button secondary" type="button"
                 onClick={() => rememberAttempt({ ...attempt, stop: undefined })}>Check save status</button>}
               {stop.state === 'failed' && stop.requirementFailed && view.can_edit && !stale &&

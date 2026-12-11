@@ -43,7 +43,7 @@ def _claim(work, receipt, isolated):
 
 
 def claim_save_receipt(receipt_id, *, isolated=False):
-    from .wiki_pending_saves import _error, pending_result
+    from .wiki_pending_saves import _error, pending_result, stale_save_source, stop_pending_save
     with transaction.atomic():
         initial = MutationReceipt.objects.get(pk=receipt_id)
         World.objects.select_for_update().get(pk=initial.world_id)
@@ -55,9 +55,14 @@ def claim_save_receipt(receipt_id, *, isolated=False):
             return {"receipt_id": str(receipt.pk), **receipt.result}
         work = work_summaries(claim=True).select_for_update(of=("self",)).get(pk=receipt.result["record_id"], principal_id=receipt.principal_id,
             wiki_id=receipt.world_id, kind="save_validation")
-        if work.lease_until and work.lease_until > timezone.now():
+        if work.source_edit != work.control_source_edit:
+            failure = stale_save_source()
+            stop_pending_save(work, receipt.pk, failure)
+        elif work.lease_until and work.lease_until > timezone.now():
             return pending_result(work, receipt)
-        return _claim(work, receipt, isolated)
+        else:
+            return _claim(work, receipt, isolated)
+    raise failure
 
 
 def claim_next_save(work_id=None, manual=False):

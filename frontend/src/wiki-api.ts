@@ -681,6 +681,7 @@ export type WikiAttempt = {
   location: WikiLocation
   validation?: { processed: number; checks?: number; publication?: number; workId?: string; receiptId?: string }
   stop?: WikiSaveStop
+  retainedDraft?: true
 }
 
 const wikiPath = (worldId: string) => '/worlds/' + encodeURIComponent(worldId) + '/wiki'

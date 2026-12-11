@@ -323,6 +323,18 @@ def existing_pending_save(world_id, account_id, request_key, payload):
     return resume_isolated_save(receipt.pk)
 
 
+def stale_save_source():
+    return CgsError(409, "STALE_VALIDATION_WORK", "The source changed. Review the current Wiki and submit a new save.")
+
+
+def stop_pending_save(work, receipt_id, error):
+    work.state = "stale" if error.status_code == 409 else "rejected"
+    work.lease_until = None; work.result = {"error": error.envelope}
+    work.save(update_fields=["state", "lease_until", "result"])
+    MutationReceipt.objects.filter(pk=receipt_id, world_id=work.wiki_id, principal_id=work.principal_id,
+        response_status=202, result__record_id=str(work.pk)).update(response_status=error.status_code, result=work.result)
+
+
 def _fail(work_id, generation, receipt_id, error):
     with transaction.atomic():
         initial = WikiRuleWork.objects.only("wiki_id").get(pk=work_id)
@@ -331,17 +343,14 @@ def _fail(work_id, generation, receipt_id, error):
         if (work.lease_generation != generation or work.state != "running"
                 or work.lease_until is None or work.lease_until <= timezone.now()):
             return
-        work.state = "stale" if error.status_code == 409 else "rejected"
-        work.lease_until = None; work.result = {"error": error.envelope}
-        work.save(update_fields=["state", "lease_until", "result"])
-        MutationReceipt.objects.filter(pk=receipt_id, response_status=202).update(response_status=error.status_code, result=work.result)
+        stop_pending_save(work, receipt_id, error)
 
 
 def _guard(work, wiki, generation, *, lock_authority=False):
     if work.lease_generation != generation or work.state != "running" or not work.lease_until or work.lease_until <= timezone.now():
         raise CgsError(409, "VALIDATION_LEASE_CHANGED", "This validation lease expired or was replaced.")
     if wiki.edit_counter != work.source_edit:
-        raise CgsError(409, "STALE_VALIDATION_WORK", "The source changed. Review the current Wiki and submit a new save.")
+        raise stale_save_source()
     verify_save_authority(work, lock=lock_authority)
 
 
@@ -518,4 +527,6 @@ def read_rule_work(world_id, account_id, work_id):
                             "edit_counter": result["edit_counter"], "record_id": result["record_id"]}}
             elif state in ("failed", "stale") and receipt.response_status >= 400 and "error" in receipt.result:
                 status["save_outcome"] = {"kind": "rejected", "status": receipt.response_status, "error": receipt.result["error"]}
+            elif state == "stale" and work.kind == "save_validation" and receipt.response_status == 202:
+                status["receipt_pending"] = True
         return status

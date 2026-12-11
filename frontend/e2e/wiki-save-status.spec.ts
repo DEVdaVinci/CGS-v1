@@ -157,6 +157,65 @@ test('an expired worker lease still allows explicit continuation of the same pen
   expect(keys[1]).toBe(keys[0])
 })
 
+test('a stale save checks its original receipt and resubmits the reviewed draft with a fresh key', async ({ page }) => {
+  const { wiki, subject, fact, edit, form } = await beginCorrection(page)
+  const receipt = crypto.randomUUID()
+  const work = crypto.randomUUID()
+  const saves: { key: string; edit: number; command: unknown }[] = []
+  const release = Promise.withResolvers<void>()
+  await page.route('**' + wiki + '/changes', async route => {
+    const request = route.request()
+    const payload = request.postDataJSON()
+    saves.push({ key: request.headers()['idempotency-key'], edit: payload.expected_edit, command: payload.command })
+    if (saves.length === 1) {
+      await route.fulfill({ status: 202, json: { receipt_id: receipt, record_id: work, edit_counter: edit,
+        pending: { id: work, state: 'pending', processed: 0, lease_generation: 0 } } })
+    } else if (saves.length === 2) {
+      await route.fulfill({ status: 409, json: {
+        code: 'STALE_VALIDATION_WORK', message: 'The source changed.', field_errors: [],
+      } })
+    } else {
+      await route.continue()
+    }
+  })
+  await page.route('**' + wiki + '/rule-work/' + work, async route => {
+    await release.promise
+    await route.fulfill({ json: { kind: 'work_status', version: 1, id: work, receipt, source_edit: edit,
+      state: 'stale', continuation_available: false, receipt_pending: true, outstanding: [] } })
+  })
+  const first = page.waitForResponse(response => response.url().endsWith('/wiki/changes'))
+  await form.getByRole('button', { name: 'Save correction', exact: true }).click()
+  expect((await first).status()).toBe(202)
+  const token = (await (await page.request.get('/api/v1/session')).json()).csrf_token
+  const other = await page.request.post(wiki + '/changes', {
+    data: { expected_edit: edit, command: { op: 'create_entry', kind: 'place', name: 'Competing save' } },
+    headers: { 'X-CSRFToken': token, 'Idempotency-Key': crypto.randomUUID() },
+  })
+  release.resolve()
+  expect(other.status()).toBe(200)
+  const checkReceipt = page.getByRole('button', { name: 'Check save receipt', exact: true })
+  await expect(checkReceipt).toBeVisible()
+  await page.reload()
+  await expect(checkReceipt).toBeVisible()
+  await page.getByText('Submitted draft details', { exact: true }).click()
+  await expect(page.getByText(/"value": "200"/)).toBeVisible()
+  await checkReceipt.click()
+  await expect(checkReceipt).toHaveCount(0)
+  expect(saves[1]).toEqual(saves[0])
+  await page.getByRole('button', { name: 'Refresh and keep draft', exact: true }).click()
+  const submit = page.getByRole('button', { name: 'Submit reviewed draft', exact: true })
+  await expect(submit).toBeVisible()
+  expect(saves).toHaveLength(2)
+  const last = page.waitForResponse(response => response.url().endsWith('/wiki/changes'))
+  await submit.click()
+  expect((await last).status()).toBe(200)
+  expect(saves[2]).toMatchObject({ edit: edit + 1, command: saves[0].command })
+  expect(saves[2].key).not.toBe(saves[0].key)
+  const saved = await (await page.request.get(wiki + '/entries/' + subject, { params: { at: 0 } })).json()
+  expect(saved.edit_counter).toBe(edit + 2)
+  expect(saved.article.assertions.find((row: { id: string }) => row.id === fact).value).toBe('200')
+})
+
 test('distinguishes stale work, a finished lease, and a verified publication', () => {
   const progress: WikiSaveWork = { state: 'expired', receipt: 'receipt-1', continuation_available: true, outstanding: [] }
   expect(interpretSaveWork(progress).kind).toBe('active')
