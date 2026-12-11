@@ -610,11 +610,9 @@ def _author_article_body(entry, at, identity, account_id):
         from .wiki_signals import author_signals
         article["signals"] = author_signals(entry)
     if settings.WIKI_PROPERTY_POLICY_WRITES:
-        from .models import WikiPropertyModifier
-        from .wiki_property_modifiers import describe_modifier
-        article["property_modifiers"] = [{**describe_modifier(row), "author_only": row.author_only,
-            "replaced": hasattr(row, "successor")} for row in WikiPropertyModifier.objects.filter(subject=entry)
-            .select_related("source", "successor", "support").order_by("from_tick", "position", "id")[:101]]
+        from .wiki_property_modifier_history import modifier_article_projection
+        article["property_modifiers"], article["property_modifiers_history"] = modifier_article_projection(
+            entry, history["base_edit"])
     from .wiki_rule_history import operational_article_history
     article["rule_evaluations"], article["rule_evaluations_page"] = operational_article_history(entry, history["base_edit"])
     if entry.kind == WikiEntry.Kind.GROUP:

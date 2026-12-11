@@ -357,6 +357,24 @@ draft review. The synthetic 0078 rollback and re-upgrade preserved titles
 and reconstructed the revision from durable receipts. The broader
 catalog search and collision report and the integrated build remain open.
 
+### Phase 3 — Current property modifiers and archived revisions, E11
+
+The pinned audit article lost a current modifier at 102 entries while the
+evaluator still applied it. The live article and effective evaluator now
+read the same independently indexed current rows. Earlier revisions keep
+their own source-pinned cursor, including ties at a page boundary. The old
+array remains readable for compatible readers. Derived migration 0079
+rebuilds the current marker from proven successor links and preserves
+authored bytes. Its database trigger also supports earlier writers.
+
+Five isolated PostgreSQL regressions and a restricted-role control passed.
+The unforced 1,025-row plans used the partial index for the live queries.
+An old writer, terminal removal, transaction rollback and migration
+rollback/re-upgrade preserved the expected heads. Chrome authored 102
+revisions, loaded the older page at 390 px, corrected the current value
+from ×7 to ×9 and reopened the predecessor as historical. This causal
+fixture does not establish archive-wide performance.
+
 ### Phase 4 — Isolated worker memory, E20
 
 The cold, retained and released supervisor controls separated worker

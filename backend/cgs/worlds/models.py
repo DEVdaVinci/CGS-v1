@@ -860,9 +860,14 @@ class WikiPropertyModifier(CreatedRecord):
     until_tick = models.PositiveBigIntegerField(null=True)
     source = models.ForeignKey(WikiEntry, on_delete=models.RESTRICT, related_name="property_modifier_citations")
     author_only = models.BooleanField(default=False)
+    is_current_revision = models.BooleanField(db_default=True, editable=False)
 
     class Meta:
-        indexes = [models.Index(fields=["subject", "property", "from_tick"], name="wiki_property_modifier_slot")]
+        indexes = [
+            models.Index(fields=["subject", "property", "from_tick"], name="wiki_property_modifier_slot"),
+            models.Index(fields=["subject", "property", "from_tick", "position", "id"],
+                         condition=Q(is_current_revision=True), name="wiki_property_modifier_current"),
+        ]
         constraints = [models.CheckConstraint(condition=Q(until_tick__isnull=True) | Q(until_tick__gt=F("from_tick")),
                                               name="wiki_property_modifier_interval")]
 

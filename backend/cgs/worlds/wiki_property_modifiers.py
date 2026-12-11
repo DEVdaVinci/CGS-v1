@@ -1,7 +1,6 @@
 """Authored modifier applications, separate from native point measurements."""
 
 from django.conf import settings
-from django.db.models import Exists, OuterRef
 
 from cgs.api import CgsError, resource_unavailable
 
@@ -81,9 +80,8 @@ def describe_modifier(row):
 
 
 def active_property_modifiers(subject, property_id, tick):
-    successor = WikiPropertyModifier.objects.filter(supersedes_id=OuterRef("pk"))
-    rows = list(at_tick(WikiPropertyModifier.objects.filter(subject=subject, property_id=property_id)
-        .annotate(replaced=Exists(successor)).filter(replaced=False), tick)
+    current = WikiPropertyModifier.objects.filter(subject=subject, property_id=property_id, is_current_revision=True)
+    rows = list(at_tick(current, tick)
         .select_related("source", "support").order_by("position", "pk")[:MAX_ACTIVE_MODIFIERS + 1])
     if len(rows) > MAX_ACTIVE_MODIFIERS:
         raise TemporalProfileExceeded("active property modifiers")

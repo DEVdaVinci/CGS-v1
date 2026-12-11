@@ -5,6 +5,7 @@ import { ExpressionEditor, type Expr } from './wiki-operational-rules'
 import { OlderChecks, useEvaluationHistory } from './wiki-history'
 import { getWikiResponseHistory, previewWikiResponse, type WikiEntry, type WikiLibraryPurpose, type WikiPropertyRecord, type WikiResponseHistory, type WikiResponseHistoryPage,
   type WikiResponseResource, type WikiRuleRevision, type WikiPreviewWork, type WikiPropertyModifier,
+  getWikiPropertyModifierHistory, type WikiHistoryPage, type WikiPropertyModifierHistoryEntry,
   getWikiResponseTemporalHistory, type WikiResponseTemporalHistory, getWikiResponsePreviewByKey } from './wiki-api'
 import { ApiError } from './api'
 import { RuleFrame, useRuleFrame } from './wiki-rule-frame'
@@ -501,14 +502,47 @@ export function PropertyModifierForm({ entry, record, library, entries, at, supp
   </form>
 }
 
-export function SharedLibraryPanel({ worldId, entry, library, values, modifiers, history, historyPage, entries, href, onDefine, onValue, onModifier, onPreview }: {
+function PropertyModifierDetails({ modifier, entry, name, href }: {
+  modifier: WikiPropertyModifier; entry: WikiEntry; name: (id: string) => string; href: (id: string, at: number | null) => string
+}) {
+  return <>
+    <p>{name(modifier.property_id)} · {modifier.position}. {modifierLabels[modifier.operation]} {modifier.operand.decimal}
+      {' · From time '}{modifier.from_tick}{modifier.until_tick !== null ? ` until ${modifier.until_tick} (exclusive)` : ''}
+      {modifier.replaced ? ' · Superseded' : ''}{modifier.author_only ? ' · Author only' : ''}
+      {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a></p>
+    {modifier.support && <p>{modifier.support.item && modifier.support.relationship && <><a href={href(modifier.support.item, null)}>{name(modifier.support.item)}</a>
+      {' · '}{supportLabels[modifier.support.relationship]} {entry.name} · </>}
+      {modifier.support.status && <>Requires <a href={href(modifier.support.status, null)}>{name(modifier.support.status)}</a> · </>}
+      {modifier.support.combination === 'any_active' ? 'Any active contributor' : 'Independent contribution'}</p>}
+  </>
+}
+
+function PropertyModifierArchive({ worldId, entry, page, name, href }: {
+  worldId: string; entry: WikiEntry; page: WikiHistoryPage<WikiPropertyModifierHistoryEntry>;
+  name: (id: string) => string; href: (id: string, at: number | null) => string
+}) {
+  const history = useEvaluationHistory(worldId + '.' + entry.id, page.history, page,
+    (base, after, signal, focus) => getWikiPropertyModifierHistory(worldId, entry.id, base, after, signal, focus),
+    'wiki-property-modifier-')
+  return <section aria-label="Modifier history"><h3>Modifier history</h3>
+    {history.rows.map(row => <details key={row.id} id={'wiki-property-modifier-' + row.id}>
+      <summary>{name(row.property_id)} · Review revision {row.source_edit}</summary>
+      <PropertyModifierDetails modifier={row} entry={entry} name={name} href={href} />
+    </details>)}
+    <OlderChecks label="Load older modifiers" history={history} />
+  </section>
+}
+
+export function SharedLibraryPanel({ worldId, entry, library, values, modifiers, modifierHistory, history, historyPage, entries, href, onDefine, onValue, onModifier, onPreview }: {
   worldId: string; historyPage?: Omit<WikiResponseHistoryPage, 'history'>;
   entry: WikiEntry; library: WikiRuleRevision[]; values: WikiPropertyRecord[]; history: WikiResponseHistory[]; entries: WikiEntry[];
   href: (id: string, at: number | null) => string; onDefine?: (purpose: WikiLibraryPurpose, revision?: WikiRuleRevision) => void;
-  modifiers: WikiPropertyModifier[]; onValue?: (record?: WikiPropertyRecord) => void;
+  modifiers: WikiPropertyModifier[]; modifierHistory?: WikiHistoryPage<WikiPropertyModifierHistoryEntry>;
+  onValue?: (record?: WikiPropertyRecord) => void;
   onModifier?: (record?: WikiPropertyModifier) => void; onPreview?: (emission: WikiRuleRevision) => void
 }) {
   const own = library.filter(row => row.definition.entry === entry.id)
+  const currentModifiers = modifierHistory ? modifiers.filter(modifier => !modifier.replaced) : modifiers
   const native = ['property', 'stimulus', 'response'].includes(entry.kind) ? entry.kind as WikiLibraryPurpose : undefined
   const purpose = native ?? (entry.kind === 'ability' ? 'emission' : undefined)
   const current = own.find(row => row.definition.purpose === purpose)
@@ -530,20 +564,15 @@ export function SharedLibraryPanel({ worldId, entry, library, values, modifiers,
       {onDefine && <button className="button secondary" type="button" onClick={() => onDefine(purpose, current)}>{current ? 'Edit' : 'New'} {purpose === 'response' ? 'shared response' : purpose === 'emission' ? 'emission' : purpose + ' declaration'}</button>}
       {purpose === 'emission' && current && onPreview && <button className="button secondary" type="button" onClick={() => onPreview(current)}>Preview shared response</button>}
     </section>}
-    {(modifiers.length > 0 || !!onModifier && allowsModifiers(library, entry.kind).length > 0) &&
+    {(currentModifiers.length > 0 || (modifierHistory?.history.length ?? 0) > 0 || !!onModifier && allowsModifiers(library, entry.kind).length > 0) &&
       <section className="wiki-block" aria-label="Property modifiers"><div className="wiki-card-heading"><h2>Property modifiers</h2>
         {onModifier && <button className="button secondary" type="button" onClick={() => onModifier()}>Record property modifier</button>}</div>
-        {modifiers.map(modifier => <div key={modifier.id} id={'wiki-property-modifier-' + modifier.id}>
-          <p>{name(modifier.property_id)} · {modifier.position}. {modifierLabels[modifier.operation]} {modifier.operand.decimal}
-            {' · From time '}{modifier.from_tick}{modifier.until_tick !== null ? ` until ${modifier.until_tick} (exclusive)` : ''}
-            {modifier.replaced ? ' · Superseded' : ''}{modifier.author_only ? ' · Author only' : ''}
-            {' · '}<a href={href(modifier.source_id, null)}>{modifier.source_name}</a></p>
-          {modifier.support && <p>{modifier.support.item && modifier.support.relationship && <><a href={href(modifier.support.item, null)}>{name(modifier.support.item)}</a>
-            {' · '}{supportLabels[modifier.support.relationship]} {entry.name} · </>}
-            {modifier.support.status && <>Requires <a href={href(modifier.support.status, null)}>{name(modifier.support.status)}</a> · </>}
-            {modifier.support.combination === 'any_active' ? 'Any active contributor' : 'Independent contribution'}</p>}
+        {currentModifiers.map(modifier => <div key={modifier.id} id={'wiki-property-modifier-' + modifier.id}>
+          <PropertyModifierDetails modifier={modifier} entry={entry} name={name} href={href} />
           {!modifier.replaced && onModifier && <button className="button secondary" type="button" onClick={() => onModifier(modifier)}>Correct property modifier</button>}
         </div>)}
+        {modifierHistory && modifierHistory.history.length > 0 &&
+          <PropertyModifierArchive worldId={worldId} entry={entry} page={modifierHistory} name={name} href={href} />}
       </section>}
     {canHaveValues && <section className="wiki-block" aria-label="World properties"><div className="wiki-card-heading"><h2>World properties</h2>
       {onValue && <button type="button" className="button secondary" onClick={() => onValue()}>Record property value</button>}</div>

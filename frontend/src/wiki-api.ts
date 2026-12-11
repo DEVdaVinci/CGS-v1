@@ -440,6 +440,7 @@ export type WikiArticle = {
   library_definitions?: WikiRuleRevision[]
   property_values?: WikiPropertyRecord[]
   property_modifiers?: WikiPropertyModifier[]
+  property_modifiers_history?: WikiHistoryPage<WikiPropertyModifierHistoryEntry>
   response_history?: WikiResponseHistory[]
   response_history_page?: Omit<WikiResponseHistoryPage, 'history'>
   operational_rules?: WikiRuleRevision[]
@@ -1094,6 +1095,7 @@ type PropertyModifierEvidence = { id: string; property_id: string; from_tick: nu
   conditions?: { subject: string; field: string; target: string; state: string; evidence: string[] }[]
   operation: 'add' | 'multiply' | 'replace'; operand: WikiRuleValue; position: number; source_id: string; source_name: string }
 export type WikiPropertyModifier = PropertyModifierEvidence & { author_only: boolean; replaced: boolean }
+export type WikiPropertyModifierHistoryEntry = WikiPropertyModifier & { source_edit: number; supersedes: string | null }
 type PropertyReading = { state: string; value: WikiRuleValue | null }
 export type WikiPropertyRead = PropertyReading & { property_id: string; property_name: string; unit_label: string;
   property_sources?: { subject: string; raw: PropertyReading; baseline: PropertyReading; effective: PropertyReading; parents: string[] }[];
@@ -1129,7 +1131,7 @@ export function getWikiResponseTemporalHistory(history: NonNullable<WikiResponse
 export type WikiResponseHistory = { id: string; check_id: string; source_edit: number; tick: number; resource: WikiResponseResource; archived?: boolean }
 export type WikiResponseHistoryPage = { kind: 'response_history_page'; version: 1; base_edit: number;
   history: WikiResponseHistory[]; more: boolean; next_after: string | null }
-export type WikiHistoryPageInfo = { kind: 'evaluation_history_page' | 'response_history_page'; version: 1; base_edit: number; more: boolean; next_after: string | null }
+export type WikiHistoryPageInfo = { kind: 'evaluation_history_page' | 'response_history_page' | 'property_modifier_history_page'; version: 1; base_edit: number; more: boolean; next_after: string | null }
 export type WikiHistoryPage<T> = WikiHistoryPageInfo & { history: T[] }
 export function getWikiGrantHistory<T>(worldId: string, grantId: string, phase: 'acquisition' | 'retention', at: number,
   baseEdit: number, after: string, signal: AbortSignal, focus = false) {
@@ -1153,6 +1155,13 @@ export function getOperationalRepairHistory(worldId: string, finding: string, si
       signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
     })
 }
+export function getWikiPropertyModifierHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
+  const params = new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after })
+  return request<WikiHistoryPage<WikiPropertyModifierHistoryEntry>>(
+    wikiPath(worldId) + '/entries/' + entryId + '/modifier-history?' + params,
+    { signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) } })
+}
+
 export function getWikiResponseHistory(worldId: string, entryId: string, baseEdit: number, after: string, signal: AbortSignal, focus = false) {
   return request<WikiResponseHistoryPage>(wikiPath(worldId) + '/entries/' + entryId + '/response-history?'
     + new URLSearchParams({ base_edit: String(baseEdit), [focus ? 'focus' : 'after']: after }), { signal })

@@ -746,6 +746,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
       </section>}
       {!view.viewpoint && <SharedLibraryPanel worldId={display.worldId} entry={article.entry} library={view.shared_library ?? []}
         values={article.property_values ?? []} modifiers={article.property_modifiers ?? []}
+        modifierHistory={article.property_modifiers_history}
         history={article.response_history ?? []} historyPage={article.response_history_page} entries={view.entries} href={display.entryHref}
         onDefine={edit && ((purpose, revision) => edit({ kind: 'library-definition', purpose, revision }))}
         onValue={edit && (record => edit({ kind: 'property-value', record }))}
