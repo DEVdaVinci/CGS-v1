@@ -635,3 +635,43 @@ the enclosing event's earlier unit. Five rollback and re-upgrade checks
 covered intrinsic evidence, the hold for versioned evidence, and retained
 position, signal and actor grant history. Authoring rates at internal
 event positions and explicitly teaching a rate remain unqualified.
+
+### Recursive rating repairs and mandatory postconditions, E18
+
+The follow-up search carries explicit rating values and protected ratings
+through connected feasibility conditions and selected compliance goals.
+It tests finite conditional examples, stops a repeated candidate path
+and reports incomplete coverage. It compares the concrete examples by
+number of changes and total comparable magnitude. One verification case
+required three changes, including a dependent condition on a third
+rating. A separate supported Boolean branch needed two companion changes
+before it could pass. Existing tied alternatives (10,4) and (4,10)
+remained available.
+
+Independent review identified an explicit value omitted from an advisory
+branch and a strict publication path that accepted unresolved feasibility.
+Both have focused controls. Strict save revalidates recorded mandatory
+feasibility, and flag mode can retain an unresolved successor with its
+prior evidence in repair history. The second PostgreSQL suite passed
+31 of 31 after correcting the repeated-state graph and separating editable
+rating controls from the binding diagnostics limit. The two selection
+checks verified shared paths and stopped cycles. The wider first run
+passed 59 of 61, with those two failures retained. Exact final browser
+review and the populated reader rehearsal remain qualification work.
+
+### Independent queue assurance follow-up, E05, E07 and E19
+
+Two authenticated clients overlapped under an observed PostgreSQL lock
+wait. Both received the original 202 receipt. A native worker published
+once, and the fresh article and head agreed. The alternate analysis
+index rebuild now carries the same uninterrupted write authority, stops
+interrupted work and preserves accepted batch receipts. Eight focused
+native checks passed.
+
+Chrome reproduced the stale-source result while the durable receipt was
+still 202, then verified the new explicit recovery. The author can
+confirm the original 409, review the retained command and deliberately
+submit a new request against the current head. The final focused browser
+run passed both stale recovery and index continuation. Unclassified
+native failure backoff and the complete integrated save matrix remain
+open.

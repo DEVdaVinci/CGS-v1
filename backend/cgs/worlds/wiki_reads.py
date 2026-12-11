@@ -453,7 +453,10 @@ def _learned_abilities(character, at):
                             if repair.before_state and repair.before_state[-1].get("kind") == "replacement_checks" else {}),
                          **({"operational_goals": [{key: goal[key] for key in ("before", "after", "status")}
                              for goal in repair.before_state[0]["checks"]]}
-                            if repair.before_state and repair.before_state[0].get("kind") == "operational_goals" else {})}
+                            if repair.before_state and repair.before_state[0].get("kind") == "operational_goals" else {}),
+                         **{"feasibility_review": {"complete": group["complete"],
+                             "checks": [{key: goal[key] for key in ("before", "after", "status")} for goal in group["checks"]]}
+                            for group in repair.before_state if group["kind"] == "mandatory_rating_checks"}}
                         for repair in WikiRepairApplication.objects.filter(base_evaluation__grant=item).order_by("source_edit")],
             "assignments": [
                 {"id": str(assignment.pk), "name": assignment.name, "tick": assignment.tick, "required": assignment.required,

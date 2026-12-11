@@ -156,18 +156,30 @@ def apply_reviewed_repair(wiki, command, account_id=None):
     if len(edits) > 128:
         reject("REPAIR_EDIT_LIMIT", "Apply no more than 128 explicit edits together.")
     before, affected, seen = [], set(), set()
-    if command.get("operational_goals"):
+    grant = evaluation.grant
+    proposed_traits = {edit["qualifier"]["id"] for edit in edits if edit["field"] == "actual_rating" and edit["qualifier"]}
+    operational_goals = command.get("operational_goals")
+    if proposed_traits or operational_goals:
         from .models import WikiRuleRevision
         from .wiki_repair_conditions import FixedRatingConstraints
         from .wiki_rule_eligibility import compile_rating_requirements
-        revisions = WikiRuleRevision.objects.filter(family__entry_id=evaluation.grant.ability_id,
-            pk__in=[row["revision_id"] for row in evaluation.rules])
-        traits = {condition.trait_id for revision in revisions
-                  for condition in compile_rating_requirements(revision.definition["expression"]).conditions}
-        fixed = FixedRatingConstraints(evaluation, traits, wiki.edit_counter, command["operational_goals"])
-        before.append({"kind": "operational_goals", "version": 2, "checks": [
-            {"before": identity, "check": str(fixed.available[identity].check_id)} for identity in sorted(fixed.selected)]})
-    grant = evaluation.grant
+        traits = set(proposed_traits)
+        if operational_goals:
+            revisions = WikiRuleRevision.objects.filter(family__entry_id=grant.ability_id,
+                pk__in=[row["revision_id"] for row in evaluation.rules])
+            traits.update(condition.trait_id for revision in revisions
+                for condition in compile_rating_requirements(revision.definition["expression"]).conditions)
+        fixed = FixedRatingConstraints(evaluation, traits, wiki.edit_counter, operational_goals or ())
+        if operational_goals:
+            before.append({"kind": "operational_goals", "version": 2, "checks": [
+                {"before": identity, "check": str(fixed.available[identity].check_id)} for identity in sorted(fixed.selected)]})
+        if proposed_traits:
+            if not fixed.complete and command["policy"] == "strict":
+                reject("REPAIR_FEASIBILITY_SCOPE_UNFINISHED", "Review or explicitly flag a repair with unexamined feasibility checks.")
+            mandatory = [{"before": str(row.pk), "check": str(row.check_id)} for row, reads in fixed.rows
+                if row.revision.definition["purpose"] == "feasibility" and reads & proposed_traits]
+            if mandatory or not fixed.complete:
+                before.append({"kind": "mandatory_rating_checks", "checks": mandatory, "complete": fixed.complete})
     for edit in edits:
         identity = logical_edit_key(edit)
         if identity in seen:
@@ -176,6 +188,8 @@ def apply_reviewed_repair(wiki, command, account_id=None):
         if edit["field"] == "actual_rating":
             if edit["subject"]["id"] != str(grant.character_id):
                 reject("INVALID_REPAIR_SUBJECT", "This repair must correct the finding's holder.")
+            if edit["effective"] != {"kind": "constraints", "terms": [{"kind": "exact", "tick": evaluation.learned_at}]}:
+                reject("INVALID_RATING_REPAIR", "Correct ratings at the selected acquisition finding's exact time.")
             affected.add(_point_rating(wiki, edit, source, before))
         else:
             apply_access_assignment_edit(wiki, grant, edit, account_id, before)
@@ -195,20 +209,26 @@ def finalize_repair(wiki, application_id):
         reject("REPAIR_GOAL_UNRESOLVED", "This plan still leaves the acquisition finding unresolved.")
     application.successor_evaluation = latest
     fields = ["successor_evaluation"]
-    if application.before_state and application.before_state[0]["kind"] == "operational_goals":
+    grouped = {group["kind"]: group for group in application.before_state
+        if group["kind"] in ("operational_goals", "mandatory_rating_checks")}
+    if grouped:
         from .models import WikiRuleEvaluation
         from .wiki_operational_rules import check_status
-        goals = application.before_state[0]["checks"]
-        rows = WikiRuleEvaluation.objects.filter(check_id__in=[goal["check"] for goal in goals],
-            subject_id=grant.character_id, tick=grant.learned_at, source_edit__lte=application.source_edit
+        checks = {goal["check"] for group in grouped.values() for goal in group["checks"]}
+        rows = WikiRuleEvaluation.objects.filter(check_id__in=checks, subject_id=grant.character_id,
+            tick=grant.learned_at, source_edit__lte=application.source_edit
         ).order_by("check_id", "-source_edit", "id").distinct("check_id")
         current = {str(row.check_id): row for row in rows}
-        for goal in goals:
-            row = current.get(goal["check"])
-            if row is None:
-                raise resource_unavailable()
-            goal.update(after=str(row.pk), status=check_status(row.result))
-            if application.policy == "strict" and goal["status"] != "passed":
+        for kind, group in grouped.items():
+            for goal in group["checks"]:
+                row = current.get(goal["check"])
+                if row is None:
+                    raise resource_unavailable()
+                goal.update(after=str(row.pk), status=check_status(row.result))
+                if application.policy != "strict" or goal["status"] == "passed":
+                    continue
+                if kind == "mandatory_rating_checks":
+                    reject("REPAIR_FEASIBILITY_UNRESOLVED", "A mandatory feasibility check still needs a passing result.")
                 reject("OPERATIONAL_GOAL_UNRESOLVED", "The selected compliance check still needs a passing result.")
         fields.append("before_state")
     from .wiki_repair_context import finish_replacement_checks

@@ -300,6 +300,119 @@ class RepairRangeTests(TransactionTestCase):
                 qualifier_id__in=[a, b], from_tick__lte=tick, until_tick__gt=tick)
             self.assertCountEqual(active.values_list("value", flat=True), ["5", "5"])
 
+    def test_recursive_repairs_carry_protected_traits_and_recheck_the_selected_joint_plan(self):
+        _, holder, a, b, source, _, original, command = self._repair_fixture()
+        c, d = self.entry("Balance", "trait"), self.entry("Endurance", "trait")
+        for trait in (c, d):
+            self.fact(holder, "actual_rating", "5", qualifier_id=trait, until_tick=10)
+        _, capacity = self.constraint(holder, b, call("O03.LE",
+            call("O09", self.rating(b), self.rating(c)), quantity("14", "rating_level")), source)
+        _, stability = self.constraint(holder, c, call("O03.LE", self.rating(d), self.rating(c)), source,
+            purpose="compliance")
+        prior = {row.pk: deepcopy(row.result) for row in WikiRuleEvaluation.objects.filter(pk__in=[capacity, stability])}
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "operational_goals": [stability]}
+        beginning = self.edit
+        # B >= 10 forces C <= 4; selected D <= C then forces D <= 4.
+        # Holding all other known facts fixed makes B=10, C=4, D=4 the closest solution.
+        response = repair_preview_post(self.browser, path, params)
+        self.assertEqual(response.status_code, 200, response.json())
+        tree = response.json()
+        root = tree["root_issue_ids"][0]
+        option = next(row for row in tree["options"] if root in row["fixed_issue_ids"] and not row["downstream_issue_ids"])
+        self.assertEqual({edit["qualifier"]["id"]: edit["value"]["decimal"] for edit in option["edits"]},
+            {b: "10", c: "4", d: "4"})
+        self.assertIn(stability, str(option["requirements"]))
+        self.assertEqual(option["cost"]["minimum"], "incomplete")
+        protected = repair_preview_post(self.browser, path, {**params, "allowed_ratings": [a, b, c]})
+        self.assertEqual(protected.status_code, 200, protected.json())
+        self.assertFalse(any(row["fixed_issue_ids"] and not row["downstream_issue_ids"] for row in protected.json()["options"]))
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, beginning)
+
+        final = {**command, "version": 2, "operational_goals": [stability]}
+        missing_companion = [edit for edit in option["edits"] if edit["qualifier"]["id"] != d]
+        self.assertEqual(self.post({**final, "edits": missing_companion}).status_code, 422)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, beginning)
+        self.apply({**final, "edits": option["edits"]})
+        self.assertEqual(self.edit, beginning + 1)
+        for identity in (capacity, stability):
+            earlier = WikiRuleEvaluation.objects.get(pk=identity)
+            current = WikiRuleEvaluation.objects.filter(check_id=earlier.check_id).latest("source_edit")
+            self.assertEqual(earlier.result, prior[earlier.pk])
+            self.assertTrue(current.result["outcome"]["value"]["value"])
+        learned = self.article(holder, 2)["learned_abilities"][0]["evaluations"]
+        self.assertEqual(learned[0]["status"], "passed")
+        self.assertIn(original, learned)
+        self.assertEqual(WikiAssertion.objects.get(entry_id=holder, qualifier_id=a).value, "5")
+
+    def test_joint_search_resolves_a_conjunctive_branch_that_needs_two_companions(self):
+        _, holder, _, b, source, _, original, _ = self._repair_fixture()
+        c, d = self.entry("Balance", "trait"), self.entry("Endurance", "trait")
+        for trait in (c, d):
+            self.fact(holder, "actual_rating", "5", qualifier_id=trait, until_tick=10)
+        low = call("O03.LE", self.rating(b), quantity("5", "rating_level"))
+        joint = call("O04", call("O03.GE", self.rating(c), quantity("6", "rating_level")),
+            call("O03.GE", self.rating(d), quantity("6", "rating_level")))
+        self.constraint(holder, b, call("O05", low, joint), source)
+        tree = self.preview(original)
+        option = next(row for row in tree["options"] if row["fixed_issue_ids"] and not row["downstream_issue_ids"])
+        self.assertEqual({edit["qualifier"]["id"]: edit["value"]["decimal"] for edit in option["edits"]},
+            {b: "10", c: "6", d: "6"})
+        self.assertEqual(option["cost"]["minimum"], "incomplete")
+
+    def test_joint_search_keeps_explicit_value_referenced_only_by_advisory_check(self):
+        _, holder, _, b, source, _, original, _ = self._repair_fixture()
+        c, d = self.entry("Balance", "trait"), self.entry("Endurance", "trait")
+        for trait in (c, d):
+            self.fact(holder, "actual_rating", "5", qualifier_id=trait, until_tick=10)
+        self.constraint(holder, b, call("O03.LE", call("O09", self.rating(b), self.rating(c)), quantity("14", "rating_level")), source)
+        self.constraint(holder, c, call("O03.LE", self.rating(c), self.rating(d)), source, purpose="compliance")
+        tree = self.preview(original, {d: "7"})
+        option = next(row for row in tree["options"] if row["fixed_issue_ids"] and not row["downstream_issue_ids"])
+        self.assertEqual({edit["qualifier"]["id"]: edit["value"]["decimal"] for edit in option["edits"]},
+            {b: "10", c: "4", d: "7"})
+        self.assertIn(d, tree["rating_scope"])
+
+    def test_strict_apply_requires_a_passing_mandatory_feasibility_result(self):
+        from .models import WikiRepairApplication
+        _, holder, _, b, source, _, original, command = self._repair_fixture()
+        missing = self.entry("Missing balance reading", "trait")
+        _, check = self.constraint(holder, b, call("O05",
+            call("O03.LE", self.rating(b), quantity("5", "rating_level")),
+            call("O03.GE", self.rating(missing), quantity("10", "rating_level"))), source)
+        earlier = WikiRuleEvaluation.objects.get(pk=check)
+        prior = deepcopy(earlier.result)
+        expected_edit = self.edit
+        facts = list(WikiAssertion.objects.filter(entry_id=holder).values())
+        response = self.post(command)
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(response.json()["field_errors"][0]["code"], "REPAIR_FEASIBILITY_UNRESOLVED")
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, expected_edit)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), facts)
+        self.assertFalse(WikiRepairApplication.objects.filter(base_evaluation_id=original["id"]).exists())
+        application = WikiRepairApplication.objects.get(pk=self.apply({**command, "policy": "flag"}))
+        checks = next(row["checks"] for row in application.before_state if row["kind"] == "mandatory_rating_checks")
+        self.assertEqual(checks[0]["status"], "unresolved")
+        reviewed = self.article(holder, 2)["learned_abilities"][0]["repairs"][0]["feasibility_review"]
+        self.assertEqual(reviewed, {"complete": True, "checks": [
+            {key: checks[0][key] for key in ("before", "after", "status")}]})
+        self.assertEqual(WikiRuleEvaluation.objects.get(pk=check).result, prior)
+
+
+    def test_recursive_repair_stops_a_repeated_rating_frame_and_preserves_the_draft(self):
+        _, holder, _, b, source, _, original, _ = self._repair_fixture()
+        c = self.entry("Balance", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=c, until_tick=10)
+        self.constraint(holder, b, call("O03.LE", self.rating(b), self.rating(c)), source)
+        self.constraint(holder, c, call("O03.LE",
+            call("O09", self.rating(b), self.rating(c)), quantity("10", "rating_level")), source)
+        before = list(WikiAssertion.objects.filter(entry_id=holder).values())
+        tree = self.preview(original)
+        self.assertTrue(any("cycle was stopped" in text for row in tree["options"] for text in row["unexamined"]))
+        self.assertFalse(any(row["fixed_issue_ids"] and not row["downstream_issue_ids"] for row in tree["options"]))
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), before)
+
+
     def test_companion_adjustment_cannot_break_a_required_acquisition_rating(self):
         _, holder, a, b, source, _, original, _ = self._repair_fixture()
         _, checked = self.constraint(holder, b, call("O03.LE",

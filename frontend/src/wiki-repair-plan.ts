@@ -13,8 +13,13 @@ export function selectedRepairPlan(preview: WikiRepairPreview | null | undefined
   const issues = new Map(preview?.issues.map(issue => [issue.id, issue]))
   const selected = new Map<string, { edit: WikiRepairEdit; issue: string }>()
   const visited = new Set<string>(), fixed = new Set<string>(), missing = new Set<string>()
-  const conflicts = new Set<string>()
+  const conflicts = new Set<string>(), cycles = new Set<string>()
+  const active = new Set<string>()
   function collect(id: string) {
+    if (active.has(id)) {
+      cycles.add(id)
+      return
+    }
     if (visited.has(id)) return
     visited.add(id)
     const option = options.get(choices[id])
@@ -37,9 +42,11 @@ export function selectedRepairPlan(preview: WikiRepairPreview | null | undefined
       }
       selected.set(key, { edit, issue: id })
     }
+    active.add(id)
     for (const child of option.downstream_issue_ids) collect(child)
+    active.delete(id)
   }
   for (const root of preview?.root_issue_ids ?? []) collect(root)
   for (const id of visited) if (!fixed.has(id)) missing.add(id)
-  return { edits: Array.from(selected.values(), row => row.edit), missing: missing.size, conflicts: conflicts.size }
+  return { edits: Array.from(selected.values(), row => row.edit), missing: missing.size, conflicts: conflicts.size, cycles: cycles.size }
 }

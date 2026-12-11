@@ -374,7 +374,7 @@ class WikiGrantRepairView(CgsView):
     def _preview_request(self, evaluation_id, options):
         payload = {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
             "start": options["from_tick"], "keep_access": options["keep_access"]}
-        payload.update({key: options[key] for key in ("operational_goals", "route_page", "proposed_ratings") if key in options})
+        payload.update({key: options[key] for key in ("operational_goals", "route_page", "proposed_ratings", "allowed_ratings") if key in options})
         return payload
 
     def get(self, request, world_id, evaluation_id):

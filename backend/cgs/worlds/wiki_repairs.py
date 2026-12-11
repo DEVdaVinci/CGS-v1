@@ -110,7 +110,7 @@ def _mark_rating_minima(tree, root, evaluation, groups, total):
                 "This minimum covers the displayed checks only. Evidence and save validation are still required.")
 
 
-def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None, route_page=None, operational_goals=None, compare_cost=False):
+def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=None, proposed_ratings=None, *, purpose="acquisition", rating_readings=None, known_passed_clauses=None, route_page=None, operational_goals=None, allowed_ratings=None, compare_cost=False):
     pinned = {item["revision_id"] for item in evaluation.rules}
     revisions = WikiRuleRevision.objects.filter(pk__in=pinned, family__entry=evaluation.grant.ability)
     if route_page is not None:
@@ -120,15 +120,20 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
         for plan in (compile_rating_requirements(revision.definition["expression"]) for revision in revisions)
     ]
     traits = {condition.trait_id for plan, _ in plans for condition in plan.conditions}
-    ratings, evidence = (read_effective_ratings(evaluation.grant.character, evaluation.learned_at, traits)
+    from .wiki_repair_conditions import FixedRatingConstraints
+    fixed = FixedRatingConstraints(evaluation, traits, tree.data["base_edit"], operational_goals or ()) if fixed_constraints else None
+    rating_scope = fixed.connected_traits if fixed and purpose == "acquisition" else traits
+    if allowed_ratings is not None and not set(allowed_ratings) <= rating_scope:
+        raise CgsError(422, "INVALID_REPAIR_RATINGS", "Choose eligible ratings from this repair's recorded scope.")
+    ratings, evidence = (read_effective_ratings(evaluation.grant.character, evaluation.learned_at, rating_scope)
         if rating_readings is None else rating_readings)
     holder = _ref(evaluation.grant.character_id, "character")
     names = dict(WikiEntry.objects.filter(
-        wiki_id=evaluation.grant.character.wiki_id, pk__in=traits,
+        wiki_id=evaluation.grant.character.wiki_id, pk__in=rating_scope,
     ).values_list("pk", "name"))
     names = {str(key): value for key, value in names.items()}
-    from .wiki_repair_conditions import FixedRatingConstraints
-    fixed = FixedRatingConstraints(evaluation, traits, tree.data["base_edit"], operational_goals or ()) if fixed_constraints else None
+    if fixed and purpose == "acquisition":
+        tree.data["rating_scope"] = (sorted(traits) + sorted(rating_scope - traits))[:32]
     if fixed and purpose == "acquisition" and operational_goals is not None:
         from .wiki_operational_rules import check_status
         for identity, row in fixed.available.items():
@@ -149,8 +154,12 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
         return all(check_ratings(plan, overlay.get, award).status == "passed" for plan, award in plans)
 
     needed = {item.trait_id for group in groups for route in group for item in route}
-    if proposed_ratings and (not set(proposed_ratings) <= needed or not fixed_constraints):
-        raise CgsError(422, "INVALID_REPAIR_RATINGS", "Provide proposed values only for the unmet rating conditions in this review.")
+    proposal_scope = needed | (rating_scope - traits)
+    if fixed and purpose == "acquisition":
+        proposal_scope |= {trait for _, reads in fixed.rows for trait in reads}
+    if proposed_ratings and (not set(proposed_ratings) <= proposal_scope or not fixed_constraints
+            or allowed_ratings is not None and not set(proposed_ratings) <= set(allowed_ratings)):
+        raise CgsError(422, "INVALID_REPAIR_RATINGS", "Provide proposed values only for editable ratings in this review.")
     proposed_ratings = {key: Decimal(value) for key, value in (proposed_ratings or {}).items()}
     proposed = set()
     start = ((route_page or 1) - 1) * 32
@@ -182,21 +191,31 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                 return
             proposed.add(key)
             minima, regions, exact, blocked = changes, {}, True, None
-            companion = None
-            if fixed:
+            joint, search_limits = False, set()
+            if allowed_ratings is not None and not changes.keys() <= set(allowed_ratings):
+                changes, blocked = {}, "protected"
+            elif fixed:
                 changes, regions, exact, blocked = fixed.constrain(changes, ratings, proposed_ratings)
-                if (blocked or not exact) and purpose == "acquisition" and rating_readings is None:
-                    combined = fixed.companion_example(minima, ratings, proposed_ratings)
-                    if combined and remaining_checks():
-                        joint_changes, joint_companion, region = combined
+                proposed_companions = (proposed_ratings.keys() - minima.keys()) & rating_scope
+                if purpose == "acquisition" and rating_readings is None and (blocked or not exact or proposed_companions):
+                    def confirm_candidate(frame):
+                        if not remaining_checks():
+                            return False
                         with candidate_scope():
-                            joint_resolves_grant = passes_requested_rules(ratings | joint_changes)
-                        if joint_resolves_grant:
-                            changes, companion = joint_changes, joint_companion
-                            regions, exact, blocked = {companion: region}, True, None
+                            return passes_requested_rules(frame)
+
+                    combined, search_limits = fixed.joint_example(minima, ratings, proposed_ratings, confirm_candidate,
+                        allowed_ratings)
+                    if combined:
+                        changes, regions, exact, blocked, joint = combined, {}, True, None, True
+                    elif proposed_companions:
+                        # The explicit companion values must survive any route
+                        # that requires changing them.
+                        if any(ratings.get(trait) != proposed_ratings[trait] for trait in proposed_companions):
+                            changes, blocked = {}, "protected"
             fixed_conditions = fixed.requirements(minima.keys() | changes.keys()) if fixed else []
             overlay = ratings | changes
-            if companion:
+            if joint:
                 resolved = True
             elif fixed and changes:
                 if not remaining_checks():
@@ -258,15 +277,20 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
             description = " · ".join(labels)
             if fixed_constraints and len(minima) > 1:
                 description = "All required · " + description
-            if companion:
+            if joint:
                 description = "Combined rating repair · " + description
             if regions:
-                description += " · " + ("conditional numeric range " if companion else "numeric range " if exact else "necessary numeric region ") + "; ".join(
+                description += " · " + ("numeric range " if exact else "necessary numeric region ") + "; ".join(
                     names.get(trait, "Rating") + " " + region for trait, region in regions.items())
             if blocked == "empty":
-                description = "No admissible value · " + description
+                if search_limits & {"incomplete", "scope", "unsupported"}:
+                    description = "No joint example found within this search · " + description
+                else:
+                    description = "No admissible value · " + description
             elif blocked == "outside":
                 description = "Proposed value outside admissible region · " + description
+            elif blocked == "protected":
+                description = "Protected rating prevents this route · " + description
             assumptions = ["Provide evidence supporting the proposed rating at the grant date." if purpose == "acquisition"
                              else "Provide evidence supporting each proposed rating throughout the reviewed continuing-eligibility interval.",
                              ("An acquisition check still fails after these edits." if purpose == "acquisition"
@@ -278,17 +302,22 @@ def _rating_repairs(tree, root, evaluation, fixed_constraints=False, account_id=
                     else "The listed feasibility conditions and numeric regions are checked at the interval start; their other dates still need review.")
             if fixed:
                 assumptions.append("Saved ratings permit at most 15 digits before the decimal point and 9 after it. Proposed values still require evidence.")
-            if companion:
-                fixed_value = next(iter(minima))
+            if joint:
                 assumptions.append(
-                    f"Bounded search holds {names.get(fixed_value, 'the required rating')} at {changes[fixed_value]:f} "
-                    "and changes one other known rating from the acquisition conditions. "
-                    "A supplied value is kept. Otherwise the companion uses a closest admissible value. "
-                    "The minimum across other joint or recursive plans remains open.")
+                    "The bounded search followed affected rating conditions and kept the supplied values. "
+                    "It ordered tested examples by number of changed facts, then by total movement in rating levels.")
             option = tree.option(root, description, edits, fixed=[root] if resolved else [], children=children,
                 requirements=conditions + fixed_conditions, assumptions=assumptions)
-            if companion:
-                option["unexamined"].append("Joint plans changing the primary value or additional ratings were outside this bounded search.")
+            if joint:
+                option["unexamined"].append("The conditional search tested concrete values and did not prove a global minimum.")
+            if "incomplete" in search_limits:
+                option["unexamined"].append("The bounded search found no verified joint example. Other combinations may remain possible.")
+            if "cycle" in search_limits:
+                option["unexamined"].append("A dependent correction returned to an earlier rating combination. That cycle was stopped.")
+            if "scope" in search_limits:
+                option["unexamined"].append("Additional linked ratings or candidate combinations exceeded the bounded search.")
+            if "unsupported" in search_limits:
+                option["unexamined"].append("Some linked conditions could not be solved for a rating using the recorded evidence.")
             if fixed and not fixed.complete:
                 option["unexamined"].append("Additional recorded rating constraints remain outside the first 64 checked conditions.")
             if not exact:
@@ -358,7 +387,7 @@ def _end_access(tree, root, evaluation, start):
     return option
 
 
-def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None, route_page=None, operational_goals=None):
+def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, start, keep_access, *, fixed_constraints=False, proposed_ratings=None, route_page=None, operational_goals=None, allowed_ratings=None):
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id)
@@ -383,7 +412,7 @@ def explore_grant_repairs(world_id, account_id, evaluation_id, expected_edit, st
         )
         tree.data["root_issue_ids"].append(root["id"])
         _rating_repairs(tree, root, evaluation, fixed_constraints, account_id, proposed_ratings,
-            route_page=route_page, operational_goals=operational_goals,
+            route_page=route_page, operational_goals=operational_goals, allowed_ratings=allowed_ratings,
             compare_cost=keep_access and operational_goals is not None)
         if not keep_access:
             ending = _end_access(tree, root, evaluation, max(start, evaluation.grant.learned_at))

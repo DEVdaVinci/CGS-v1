@@ -148,11 +148,12 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   holderId: string
   retention?: { from_tick: number; until_tick: number | null; goal: WikiRetentionRepairGoal }
 }) {
-  const [inputs, setInputs] = useState<{ at: number; keepAccess: boolean; ratings: Record<string, string>; page: number; goals: string[] }>({
+  const [inputs, setInputs] = useState<{ at: number; keepAccess: boolean; ratings: Record<string, string>; page: number; goals: string[]; allowedRatings?: string[] }>({
     at: Math.max(at ?? 0, evaluation.learned_at), keepAccess: retention?.goal !== 'access_dependents', ratings: {}, page: 1, goals: initialGoal ? [initialGoal] : [] })
   const [goals, setGoals] = useState<string[]>(inputs.goals)
   const [ratingDraft, setRatingDraft] = useState<Record<string, string>>({})
   const [ratingTraits, setRatingTraits] = useState<string[]>([])
+  const [protectedRatings, setProtectedRatings] = useState<string[]>([])
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState('')
   const work = usePreviewWork<WikiRepairPreview>(worldId)
@@ -164,7 +165,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   const requestKeys = useRef(new Map<string, string>())
   const [returned, setReturned] = useState(false)
   const state = JSON.stringify([worldId, evaluation.id, baseEdit, retention?.goal, inputs.at, inputs.keepAccess,
-    inputs.page, inputs.goals, Object.entries(inputs.ratings).sort()])
+    inputs.page, inputs.goals, inputs.allowedRatings, Object.entries(inputs.ratings).sort()])
   async function cancelPreview(id: string) {
     setCancelling(true)
     setCancelError('')
@@ -185,12 +186,16 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
     setReturned(Boolean(earlier))
     void work.run((key, signal) => startWikiRepairPreview(worldId, evaluation.id, {
       baseEdit, at: inputs.at, keepAccess: inputs.keepAccess, retentionGoal: retention?.goal,
-      proposedRatings: inputs.ratings, routePage: inputs.page, operationalGoals: inputs.goals,
+      proposedRatings: inputs.ratings, routePage: inputs.page, operationalGoals: inputs.goals, allowedRatings: inputs.allowedRatings,
     }, key, token, signal), requestKey)
     return work.reset
   }, [state, inputs])
   useEffect(() => {
     if (!preview) return
+    if (preview.rating_scope) {
+      setRatingTraits(preview.rating_scope)
+      return
+    }
     const traits = new Set<string>()
     for (const option of preview.options) for (const requirement of option.requirements) {
       if (requirement.evidence.some(item => item.kind === 'operational_evaluation')) continue
@@ -206,11 +211,13 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
     }
     setRatingTraits([...traits])
   }, [preview])
-  const { edits, missing, conflicts } = selectedRepairPlan(preview, choices)
-  const proposed = Object.fromEntries(Object.entries(ratingDraft).filter(([, value]) => value.trim() !== ''))
+  const { edits, missing, conflicts, cycles } = selectedRepairPlan(preview, choices)
+  const allowedRatings = protectedRatings.length ? ratingTraits.filter(id => !protectedRatings.includes(id)).sort() : undefined
+  const proposed = Object.fromEntries(Object.entries(ratingDraft).filter(([id, value]) => !protectedRatings.includes(id) && value.trim() !== ''))
   const selectable = preview?.reasons.filter(row => ['AVAILABLE_COMPLIANCE_GOAL', 'SELECTED_COMPLIANCE_GOAL'].includes(row.code)) ?? []
   const goalsChanged = JSON.stringify(goals) !== JSON.stringify(inputs.goals)
-  const ratingsChanged = goalsChanged || JSON.stringify(Object.entries(proposed).sort()) !== JSON.stringify(Object.entries(inputs.ratings).sort())
+  const ratingsChanged = goalsChanged || JSON.stringify(allowedRatings) !== JSON.stringify(inputs.allowedRatings)
+    || JSON.stringify(Object.entries(proposed).sort()) !== JSON.stringify(Object.entries(inputs.ratings).sort())
   const compatible = !preview || preview.base_evaluation === evaluation.id &&
     (retention ? preview.kind === 'retention_repair_tree' && preview.goal === retention.goal : preview.kind !== 'retention_repair_tree')
   return <section aria-label={retention ? 'Review retention repairs' : 'Review repairs'} className="wiki-form">
@@ -223,8 +230,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
       event.preventDefault()
       const values = new FormData(event.currentTarget)
       work.reset()
-      setInputs({ at: Number(values.get('tick')), keepAccess: values.has('keep_access'), page: 1, goals,
-        ratings: Object.fromEntries(Object.entries(ratingDraft).filter(([, value]) => value.trim() !== '')) })
+      setInputs({ at: Number(values.get('tick')), keepAccess: values.has('keep_access'), page: 1, goals, ratings: proposed, allowedRatings })
     }}>
       <TimeInput name="tick" label="Check planned assignments from time" day={inputs.at} />
       {retention?.goal !== 'access_dependents' && <label><input name="keep_access" type="checkbox" defaultChecked /> Keep ability access</label>}
@@ -241,9 +247,14 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
       </fieldset>}
       {ratingTraits.length > 0 && <fieldset disabled={busy || work.busy}><legend>Try specific rating values</legend>
         <p>Leave a value blank to use an admissible example. Each route uses a supplied value when it changes that rating. Update the preview before choosing the repair.</p>
-        {ratingTraits.map(id => <label className="field" key={id}>Proposed {entries.find(entry => entry.id === id)?.name ?? 'rating'}
+        {ratingTraits.map(id => <div key={id}><label className="field">Proposed {entries.find(entry => entry.id === id)?.name ?? 'rating'}
           <input inputMode="decimal" value={ratingDraft[id] ?? ''} pattern="-?[0-9]{1,15}(\.[0-9]{1,9})?"
-            onChange={event => { const value = event.currentTarget.value; setRatingDraft(current => ({ ...current, [id]: value })) }} /></label>)}
+            disabled={protectedRatings.includes(id)}
+            onChange={event => { const value = event.currentTarget.value; setRatingDraft(current => ({ ...current, [id]: value })) }} /></label>
+          {!retention && <label><input type="checkbox" checked={protectedRatings.includes(id)} onChange={event => {
+            const keep = event.currentTarget.checked
+            setProtectedRatings(current => keep ? [...current, id] : current.filter(item => item !== id))
+          }} /> Keep {entries.find(entry => entry.id === id)?.name ?? 'this rating'} unchanged</label>}</div>)}
       </fieldset>}
       <div className="wiki-repair-actions">
         <button className="button secondary" type="submit" disabled={busy}>Update repair preview</button>
@@ -274,7 +285,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
         onChoose={(issue, option) => setChoices(current => ({ ...current, [issue]: option }))} />
       {edits.length > 0 && <form aria-label={canSave ? 'Apply reviewed repair' : 'Selected repair changes'} onSubmit={event => {
         event.preventDefault()
-        if (canSave && !ratingsChanged && !conflicts && (policy === 'flag' || missing === 0)) {
+        if (canSave && !ratingsChanged && !conflicts && !cycles && (policy === 'flag' || missing === 0)) {
           const checks: ReplacementCheck[] = new FormData(event.currentTarget).getAll('replacementCheck').map(value => JSON.parse(String(value)))
           const selected = { base_evaluation: preview.base_evaluation, edits, policy,
             ...(checks.length ? { replacement_checks: checks } : {}),
@@ -288,6 +299,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
         <h3>Review selected changes</h3>
         <p>{edits.length} distinct {edits.length === 1 ? 'change' : 'changes'} in the selected plan.</p>
         {conflicts > 0 && <p role="alert">The selected paths propose different values for the same record and time. Choose compatible changes before saving.</p>}
+        {cycles > 0 && <p role="alert">A selected follow-up returns to an earlier finding. Choose a path that resolves the dependency before saving.</p>}
         <p>{edits.some(edit => edit.effective.kind === 'source_record')
           ? 'Original-record corrections use each named record’s existing scope. Review any history affected beyond the selected continuing interval and choose supporting evidence.'
           : retention ? 'Rating corrections cover the whole reviewed interval and require evidence for that interval. Neighboring dates and original findings are preserved.'
@@ -312,7 +324,7 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
           <option value="strict">Block contradictions or incomplete goals</option>
           <option value="flag">Save and flag unresolved findings</option>
         </select></label>
-        <button className="button primary" type="submit" disabled={busy || ratingsChanged || conflicts > 0 || (policy === 'strict' && missing > 0)}>
+        <button className="button primary" type="submit" disabled={busy || ratingsChanged || conflicts > 0 || cycles > 0 || (policy === 'strict' && missing > 0)}>
           Apply reviewed repair
         </button></>}
       </form>}

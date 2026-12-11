@@ -185,6 +185,7 @@ export type WikiLearnedAbility = {
   ended_at?: number | null
   repairs?: { id: string; source_edit: number; receipt_id: string; base_evaluation_id: string; successor_evaluation_id: string;
     operational_goals?: { before: string; after: string; status: string }[]
+    feasibility_review?: { complete: boolean; checks: { before: string; after: string; status: string }[] }
     replacement_checks?: SavedReplacementCheck[]
     source_id: string | null; edits: WikiRepairEdit[]; policy: 'strict' | 'flag' }[]
   retention_evaluations?: (Omit<WikiGrantEvaluation, 'learned_at' | 'source'> & { from_tick: number; until_tick: number | null })[]
@@ -734,6 +735,7 @@ export type WikiRepairPreview = {
   base_evaluation: string
   base_edit: number
   root_issue_ids: string[]
+  rating_scope?: string[]
   reasons: { id: string; code: string; actual: { value: string }; evidence?: { id: string; kind: string }[] }[]
   issues: { id: string; reason_ids: string[]; options: string[] }[]
   options: {
@@ -764,7 +766,7 @@ export function getWikiRetentionRepairHistory(worldId: string, grant: string, ba
 
 export function startWikiRepairPreview(worldId: string, evaluation: string, inputs: {
   baseEdit: number; at: number; keepAccess: boolean; retentionGoal?: WikiRetentionRepairGoal
-  proposedRatings?: Record<string, string>; routePage?: number; operationalGoals?: string[]
+  proposedRatings?: Record<string, string>; routePage?: number; operationalGoals?: string[]; allowedRatings?: string[]
 }, key: string, token: string, signal: AbortSignal) {
   const path = inputs.retentionGoal ? '/retention-evaluations/' : '/grant-evaluations/'
   const payload = {
@@ -772,6 +774,7 @@ export function startWikiRepairPreview(worldId: string, evaluation: string, inpu
     ...(inputs.retentionGoal ? { goal: inputs.retentionGoal, repair_version: 2 }
       : inputs.operationalGoals ? { operational_goals: inputs.operationalGoals } : {}),
     ...(inputs.routePage ? { route_page: inputs.routePage } : {}),
+    ...(!inputs.retentionGoal && inputs.allowedRatings ? { allowed_ratings: inputs.allowedRatings } : {}),
     ...(inputs.proposedRatings && Object.keys(inputs.proposedRatings).length ? { proposed_ratings: inputs.proposedRatings } : {}),
   }
   return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + path + encodeURIComponent(evaluation) + '/repairs', {

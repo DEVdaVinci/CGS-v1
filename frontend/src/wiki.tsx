@@ -967,6 +967,13 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
                             {' → '}<a href={wikiHref(display.worldId, { entryId: article.entry.id, at: learned.learned_at, history: true },
                               '#wiki-rule-check-' + goal.after)}>Reviewed check · {goal.status}</a>
                           </span>)}
+                          {repair.feasibility_review?.checks.map(goal => <span key={goal.before}>
+                            {' · '}<a href={wikiHref(display.worldId, { entryId: article.entry.id, at: learned.learned_at, history: true },
+                              '#wiki-rule-check-' + goal.before)}>Original feasibility check</a>
+                            {' → '}<a href={wikiHref(display.worldId, { entryId: article.entry.id, at: learned.learned_at, history: true },
+                              '#wiki-rule-check-' + goal.after)}>Reviewed feasibility · {goal.status}</a>
+                          </span>)}
+                          {repair.feasibility_review?.complete === false && <> · Other feasibility checks need review</>}
                           {repair.source_id && <> · <EntryReference {...display} id={repair.source_id} at={null} /></>}
                         </p>)}
                         {learned.assignments?.map(assignment => <p key={assignment.id}>

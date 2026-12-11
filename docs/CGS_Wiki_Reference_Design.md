@@ -163,6 +163,16 @@ Check both home entry points, keyboard search and return, narrow layout and
 scoped result readback. The existing CGS treatment follows the article and
 navigation references cited above.
 
+For E18, an acquisition finding opens Review repairs. The author can set an
+explicit value, protect an existing rating and select additional compliance
+goals. Each option shows the proposed edits, relevant conditions, linked
+historical evidence and any incomplete search. A recursive path that returns
+to a selected issue stops at that issue. The save rechecks the acquisition
+and the affected mandatory feasibility conditions against current facts.
+After an explicitly flagged save the article retains links to the original
+and successor findings.
+
+
 ### W1 workspace revision
 
 The previous workspace exposed named destinations in the old form-and-tabs layout. That proved a user could reach some tools and save data. It did not meet the separate request for a worldbuilding workspace and readable encyclopedia organized like the reference workflows. The screen design and its actual browser presentation are acceptance criteria for this revision.

@@ -17,17 +17,19 @@ function graph(roots: string[], rows: [string, WikiRepairEdit[], string[], strin
 test('a follow-up replaces cancellation without losing an independently required choice', () => {
   const tree = graph(['practice'], [['practice', [cancellation], ['commitment'], ['practice']],
     ['commitment', [replace('Sora')], [], ['practice', 'commitment']]])
-  expect(selectedRepairPlan(tree, { practice: 'practice' })).toEqual({ edits: [cancellation], missing: 1, conflicts: 0 })
+  expect(selectedRepairPlan(tree, { practice: 'practice' })).toEqual({ edits: [cancellation], missing: 1, conflicts: 0, cycles: 0 })
   expect(selectedRepairPlan(tree, { practice: 'practice', commitment: 'commitment' }))
-    .toEqual({ edits: [replace('Sora')], missing: 0, conflicts: 0 })
+    .toEqual({ edits: [replace('Sora')], missing: 0, conflicts: 0, cycles: 0 })
 })
 
-test('shared paths and cycles visit a finding once and conflicting siblings cannot overwrite it', () => {
+test('shared paths visit a finding once and a selected cycle remains unresolved', () => {
   const tree = graph(['a', 'b'], [['a', [replace('Sora')], ['shared'], ['a']],
-    ['b', [replace('Sora')], ['shared'], ['b']], ['shared', [], ['a'], ['shared']]])
+    ['b', [replace('Sora')], ['shared'], ['b']], ['shared', [], [], ['shared']]])
   expect(selectedRepairPlan(tree, { a: 'a', b: 'b' }).missing).toBe(1)
   const choices = { a: 'a', b: 'b', shared: 'shared' }
-  expect(selectedRepairPlan(tree, choices)).toEqual({ edits: [replace('Sora')], missing: 0, conflicts: 0 })
+  expect(selectedRepairPlan(tree, choices)).toEqual({ edits: [replace('Sora')], missing: 0, conflicts: 0, cycles: 0 })
+  tree.options[2].downstream_issue_ids = ['a']
+  expect(selectedRepairPlan(tree, choices).cycles).toBe(1)
   tree.options[1].edits = [replace('Tarin')]
   expect(selectedRepairPlan(tree, choices).conflicts).toBe(1)
   tree.options[2].fixed_issue_ids = []

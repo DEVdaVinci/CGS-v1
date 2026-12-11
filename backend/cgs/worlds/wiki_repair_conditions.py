@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal, Inexact, ROUND_CEILING, ROUND_FLOOR, localcontext
+from heapq import heappop, heappush
 from django.db.models import Subquery
 from .models import WikiRuleEvaluation
 from .wiki_expressions import COMPARISONS, InvalidExpression, compare, signature
@@ -11,7 +12,9 @@ from .wiki import EXACT_DECIMAL
 
 RATING_QUANTUM = Decimal("0.000000001")
 RATING_MAXIMUM = Decimal("999999999999999.999999999")
-COMPANION_MAXIMUM_CONDITIONS = 16
+JOINT_MAXIMUM_CONDITIONS = 16
+JOINT_MAXIMUM_RATINGS = 8
+JOINT_MAXIMUM_STATES = 48
 
 
 def rating_text(number):
@@ -212,6 +215,14 @@ def region_label(region):
         + ", " + (format(row.upper, "f") if row.upper is not None else "+∞") + ("]" if row.upper_closed else ")") for row in region) or "empty"
 
 
+def _boolean_clauses(expression):
+    if expression.get("operator") in ("O04", "O05"):
+        for argument in expression["args"]:
+            yield from _boolean_clauses(argument)
+    else:
+        yield expression
+
+
 class FixedRatingConstraints:
     def __init__(self, evaluation, traits, base_edit, operational_goals=()):
         self.holder = str(evaluation.grant.character_id)
@@ -222,8 +233,17 @@ class FixedRatingConstraints:
             result__applicability="applies", dependencies__contains=[{"subject": {"id": self.holder}, "field": "actual_rating"}])
         rows = list(candidates.select_related("revision__family__entry").order_by("id")[:65])
         self.complete = len(rows) <= 64
-        self.dependents = [(row, read_traits(row.revision.definition["expression"], self.holder)) for row in rows[:64]]
-        self.dependents = [(row, reads) for row, reads in self.dependents if reads & traits]
+        pending = [(row, read_traits(row.revision.definition["expression"], self.holder)) for row in rows[:64]]
+        self.dependents = []
+        self.connected_traits = set(traits)
+        while pending:
+            adjacent = [(row, reads) for row, reads in pending if reads & self.connected_traits]
+            if not adjacent:
+                break
+            self.dependents.extend(adjacent)
+            linked_ids = {row.pk for row, _ in adjacent}
+            pending = [(row, reads) for row, reads in pending if row.pk not in linked_ids]
+            self.connected_traits.update(set().union(*(reads for _, reads in adjacent)))
         self.selected = set(operational_goals)
         self.available = {str(row.pk): row for row, _ in self.dependents if row.revision.definition["purpose"] == "compliance"}
         if not self.selected <= self.available.keys():
@@ -252,43 +272,109 @@ class FixedRatingConstraints:
                     {"id": str(row.revision_id), "kind": "definition_revision"}, *row.revision.definition["source"]]})
         return result
 
-    def companion_example(self, minima, ratings, proposed_ratings):
-        """Find the nearest one-rating compensation conditioned on a fixed primary value."""
-        if not self.complete or len(minima) != 1:
-            return None
-        primary, threshold = next(iter(minima.items()))
-        primary_value = proposed_ratings.get(primary, threshold)
-        if primary_value < threshold or abs(primary_value) > RATING_MAXIMUM:
-            return None
-        linked = set().union(*(reads for _, reads in self.rows if primary in reads)) - {primary}
-        if len(linked) != 1:
-            return None
-        companion = next(iter(linked))
-        if primary not in ratings or companion not in ratings:
-            return None
-        pair = {primary, companion}
-        constraints = [(row, reads) for row, reads in self.rows if reads & pair]
-        if len(constraints) > COMPANION_MAXIMUM_CONDITIONS or any(not reads <= pair for _, reads in constraints):
-            return None
-        frame = ratings | {primary: primary_value}
-        region = [Interval(-RATING_MAXIMUM, RATING_MAXIMUM, True, True)]
-        for row, _ in constraints:
-            bound = project_region(row.revision.definition["expression"], companion, self.holder, frame, arithmetic=True)
-            if bound is None:
-                return None
-            region = intersection(region, bound)
-            if not region:
-                return None
-        supplied = proposed_ratings.get(companion)
-        if supplied is not None:
-            if not any(row.contains(supplied) for row in region):
-                return None
-            value = supplied
-        else:
-            value = _closest_writer_value(region, ratings[companion])
-        if value is None or value == ratings[companion]:
-            return None
-        return {primary: primary_value, companion: Decimal(rating_text(value))}, companion, region_label(region)
+    def joint_example(self, minima, ratings, proposed_ratings, passes_acquisition, allowed_ratings=None):
+        """Search concrete conditional repairs and report exhausted, cyclic or unsupported scope."""
+        if not self.complete or not minima:
+            return None, set()
+        seed = {trait: proposed_ratings.get(trait, threshold) for trait, threshold in minima.items()}
+        if any(value < minima[trait] or abs(value) > RATING_MAXIMUM for trait, value in seed.items()):
+            return None, set()
+        protected = dict(proposed_ratings)
+        linked = set(seed) | protected.keys()
+        constraints = []
+        pending = list(self.rows)
+        while pending:
+            adjacent = [(row, reads) for row, reads in pending if reads & linked or str(row.pk) in self.selected]
+            if not adjacent:
+                break
+            constraints.extend(adjacent)
+            linked.update(set().union(*(reads for _, reads in adjacent)))
+            visited_rows = {row.pk for row, _ in adjacent}
+            pending = [(row, reads) for row, reads in pending if row.pk not in visited_rows]
+        if len(linked) < 2:
+            return None, set()
+        if len(linked) > JOINT_MAXIMUM_RATINGS or len(constraints) > JOINT_MAXIMUM_CONDITIONS:
+            return None, {"scope"}
+        permissions = linked if allowed_ratings is None else set(allowed_ratings)
+        if not seed.keys() <= permissions:
+            return None, {"protected"}
+        # Explicit author values remain fixed even in a branch where only an advisory check reads them.
+        if any(trait not in permissions and ratings.get(trait) != value for trait, value in protected.items()):
+            return None, {"protected"}
+        baseline = ratings | seed | protected
+        writable = (linked & (ratings.keys() | seed.keys()) & permissions) - proposed_ratings.keys()
+        writer_region = [Interval(-RATING_MAXIMUM, RATING_MAXIMUM, True, True)]
+        choices = []
+        transitions = {}
+        limits = set()
+
+        def returns_to(candidate, previous):
+            seen, pending = set(), [candidate]
+            while pending:
+                node = pending.pop()
+                if node == previous:
+                    return True
+                if node not in seen:
+                    seen.add(node)
+                    pending.extend(transitions[node])
+            return False
+
+        def enqueue(frame, previous=None):
+            key = tuple(sorted((trait, frame[trait]) for trait in linked if trait in frame))
+            if key in transitions:
+                if previous is not None:
+                    if returns_to(key, previous):
+                        limits.add("cycle")
+                    transitions[previous].add(key)
+                return
+            if len(transitions) == JOINT_MAXIMUM_STATES:
+                limits.add("scope")
+                return
+            changes = {trait: value for trait, value in key if ratings.get(trait) != value}
+            distance = sum(abs(value - ratings[trait]) for trait, value in changes.items() if trait in ratings)
+            transitions[key] = set()
+            if previous is not None:
+                transitions[previous].add(key)
+            heappush(choices, (len(changes), distance, key))
+
+        enqueue(baseline)
+        while choices:
+            _, _, key = heappop(choices)
+            frame = ratings | dict(key)
+            failed = []
+            for row, reads in constraints:
+                probe = next(iter(sorted(reads & frame.keys())), None)
+                expression = row.revision.definition["expression"]
+                possible = project_region(expression, probe, self.holder, frame, arithmetic=True) if probe else None
+                if possible is None or not any(interval.contains(frame[probe]) for interval in possible):
+                    failed.append((expression, reads))
+            if not failed:
+                if passes_acquisition(frame):
+                    return {trait: value for trait, value in key if ratings.get(trait) != value}, limits
+                continue
+            for expression, reads in failed:
+                for trait in sorted(reads & writable):
+                    region = project_region(expression, trait, self.holder, frame, arithmetic=True)
+                    if region is None:
+                        limits.add("unsupported")
+                    domain = writer_region
+                    if trait in minima:
+                        domain = intersection(domain, comparison_region("GE", minima[trait]))
+                    available = intersection(region or [], domain)
+                    if not available:
+                        # One coordinate may only satisfy a clause. Other
+                        # coordinates can complete its parent expression later.
+                        for clause in _boolean_clauses(expression):
+                            possible = project_region(clause, trait, self.holder, frame, arithmetic=True)
+                            if possible:
+                                available.extend(intersection(possible, domain))
+                    preferred = ratings.get(trait, frame[trait])
+                    for interval in available:
+                        value = _closest_writer_value([interval], preferred)
+                        if value is not None and value != frame[trait]:
+                            enqueue(frame | {trait: Decimal(rating_text(value))}, key)
+        return None, limits | {"incomplete"}
+
 
     def constrain(self, changes, ratings, proposed_ratings=None):
         proposed, labels, exact = dict(changes), {}, True

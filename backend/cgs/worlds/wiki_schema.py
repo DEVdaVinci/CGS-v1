@@ -529,6 +529,15 @@ class WikiGrantRepairQuery(StrictSerializer):
 
 
 class SelectedGrantRepairQuery(WikiGrantRepairQuery):
+    allowed_ratings = serializers.JSONField(required=False, binary=True)
+
+    def validate_allowed_ratings(self, value):
+        if not isinstance(value, list) or len(value) > 32:
+            raise serializers.ValidationError("Choose up to 32 editable ratings.")
+        identities = [str(WikiRef().run_validation(item)) for item in value]
+        if len(set(identities)) != len(identities):
+            raise serializers.ValidationError("Choose each rating once.")
+        return sorted(identities)
     operational_goals = serializers.JSONField(required=False, binary=True)
 
     def validate_operational_goals(self, value):
@@ -546,6 +555,7 @@ class WikiRetentionRepairQuery(WikiGrantRepairQuery):
 
 
 class SelectedGrantRepairInput(SelectedGrantRepairQuery):
+    allowed_ratings = serializers.JSONField(required=False)
     proposed_ratings = serializers.JSONField(required=False)
     operational_goals = serializers.JSONField(required=False)
 
