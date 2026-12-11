@@ -956,3 +956,69 @@ repaired fixture keeps those as separate controls. A second attempt
 stopped before restore provisioning because Docker's default
 address pool was full. The rerun reused capacity from a completed
 private lab. The installed environment was outside all three runs.
+
+### Reviewed actor evidence at a named position
+
+From History, the author assesses a field at a named occurrence
+position, reviews the captured outcome and selected supporting
+records, and teaches it to a character at a separate learning time.
+Character History reopens the exact taught position and its preserved
+conclusion. The lesson persists independently of preview retention.
+Later visibility tightening prevents disclosure. Migration 0085 holds
+rollback when it would strand one of these captures.
+
+The agent's frozen implementation passed 23 PostgreSQL cases and a
+matched historical and corrected browser workflow. The earlier build
+opened the named position without a teaching control. The corrected
+flow saved a reviewed disclosure, withheld it before its learning time,
+and reopened it with its exact position and the permitted evidence.
+Native controls also exercised two learning cutoffs, the original
+preview's removal, and exact owner and world scope.
+
+At a reviewed position the author can now teach an independently
+applicable directed rate. The actor checks a hypothetical amount only
+from the two permitted captures at the same position and learning
+cutoff. Four native cases and ordinary Chrome verified the original
+and corrected results, missing or different position evidence, a
+competing permitted rate, and the unaffected numeric lesson. The
+readback confirmed 6 tokens became 12 marks from the retained 2/1
+factor, and later explicitly taught 3/1 gave 18. The actor's reading
+stayed outside canonical mutation. A generic undated rule execution
+engine remains outside this review path.
+
+### Combined candidate checks
+
+The exact cec1e4c image passed 81 PostgreSQL cases covering typed
+expressions, mechanisms, historical positions and unit cases and 67
+repair, replacement and retention cases. The protected clone completed
+schema 0075 to 0084, back to 0075, then through 0084 again. All four
+retained checked media bytes, scoped reads and pending state totals.
+An exact old browser asset showed its existing generic error at HTTP
+426. A normal reload opened the same rate and both positions with the
+compatible browser.
+
+The next exact image, 4455c01, passed the revised stale receipt Chrome
+check. The earlier build reproduced a prompt to preview again after a
+successful refresh. The updated message matches the available action.
+The workflow still checks the original receipt, keeps the submitted
+command, and asks for a deliberate new save against the current head.
+The named-position and paired-rate evidence lead to the integrated
+recovery and moderated usability gates.
+
+### Compatibility for older actor-knowledge readers
+
+The independent d974b02 qualification found that an open older Wiki
+bundle could display a named-position lesson as a whole occurrence or
+display a taught ordered rate with the earlier numeric-rate wording.
+The affected reads include the inline character panel and the separate
+lesson page, both in the author's view and in actor viewpoint.
+
+Both paths now use the existing compatible-reader lesson card for the
+two new lesson profiles unless the browser requests named-position
+metadata. The same authorized rows occupy the same offsets. The current
+browser opts in on both paths, and ordinary numeric lessons and the
+whole-occurrence selector retain their existing projection.
+
+Qualification compares the old and current readers on the same saved
+lesson set and checks the learning cutoff, record order and cursor in
+both viewpoints.

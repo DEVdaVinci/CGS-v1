@@ -3,6 +3,7 @@ import type { Expr } from './wiki-operational-rules'
 import type { WikiSaveReceipt, WikiSaveStop, WikiSaveWork } from './wiki-save-work'
 
 export const wikiReadVersion = 10
+const positionKnowledgeHeaders = { 'X-CGS-Position-Knowledge': '1' }
 
 export type WikiKind = 'person' | 'place' | 'group' | 'class' | 'ability' | 'item'
   | 'species' | 'organism' | 'culture' | 'role' | 'resource' | 'body_part' | 'trait' | 'goal'
@@ -949,7 +950,10 @@ export function getArtifactKnowledge(worldId: string, actor: string, at: number 
   const params = new URLSearchParams({ offset: String(offset) })
   if (at !== null) params.set('at', String(at))
   if (viewpoint) params.set('view_as', viewpoint)
-  return request<{ lessons: WikiArtifactKnowledge[]; more: boolean; next_offset: number }>(wikiPath(worldId) + '/entries/' + encodeURIComponent(actor) + '/artifact-knowledge?' + params, { signal })
+  return request<{ lessons: WikiArtifactKnowledge[]; more: boolean; next_offset: number }>(
+    wikiPath(worldId) + '/entries/' + encodeURIComponent(actor) + '/artifact-knowledge?' + params,
+    { signal, headers: positionKnowledgeHeaders },
+  )
 }
 export type WikiKnownOccurrence = { id: string; names: string[] }
 export function getKnownOccurrences(worldId: string, actor: string, learnedBy: number, offset: number, signal: AbortSignal) {
@@ -1021,7 +1025,7 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   if (location.viewAs) params.set('view_as', location.viewAs)
   const path = location.section === 'timeline' ? '/timeline' : location.entryId ? '/entries/' + encodeURIComponent(location.entryId) : ''
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
-    signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
+    signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion), ...positionKnowledgeHeaders },
   }).then(view => {
     if (view.read_version !== wikiReadVersion) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view

@@ -5,6 +5,24 @@ from cgs.api import CgsError
 
 WIKI_READ_VERSION_HEADER = "X-CGS-Wiki-Read-Version"
 WIKI_READ_VERSION = "10"
+POSITION_KNOWLEDGE_HEADER = "X-CGS-Position-Knowledge"
+
+
+def project_artifact_knowledge(lessons, *, supports_positions):
+    if supports_positions:
+        return lessons
+
+    from .wiki_ordered_rate_knowledge import ORDERED_RATE_PROFILE
+    from .wiki_position_knowledge import POSITION_LESSON_PROFILE
+
+    # Keep the authorized row and its offset. Older readers already display
+    # this marker and would otherwise render the lesson as a whole event or rate.
+    return [
+        {"id": row["id"], "kind": "unsupported_artifact", "learned_at": row["learned_at"],
+         **({"author_only": True} if row.get("author_only") else {})}
+        if row.get("profile") in (POSITION_LESSON_PROFILE, ORDERED_RATE_PROFILE) else row
+        for row in lessons
+    ]
 
 
 def require_compatible_reader(request):
@@ -43,7 +61,7 @@ def _events(events, intervals):
             for event in events]
 
 
-def project_wiki_read(response):
+def project_wiki_read(response, *, supports_positions=False):
     """Project only live article records, never captured reasons or saved results.
 
     Undated Overview deliberately retains its existing open-ended declaration
@@ -64,6 +82,10 @@ def project_wiki_read(response):
     article = response.get("article")
     if article is not None:
         article = dict(article)
+        if "artifact_knowledge" in article:
+            article["artifact_knowledge"] = project_artifact_knowledge(
+                article["artifact_knowledge"], supports_positions=supports_positions,
+            )
         for key in ("operational_rules", "acquisition_rules", "retention_rules"):
             if key in article:
                 article[key] = legacy_rules(article[key])

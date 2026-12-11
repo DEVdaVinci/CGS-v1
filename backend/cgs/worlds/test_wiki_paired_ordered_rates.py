@@ -54,7 +54,7 @@ class PairedOrderedRateTests(TransactionTestCase):
                 "event_id": self.event, "step_id": step, **basis})
         return steps
 
-    def teach_position(self, step, learned_at):
+    def teach_position(self, step, learned_at, *, author_only=False):
         key = uuid4()
         evaluated = self.request("/state-assessments", {"kind": "state_assessment", "version": 1,
             "source_edit": self.edit, "questions": [{"entry_id": self.subject, "field": "status",
@@ -65,7 +65,7 @@ class PairedOrderedRateTests(TransactionTestCase):
         self.assertEqual(review.status_code, 200, review.json())
         return self.apply({"op": "record_artifact_observation", "observer_id": self.actor,
             "source_kind": "named_position_assessment", "source_id": str(work.pk), "position_question": 0,
-            "learned_at": learned_at, "disclosure_digest": review.json()["digest"]})
+            "learned_at": learned_at, "author_only": author_only, "disclosure_digest": review.json()["digest"]})
 
     def save_rate(self, step, multiplier, *, from_time=None, **changes):
         return self.apply({"op": "save_unit_conversion", "from_unit_id": self.tokens, "to_unit_id": self.marks,
@@ -123,6 +123,62 @@ class PairedOrderedRateTests(TransactionTestCase):
             self.assertEqual(self.check(taught, bell_lesson, 6), old)
             self.assertEqual(self.check(revision_lesson, bell_lesson, 8)["amount"], "18")
 
+
+    def test_old_readers_keep_the_lesson_page_without_misrepresenting_positions(self):
+        with temporal.TemporalAuthoringTests.runtime(self) as (admin, _, retired):
+            retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict["NAME"])
+            self.inline_preview_adapter.stop()
+            bell, _ = self.seed_positions()
+            position = self.teach_position(bell, 4)
+            paired = self.teach_rate(self.save_rate(bell, "2"), position, 6)
+            numeric_rate = self.save_rate(bell, "3", from_time={"kind": "tick", "tick": 1},
+                context_ids=[self.entry("Numeric exchange")])
+            numeric = self.apply({"op": "record_artifact_observation", "observer_id": self.actor,
+                "source_kind": "unit_conversion_revision", "source_id": numeric_rate, "learned_at": 7})
+            private_position = self.teach_position(bell, 8, author_only=True)
+
+        path = self.path + "/entries/" + self.actor
+        capability = {"X-CGS-Position-Knowledge": "1"}
+        expected_placeholders = [
+            {"id": position, "kind": "unsupported_artifact", "learned_at": 4},
+            {"id": paired, "kind": "unsupported_artifact", "learned_at": 6},
+        ]
+        for viewpoint in ({}, {"view_as": self.actor}):
+            params = {"at": 7, **viewpoint}
+            with self.subTest(viewpoint=viewpoint):
+                modern = self.browser.get(path, params, headers=capability)
+                older = self.browser.get(path, params)
+                self.assertEqual(modern.status_code, 200, modern.json())
+                self.assertEqual(older.status_code, 200, older.json())
+                current = modern.json()["article"]["artifact_knowledge"]
+                self.assertEqual([row["id"] for row in current], [position, paired, numeric])
+                self.assertEqual([row["kind"] for row in current],
+                    ["temporal_assessment", "unit_conversion", "unit_conversion"])
+                self.assertEqual(current[0]["positions"][0]["step_id"], bell)
+                self.assertEqual(current[1]["rate"]["position_mode"], "reviewed")
+                old_lessons = [*expected_placeholders, current[2]]
+                self.assertEqual(older.json()["article"]["artifact_knowledge"], old_lessons)
+                self.assertIn("no-store", older["Cache-Control"])
+
+                page_params = {**params, "offset": 1}
+                page = path + "/artifact-knowledge"
+                self.assertEqual(self.browser.get(page, params).json(),
+                    {"lessons": old_lessons, "next_offset": 3, "more": False})
+                old_page = self.browser.get(page, page_params).json()
+                self.assertEqual(old_page, {"lessons": [expected_placeholders[1], current[2]],
+                    "next_offset": 3, "more": False})
+                self.assertEqual(self.browser.get(page, page_params, headers=capability).json(),
+                    {**old_page, "lessons": current[1:]})
+                self.assertEqual(self.browser.get(page, page_params,
+                    headers={"X-CGS-Position-Knowledge": "2"}).json(), old_page)
+
+        private_marker = {"id": private_position, "kind": "unsupported_artifact",
+            "learned_at": 8, "author_only": True}
+        for endpoint, key in ((path, "artifact_knowledge"), (path + "/artifact-knowledge", "lessons")):
+            author = self.browser.get(endpoint, {"at": 8}).json()
+            actor = self.browser.get(endpoint, {"at": 8, "view_as": self.actor}).json()
+            self.assertIn(private_marker, author.get("article", author)[key])
+            self.assertNotIn(private_position, [row["id"] for row in actor.get("article", actor)[key]])
 
     def test_a_whole_occurrence_rate_can_be_taught_at_a_proven_inner_position(self):
         with temporal.TemporalAuthoringTests.runtime(self) as (admin, _, retired):

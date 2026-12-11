@@ -10,7 +10,8 @@ from cgs.performance import record, stage
 from .wiki_maps import read_map_image, stage_map_image
 from .wiki_reads import read_wiki, read_wiki_home, search_wiki
 from .wiki import wiki_access
-from .wiki_read_contract import project_wiki_read, require_compatible_reader
+from .wiki_read_contract import (POSITION_KNOWLEDGE_HEADER, project_artifact_knowledge,
+                                project_wiki_read, require_compatible_reader)
 from .wiki_rule_revisions import read_rule_revision
 from .wiki_schema import (PreviewResultQuery, ResponsePreviewInput, SelectedGrantRepairInput, SelectedGrantRepairQuery,
     WikiAuthorQuery, WikiLocationQuery, WikiRetentionRepairInput, WikiRetentionRepairQuery, WikiSearchQuery, WikiWriteInput)
@@ -46,7 +47,7 @@ class WikiView(CgsView):
             observer_id=query.validated_data.get("view_as"),
             entry_id=parse_id(entry_id, "entry_id") if entry_id is not None else None,
             timeline=timeline,
-        )))
+        ), supports_positions=request.headers.get(POSITION_KNOWLEDGE_HEADER) == "1"))
 
 
 class WikiHistoryEvidenceView(CgsView):
@@ -242,8 +243,13 @@ class WikiArtifactKnowledgeView(CgsView):
         from .wiki_reads import read_artifact_knowledge
         query = ArtifactKnowledgeQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
-        return Response(read_artifact_knowledge(parse_id(world_id, "world_id"), request.user.pk,
-            parse_id(entry_id, "entry_id"), **query.validated_data))
+        result = read_artifact_knowledge(parse_id(world_id, "world_id"), request.user.pk,
+            parse_id(entry_id, "entry_id"), **query.validated_data)
+        if "lessons" in result:
+            result["lessons"] = project_artifact_knowledge(
+                result["lessons"], supports_positions=request.headers.get(POSITION_KNOWLEDGE_HEADER) == "1",
+            )
+        return Response(result)
 
 
 class WikiGrantDisclosureView(CgsView):
