@@ -392,6 +392,26 @@ The differential controls produced 27 successful child exits and nine
 publications. These were disposable environments. Integrated diagnostics
 and the reader qualification are tracked separately under R02.
 
+### Phase 4 — Request, worker and publication attribution, R02 and X03
+
+The old diagnostic reader failed on a malformed stage. The real baseline
+also lost every tracked child span when tracing was enabled by the
+supervisor. The corrected producer linked all three child attempts. The
+reader distinguishes acknowledgement, validation, publication, browser
+response and reopened availability, and identifies partial capture or
+unusable timing. A deliberately removed final child withheld publication
+timing. A 20-second wall-clock shift did not change that timing when the
+shared monotonic source was established. Two synthetic sink interruptions
+preserved the writes and were counted on the next capture.
+
+The offline reader passed Chrome at 1280 and 375 px, including keyboard
+activation, build filtering and accessible diagnostics. One native isolated
+request took 22.91 s through browser response parsing and 1.51 s to reopen.
+The independently recorded server publication was 22.81 s. The timing
+includes the local relay. SQL count for that particular reopen was
+unavailable, and this case does not establish a general latency threshold.
+The broader multi-size and concurrent-author measurements remain open.
+
 ### Phase 4 — Repair preview lifecycle, R04
 
 Grant and retention review reserve work with an authenticated CSRF-protected
@@ -433,4 +453,22 @@ publish, and deliberate review produced an independently verified new draft.
 Owner decision 9 additionally requires permanent logical identity for new
 fact and rule writes, distinct replacement IDs and deliberate restoration.
 Existing reuse remains readable through the exact resolver. A reuse inventory,
-identity reservation and restoration workflow remain open.
+identity reservation and restoration path are recorded below.
+
+For the lifetime workflow, open Draft → Rules → Restore removed facts or
+rules. Review an earlier saved revision, select removed records, and save
+those originals. Add gives a replacement a fresh ID. Edit keeps the
+current identity. Restoration preserves the exact source revision and
+requires valid references in the receiving draft. Prior ID reuse without
+recorded restoration stays readable and requires review. The protected
+clone inventory covered 62 drafts and 62 revisions with no draft facts,
+rules or missing revision boundaries. A seeded positive reuse case is
+required alongside that aggregate result.
+
+Migration 0080 reserves draft facts and rules across revisions. It preserves
+document digests and marks earlier unqualified reuse for review. The API
+records a deliberately restored snapshot separately from a new record. The
+22 draft cases passed, including a seeded legacy reuse, exact earlier
+reads, concurrent saves, distinct replacement, receipt replay and two
+rollback/re-upgrade controls. The frontend build passed. The new Rules
+restore journey is pending on an integrated image.

@@ -3,7 +3,7 @@ from django.db import IntegrityError, connection, transaction
 from cgs.api import CgsError, resource_unavailable
 
 from .draft_validation import candidate_draft, changed_entries, draft_problems, invalid, manual_command
-from .models import DraftLinkKey, DraftPolicy, DraftRevision, EntityKey, MutationReceipt, World, WorldAccess, WorldDraft
+from .models import DraftLinkKey, DraftPolicy, DraftRecordKey, DraftRevision, EntityKey, MutationReceipt, World, WorldAccess, WorldDraft
 from .services import digest_json, get_membership
 
 
@@ -140,6 +140,44 @@ def _reserve_new_links(draft, revision, before, after):
     ])
 
 
+def _restore_edits(draft, current, edits):
+    requested = {edit["pointer"]: edit["from_revision"] for edit in edits if edit["op"] == "restore"}
+    revisions = dict(DraftRevision.objects.filter(draft=draft, revision__in=requested.values(),
+        revision__lt=current.revision).values_list("revision", "document"))
+    restores = {}
+    for pointer, revision in requested.items():
+        _, collection, identity = pointer.split("/")
+        key = DraftRecordKey.objects.filter(draft=draft, collection=collection, record_id=identity).first()
+        record = revisions.get(revision, {}).get(collection, {}).get(identity)
+        if key is None or record is None or revision < key.first_revision:
+            invalid("DRAFT_RESTORE_SOURCE_MISSING", "Choose an earlier saved revision containing this record.", pointer)
+        if key.ambiguous_history:
+            invalid("DRAFT_IDENTITY_NEEDS_REVIEW",
+                "This ID returned with an uncertain meaning in an earlier draft. Review the versions and create a fresh record.", pointer)
+        restores[pointer] = (revision, record)
+    translated = [{"op": "add", "pointer": edit["pointer"], "value": restores[edit["pointer"]][1]}
+        if edit["op"] == "restore" else edit for edit in edits]
+    return translated, restores
+
+
+def _reserve_facts_and_rules(draft, revision, before, after, restored):
+    added_keys = []
+    for pointer, (_, record) in restored.items():
+        _, collection, identity = pointer.split("/")
+        if after[collection].get(identity) != record:
+            invalid("DRAFT_RESTORE_CHANGED", "Save the restored record before changing its meaning.", pointer)
+    for collection in DraftRecordKey.COLLECTIONS:
+        added = {identity for identity in after[collection].keys() - before[collection].keys()
+            if f"/{collection}/{identity}" not in restored}
+        existing = DraftRecordKey.objects.filter(draft=draft, collection=collection, record_id__in=added).first()
+        if existing is not None:
+            invalid("IDENTITY_ALREADY_ISSUED", "Use a fresh ID for a replacement or restore the original from a saved revision.",
+                f"/{collection}/{existing.record_id}")
+        added_keys.extend(DraftRecordKey(draft=draft, collection=collection, record_id=identity, first_revision=revision)
+            for identity in sorted(added))
+    DraftRecordKey.objects.bulk_create(added_keys)
+
+
 def _commit_edit(world, draft, account_id, command, receipt_scope, digest):
     if command["expected_revision"] != draft.head_revision:
         raise CgsError(
@@ -148,13 +186,23 @@ def _commit_edit(world, draft, account_id, command, receipt_scope, digest):
         )
     old = DraftRevision.objects.get(draft=draft, revision=draft.head_revision)
     policy = DraftPolicy.objects.get(draft=draft, version=draft.active_policy_version)
-    document, resolved, aliases = candidate_draft(old.document, command["edits"], policy.policy)
+    edits, restored = _restore_edits(draft, old, command["edits"])
+    document, resolved, aliases = candidate_draft(old.document, edits, policy.policy)
     revision = old.revision + 1
+    _reserve_facts_and_rules(draft, revision, old.document, document, restored)
+    sources = []
+    for edit in resolved:
+        pointer = edit["pointer"]
+        if pointer in restored:
+            source, _ = restored[pointer]
+            edit.update(op="restore", from_revision=source)
+            _, collection, identity = pointer.split("/")
+            sources.append({**_snapshot_pin(old), "revision": source, "collection": collection, "record_id": identity})
     DraftRevision.objects.create(
         draft=draft, world_id=world.id, revision=revision, previous_revision=old.revision,
         policy_version=policy.version, author_id=account_id, document=document,
         digest=digest_json(document),
-        provenance={"mode": "manual", "proposal_id": None, "source_refs": [], "edits": resolved},
+        provenance={"mode": "manual", "proposal_id": None, "source_refs": sources, "edits": resolved},
     )
     _reserve_new_entries(world, draft, revision, old.document, document)
     _reserve_new_links(draft, revision, old.document, document)

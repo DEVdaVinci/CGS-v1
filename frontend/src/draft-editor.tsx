@@ -250,7 +250,7 @@ export function DraftEditor({ worldId, account, onAuthError }: {
           setPanel(null)
           resetAfterLoad.current = true
           refreshDraft()
-        } else if (!panel && base && edit && edit.op !== 'remove' && edit.value && 'kind' in edit.value && /^\/entities\/[^/]+$/.test(edit.pointer)) {
+        } else if (!panel && base && edit && (edit.op === 'add' || edit.op === 'set') && edit.value && 'kind' in edit.value && /^\/entities\/[^/]+$/.test(edit.pointer)) {
           setPanel({ mode: 'edit', entry: edit.value as Entry, base })
         }
       } else {

@@ -213,6 +213,21 @@ class DraftLinkKey(CreatedRecord):
         db_table = "draft_link_key"
 
 
+class DraftRecordKey(models.Model):
+    COLLECTIONS = ("facts", "rules")
+    pk = models.CompositePrimaryKey("draft_id", "collection", "record_id")
+    draft = models.ForeignKey(WorldDraft, on_delete=models.RESTRICT, db_index=False)
+    collection = models.CharField(max_length=5)
+    record_id = models.UUIDField()
+    first_revision = models.PositiveBigIntegerField()
+    ambiguous_history = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "draft_record_key"
+        constraints = [models.CheckConstraint(condition=Q(collection__in=("facts", "rules")),
+            name="draft_record_key_collection")]
+
+
 class WikiWorld(models.Model):
     world = models.OneToOneField(World, primary_key=True, on_delete=models.RESTRICT)
     edit_counter = models.PositiveBigIntegerField(default=0)

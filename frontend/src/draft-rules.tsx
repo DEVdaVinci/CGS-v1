@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { type Audience, type Draft, type DraftSource, type Edit, type Rule, type RuleTemplate, type WorkspaceRecovery } from './draft-api'
+import { DraftRecordRestore } from './draft-record-restore'
 import { Choices, NumberField, Pick, RecordRows, ScenarioIssues, audienceChoices, centimeters, entryChoices, factChoices, ruleChoices, ruleLabel, textValue, values } from './scenario-fields'
 
 function ruleFromForm(id: string, template: RuleTemplate, data: FormData): Rule {
@@ -124,15 +125,16 @@ export function DraftRules({ draft, recovery, editable, disabled, onBusy, onSave
 }) {
   const [panel, setPanel] = useState<{ id?: string; prefill?: Rule; base: Draft } | null>(() => {
     const edit = recovery?.edits[0]
-    if (!recovery || !edit || edit.op === 'remove') return null
+    if (!recovery || !edit || (edit.op !== 'add' && edit.op !== 'set')) return null
     const id = edit.pointer.split('/').at(-1)!
     return { id: edit.op === 'set' ? id : undefined, prefill: recovery.source.rules[id], base: recovery.base }
   })
-  const busy = panel !== null
+  const [restoring, setRestoring] = useState(false)
+  const busy = panel !== null || restoring
   useEffect(() => { onBusy(busy) }, [busy, onBusy])
   const rules = draft.source.rules
   const options = ruleChoices(rules)
-  const canOpen = !disabled && !panel
+  const canOpen = !disabled && !busy
   return (
     <div className="scenario-columns">
       <section className="draft-sheet" aria-label="Action rules">
@@ -146,6 +148,8 @@ export function DraftRules({ draft, recovery, editable, disabled, onBusy, onSave
           if (window.confirm('Remove this rule from the draft?')) onSave([{ op: 'remove', pointer: '/rules/' + id }], draft)
         } : undefined} /> : <p className="muted">No rules yet.</p>}
         <ScenarioIssues problems={draft.problems} prefix="/rules" />
+        {editable && draft.revision > 0 && !restoring && <button className="button secondary" type="button"
+          disabled={!canOpen} onClick={() => setRestoring(true)}>Restore removed facts or rules</button>}
       </section>
       {panel && (
         <section className="draft-sheet" aria-label="Rule details">
@@ -154,6 +158,8 @@ export function DraftRules({ draft, recovery, editable, disabled, onBusy, onSave
             onCancel={() => setPanel(null)} onSave={(rule) => onSave([{ op: panel.id ? 'set' : 'add', pointer: '/rules/' + rule.id, value: rule }], panel.base)} />
         </section>
       )}
+      {restoring && <DraftRecordRestore draft={draft} disabled={disabled || !editable}
+        onCancel={() => setRestoring(false)} onSave={onSave} />}
     </div>
   )
 }

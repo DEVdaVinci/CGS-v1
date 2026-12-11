@@ -144,6 +144,7 @@ export type EditValue = Entry | Link | Layout | Fact | Rule | StartState | Bound
 export type Edit =
   | { op: 'add' | 'set'; pointer: string; value: EditValue }
   | { op: 'remove'; pointer: string }
+  | { op: 'restore'; pointer: string; from_revision: number }
 
 export type ScenarioSection = 'layout' | 'rules' | 'start'
 export type PendingEdit = { draftId?: string; revision: number; key: string; edits: Edit[]; selectedId?: string; section?: ScenarioSection }
@@ -157,6 +158,7 @@ export function restoreWorkspace(attempt: PendingEdit, base: Draft): WorkspaceRe
   if (!attempt.section || attempt.revision !== base.revision || (attempt.draftId && attempt.draftId !== base.draft_id)) return null
   const source = structuredClone(base.source)
   for (const edit of attempt.edits) {
+    if (edit.op === 'restore') return null
     const fields = edit.pointer.slice(1).split('/')
     const field = fields.pop()!
     let owner: unknown = source
