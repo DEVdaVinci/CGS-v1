@@ -1,6 +1,8 @@
 import unicodedata
 
 from django.core import signing
+from django.db.models import Exists, OuterRef, Q, TextField as SqlText
+from django.db.models.functions import Cast
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -8,6 +10,7 @@ from rest_framework.response import Response
 from cgs.api import CgsView, StrictSerializer, TextField, parse_id
 
 from . import services
+from .search_text import normalized_query, searchable_text
 
 
 # These characters are letter or symbol category fillers but do not display a visible name by themselves.
@@ -54,12 +57,16 @@ class WorldListView(CgsView):
         filters = WorldListFilters(data=request.query_params.dict())
         filters.is_valid(raise_exception=True)
         limit = filters.validated_data["limit"]
-        query = filters.validated_data.get("q")
+        query = normalized_query(filters.validated_data["q"]) if "q" in filters.validated_data else None
         scope = {"account": str(request.user.pk), "q": query}
 
         memberships = services.visible_worlds(request.user.pk)
-        if query is not None:
-            memberships = memberships.filter(world__title__icontains=query)
+        if query:
+            memberships = memberships.alias(search_title=searchable_text("world__title"), search_identity=Cast("world_id", SqlText()))
+            memberships = memberships.filter(Q(search_title__icontains=query) | Q(search_identity__startswith=query))
+        duplicate_titles = services.visible_worlds(request.user.pk).exclude(world_id=OuterRef("world_id")).alias(
+            title_key=searchable_text("world__title")).filter(title_key=searchable_text(OuterRef("world__title")))
+        memberships = memberships.annotate(title_collision=Exists(duplicate_titles))
         if cursor := filters.validated_data.get("cursor"):
             memberships = memberships.filter(world_id__gt=cursor_after(cursor, scope))
 
@@ -70,7 +77,8 @@ class WorldListView(CgsView):
             next_cursor = signing.dumps(
                 {"scope": scope, "after": str(page[-1].world_id)}, salt=CURSOR_SALT, compress=True,
             )
-        return Response({"items": [services.summarize_world(item) for item in page], "next_cursor": next_cursor})
+        return Response({"items": [{**services.summarize_world(item), **({"title_collision": True} if item.title_collision else {})} for item in page],
+            "next_cursor": next_cursor})
 
     def post(self, request):
         request_key = parse_id(request.headers.get("Idempotency-Key"), "Idempotency-Key")

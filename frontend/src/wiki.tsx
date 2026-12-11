@@ -450,6 +450,7 @@ function ArticleOverview({ article, display, onEditVariant }: {
             </dt>
             <dd><ValueText {...display} field={fact.field} value={fact.value} unit={fact.unit} />
               <small>{assertionIntervalText(fact)}</small>
+              {fact.citation_id && <small><EntryReference {...display} id={fact.citation_id} at={null} /></small>}
             </dd>
           </div>)}
         </dl>
@@ -1694,7 +1695,7 @@ export function Wiki({ account, worldId, onAuthError }: {
               <p>{view.world_name}</p>
             </div>
             {view.can_edit && !view.viewpoint && <WikiSearch worldId={worldId} revision={refresh} disabled={navigationLocked} onAuthError={onAuthError}
-              hrefFor={(entry) => articleHref(entry, sectionFor(entry))} onOpen={(entry) => openArticle(entry, sectionFor(entry))} />}
+              hrefFor={(entry) => articleHref(entry, sectionFor(entry), at)} onOpen={(entry) => openArticle(entry, sectionFor(entry), at)} />}
             <div className="form-actions wiki-workspace-actions">
               {view.can_edit && <div className="wiki-mode" role="group" aria-label="Wiki mode">
                 <button className="button secondary" type="button" aria-pressed={!buildMode} disabled={navigationLocked}

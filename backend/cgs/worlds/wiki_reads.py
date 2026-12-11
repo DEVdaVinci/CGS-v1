@@ -2,6 +2,7 @@ from collections import Counter, defaultdict, deque
 
 from django.db import transaction
 from django.db.models import Exists, Func, OuterRef, Prefetch, Q, Subquery, TextField
+from django.db.models.functions import Cast
 
 from cgs.api import CgsError, resource_unavailable
 
@@ -60,15 +61,22 @@ def _describe_catalog(directory, entries):
 
 
 def search_wiki(world_id, account_id, query):
+    from .search_text import normalized_query, searchable_text
+
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id, writing=True)
+        query = normalized_query(query)
+        if not query:
+            return {"entries": []}
         alias_text = Func("value", template="(%(expressions)s #>> '{}')", output_field=TextField())
         matches = {"entry_id": OuterRef("pk"), "field": "alias"}
-        assertions = WikiAssertion.objects.filter(**matches).alias(alias_text=alias_text).filter(alias_text__icontains=query)
-        claims = WikiClaim.objects.filter(**matches).alias(alias_text=alias_text).filter(alias_text__icontains=query)
-        directory = WikiEntry.objects.filter(wiki_id=world_id).filter(
-            Q(name__icontains=query)
+        assertions = WikiAssertion.objects.filter(**matches).alias(alias_text=searchable_text(alias_text)).filter(alias_text__icontains=query)
+        claims = WikiClaim.objects.filter(**matches).alias(alias_text=searchable_text(alias_text)).filter(alias_text__icontains=query)
+        directory = WikiEntry.objects.filter(wiki_id=world_id).alias(
+            search_name=searchable_text("name"), search_identity=Cast("id", TextField())).filter(
+            Q(search_name__icontains=query)
+            | Q(search_identity__startswith=query)
             | Exists(assertions)
             | Exists(claims)
         ).order_by("name", "id")

@@ -20,11 +20,17 @@ export type World = {
   title_revision: number
   role: 'owner' | 'editor' | 'reader' | 'player'
   capabilities: string[]
+  title_collision?: boolean
 }
 
 export type WorldPage = { items: World[]; next_cursor: string | null }
 
 const blankWorldNameBases = new Set('\u115f\u1160\u2800\u3164\uffa0')
+
+export function normalizedSearch(value: string) {
+  return value.normalize('NFC').replace(/[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/gu, ' ')
+    .replace(/^ | $/g, '')
+}
 
 export function worldNameHasVisibleBase(name: string) {
   return Array.from(name).some(character => !blankWorldNameBases.has(character) && /[\p{L}\p{N}\p{P}\p{S}]/u.test(character))

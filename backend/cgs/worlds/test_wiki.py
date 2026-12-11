@@ -1046,6 +1046,18 @@ class WikiTests(TransactionTestCase):
         self.assertEqual((current["status"], earlier["status"]), ("passed", "failed"))
         self.assertEqual(current["rules"][0]["quest_award"]["award_id"], award)
 
+    def test_wiki_lookup_normalizes_names_and_aliases_and_accepts_a_visible_id(self):
+        title = self.entry("Cafe\u0301\u00a0\u2009Road", "place")
+        alias = self.entry("South gate", "person")
+        self.fact(alias, "alias", "Cafe\u0301    Road")
+        found = self.browser.get(self.path + "/search", {"q": "Café Road"})
+        self.assertEqual(found.status_code, 200, found.json())
+        self.assertEqual({item["id"] for item in found.json()["entries"]}, {title, alias})
+        address = self.browser.get(self.path + "/search", {"q": title[:8]})
+        self.assertEqual([row["id"] for row in address.json()["entries"]], [title])
+        self.assertEqual(address.json()["entries"][0]["name"], "Caf\u00e9\u00a0\u2009Road")
+        self.assertEqual(WikiEntry.objects.get(pk=title).name, address.json()["entries"][0]["name"])
+
     def test_alias_search_and_relationship_history_with_an_undated_event(self):
         subject = self.entry("Amara Bell", "person")
         parent = self.entry("Rene Bell", "person")

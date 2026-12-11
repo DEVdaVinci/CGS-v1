@@ -1,6 +1,6 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { HomeMasthead, WorkspaceLink } from './home-masthead'
-import { worldDisplayName, worldNameHasVisibleBase } from './api'
+import { normalizedSearch, worldDisplayName, worldNameHasVisibleBase } from './api'
 import {
   isWikiActor, mapImageUrl, searchWiki, wikiHref, type WikiEntry, type WikiEntryTemplate, type WikiLocation, type WikiSection, type WikiWorldHome,
 } from './wiki-api'
@@ -247,14 +247,24 @@ function inDirectory(entry: WikiEntry, section: WikiSection) {
 function EntryList({ entries, currentId, disabled, hrefFor, onOpen }: {
   entries: WikiEntry[]; currentId?: string; disabled: boolean; hrefFor: (entry: WikiEntry) => string; onOpen: (entry: WikiEntry) => void
 }) {
-  return <ul>{entries.map((entry) => (
-    <li key={entry.id}>
+  const listId = useId()
+  const names = new Map<string, number>()
+  const labelKey = (entry: WikiEntry) => normalizedSearch(entry.name) + '|' + entryLabel(entry)
+  for (const entry of entries) {
+    const key = labelKey(entry)
+    names.set(key, (names.get(key) ?? 0) + 1)
+  }
+  return <ul>{entries.map(entry => {
+    const collision = (names.get(labelKey(entry)) ?? 0) > 1
+    const description = collision ? listId + '-' + entry.id : undefined
+    return <li key={entry.id}>
       <WorkspaceLink href={hrefFor(entry)} disabled={disabled} aria-current={entry.id === currentId ? 'page' : undefined}
-        onFollow={() => onOpen(entry)}>
+        aria-describedby={description} onFollow={() => onOpen(entry)}>
         <strong>{entry.name}</strong><span>{entryLabel(entry)}</span>
       </WorkspaceLink>
+      {description && <small className="muted" id={description}>Article ID {entry.id.slice(0, 8)}</small>}
     </li>
-  ))}</ul>
+  })}</ul>
 }
 
 export function WikiDirectory({ section, entries, currentId, disabled, hrefFor, onOpen, onPlaces, actions }: {
@@ -265,11 +275,12 @@ export function WikiDirectory({ section, entries, currentId, disabled, hrefFor, 
   const [filter, setFilter] = useState('')
   const [type, setType] = useState('')
   const available = entries.filter((entry) => inDirectory(entry, section))
-  const query = filter.trim().toLowerCase()
+  const query = normalizedSearch(filter).toLowerCase()
   const showTypes = section === 'definitions' || section === 'all'
   const types = showTypes ? [...new Set(available.map(entryLabel))].sort((first, second) => first.localeCompare(second)) : []
   const selectedType = types.includes(type) ? type : ''
-  const results = available.filter((entry) => (!selectedType || entryLabel(entry) === selectedType) && entry.name.toLowerCase().includes(query))
+  const results = available.filter((entry) => (!selectedType || entryLabel(entry) === selectedType) &&
+    (normalizedSearch(entry.name).toLowerCase().includes(query) || entry.id.startsWith(query)))
   return (
     <nav className={currentId ? 'wiki-directory wiki-related-directory' : 'wiki-directory wiki-catalog'} aria-label="Wiki entries">
       <div className="wiki-card-heading">
@@ -305,7 +316,9 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
 }) {
   const [input, setInput] = useState('')
   const [query, setQuery] = useState('')
+  const [previous, setPrevious] = useState('')
   const [result, setResult] = useState<{ entries: WikiEntry[] } | { error: true } | null>(null)
+  const field = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (!query) return
@@ -320,7 +333,7 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const name = input.trim()
+    const name = normalizedSearch(input)
     if (name !== query) {
       setResult(null)
       setQuery(name)
@@ -330,7 +343,7 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
   return <div className="wiki-search">
     <form role="search" className="wiki-search-form" onSubmit={submit}>
       <label className="field"><span className="visually-hidden">Search this world</span>
-        <input type="search" value={input} placeholder="Search this world" maxLength={100} required
+        <input ref={field} type="search" value={input} placeholder="Search this world" maxLength={100} required
           disabled={disabled} onChange={(event) => {
             setInput(event.target.value)
             if (!event.target.value.trim()) setQuery('')
@@ -338,16 +351,22 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
       </label>
       <button type="submit" className="button secondary" disabled={disabled}>Search</button>
     </form>
+    {!query && previous && <button className="wiki-reference" type="button" disabled={disabled} onClick={() => {
+      setInput(previous); setQuery(previous); setResult(null); field.current?.focus()
+    }}>Return to search results</button>}
     {query && <section className="wiki-directory wiki-search-results" aria-label="Search results">
       <div className="wiki-card-heading">
         <h2>Search results</h2>
-        <button type="button" className="wiki-reference" onClick={() => { setInput(''); setQuery(''); setResult(null) }}>Clear</button>
+        <button type="button" className="wiki-reference" onClick={() => {
+          setInput(''); setQuery(''); setPrevious(''); setResult(null); field.current?.focus()
+        }}>Clear</button>
       </div>
       {!result ? <p role="status" className="muted">Searching…</p>
         : 'error' in result ? <p role="alert" className="error-message">Search unavailable. Clear and try again.</p>
-          : result.entries.length ? <EntryList entries={result.entries} disabled={disabled} hrefFor={hrefFor}
-            onOpen={(entry) => { setInput(''); setQuery(''); setResult(null); onOpen(entry) }} />
-            : <p className="muted" role="status">No matching articles.</p>}
+          : result.entries.length ? <><p className="visually-hidden" role="status">{result.entries.length} articles found.</p>
+            <EntryList entries={result.entries} disabled={disabled} hrefFor={hrefFor}
+              onOpen={(entry) => { setPrevious(query); setInput(''); setQuery(''); onOpen(entry) }} /></>
+            : <p className="muted" role="status">No matching articles. Try part of a title, an alias, or the article ID.</p>}
     </section>}
   </div>
 }

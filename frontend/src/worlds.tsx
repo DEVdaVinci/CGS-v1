@@ -4,6 +4,7 @@ import {
   createWorld,
   getWorld,
   listWorlds,
+  normalizedSearch,
   readPendingCreation,
   renameWorld,
   savePendingCreation,
@@ -27,8 +28,20 @@ const roleLabel: Record<World['role'], string> = {
   player: 'Player',
 }
 
-function displayedTitleKey(name: string) {
-  return name.normalize('NFC').trim().replace(/\s+/gu, ' ')
+function readWorldSearch(accountId: string): { query?: string; focus?: string } {
+  try {
+    const value = JSON.parse(sessionStorage.getItem('cgs.world-search.' + accountId) ?? '{}')
+    return { query: typeof value?.query === 'string' ? value.query.slice(0, 100) : undefined,
+      focus: typeof value?.focus === 'string' ? value.focus : undefined }
+  } catch {
+    return {}
+  }
+}
+
+function rememberWorldSearch(accountId: string, query: string, focus?: string) {
+  try {
+    sessionStorage.setItem('cgs.world-search.' + accountId, JSON.stringify({ query, focus }))
+  } catch { /* Search remains usable when browser storage is unavailable. */ }
 }
 
 function recentWorld(accountId: string, worldId?: string) {
@@ -60,8 +73,10 @@ export function WorldLibrary({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [createdName, setCreatedName] = useState('')
-  const [query, setQuery] = useState('')
-  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState(() => readWorldSearch(account.account_id).query ?? '')
+  const [search, setSearch] = useState(query)
+  const reconnectFocus = useRef(readWorldSearch(account.account_id).focus)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [resume, setResume] = useState<World>()
   const nameInput = useRef<HTMLInputElement>(null)
   const createButton = useRef<HTMLButtonElement>(null)
@@ -90,6 +105,15 @@ export function WorldLibrary({
     void loadPage()
     return () => listRequest.current?.abort()
   }, [loadPage, listRevision])
+
+  useEffect(() => {
+    const identity = reconnectFocus.current
+    if (listLoading || !identity) return
+    reconnectFocus.current = undefined
+    const target = document.getElementById('world-card-' + identity) ?? searchInput.current
+    target?.focus()
+    rememberWorldSearch(account.account_id, query)
+  }, [account.account_id, listLoading, query, worlds])
 
   useEffect(() => {
     const id = recentWorld(account.account_id)
@@ -138,7 +162,7 @@ export function WorldLibrary({
       listRequest.current?.abort()
       setListRevision((revision) => revision + 1)
       rememberCreation(null)
-      setWorlds((previous) => !query || world.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())
+      setWorlds((previous) => !query || normalizedSearch(world.name).toLowerCase().includes(query.toLowerCase()) || world.id.startsWith(query)
         ? [world, ...previous.filter((item) => item.id !== world.id)] : previous)
       setCreatedName(world.name)
       closeForm()
@@ -161,7 +185,7 @@ export function WorldLibrary({
 
   const knownNames = new Map<string, number>()
   for (const world of worlds) {
-    const key = displayedTitleKey(world.name)
+    const key = normalizedSearch(world.name)
     knownNames.set(key, (knownNames.get(key) ?? 0) + 1)
   }
 
@@ -222,14 +246,15 @@ export function WorldLibrary({
         <h2 id="world-library-title">Your worlds</h2>
         <form className="world-filter" role="search" onSubmit={(event) => {
           event.preventDefault()
-          const value = search.trim().normalize('NFC')
+          const value = normalizedSearch(search)
+          rememberWorldSearch(account.account_id, value)
           if (value === query) return
           setWorlds([])
           setNextCursor(null)
           setQuery(value)
         }}>
           <label className="field"><span className="visually-hidden">Find a world</span>
-            <input type="search" value={search} maxLength={100} placeholder="Find a world"
+            <input ref={searchInput} type="search" value={search} maxLength={100} placeholder="Find a world"
               onChange={(event) => setSearch(event.target.value)} />
           </label>
           <button className="button secondary" type="submit">Search</button>
@@ -245,12 +270,14 @@ export function WorldLibrary({
         <ul className="world-grid" aria-label="Your worlds">
           {worlds.map((world) => (
             <li key={world.id}>
-              <a className="world-card" href={'/worlds/' + world.id + '/'} aria-labelledby={'world-' + world.id} aria-describedby={'role-' + world.id}>
+              <a className="world-card" id={'world-card-' + world.id} href={'/worlds/' + world.id + '/'}
+                aria-labelledby={'world-' + world.id} aria-describedby={'role-' + world.id}
+                onClick={() => rememberWorldSearch(account.account_id, query, world.id)}>
                 <span className="world-card-art" aria-hidden="true" />
                 <span className="world-card-caption">
                   <span className="world-card-name" id={'world-' + world.id}>{worldDisplayName(world.name, world.id)}</span>
                   <span className="world-card-role" id={'role-' + world.id}>
-                    {roleLabel[world.role]}{(knownNames.get(displayedTitleKey(world.name)) ?? 0) > 1 && worldNameHasVisibleBase(world.name)
+                    {roleLabel[world.role]}{(world.title_collision || (knownNames.get(normalizedSearch(world.name)) ?? 0) > 1) && worldNameHasVisibleBase(world.name)
                       && ' · World ID ' + world.id.slice(0, 8)}
                   </span>
                   <span className="world-card-arrow" aria-hidden="true">↗</span>
@@ -262,7 +289,7 @@ export function WorldLibrary({
       )}
       {listLoading && <p className="muted" role="status">Loading worlds…</p>}
       {!listLoading && !listFailed && worlds.length === 0 && (
-        <p className="empty-state">{query ? 'No worlds match your search.' : 'No worlds yet. Create one to get started.'}</p>
+        <p className="empty-state" role="status">{query ? 'No worlds match. Try part of the title or the world ID.' : 'No worlds yet. Create one to get started.'}</p>
       )}
       {!listLoading && !listFailed && nextCursor && (
         <button className="button secondary load-more" onClick={() => void loadPage(nextCursor)}>Load more</button>

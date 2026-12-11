@@ -151,6 +151,18 @@ continue under their existing allocations. [World Anvil creation](https://www.wo
 
 The [direct-access pass](CGS_W1_Core_Worldbuilding.md#direct-access-from-home-catalogs-and-articles) restores clear entry points for functionality already available within W1. World tools and authorized creation links start from either home. Article navigation opens the matching history section and requests a date only when that read requires one. Catalog type filters use the records already authorized for that view. This adds browser access to the existing save, permission, and history contracts. It gives later catalog and evidence features a consistent entry point without changing any source field, date, or relationship. Verify NAV-01/02/03/06/07/08/09 and the applicable CORE-07/08 flows.
 
+For R01, the Worlds library and Wiki search compare canonical Unicode and
+spacing while retaining the authored display text. Equivalent world titles
+show each authorized world's role and stable ID. The Worlds library keeps
+the last query and returns focus to the selected world when it is available.
+A Wiki result opens the article with the selected date and provides a direct
+return to the query. Empty results explain which terms are supported. A
+recorded citation appears alongside the compact fact value and its time
+scope. The author can follow the source through the existing article path.
+Check both home entry points, keyboard search and return, narrow layout and
+scoped result readback. The existing CGS treatment follows the article and
+navigation references cited above.
+
 ### W1 workspace revision
 
 The previous workspace exposed named destinations in the old form-and-tabs layout. That proved a user could reach some tools and save data. It did not meet the separate request for a worldbuilding workspace and readable encyclopedia organized like the reference workflows. The screen design and its actual browser presentation are acceptance criteria for this revision.

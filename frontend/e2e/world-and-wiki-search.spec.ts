@@ -1,0 +1,75 @@
+import { expect, test } from '@playwright/test'
+
+test('finds comparable world and article names and returns keyboard focus to the search', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  await page.goto('/')
+  await page.getByLabel('Username').fill(process.env.CGS_E2E_USERNAME ?? 'e2e-owner')
+  await page.getByLabel('Password').fill(process.env.CGS_E2E_PASSWORD!)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const label = 'Café Road ' + crypto.randomUUID().slice(0, 6)
+  const settings = page.getByRole('button', { name: 'Create world', exact: true })
+  for (const title of [label, label.replace(' ', '    ')]) {
+    await settings.click()
+    await page.getByLabel('World name', { exact: true }).fill(title)
+    await page.getByRole('button', { name: 'Save world', exact: true }).click()
+    await expect(page.getByLabel('World name', { exact: true })).toHaveCount(0)
+  }
+  const display = page.getByRole('searchbox', { name: 'Find a world', exact: true })
+  const decomposed = label.normalize('NFD')
+  await display.fill(decomposed)
+  await display.press('Enter')
+  const worlds = page.getByRole('list', { name: 'Your worlds' }).getByRole('link', { name: label, exact: true })
+  await expect(worlds).toHaveCount(2)
+  for (const world of await worlds.all()) await expect(world).toHaveAccessibleDescription(/Owner · World ID [0-9a-f]{8}/)
+  const first = worlds.first()
+  const target = await first.getAttribute('href')
+  await first.focus()
+  await first.press('Enter')
+  await expect(page.getByRole('link', { name: 'Open Wiki', exact: true })).toBeVisible()
+  await page.goBack()
+  await expect(display).toHaveValue(label)
+  const returned = page.getByRole('list', { name: 'Your worlds' }).locator('a').filter({ hasText: label }).and(
+    page.locator('a[href="' + target + '"]'))
+  await expect(returned).toBeFocused()
+  await returned.press('Enter')
+  await page.getByRole('link', { name: 'Open Wiki', exact: true }).click()
+
+  const root = '/api/v1' + new URL(page.url()).pathname.replace(/\/$/, '')
+  const session = await (await page.request.get('/api/v1/session')).json()
+  let edit = 0
+  async function write(command: object) {
+    const response = await page.request.post(root + '/changes', { data: { expected_edit: edit, command },
+      headers: { 'X-CSRFToken': session.csrf_token, 'Idempotency-Key': crypto.randomUUID() } })
+    expect(response.status(), await response.text()).toBe(200)
+    const saved = await response.json()
+    edit = saved.edit_counter
+    return saved.record_id as string
+  }
+  const firstArticle = await write({ op: 'create_entry', kind: 'person', name: 'Café    Road' })
+  const secondArticle = await write({ op: 'create_entry', kind: 'person', name: 'Café Road' })
+  const evidence = await write({ op: 'create_entry', kind: 'source', name: 'Road ledger' })
+  await write({ op: 'record_fact', entry_id: firstArticle, field: 'alias', value: 'North Trail',
+    from_tick: 0, citation_id: evidence })
+  await page.reload()
+  await page.setViewportSize({ width: 375, height: 820 })
+  const input = page.getByRole('searchbox', { name: 'Search this world', exact: true })
+  await input.fill('Café Road')
+  await input.press('Enter')
+  const results = page.getByRole('region', { name: 'Search results', exact: true })
+  await expect(results.getByRole('status')).toHaveText('2 articles found.')
+  await expect(results.getByText('Article ID ' + firstArticle.slice(0, 8))).toBeVisible()
+  await expect(results.getByText('Article ID ' + secondArticle.slice(0, 8))).toBeVisible()
+  await results.screenshot({ path: info.outputPath('duplicate-article-identities.png') })
+  const byId = results.locator('a[href*="' + firstArticle + '"]')
+  await expect(byId).toBeVisible()
+  await byId.focus()
+  await byId.press('Enter')
+  const facts = page.getByRole('complementary', { name: 'Article facts', exact: true })
+  await expect(facts.getByRole('link', { name: 'Road ledger', exact: true })).toBeVisible()
+  const returnButton = page.getByRole('button', { name: 'Return to search results', exact: true })
+  await returnButton.focus()
+  await returnButton.press('Enter')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('Café Road')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+})

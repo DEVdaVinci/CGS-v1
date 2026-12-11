@@ -44,6 +44,22 @@ class WorldNamesAndHistoryTests(TransactionTestCase):
                 self.assertEqual(created.json()["world"]["name"], expected)
         self.assertEqual(World.objects.count(), 4)
 
+    def test_world_lookup_normalizes_equivalent_titles_across_pages_and_preserves_raw_names(self):
+        raw = "Cafe\u0301\u00a0\u2009Road"
+        first = self.world_detail("Version A").rsplit("/", 1)[-1]
+        second = self.world_detail("Café Road").rsplit("/", 1)[-1]
+        World.objects.filter(pk=first).update(title=raw)
+        first_page = self.browser.get(WORLDS, {"q": "Cafe\u0301  Road", "limit": 1})
+        self.assertEqual(first_page.status_code, 200, first_page.json())
+        cursor = first_page.json()["next_cursor"]
+        self.assertTrue(cursor)
+        second_page = self.browser.get(WORLDS, {"q": "Café Road", "limit": 1, "cursor": cursor})
+        values = first_page.json()["items"] + second_page.json()["items"]
+        self.assertEqual({row["id"] for row in values}, {first, second})
+        self.assertTrue(all(row["title_collision"] for row in values))
+        self.assertEqual({row["name"] for row in values}, {raw, "Café Road"})
+        self.assertEqual([row["id"] for row in self.browser.get(WORLDS, {"q": first[:8]}).json()["items"]], [first])
+
     def test_rename_recovers_a_legacy_name_without_changing_world_or_draft_identity(self):
         path = self.world_detail()
         world_id = path.rsplit("/", 1)[-1]
