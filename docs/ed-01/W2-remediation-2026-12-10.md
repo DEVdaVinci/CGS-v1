@@ -695,3 +695,53 @@ and the actor-facing alternative projection remain separate qualification
 checks. Independent E10 controls also matched the expected movement of
 event-relative mass, retention of independent height and the original
 actor observation after a date correction.
+
+### Integrated verification at 5ed08cb
+
+A fresh isolated install ran the same API and worker image from the exact
+Git revision. PostgreSQL applied schemas through 0082 under separate
+migration and runtime roles. The browser served the candidate bundle
+byte for byte. The history service run passed 25 cases. All 13 Chrome
+grant and queue cases passed, including deliberate stale resubmission,
+the protected rating, the grant paths and the retained drafts.
+
+The relief transfer, author denomination conversion and ordered
+instantaneous fact passed on this image. The first integrated thermal
+run timed out during the final custom-formula reopen while the article
+was loading. The earlier shared-history readbacks passed in that run.
+Keep the isolated repeat and its measured outcome separate from the
+first result.
+
+A synthetic schema-0005 fixture was authored with the baseline image,
+upgraded through 0082 and reopened in Chrome. The legacy Draft, both
+vehicle catalogue routes, dated ambiguity, grouped Timeline event and
+restricted read succeeded. The first local relay attached before the
+server was ready. A fresh relay reconnected to the same migrated data.
+
+The historical conflict browser check used the native Chrome setting at
+200% in a temporary profile, reduced motion, keyboard activation and the
+browser's accessibility tree. It saved and reopened the correction and
+returned through the world home to Worlds. The initial scripted back
+locator omitted the arrow in its accessible name. An assistive
+technology session with a moderated participant remains open.
+
+### Recovery and map worker qualification
+
+A fresh paired copy of the protected restore completed 0075 through
+0082, back to 0075, then through 0082 again with exact 5ed08cb. The
+four aggregate probes agreed on 62 Wiki and 62 article reads, one
+attached image, preserved queue generations and all sampled record
+populations. The role fence ran on each restore in its matching image.
+The installed services stayed stopped while the clone rehearsals ran.
+
+A separate synthetic backup and recovery rehearsal on 5ed08cb rejected
+altered encrypted archives and a truncated database dump. It restarted
+the target database before media restoration, then recovered the original
+historical results, exact media, pending generation and restricted role
+read. A new save published once and replayed the same receipt.
+
+An independent exact 5f8de84 map browser run induced a real filesystem
+deletion fault and retained a pending intent. Restarting the ordinary
+worker removed the expired unreferenced bytes and kept two saved maps,
+which reopened with their original exact bytes. The fixture advanced the
+retry due time, so this does not measure the natural retry delay.

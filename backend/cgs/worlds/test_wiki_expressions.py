@@ -60,7 +60,7 @@ class TypedExpressionTests(TestCase):
         declared = quantity("0.500", "kg")
         expression = call("O15", selector, mass, declared)
         self.assertEqual(validate_expression(expression, lambda *args: ("quantity", "kg"),
-            {"selection": "boolean"}), ("quantity", "kg"))
+            {"selection": ("boolean", None)}), ("quantity", "kg"))
 
         def no_read(*args):
             self.fail("Unselected value arms must not perform a read.")

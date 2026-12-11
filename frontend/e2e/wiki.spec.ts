@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { chromium, expect, test, type Page } from '@playwright/test'
 import type { WikiView } from '../src/wiki-api'
 
 async function openWiki(page: Page, worldLabel = 'Cedar world') {
@@ -692,6 +692,17 @@ for (const repair of ['rating', 'reassign', 'cancel'] as const) {
     const minimum = review.getByText('Focus control ≥ 10 · 1 proposed change · Fewest rating changes for these checks', { exact: true })
     await ready(minimum)
     if (repair === 'rating') {
+      const protectedRating = review.getByRole('checkbox', { name: 'Keep Focus control unchanged', exact: true })
+      await protectedRating.check()
+      await expect(review.getByRole('textbox', { name: 'Proposed Focus control', exact: true })).toBeDisabled()
+      const update = review.getByRole('button', { name: 'Update repair preview', exact: true })
+      await update.click()
+      await ready(review.getByText('Protected rating prevents this route · Focus control ≥ 10 · 0 proposed changes', { exact: true }))
+      await expect(review.getByText('Ward control ≥ 10 · 1 proposed change · Fewest rating changes for these checks', { exact: true })).toBeVisible()
+      expect((await readWiki(page, '/entries/' + holder, { at: 0 })).edit_counter).toBe(edit)
+      await protectedRating.uncheck()
+      await update.click()
+      await ready(minimum)
       const option = minimum
       await option.click()
       await option.locator('..').getByRole('radio', { name: 'Choose this option', exact: true }).check()
@@ -3722,30 +3733,57 @@ test('reopens an earlier sighting independently of the later canonical location'
   await expect(facts).toHaveCount(0)
 })
 
-test('reports contradictory lifespan facts and clears the finding after correction', async ({ page }) => {
-  await openWiki(page)
-  await createEntry(page, 'Harbor archivist', 'Character')
-  await fact(page, 'Birth time', '10')
-  await fact(page, 'Death time', '8')
-  const findings = page.getByRole('region', { name: 'Consistency findings' })
-  await expect(findings).toContainText('The recorded end precedes the start')
-  const findingLinks = findings.getByRole('link')
-  await expect(findingLinks).toHaveCount(2)
-  const deathHref = await findingLinks.nth(1).getAttribute('href')
-  expect(deathHref).toMatch(/^#wiki-record-/)
-  await findingLinks.nth(1).click()
-  const endpoint = page.locator(deathHref!)
-  await expect(endpoint).toContainText('Death time')
-  await page.reload()
-  await expect(findings).toContainText('The recorded end precedes the start')
-  await endpoint.getByRole('button', { name: 'Correct value' }).click()
-  const correction = page.getByRole('form', { name: /correct/i })
-  await correction.getByLabel('Value', { exact: true }).fill('12')
-  await correction.getByRole('button', { name: 'Save correction' }).click()
-  await expect(findings).toContainText('No findings')
-  await page.reload()
-  await expect(endpoint).toContainText('12')
-  await expect(findings).toContainText('No findings')
+test('reports contradictory lifespan facts and clears the finding after correction', async ({ baseURL }, info) => {
+  test.setTimeout(75_000)
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chrome', headless: true, viewport: null, baseURL, reducedMotion: 'reduce',
+    extraHTTPHeaders: { 'X-CGS-Wiki-Read-Version': '10' },
+    args: ['--window-size=1240,840', '--disable-gpu'],
+  })
+  try {
+    const preferences = context.pages()[0]
+    await preferences.goto('chrome://settings/appearance')
+    await preferences.getByRole('combobox', { name: 'Page zoom', exact: true }).selectOption({ label: '200%' })
+    const page = await context.newPage()
+    await preferences.close()
+    const protocol = await context.newCDPSession(page)
+    await openWiki(page, 'Accessible conflict review')
+    expect(await page.evaluate(() => devicePixelRatio)).toBe(2)
+    await createEntry(page, 'Harbor archivist', 'Character')
+    await fact(page, 'Birth time', '10')
+    await fact(page, 'Death time', '8')
+    const findings = page.getByRole('region', { name: 'Consistency findings' })
+    await expect(findings).toContainText('The recorded end precedes the start')
+    const findingLinks = findings.getByRole('link')
+    await expect(findingLinks).toHaveCount(2)
+    const deathHref = await findingLinks.nth(1).getAttribute('href')
+    expect(deathHref).toMatch(/^#wiki-record-/)
+    await findingLinks.nth(1).press('Enter')
+    const endpoint = page.locator(deathHref!)
+    await expect(endpoint).toContainText('Death time')
+    await page.reload()
+    await expect(findings).toContainText('The recorded end precedes the start')
+    await endpoint.getByRole('button', { name: 'Correct value' }).press('Enter')
+    const correction = page.getByRole('form', { name: /correct/i })
+    await correction.getByLabel('Value', { exact: true }).fill('12')
+    await correction.getByRole('button', { name: 'Save correction' }).press('Enter')
+    await expect(findings).toContainText('No findings')
+    await page.reload()
+    await expect(endpoint).toContainText('12')
+    await expect(findings).toContainText('No findings')
+    const accessibilityTree = await protocol.send('Accessibility.getFullAXTree')
+    expect(accessibilityTree.nodes.some(node => node.role?.value === 'region' && node.name?.value === 'Consistency findings')).toBeTruthy()
+    expect(accessibilityTree.nodes.some(node => node.name?.value === 'No findings from the current timeline and evidence checks.')).toBeTruthy()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    await findings.evaluate(element => element.scrollIntoView({ block: 'center' }))
+    await page.screenshot({ path: info.outputPath('corrected-conflict-at-200-percent-zoom.png'), scale: 'css' })
+    await page.getByRole('link', { name: '← Back to world', exact: true }).press('Enter')
+    await expect(page.getByRole('heading', { name: /^Accessible conflict review / })).toBeVisible()
+    await page.getByRole('link', { name: '← All worlds', exact: true }).press('Enter')
+    await expect(page.getByRole('heading', { name: 'Worlds', exact: true })).toBeVisible()
+  } finally {
+    await context.close()
+  }
 })
 
 test('keeps nonliving creation, destruction and species extinction independent', async ({ page }) => {
