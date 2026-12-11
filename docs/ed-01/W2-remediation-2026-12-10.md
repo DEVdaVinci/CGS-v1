@@ -593,3 +593,24 @@ Chrome pass verified the ordinary article path, the named undated point
 and exact historical readback. Migration 0081 preserves prior records.
 The complete integrated migration and actor teaching of position-aware
 evidence are still covered by the open qualification gate.
+
+### Phase 5 — Relief transfer rehearsal
+
+Chrome passed the synthetic relief transfer on exact build 52b0721.
+The reviewed occurrence used a cited delegation and named waiver. Its
+counterpart was recorded as an occurrence despite a failed permit check.
+The capacity oracle used independently recorded proving loads of 500 kg
+and 450 kg against a 480 kg van. Correcting the later reading to 490 kg
+recomputed the affected finding while the prior failed version and
+delegation packet remained readable. Recording the opening changed
+neither location nor inventory until the explicit occurrence. Moving the
+occurrence from time 7 to 8 carried both linked effects, and the witness
+retained their earlier observed location.
+
+The browser began in Worlds and followed Wiki search, Timeline, a map pin
+and the dated map backlinks. The uploaded synthetic survey image reopened
+byte for byte. The authenticated account without world membership received
+404 on the exact saved authority evidence. The first test adjustments
+distinguished the article heading from its authority card and used the
+History time selector for the dated map relation. Repeat this journey on
+the final integrated candidate when the remaining patches are complete.
