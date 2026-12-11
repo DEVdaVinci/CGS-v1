@@ -69,6 +69,8 @@ Run the backend tests with `docker compose exec api python manage.py test`. Djan
 
 For the browser tests, use a disposable CGS instance with two ordinary Django test accounts named `e2e-owner` and `e2e-other` and a shared test password. With Chrome installed, run `npm.cmd --prefix frontend ci`, set `CGS_E2E_URL` to the instance URL and `CGS_E2E_PASSWORD` to the test password, then run `npm.cmd --prefix frontend run test:e2e`.
 
+Use the published Docker port for `CGS_E2E_URL` when it is reachable. For a fixture that needs a relay, set `CGS_E2E_URL` to its explicit loopback address (for example, `http://127.0.0.1:8076`) and `CGS_E2E_RELAY_SCRIPT` to the absolute path of the fixture's CommonJS relay script. The script must print `RELAY_PORT=<port>` once it starts listening and keep any helper processes tied to its stdio. Run the same test command to let Playwright own and stop the relay. Clear `CGS_E2E_RELAY_SCRIPT` when switching back to a published port.
+
 ## Exercise the API
 
 1. `GET /api/v1/session` returns the current session and a masked CSRF token. Preserve the response cookie.

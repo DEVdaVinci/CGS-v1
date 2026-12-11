@@ -1,7 +1,11 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: './e2e',
+  globalSetup: process.env.CGS_E2E_RELAY_SCRIPT
+    ? fileURLToPath(new URL('./e2e-relay.cjs', import.meta.url))
+    : undefined,
   outputDir: './test-results/browser-current',
   workers: 1,
   use: {
