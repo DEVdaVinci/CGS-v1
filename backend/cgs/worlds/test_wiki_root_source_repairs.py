@@ -9,6 +9,7 @@ from .models import WikiAssertion,WikiWorld,MutationReceipt
 from .wiki_temporal_runtime import retire_runtime_logins
 from .wiki_retention_source_writes import source_record_scope
 from .wiki_retention import retention_assessment
+from .test_wiki import repair_preview_post
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class RootSourceRepairTests(TransactionTestCase):
@@ -78,7 +79,7 @@ class RootSourceRepairTests(TransactionTestCase):
             grant,base,fact,command=self.source_case()
             later=WikiAssertion.objects.get(entry_id=self.holder,field='actual_rating',qualifier_id=self.trait,opened_by__isnull=False)
             preserved=WikiAssertion.objects.filter(pk=later.pk).values().get()
-            reply=self.browser.get(self.path+'/retention-evaluations/'+str(base.pk)+'/repairs',
+            reply=repair_preview_post(self.browser, self.path+'/retention-evaluations/'+str(base.pk)+'/repairs',
                 {'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2,
                  **({'proposed_ratings':json.dumps({self.trait:proposed})} if proposed else {})})
             self.assertEqual(reply.status_code,200,reply.json())

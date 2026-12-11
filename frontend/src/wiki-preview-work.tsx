@@ -9,6 +9,8 @@ function message(error: unknown) {
   if (error instanceof ApiError && error.fieldErrors.length) return error.fieldErrors.map(item => item.message).join(' ')
   if (error instanceof ApiError && error.code === 'PREVIEW_PROVIDER_CHANGED') return 'The preview checker changed. Your earlier result is preserved; start a new preview for the current checker.'
   if (error instanceof ApiError && error.code === 'PREVIEW_PROVIDER_UNAVAILABLE') return 'This unfinished preview needs its earlier checker. Its progress is preserved; start a new preview to use the current checker.'
+  if (error instanceof ApiError && error.code === 'REPAIR_PREVIEW_RATE_LIMIT') return 'Wait a minute before starting another repair preview. You can still reopen a saved preview.'
+  if (error instanceof ApiError && error.code === 'REPAIR_PREVIEW_EXPIRED') return 'This repair preview expired. Start a new preview to check the current facts.'
   return error instanceof ApiError && error.code === 'STALE_WIKI'
     ? 'The Wiki changed. Reopen the article before previewing again.'
     : error instanceof Error ? error.message : 'The preview could not be completed.'

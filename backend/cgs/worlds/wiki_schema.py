@@ -545,6 +545,15 @@ class WikiRetentionRepairQuery(WikiGrantRepairQuery):
     repair_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
 
 
+class SelectedGrantRepairInput(SelectedGrantRepairQuery):
+    proposed_ratings = serializers.JSONField(required=False)
+    operational_goals = serializers.JSONField(required=False)
+
+
+class WikiRetentionRepairInput(WikiRetentionRepairQuery):
+    proposed_ratings = serializers.JSONField(required=False)
+
+
 class WikiRetentionRepairHistoryQuery(StrictSerializer):
     base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
     after = WikiRef(required=False)

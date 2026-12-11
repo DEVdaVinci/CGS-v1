@@ -373,3 +373,26 @@ fresh submission recovery, missing telemetry, timeout and lease fences.
 The differential controls produced 27 successful child exits and nine
 publications. These were disposable environments. Integrated diagnostics
 and the reader qualification are tracked separately under R02.
+
+### Phase 4 — Repair preview lifecycle, R04
+
+Grant and retention review reserve work with an authenticated CSRF-protected
+POST. Proposed values and selected goals are in the body. Reservation checks
+the source record before creating work and applies a per-account meter.
+Confirmation and status use the opaque work ID. The legacy GET can replay an
+existing matching request without creating or continuing work. For older
+clients that still send options in the URL, the Django development-server
+access formatter removes their query values. The application has no control
+over access logs produced by an external proxy.
+
+New previews default to 60 reservations per account per minute and a
+30-minute active lifetime. Same-key replay does not consume another
+reservation. An expired completed capture is still available as an explicit
+historical read. Cancelling a pending preview invalidates its active lease
+without deleting the request or changing the authored world.
+
+Four focused PostgreSQL cases passed. They covered the cold read, replay,
+changed inputs, rate limit, expiry, explicit historical reopen, cancellation,
+combined repairs and a native worker. Four formatter controls and a
+production frontend build passed. Broader retention suites, integrated
+browser and an access-log readback remain open.

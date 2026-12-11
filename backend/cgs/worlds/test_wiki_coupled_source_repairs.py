@@ -10,6 +10,7 @@ from .wiki_retention import retention_assessment
 from .wiki_retention_source_writes import source_record_scope
 from .wiki_temporal_runtime import retire_runtime_logins
 from .test_wiki_expressions import call, quantity
+from .test_wiki import repair_preview_post
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class CoupledSourceRepairTests(TransactionTestCase):
@@ -49,7 +50,7 @@ class CoupledSourceRepairTests(TransactionTestCase):
             command=self.command(grants[0],fact)
             before=(WikiWorld.objects.get(pk=self.world).edit_counter,MutationReceipt.objects.filter(world_id=self.world).count(),
                 list(WikiAssertion.objects.filter(entry__wiki_id=self.world).order_by('pk').values()))
-            reply=self.browser.get(self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',
+            reply=repair_preview_post(self.browser, self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',
                 {'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2})
             self.assertEqual(reply.status_code,200,reply.json())
             tree=reply.json()
@@ -120,7 +121,7 @@ class CoupledSourceRepairTests(TransactionTestCase):
             for tick in (1,2):self.constraint(other,self.trait,call('O03.LE',self.rating(self.trait),quantity('25','rating_level')),self.source,tick=tick)
             self.constraint(self.holder,self.trait,call('O03.LE',self.rating(self.trait),quantity('15','rating_level')),self.source,tick=0)
             command=self.command(grants[0],fact)
-            reply=self.browser.get(self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',{'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2})
+            reply=repair_preview_post(self.browser, self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',{'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2})
             self.assertEqual(reply.status_code,200,reply.json())
             tree=reply.json()
             option=next(option for option in tree['options'] if any(edit['subject']['id']==other and edit['value']['decimal']=='20' for edit in option['edits']) and option['fixed_issue_ids'])

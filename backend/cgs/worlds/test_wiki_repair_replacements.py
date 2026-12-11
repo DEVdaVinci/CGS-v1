@@ -10,6 +10,7 @@ from .models import (MutationReceipt, WikiAbilityAssignment, WikiGrantEvaluation
     WikiRepairApplication, WikiRuleWork, WikiWorld, WorldAccess)
 from .test_wiki_authority import call, literal, quantity
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
+from .test_wiki import repair_preview_post
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -64,7 +65,7 @@ class RepairReplacementTests(TransactionTestCase):
 
     def preview(self, case):
         before = self.state(case)
-        response = self.browser.get(self.path + "/grant-evaluations/" + case["original"]["id"] + "/repairs",
+        response = repair_preview_post(self.browser, self.path + "/grant-evaluations/" + case["original"]["id"] + "/repairs",
             {"base_edit": self.edit, "from_tick": 3, "keep_access": False})
         self.assertEqual(response.status_code, 200, response.json())
         self.assertEqual(self.state(case), before)
@@ -227,7 +228,7 @@ class RepairReplacementTests(TransactionTestCase):
         reader = fixtures.provision("repair-replacement-stranger")
         browser, unused = self.sign_in(reader)
         before = (self.state(case), WikiRuleWork.objects.count())
-        replies = [browser.get(self.path + "/grant-evaluations/" + identity + "/repairs",
+        replies = [repair_preview_post(browser, self.path + "/grant-evaluations/" + identity + "/repairs",
             {"base_edit": self.edit, "from_tick": 3, "keep_access": False}) for identity in (case["original"]["id"], str(uuid4()))]
         self.assertEqual([reply.status_code for reply in replies], [404, 404])
         self.assertEqual(replies[0].json(), replies[1].json())
@@ -238,7 +239,7 @@ class RepairReplacementTests(TransactionTestCase):
         reader = fixtures.provision("repair-replacement-read-editor")
         WorldAccess.objects.create(world_id=self.world, account=reader, role="editor", capabilities=[], enabled=True)
         browser, token = self.sign_in(reader)
-        response = browser.get(self.path + "/grant-evaluations/" + case["original"]["id"] + "/repairs",
+        response = repair_preview_post(browser, self.path + "/grant-evaluations/" + case["original"]["id"] + "/repairs",
             {"base_edit": self.edit, "from_tick": 3, "keep_access": False})
         self.assertEqual(response.status_code, 200, response.json())
         option = self.reassign(case, response.json())
@@ -268,7 +269,7 @@ class RepairReplacementTests(TransactionTestCase):
             before = self.state(case)
             self.inline_preview_adapter.stop()
             key = uuid4()
-            response = self.browser.get(self.path + "/grant-evaluations/" + case["original"]["id"] + "/repairs",
+            response = repair_preview_post(self.browser, self.path + "/grant-evaluations/" + case["original"]["id"] + "/repairs",
                 {"base_edit": self.edit, "from_tick": 3, "keep_access": False}, headers={"Idempotency-Key": str(key)})
             self.assertIn(response.status_code, (200, 202), response.json())
             work = WikiRuleWork.objects.get(wiki_id=self.world, kind="preview_repair_ranges", payload__preview_key=str(key))

@@ -83,6 +83,15 @@ STATICFILES_DIRS = [("cgs", FRONTEND_BUILD_DIR)] if FRONTEND_BUILD_DIR.is_dir() 
 MEDIA_ROOT = Path(os.environ.get("CGS_MEDIA_ROOT", Path(__file__).resolve().parents[1] / "media"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {"repair_query": {"()": "cgs.request_logging.RedactRepairQuery"}},
+    "formatters": {"django.server": {"()": "django.utils.log.ServerFormatter", "format": "[{server_time}] {message}", "style": "{"}},
+    "handlers": {"django.server": {"level": "INFO", "class": "logging.StreamHandler", "formatter": "django.server", "filters": ["repair_query"]}},
+    "loggers": {"django.server": {"handlers": ["django.server"], "level": "INFO", "propagate": False}},
+}
+
 CGS_PERFORMANCE_LOG = os.environ.get("CGS_PERFORMANCE_LOG", "0") == "1"
 CGS_PERFORMANCE_BUILD = os.environ.get("CGS_PERFORMANCE_BUILD", "local")[:80]
 CGS_PERFORMANCE_ENVIRONMENT = os.environ.get("CGS_PERFORMANCE_ENVIRONMENT", "local")[:80]

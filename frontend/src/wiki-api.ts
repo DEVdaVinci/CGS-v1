@@ -724,28 +724,28 @@ export type WikiRetentionRepairHistory = {
     policy: 'strict' | 'flag'; goal: WikiRetentionRepairGoal }[]
 }
 
-export function getWikiRetentionRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean,
-  goal: WikiRetentionRepairGoal, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>, routePage?: number) {
-  const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess), goal, repair_version: '2' })
-  if (routePage) params.set('route_page', String(routePage))
-  if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
-  return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/retention-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
-    { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
-}
-
 export function getWikiRetentionRepairHistory(worldId: string, grant: string, baseEdit: number, after: string | undefined, signal: AbortSignal) {
   const params = new URLSearchParams({ base_edit: String(baseEdit), reader_version: '3' })
   if (after) params.set('after', after)
   return request<WikiRetentionRepairHistory>(wikiPath(worldId) + '/grants/' + encodeURIComponent(grant) + '/retention-repairs?' + params, { signal })
 }
 
-export function getWikiGrantRepairs(worldId: string, evaluation: string, baseEdit: number, at: number, keepAccess: boolean, signal: AbortSignal, key?: string, proposedRatings?: Record<string, string>, routePage?: number, operationalGoals?: string[]) {
-  const params = new URLSearchParams({ base_edit: String(baseEdit), from_tick: String(at), keep_access: String(keepAccess) })
-  if (operationalGoals) params.set('operational_goals', JSON.stringify(operationalGoals))
-  if (routePage) params.set('route_page', String(routePage))
-  if (proposedRatings && Object.keys(proposedRatings).length) params.set('proposed_ratings', JSON.stringify(proposedRatings))
-  return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + '/grant-evaluations/' + encodeURIComponent(evaluation) + '/repairs?' + params,
-    { signal, headers: key ? { 'Idempotency-Key': key } : undefined })
+export function startWikiRepairPreview(worldId: string, evaluation: string, inputs: {
+  baseEdit: number; at: number; keepAccess: boolean; retentionGoal?: WikiRetentionRepairGoal
+  proposedRatings?: Record<string, string>; routePage?: number; operationalGoals?: string[]
+}, key: string, token: string, signal: AbortSignal) {
+  const path = inputs.retentionGoal ? '/retention-evaluations/' : '/grant-evaluations/'
+  const payload = {
+    base_edit: inputs.baseEdit, from_tick: inputs.at, keep_access: inputs.keepAccess,
+    ...(inputs.retentionGoal ? { goal: inputs.retentionGoal, repair_version: 2 }
+      : inputs.operationalGoals ? { operational_goals: inputs.operationalGoals } : {}),
+    ...(inputs.routePage ? { route_page: inputs.routePage } : {}),
+    ...(inputs.proposedRatings && Object.keys(inputs.proposedRatings).length ? { proposed_ratings: inputs.proposedRatings } : {}),
+  }
+  return request<PreviewReply<WikiRepairPreview>>(wikiPath(worldId) + path + encodeURIComponent(evaluation) + '/repairs', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'Idempotency-Key': key },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function wikiHref(worldId: string, { at = null, viewAs = '', entryId = '', section, eventId, history, historyPanel }: Partial<WikiLocation> = {}, hash = '') {
@@ -947,6 +947,12 @@ export function getWiki(worldId: string, location: WikiLocation, signal: AbortSi
   return request<WikiView>(wikiPath(worldId) + path + '?' + params.toString(), {
     signal, headers: { 'X-CGS-Wiki-Read-Version': String(wikiReadVersion) },
   }).then(view => {
+export function cancelWikiRepairPreview(worldId: string, workId: string, token: string) {
+  return request<void>(wikiPath(worldId) + '/rule-work/' + encodeURIComponent(workId) + '/preview', {
+    method: 'DELETE', headers: { 'X-CSRFToken': token },
+  })
+}
+
     if (view.read_version !== wikiReadVersion) throw new ApiError(426, 'WIKI_READER_UPDATE_REQUIRED')
     return view
   })

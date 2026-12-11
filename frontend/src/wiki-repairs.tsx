@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { PreviewProgress, usePreviewWork } from './wiki-preview-work'
-import { getWikiGrantRepairs, getWikiRetentionRepairs, wikiHref, type WikiEntry, type WikiGrantEvaluation, type WikiRepairCondition, type WikiRepairPreview, type WikiRetentionRepairGoal } from './wiki-api'
+import { cancelWikiRepairPreview, startWikiRepairPreview, wikiHref, type WikiEntry, type WikiGrantEvaluation, type WikiRepairCondition, type WikiRepairPreview, type WikiRetentionRepairGoal } from './wiki-api'
 import { TimeInput, type FormActions } from './wiki-forms'
 import { RepairEditScope } from './wiki-repair-scope'
 import { selectedRepairPlan } from './wiki-repair-plan'
@@ -153,6 +153,8 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   const [goals, setGoals] = useState<string[]>(inputs.goals)
   const [ratingDraft, setRatingDraft] = useState<Record<string, string>>({})
   const [ratingTraits, setRatingTraits] = useState<string[]>([])
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState('')
   const work = usePreviewWork<WikiRepairPreview>(worldId)
   const { result: preview, error } = work
   const [choices, setChoices] = useState<Record<string, string>>({})
@@ -163,15 +165,28 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
   const [returned, setReturned] = useState(false)
   const state = JSON.stringify([worldId, evaluation.id, baseEdit, retention?.goal, inputs.at, inputs.keepAccess,
     inputs.page, inputs.goals, Object.entries(inputs.ratings).sort()])
+  async function cancelPreview(id: string) {
+    setCancelling(true)
+    setCancelError('')
+    try {
+      await cancelWikiRepairPreview(worldId, id, token)
+      onClose()
+    } catch {
+      setCancelError('CGS could not confirm cancellation. Try again or check the current preview status.')
+    } finally {
+      setCancelling(false)
+    }
+  }
   useEffect(() => {
     work.reset(); setChoices({})
     const earlier = requestKeys.current.get(state)
     const requestKey = earlier ?? crypto.randomUUID()
     requestKeys.current.set(state, requestKey)
     setReturned(Boolean(earlier))
-    void work.run((key, signal) => retention
-      ? getWikiRetentionRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, retention.goal, signal, key, inputs.ratings, inputs.page)
-      : getWikiGrantRepairs(worldId, evaluation.id, baseEdit, inputs.at, inputs.keepAccess, signal, key, inputs.ratings, inputs.page, inputs.goals), requestKey)
+    void work.run((key, signal) => startWikiRepairPreview(worldId, evaluation.id, {
+      baseEdit, at: inputs.at, keepAccess: inputs.keepAccess, retentionGoal: retention?.goal,
+      proposedRatings: inputs.ratings, routePage: inputs.page, operationalGoals: inputs.goals,
+    }, key, token, signal), requestKey)
     return work.reset
   }, [state, inputs])
   useEffect(() => {
@@ -239,6 +254,9 @@ export function GrantRepairReview({ evaluation, worldId, baseEdit, at, onClose, 
       requestKeys.current.delete(state)
       setInputs({ ...inputs })
     }} />
+    {work.work && <button className="button secondary" type="button" disabled={work.busy || cancelling}
+      onClick={() => { if (work.work) void cancelPreview(work.work.id) }}>Cancel pending repair preview</button>}
+    {cancelError && <p role="alert">{cancelError}</p>}
     {returned && preview && <p role="status">Returned to a previously checked plan at revision {preview.base_edit}. Review the choices again before saving.</p>}
     {ratingsChanged && <p role="status">{goalsChanged ? 'Update the repair preview to check the selected goals together.'
       : 'Update the repair preview to check the proposed rating values before applying a correction.'}</p>}

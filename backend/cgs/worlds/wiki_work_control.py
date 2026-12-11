@@ -56,6 +56,7 @@ def work_summaries(query=None, *, claim=False):
         "control_actor_scope": F("payload__actor_scope"), "control_actor_digest": F("payload__actor_digest"),
         "control_actor_authorization": F("result__actor_authorization"),
         "control_provider_profile": F("payload__provider_profile"),
+        "control_repair_expires_at": F("payload__repair_expires_at"),
         "control_authority_scope": F("payload__authority_scope"),
         "control_authority_cursor": Case(When(payload__authority_scope=True,
             then=AuthorityCursorSupported("cursor")), default=Value(True), output_field=BooleanField()),

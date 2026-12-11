@@ -6,6 +6,7 @@ from .models import WikiAssertion, WikiWorld
 from .test_wiki_repair_replacements import RepairReplacementTests
 from .wiki_repair_interval_writes import interval_time, write_rating_interval
 from .wiki_retention import record_retention_evaluations
+from .test_wiki import repair_preview_post
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -57,7 +58,7 @@ class RetentionRepairTests(TransactionTestCase):
         self.assertIsNotNone(base)
         before = (self.edit, MutationReceipt.objects.filter(world_id=self.world).count(),
             list(WikiAssertion.objects.filter(entry=grant.character).order_by("pk").values()), WikiEvent.objects.filter(pk=event).values().get())
-        response = self.browser.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
+        response = repair_preview_post(self.browser, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
             {"base_edit": self.edit, "from_tick": 1, "keep_access": True})
         self.assertEqual(response.status_code, 200, response.json())
         tree = response.json()
@@ -108,12 +109,12 @@ class RetentionRepairTests(TransactionTestCase):
         reader, token = self.sign_in(viewer)
         params = {"base_edit": self.edit, "from_tick": 0, "keep_access": True}
         before = WikiRuleWork.objects.count()
-        replies = [denied.get(self.path + "/retention-evaluations/" + identity + "/repairs", params)
+        replies = [repair_preview_post(denied, self.path + "/retention-evaluations/" + identity + "/repairs", params)
             for identity in (str(base.pk), str(uuid4()))]
         self.assertEqual([reply.status_code for reply in replies], [404, 404])
         self.assertEqual(replies[0].content, replies[1].content)
         self.assertEqual(WikiRuleWork.objects.count(), before)
-        reviewed = reader.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs", params)
+        reviewed = repair_preview_post(reader, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs", params)
         self.assertEqual(reviewed.status_code, 200, reviewed.json())
         command = {"op": "apply_retention_repair", "version": 1, "base_evaluation": str(base.pk),
             "source": {"kind": "source", "id": source}, "edits": [edit], "policy": "strict"}
@@ -130,7 +131,7 @@ class RetentionRepairTests(TransactionTestCase):
         base = grant.retention_evaluations.latest("source_edit")
         before = (self.edit, MutationReceipt.objects.filter(world_id=self.world).count(),
             list(WikiAssertion.objects.filter(entry=grant.character).order_by("pk").values()))
-        response = self.browser.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
+        response = repair_preview_post(self.browser, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
             {"base_edit": self.edit, "from_tick": 0, "keep_access": True})
         self.assertEqual(response.status_code, 200, response.json())
         tree = response.json()
@@ -165,7 +166,7 @@ class RetentionRepairTests(TransactionTestCase):
                 list(WikiAssertion.objects.filter(entry=grant.character).order_by("pk").values()), WikiRetentionRepairApplication.objects.count())
             self.inline_preview_adapter.stop()
             key = uuid4()
-            response = self.browser.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
+            response = repair_preview_post(self.browser, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
                 {"base_edit": self.edit, "from_tick": 0, "keep_access": True}, headers={"Idempotency-Key": str(key)})
             self.assertIn(response.status_code, (200, 202), response.json())
             work = WikiRuleWork.objects.get(wiki_id=self.world, payload__preview_key=str(key))
@@ -368,7 +369,7 @@ class RetentionRepairTests(TransactionTestCase):
         return grant, grant.retention_evaluations.latest("source_edit"), source, replacement, assignment
 
     def retention_tree(self, evaluation, *, goal="continuing_eligibility", start=0):
-        response = self.browser.get(self.path + "/retention-evaluations/" + str(evaluation.pk) + "/repairs",
+        response = repair_preview_post(self.browser, self.path + "/retention-evaluations/" + str(evaluation.pk) + "/repairs",
             {"base_edit": self.edit, "from_tick": start, "keep_access": False, "goal": goal})
         self.assertEqual(response.status_code, 200, response.json())
         from .wiki_rule_wire import retention_repair_validator

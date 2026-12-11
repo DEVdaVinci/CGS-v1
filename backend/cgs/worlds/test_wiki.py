@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
@@ -22,6 +23,16 @@ from .tests import SESSION, provision
 from .test_wiki_rule_eligibility import ward_step_expression
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_rule_reads import evaluate_author_rating_requirements
+
+
+def repair_preview_post(browser, path, options, *, headers=None):
+    payload = dict(options)
+    for key in ("proposed_ratings", "operational_goals"):
+        if isinstance(payload.get(key), str):
+            payload[key] = json.loads(payload[key])
+    token = browser.get(SESSION).json()["csrf_token"]
+    return browser.post(path, payload, content_type="application/json",
+        headers={"X-CSRFToken": token, **(headers or {})})
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])

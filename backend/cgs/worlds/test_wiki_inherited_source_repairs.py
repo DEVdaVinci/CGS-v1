@@ -7,6 +7,7 @@ from .models import WikiAssertion, WikiLearnedAbility
 from .wiki_retention_source_questions import source_hypothesis, source_hypothesis_intervals
 from .wiki_temporal_grants import capture_grant_question, grant_answer_intervals
 from .wiki_temporal_runtime import retire_runtime_logins
+from .test_wiki import repair_preview_post
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class InheritedSourceRepairTests(TransactionTestCase):
@@ -54,7 +55,7 @@ class InheritedSourceRepairTests(TransactionTestCase):
                     interrupted.append(True)
                     raise WorkBudgetExceeded('test restart while checking another captured continuing goal')
             with patch.object(TemporalContinuation,'store',new=checkpoint):
-                reply=self.browser.get(self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',
+                reply=repair_preview_post(self.browser, self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',
                     {'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2})
             self.assertEqual(reply.status_code,202,reply.json())
             self.assertTrue(interrupted)
@@ -108,7 +109,7 @@ class InheritedSourceRepairTests(TransactionTestCase):
             retire_runtime_logins(admin, retired_roles=[retired], database=connection.settings_dict['NAME'])
             training,fact,grants,other=self.class_case()
             command=self.command(grants[0],fact)
-            reply=self.browser.get(self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',
+            reply=repair_preview_post(self.browser, self.path+'/retention-evaluations/'+command['base_evaluation']+'/repairs',
                 {'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2,
                     **({'proposed_ratings':json.dumps({self.trait:proposed})} if proposed else {})})
             self.assertEqual(reply.status_code,200,reply.json())
@@ -147,7 +148,7 @@ class InheritedSourceRepairTests(TransactionTestCase):
                     interrupted.append(True)
                     raise WorkBudgetExceeded('test retained delivered source-provider progress')
             with patch('cgs.worlds.wiki_preview_work.author_preview_provider',return_value=LEGACY_AUTHOR_RETENTION_SOURCE_PROFILE),patch.object(TemporalContinuation,'store',new=checkpoint):
-                reply=self.browser.get(self.path+'/retention-evaluations/'+str(base.pk)+'/repairs',
+                reply=repair_preview_post(self.browser, self.path+'/retention-evaluations/'+str(base.pk)+'/repairs',
                     {'base_edit':self.edit,'from_tick':0,'keep_access':True,'repair_version':2})
             self.assertEqual(reply.status_code,202,reply.json())
             self.assertTrue(interrupted)

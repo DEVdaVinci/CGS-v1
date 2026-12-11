@@ -3,8 +3,10 @@
 import json
 from datetime import timedelta
 from uuid import UUID, uuid4, uuid5
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from cgs.api import CgsError, resource_unavailable
 from .models import WikiRuleWork, WikiRuleWorkChunk, WikiWorld, World
@@ -116,6 +118,15 @@ def _stale():
     return CgsError(409, "STALE_WIKI", "This Wiki changed. Reopen the preview with current inputs.")
 
 
+def _ensure_active_repair_preview(work):
+    if work.kind != "preview_repair_ranges":
+        return
+    expiry = (work.control_repair_expires_at if hasattr(work, "control_repair_expires_at")
+        else work.payload.get("repair_expires_at"))
+    if expiry is not None and timezone.now().timestamp() >= expiry:
+        raise CgsError(410, "REPAIR_PREVIEW_EXPIRED", "This repair preview expired. Start a new preview to check the current facts.")
+
+
 def _guard(work, wiki, generation, *, adopt_provider=False):
     wiki_access(work.wiki_id, work.principal_id)
     if (work.state != "running" or work.lease_generation != generation or not work.lease_until
@@ -126,6 +137,7 @@ def _guard(work, wiki, generation, *, adopt_provider=False):
         actor_scope(work.wiki_id, work.principal_id, work.payload["actor_scope"])
     elif wiki.edit_counter != work.source_edit:
         raise _stale()
+    _ensure_active_repair_preview(work)
     if digest_json(work.payload["request"]) != work.payload["preview_digest"]:
         raise CgsError(409, "PREVIEW_INPUT_CHANGED", "The captured preview input changed.")
     _execution_provider(work, adopt=adopt_provider)
@@ -202,10 +214,14 @@ def _repair_reader(work, version):
 
 
 def preview_result(world_id, account_id, work_id, *, historical=False, replay_provider=False, repair_reader_version=None):
+    nested = connection.in_atomic_block
     with transaction.atomic():
-        _scoped_read()
+        if not nested:
+            _scoped_read()
         work = _owned(world_id, account_id, work_id)
         _repair_reader(work, repair_reader_version)
+        if not (historical and work.state == "complete"):
+            _ensure_active_repair_preview(work)
         if not work.control_actor_scope and work.source_edit != work.control_source_edit and not (historical and work.state == "complete"):
             raise _stale()
         if not work.control_actor_scope and work.state == "complete" and not _current_provider(work) and not (historical or replay_provider):
@@ -221,6 +237,63 @@ def preview_result(world_id, account_id, work_id, *, historical=False, replay_pr
         return describe_preview(work)
 
 
+def _preview_identity(world_id, account_id, kind, digest, provider, request_key):
+    generated = f"{account_id}:{kind}:{digest}" + (":" + provider if provider is not None else "")
+    return str(request_key or uuid5(UUID(str(world_id)), generated))
+
+
+def _repair_reservation_allowed(world_id, account_id, request):
+    from .models import WikiGrantEvaluation, WikiRetentionEvaluation
+
+    model = WikiRetentionEvaluation if request.get("assessment_kind") == "retention" else WikiGrantEvaluation
+    if not model.objects.filter(pk=request["evaluation_id"], grant__character__wiki_id=world_id).exists():
+        raise resource_unavailable()
+    # The account row serializes this meter even when a user works across worlds.
+    if not get_user_model().objects.select_for_update().filter(pk=account_id, is_active=True).exists():
+        raise resource_unavailable()
+    recent = WikiRuleWork.objects.filter(principal_id=account_id, kind="preview_repair_ranges",
+        created_at__gte=timezone.now() - timedelta(minutes=1))
+    limit = max(1, getattr(settings, "WIKI_REPAIR_PREVIEWS_PER_MINUTE", 60))
+    if recent.count() >= limit:
+        raise CgsError(429, "REPAIR_PREVIEW_RATE_LIMIT", "Wait a minute before starting another repair preview. You can still reopen a saved preview.")
+
+
+def read_repair_preview_by_request(world_id, account_id, request, request_key):
+    """Replay the old read shape only when its exact work already exists."""
+    kind = "preview_repair_ranges"
+    request = json.loads(json.dumps(request, cls=DjangoJSONEncoder))
+    digest = digest_json(request)
+    provider = author_preview_provider(kind, request)
+    key = _preview_identity(world_id, account_id, kind, digest, provider, request_key)
+    with transaction.atomic():
+        _scoped_read()
+        wiki_access(world_id, account_id)
+        work = WikiRuleWork.objects.filter(wiki_id=world_id, principal_id=account_id,
+            kind=kind, payload__preview_key=key).values("pk", "payload__preview_digest").first()
+        if work is None:
+            raise resource_unavailable()
+        if work["payload__preview_digest"] != digest:
+            raise CgsError(409, "KEY_REUSED", "This preview key was used for different inputs.")
+        return preview_result(world_id, account_id, work["pk"], replay_provider=True)
+
+
+def cancel_repair_preview(world_id, account_id, work_id):
+    with transaction.atomic():
+        if World.objects.select_for_update().filter(pk=world_id).first() is None:
+            raise resource_unavailable()
+        wiki_access(world_id, account_id)
+        work = WikiRuleWork.objects.select_for_update().filter(wiki_id=world_id, principal_id=account_id,
+            pk=work_id, kind="preview_repair_ranges").first()
+        if work is None:
+            raise resource_unavailable()
+        if work.state not in ("pending", "running"):
+            return
+        error = CgsError(409, "REPAIR_PREVIEW_CANCELLED", "This repair preview was cancelled.")
+        work.state, work.lease_until = "rejected", None
+        work.result = {"error": error.envelope, "error_status": error.status_code}
+        work.save(update_fields=("state", "lease_until", "result"))
+
+
 def start_preview(world_id, account_id, kind, request, source_edit, request_key=None):
     if kind not in PREVIEW_KINDS:
         raise ValueError("Unknown preview kind.")
@@ -231,7 +304,12 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
         if world is None:
             raise resource_unavailable()
         wiki_access(world_id, account_id)
-        wiki, _ = WikiWorld.objects.get_or_create(world=world)
+        if kind == "preview_repair_ranges":
+            wiki = WikiWorld.objects.filter(world=world).first()
+            if wiki is None:
+                raise resource_unavailable()
+        else:
+            wiki, _ = WikiWorld.objects.get_or_create(world=world)
         authority = authority_preview_request(world_id, account_id, kind, request, source_edit)
         if authority:
             from .wiki_authority_runtime import require_authority_runtime
@@ -244,8 +322,7 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
                 pk=request["emission_revision"], family__entry__wiki=wiki, definition__purpose="emission").first()
             if emission is not None and response_uses_property_policies(world_id, emission, request["tick"]):
                 provider = PROPERTY_RESPONSE_PROFILE
-        generated = f"{account_id}:{kind}:{digest}" + (":" + provider if provider is not None else "")
-        key = str(request_key or uuid5(UUID(str(world_id)), generated))
+        key = _preview_identity(world_id, account_id, kind, digest, provider, request_key)
         work = work_summaries(claim=True).select_for_update(of=("self",)).filter(
             wiki=wiki, principal_id=account_id, kind=kind, payload__preview_key=key).first()
         if work and work.control_preview_digest != digest:
@@ -253,8 +330,13 @@ def start_preview(world_id, account_id, kind, request, source_edit, request_key=
         if wiki.edit_counter != source_edit:
             raise _stale()
         if work is None:
+            if kind == "preview_repair_ranges":
+                _repair_reservation_allowed(world_id, account_id, request)
             payload = {"request": request, "preview_key": key, "preview_digest": digest,
                 "profile": profile(worker=True), "process_profile": process_profile()}
+            if kind == "preview_repair_ranges":
+                lifetime = max(1, getattr(settings, "WIKI_REPAIR_PREVIEW_LIFETIME_SECONDS", 1800))
+                payload["repair_expires_at"] = int(timezone.now().timestamp()) + lifetime
             if provider is not None:
                 payload["provider_profile"] = provider
             if authority:
@@ -359,6 +441,7 @@ def resume_preview(world_id, account_id, work_id, *, repair_reader_version=None)
         elif work.source_edit != work.control_source_edit:
             raise _stale()
         _repair_reader(work, repair_reader_version)
+        _ensure_active_repair_preview(work)
         if _versioned_work(work) and work.state != "complete":
             if _authority_scope(work) and (_provider(work) != AUTHOR_AUTHORITY_PROFILE or not _authority_cursor(work)):
                 raise _provider_unavailable()

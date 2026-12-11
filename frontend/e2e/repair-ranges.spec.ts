@@ -201,7 +201,7 @@ test('keeps an unresolved original goal visible when replaying a captured legacy
   await page.getByRole('button', { name: 'Show time', exact: true }).click()
   // Replay an actual immutable legacy worker artifact through the response
   // boundary; the current API's normal joint-plan journey is tested above.
-  await page.route(new RegExp('/grant-evaluations/' + data.original + '/repairs\\?'), route => route.fulfill({ json: data.legacy_tree }))
+  await page.route(new RegExp('/grant-evaluations/' + data.original + '/repairs$'), route => route.fulfill({ json: data.legacy_tree }))
   await page.locator('#wiki-grant-' + data.grant).getByRole('button', { name: 'Review repairs', exact: true }).click()
   const review = page.getByRole('region', { name: 'Review repairs', exact: true })
   const option = review.locator('details').first()

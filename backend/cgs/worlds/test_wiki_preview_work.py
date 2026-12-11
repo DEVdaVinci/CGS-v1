@@ -22,6 +22,7 @@ from .test_wiki_expressions import call, literal, quantity
 from .wiki_preview_work import preview_result, run_claimed_preview
 from .wiki_work_process import execute_claim
 from .wiki_work_queue import claim_next_save
+from .test_wiki import repair_preview_post
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -216,7 +217,7 @@ class PreviewWorkTests(TransactionTestCase):
     def test_real_rule_and_repair_children_return_typed_resources_without_applying_edits(self):
         _, holder, _, _, _, _, evaluation, _ = self._repair_fixture()
         before = self.canon()
-        repairs = self.browser.get(self.path + "/grant-evaluations/" + evaluation["id"] + "/repairs",
+        repairs = repair_preview_post(self.browser, self.path + "/grant-evaluations/" + evaluation["id"] + "/repairs",
             {"base_edit": self.edit, "from_tick": 2, "keep_access": "true"})
         self.assertEqual(repairs.status_code, 200, repairs.json())
         self.assertTrue(repairs.json()["options"])

@@ -12,11 +12,12 @@ from .wiki_reads import read_wiki, read_wiki_home, search_wiki
 from .wiki import wiki_access
 from .wiki_read_contract import project_wiki_read, require_compatible_reader
 from .wiki_rule_revisions import read_rule_revision
-from .wiki_schema import PreviewResultQuery, ResponsePreviewInput, SelectedGrantRepairQuery, WikiAuthorQuery, WikiLocationQuery, WikiSearchQuery, WikiWriteInput
+from .wiki_schema import (PreviewResultQuery, ResponsePreviewInput, SelectedGrantRepairInput, SelectedGrantRepairQuery,
+    WikiAuthorQuery, WikiLocationQuery, WikiRetentionRepairInput, WikiRetentionRepairQuery, WikiSearchQuery, WikiWriteInput)
 from .wiki_discovery import read_event_discovery, read_rule_review
 from .wiki_schema import DiscoveryPageQuery
 from .wiki_writes import save_wiki_change
-from .wiki_preview_work import start_preview, preview_result, resume_preview
+from .wiki_preview_work import cancel_repair_preview, preview_result, read_repair_preview_by_request, resume_preview, start_preview
 
 
 def _preview_reply(result):
@@ -144,6 +145,11 @@ class WikiPreviewResultView(CgsView):
             raise CgsError(422, "VALIDATION_FAILED", "Continue the captured preview without new inputs.")
         return _preview_reply(resume_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id"),
             repair_reader_version=2 if request.headers.get("X-CGS-Retention-Repair-Version") == "2" else 1))
+
+    def delete(self, request, world_id, work_id):
+        _author_query(request)
+        cancel_repair_preview(parse_id(world_id, "world_id"), request.user.pk, parse_id(work_id, "work_id"))
+        return Response(status=204)
 
 
 class WikiWorkingHistoryView(CgsView):
@@ -362,16 +368,28 @@ class WikiOperationalHistoryView(CgsView):
 
 
 class WikiGrantRepairView(CgsView):
+    query_form = SelectedGrantRepairQuery
+    input_form = SelectedGrantRepairInput
+
+    def _preview_request(self, evaluation_id, options):
+        payload = {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
+            "start": options["from_tick"], "keep_access": options["keep_access"]}
+        payload.update({key: options[key] for key in ("operational_goals", "route_page", "proposed_ratings") if key in options})
+        return payload
+
     def get(self, request, world_id, evaluation_id):
-        query = SelectedGrantRepairQuery(data=request.query_params.dict())
+        query = self.query_form(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
-        options = query.validated_data
+        return _preview_reply(read_repair_preview_by_request(parse_id(world_id, "world_id"), request.user.pk,
+            self._preview_request(evaluation_id, query.validated_data), _preview_key(request)))
+
+    def post(self, request, world_id, evaluation_id):
+        _author_query(request)
+        form = self.input_form(data=request.data)
+        form.is_valid(raise_exception=True)
+        options = form.validated_data
         return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
-            {"evaluation_id": str(parse_id(evaluation_id, "evaluation_id")), "expected_edit": options["base_edit"],
-                "start": options["from_tick"], "keep_access": options["keep_access"],
-                **({"operational_goals": options["operational_goals"]} if "operational_goals" in options else {}),
-                **({"route_page": options["route_page"]} if "route_page" in options else {}),
-                **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})}, options["base_edit"], _preview_key(request)))
+            self._preview_request(evaluation_id, options), options["base_edit"], _preview_key(request)))
 
 
 class WikiRetentionRepairHistoryView(CgsView):
@@ -384,20 +402,16 @@ class WikiRetentionRepairHistoryView(CgsView):
             parse_id(grant_id, "grant_id"), **query.validated_data))
 
 
-class WikiRetentionRepairView(CgsView):
-    def get(self, request, world_id, evaluation_id):
-        from .wiki_schema import WikiRetentionRepairQuery
-        query = WikiRetentionRepairQuery(data=request.query_params.dict())
-        query.is_valid(raise_exception=True)
-        options = query.validated_data
-        goal = options["goal"]
-        return _preview_reply(start_preview(parse_id(world_id, "world_id"), request.user.pk, "preview_repair_ranges",
-            {"assessment_kind": "retention", "goal": goal, "evaluation_id": str(parse_id(evaluation_id, "evaluation_id")),
-                "expected_edit": options["base_edit"], "start": options["from_tick"], "keep_access": options["keep_access"],
-                **({"repair_version": 2} if options["repair_version"] == 2 else {}),
-                **({"route_page": options["route_page"]} if "route_page" in options else {}),
-                **({"proposed_ratings": options["proposed_ratings"]} if "proposed_ratings" in options else {})},
-            options["base_edit"], _preview_key(request)))
+class WikiRetentionRepairView(WikiGrantRepairView):
+    query_form = WikiRetentionRepairQuery
+    input_form = WikiRetentionRepairInput
+
+    def _preview_request(self, evaluation_id, options):
+        payload = super()._preview_request(evaluation_id, options)
+        payload.update(assessment_kind="retention", goal=options["goal"])
+        if options["repair_version"] == 2:
+            payload["repair_version"] = 2
+        return payload
 
 
 class WikiResponsePreviewView(CgsView):

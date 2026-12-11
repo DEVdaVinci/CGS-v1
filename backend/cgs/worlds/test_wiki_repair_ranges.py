@@ -2,12 +2,14 @@ from copy import deepcopy
 from uuid import uuid4
 from decimal import Decimal
 from unittest import TestCase
+from unittest.mock import patch
 import json
 from django.test import TransactionTestCase, override_settings
 from . import test_wiki as fixtures
 from .test_wiki_expressions import call, literal, quantity
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
-from .models import WikiWorld, WikiAssertion, WikiRuleEvaluation, MutationReceipt
+from .models import WikiWorld, WikiAssertion, WikiRuleEvaluation, MutationReceipt, WikiRuleWork
+from .test_wiki import repair_preview_post
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -20,6 +22,60 @@ class RepairRangeTests(TransactionTestCase):
     fact = fixtures.WikiTests.fact
     article = fixtures.WikiTests.article
     _repair_fixture = fixtures.WikiTests._repair_fixture
+
+    @override_settings(WIKI_REPAIR_PREVIEWS_PER_MINUTE=1)
+    def test_repair_preview_read_never_reserves_and_post_replays_under_meter(self):
+        _, _, _, _, _, _, original, _ = self._repair_fixture()
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        options = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
+        work = WikiRuleWork.objects.filter(wiki_id=self.world, kind="preview_repair_ranges")
+        key = str(uuid4())
+        headers = {"Idempotency-Key": key}
+        self.assertEqual(self.browser.get(path, options, headers=headers).status_code, 404)
+        self.assertEqual(self.browser.post(path, options, content_type="application/json", headers=headers).status_code, 403)
+        self.assertEqual(work.count(), 0)
+        created = repair_preview_post(self.browser, path, options, headers=headers)
+        self.assertEqual(created.status_code, 200, created.json())
+        job = work.get()
+        self.assertEqual(self.browser.get(path, options, headers=headers).json(), created.json())
+        self.assertEqual(repair_preview_post(self.browser, path, options, headers=headers).json(), created.json())
+        mismatch = self.browser.get(path, {**options, "keep_access": False}, headers=headers)
+        self.assertEqual(mismatch.status_code, 409)
+        limited = repair_preview_post(self.browser, path, options, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(limited.json()["code"], "REPAIR_PREVIEW_RATE_LIMIT")
+        status = self.browser.get(self.path + "/rule-work/" + str(job.pk) + "/preview")
+        self.assertEqual(status.json(), created.json())
+        self.assertEqual(work.count(), 1)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+        job.payload["repair_expires_at"] = 1
+        job.save(update_fields=["payload"])
+        expired = self.browser.get(self.path + "/rule-work/" + str(job.pk) + "/preview")
+        self.assertEqual(expired.status_code, 410, expired.json())
+        historical = self.browser.get(self.path + "/rule-work/" + str(job.pk) + "/preview", {"historical": True})
+        self.assertEqual(historical.json(), created.json())
+        self.assertEqual(repair_preview_post(self.browser, path, options, headers=headers).status_code, 410)
+
+    def test_cancel_pending_repair_keeps_request_and_prevents_resume(self):
+        _, _, _, _, _, _, original, _ = self._repair_fixture()
+        path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
+        options = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
+        headers = {"Idempotency-Key": str(uuid4())}
+        with patch("cgs.worlds.wiki_work_process.resume_isolated_preview",
+                side_effect=lambda claim: {"kind": "work_status", "id": str(claim.work_id)}):
+            first = repair_preview_post(self.browser, path, options, headers=headers)
+        self.assertEqual(first.status_code, 202, first.json())
+        identity = first.json()["id"]
+        job_url = self.path + "/rule-work/" + identity + "/preview"
+        for _ in range(2):
+            result = self.browser.delete(job_url, headers={"X-CSRFToken": self.token})
+            self.assertEqual(result.status_code, 204)
+        replay = repair_preview_post(self.browser, path, options, headers=headers)
+        self.assertEqual(replay.status_code, 409, replay.json())
+        self.assertEqual(replay.json()["code"], "REPAIR_PREVIEW_CANCELLED")
+        self.assertEqual(WikiRuleWork.objects.filter(wiki_id=self.world, kind="preview_repair_ranges").count(), 1)
+        self.assertFalse(WikiRuleWork.objects.get(pk=identity).chunks.exists())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
 
     def constraint(self, holder, trait, expression, source, *, purpose="feasibility", tick=2, policy="strict"):
         owner = self.entry("Rating constraint", "group")
@@ -41,7 +97,7 @@ class RepairRangeTests(TransactionTestCase):
             params["route_page"] = route_page
         if proposed is not None:
             params["proposed_ratings"] = json.dumps(proposed)
-        response = self.browser.get(self.path + "/grant-evaluations/" + original["id"] + "/repairs",
+        response = repair_preview_post(self.browser, self.path + "/grant-evaluations/" + original["id"] + "/repairs",
             params)
         self.assertEqual(response.status_code, 200, response.json())
         return response.json()
@@ -145,16 +201,16 @@ class RepairRangeTests(TransactionTestCase):
         original = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "operational_goals": "[]"}
-        tree = self.browser.get(path, params).json()
+        tree = repair_preview_post(self.browser, path, params).json()
         self.assertEqual({row["edits"][0]["qualifier"]["id"] for row in tree["options"]}, {a, b})
         for option in tree["options"]:
             self.assertEqual(option["cost"]["minimum"], "proved")
             self.assertIn("exact-time rating", str(option["cost"]["assumptions"]))
-        with_access = self.browser.get(path, {**params, "keep_access": False}).json()
+        with_access = repair_preview_post(self.browser, path, {**params, "keep_access": False}).json()
         self.assertTrue(all(row["cost"]["minimum"] == "incomplete" for row in with_access["options"]))
         self.constraint(holder, b, call("O03.LE", call("O09", self.rating(a), self.rating(b)),
             quantity("14", "rating_level")), source, purpose="compliance")
-        blocked = self.browser.get(path, {**params, "base_edit": self.edit}).json()
+        blocked = repair_preview_post(self.browser, path, {**params, "base_edit": self.edit}).json()
         self.assertTrue(all(row["downstream_issue_ids"] and row["cost"]["minimum"] == "incomplete"
                             for row in blocked["options"]))
 
@@ -206,7 +262,7 @@ class RepairRangeTests(TransactionTestCase):
                 completed[edits[a], edits[b]] = option
             return completed
 
-        options = complete_options(self.browser.get(path, params))
+        options = complete_options(repair_preview_post(self.browser, path, params))
         self.assertEqual(set(options), expected)
         for option in options.values():
             self.assertEqual(option["cost"]["distinct_edits"], 2)
@@ -214,7 +270,7 @@ class RepairRangeTests(TransactionTestCase):
             self.assertIn(check_id, str(option["requirements"]))
             self.assertTrue(any("bounded" in detail.lower() for detail in option["cost"]["assumptions"]))
 
-        protected = complete_options(self.browser.get(path, {**params, "proposed_ratings": json.dumps({a: "11"})}))
+        protected = complete_options(repair_preview_post(self.browser, path, {**params, "proposed_ratings": json.dumps({a: "11"})}))
         self.assertEqual(set(protected), {(11, 3)})
         self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
         self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), original_facts)
@@ -287,9 +343,9 @@ class RepairRangeTests(TransactionTestCase):
         self.assertTrue(all(option["cost"]["minimum"] == "incomplete" for option in second["options"]))
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "route_page": 3}
-        self.assertEqual(self.browser.get(path, params).status_code, 422)
+        self.assertEqual(repair_preview_post(self.browser, path, params).status_code, 422)
         self.entry("Later change", "source")
-        self.assertEqual(self.browser.get(path, {**params, "route_page": 2}).status_code, 409)
+        self.assertEqual(repair_preview_post(self.browser, path, {**params, "route_page": 2}).status_code, 409)
 
     def test_strict_bounds_choose_a_writer_representable_value_and_retain_the_open_region(self):
         _, holder, _, trait, source, _, original, _ = self._repair_fixture()
@@ -327,7 +383,7 @@ class RepairRangeTests(TransactionTestCase):
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "route_page": 1,
             "operational_goals": json.dumps([checked])}
-        response = self.browser.get(path, params)
+        response = repair_preview_post(self.browser, path, params)
         self.assertEqual(response.status_code, 200, response.json())
         option = response.json()["options"][0]
         self.assertEqual(Decimal(option["edits"][0]["value"]["decimal"]), Decimal("12"))
@@ -367,7 +423,7 @@ class RepairRangeTests(TransactionTestCase):
         self.assertEqual(article["rule_evaluations"][0]["status"], "unresolved")
         original = article["learned_abilities"][0]["evaluations"][0]
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
-        result = self.browser.get(path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
+        result = repair_preview_post(self.browser, path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
             "operational_goals": json.dumps([checked])})
         self.assertEqual(result.status_code, 200, result.json())
         plan = result.json()["options"][0]
@@ -386,11 +442,11 @@ class RepairRangeTests(TransactionTestCase):
             source, purpose="compliance", policy="flag")
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": False}
-        legacy = self.browser.get(path, {**params, "route_page": 1}).json()
+        legacy = repair_preview_post(self.browser, path, {**params, "route_page": 1}).json()
         self.assertNotIn("AVAILABLE_COMPLIANCE_GOAL", str(legacy))
-        available = self.browser.get(path, {**params, "operational_goals": "[]"}).json()
+        available = repair_preview_post(self.browser, path, {**params, "operational_goals": "[]"}).json()
         self.assertIn("AVAILABLE_COMPLIANCE_GOAL", str(available))
-        tree = self.browser.get(path, {**params, "operational_goals": json.dumps([checked])}).json()
+        tree = repair_preview_post(self.browser, path, {**params, "operational_goals": json.dumps([checked])}).json()
         end = next(row for row in tree["options"] if row["description"].startswith("End access"))
         self.assertTrue(end["downstream_issue_ids"])
         selected = {**command, "version": 2, "operational_goals": [checked], "edits": end["edits"]}
@@ -419,14 +475,14 @@ class RepairRangeTests(TransactionTestCase):
         self.assertNotEqual(str(latest.pk), checked)
         path = self.path + "/grant-evaluations/" + current["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
-        self.assertEqual(self.browser.get(path, {**params, "operational_goals": json.dumps([checked])}).status_code, 404)
+        self.assertEqual(repair_preview_post(self.browser, path, {**params, "operational_goals": json.dumps([checked])}).status_code, 404)
         selected = {**command, "version": 2, "base_evaluation": current["id"], "operational_goals": [checked]}
         self.assertEqual(self.post(selected, expected=self.edit).status_code, 404)
         outside, token = self.sign_in(fixtures.provision("outside-selected-goals"))
         params["operational_goals"] = json.dumps([str(latest.pk)])
-        self.assertEqual(outside.get(path, params).status_code, 404)
+        self.assertEqual(repair_preview_post(outside, path, params).status_code, 404)
         self.assertEqual(self.post({**selected, "operational_goals": [str(latest.pk)]}, browser=outside, token=token).status_code, 404)
-        self.assertEqual(self.browser.get(path, params).status_code, 200)
+        self.assertEqual(repair_preview_post(self.browser, path, params).status_code, 200)
         self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
 
     def test_unrelated_checks_cannot_enter_a_reviewed_plan(self):
@@ -435,8 +491,8 @@ class RepairRangeTests(TransactionTestCase):
         _, checked = self.constraint(holder, trait, expression, source, purpose="compliance", policy="flag", tick=3)
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
-        self.assertEqual(self.browser.get(path, {**params, "operational_goals": json.dumps([checked])}).status_code, 404)
-        self.assertEqual(self.browser.get(path, {**params, "operational_goals": json.dumps([checked, checked])}).status_code, 400)
+        self.assertEqual(repair_preview_post(self.browser, path, {**params, "operational_goals": json.dumps([checked])}).status_code, 404)
+        self.assertEqual(repair_preview_post(self.browser, path, {**params, "operational_goals": json.dumps([checked, checked])}).status_code, 400)
         for version, expected in ((1, 400), (2, 404)):
             result = self.post({**command, "version": version, "operational_goals": [checked]}, expected=self.edit)
             self.assertEqual(result.status_code, expected, result.json())
@@ -459,11 +515,11 @@ class RepairRangeTests(TransactionTestCase):
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         count = WikiRuleWork.objects.count()
         for proposed in ({trait: "10.0000000001"}, {"bad-id": "12"}, {trait: 12}, ["12"]):
-            response = self.browser.get(path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
+            response = repair_preview_post(self.browser, path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
                 "proposed_ratings": json.dumps(proposed)})
             self.assertEqual(response.status_code, 400, response.json())
         self.assertEqual(WikiRuleWork.objects.count(), count)
-        self.assertEqual(self.browser.get(path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "view_as": str(uuid4())}).status_code, 400)
+        self.assertEqual(repair_preview_post(self.browser, path, {"base_edit": self.edit, "from_tick": 2, "keep_access": True, "view_as": str(uuid4())}).status_code, 400)
 
     def test_legacy_and_range_preview_identities_and_rollback_keep_their_saved_meanings(self):
         from django.db import connection
@@ -503,13 +559,13 @@ class RepairRangeTests(TransactionTestCase):
         browser, _ = self.sign_in(reader)
         path = self.path + "/grant-evaluations/" + original["id"] + "/repairs"
         params = {"base_edit": self.edit, "from_tick": 2, "keep_access": True}
-        response = browser.get(path, params)
+        response = repair_preview_post(browser, path, params)
         self.assertEqual(response.status_code, 200, response.json())
         work = WikiRuleWork.objects.get(principal=reader, kind="preview_repair_ranges")
         result_path = self.path + "/rule-work/" + str(work.pk) + "/preview"
         self.assertEqual(browser.get(result_path).status_code, 200)
         access.enabled = False; access.save(update_fields=["enabled"])
-        self.assertEqual(browser.get(path, params).status_code, 404)
+        self.assertEqual(repair_preview_post(browser, path, params).status_code, 404)
         self.assertEqual(browser.get(result_path).status_code, 404)
 
     def test_bounded_constraint_inventory_keeps_its_unexamined_scope_visible(self):
@@ -545,7 +601,7 @@ class RepairRangeTests(TransactionTestCase):
 
         before = snapshot()
         with override_settings(WIKI_WORK_CHECKS=1):
-            response = self.browser.get(self.path + "/grant-evaluations/" + original["id"] + "/repairs",
+            response = repair_preview_post(self.browser, self.path + "/grant-evaluations/" + original["id"] + "/repairs",
                 {"base_edit": self.edit, "from_tick": 2, "keep_access": True,
                  "operational_goals": json.dumps([checked])})
         self.assertEqual(response.status_code, 200, response.json())

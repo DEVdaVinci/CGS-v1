@@ -10,6 +10,7 @@ from .models import WikiAssertion
 from .wiki_retention_source_questions import source_hypothesis, source_hypothesis_intervals
 from .wiki_temporal_grants import capture_grant_question, grant_answer_intervals, read_grant_proof
 from .wiki_temporal_runtime import retire_runtime_logins
+from .test_wiki import repair_preview_post
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -73,7 +74,7 @@ class RetentionSourceRepairTests(TransactionTestCase):
 
     def source_tree(self, base):
         from .wiki_rule_wire import retention_repair_validator
-        reply = self.browser.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
+        reply = repair_preview_post(self.browser, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
             {"base_edit": self.edit, "from_tick": 0, "keep_access": True, "repair_version": 2})
         self.assertEqual(reply.status_code, 200, reply.json())
         tree = reply.json()
@@ -102,7 +103,7 @@ class RetentionSourceRepairTests(TransactionTestCase):
             denied = self.browser.post(path, {}, content_type="application/json", headers={"X-CSRFToken": self.token})
             self.assertEqual(denied.status_code, 426, denied.json())
             self.assertEqual(work.process_attempts.count(), attempts)
-            legacy = self.browser.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
+            legacy = repair_preview_post(self.browser, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
                 {"base_edit": self.edit, "from_tick": 0, "keep_access": True})
             self.assertEqual(legacy.status_code, 200, legacy.json())
             retention_repair_validator("RetentionRepairTree").validate(legacy.json())
@@ -173,7 +174,7 @@ class RetentionSourceRepairTests(TransactionTestCase):
                     interrupted.append(True)
                     raise WorkBudgetExceeded("test restart after a retained source hypothesis region")
             with patch.object(TemporalContinuation, "store", new=checkpoint):
-                reply = browser.get(self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
+                reply = repair_preview_post(browser, self.path + "/retention-evaluations/" + str(base.pk) + "/repairs",
                     {"base_edit": self.edit, "from_tick": 0, "keep_access": True, "repair_version": 2})
                 self.assertEqual(reply.status_code, 202, reply.json())
             self.assertTrue(interrupted)
