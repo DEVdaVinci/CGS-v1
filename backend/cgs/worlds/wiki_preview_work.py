@@ -387,7 +387,7 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
         actor, lessons, selected = actor_scope(world_id, account_id, work.control_actor_scope if work else request)
         if work is None:
             captured = WikiWorld.objects.filter(pk=world_id).annotate(captured=Now()).values_list("captured", flat=True).get().isoformat()
-            from .wiki_actor_mechanisms import MECHANISM_PROFILE
+            from .wiki_actor_mechanisms import CONDITIONAL_VALUE_PROFILE, MECHANISM_PROFILE
             from .wiki_grant_knowledge import USE_PROFILE
             from .wiki_actor_responses import EFFECTIVE_PROPERTY_RESPONSE_PROFILE, MODEL_RESPONSE_PROFILE, RESPONSE_PROFILE
             from django.conf import settings
@@ -408,6 +408,8 @@ def start_actor_preview(world_id, account_id, request, request_key=None):
                     else response_profile if purpose == "response" and request.get("query_mode") == "response"
                     else MECHANISM_PROFILE if purpose == "mechanism" else USE_PROFILE if purpose == "use" else ACTOR_PROFILE,
                 "_belief_capture_version": 2}
+            if request["_actor_profile"] in (MECHANISM_PROFILE, USE_PROFILE) and definition_format == 2:
+                request["_conditional_value_profile"] = CONDITIONAL_VALUE_PROFILE
             if authority_lesson:
                 request["_authority_source_edit"] = wiki.edit_counter
             try:

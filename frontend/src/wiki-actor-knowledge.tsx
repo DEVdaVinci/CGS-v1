@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getActorReasonPage, type ActorReasonPage } from './wiki-api'
+import { ConditionalValues } from './wiki-conditional-values'
 
 const moreReasons = 'More permitted reasons are available.'
 
@@ -395,7 +396,9 @@ export function ActorKnowledge({ worldId, accountId, token, article, entries, fi
             <ul>{Object.entries(pairs(data.outputs)).map(([key, value]) => <li key={key}>{key}: {valueText(value)}</li>)}</ul>
           </li> })}
         </ul></section>}
-        <ul aria-label="Permitted reasons">{reasons.filter(item => !item.code.startsWith('STAGE_') || !pairs(item.actual).stage_name).map((reason, index) => <li key={index}>
+        <ConditionalValues reasons={reasons} describe={valueText} />
+        <ul aria-label="Permitted reasons">{reasons.filter(item => item.code !== 'CONDITIONAL_VALUE_ALTERNATIVES' &&
+          (!item.code.startsWith('STAGE_') || !pairs(item.actual).stage_name)).map((reason, index) => <li key={index}>
           <p>{reasonLabels[reason.code] ?? 'Review this condition.'}
             {hasQuantityRequirement(reason.expected) && <>
               {valueText(reason.actual) && <> Actual {valueText(reason.actual)}.</>}

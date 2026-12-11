@@ -11,7 +11,8 @@ from .models import WikiRuleRevision
 from .services import digest_json
 from .wiki import entry_for
 from .wiki_action_composition import IncompleteProposal, add_status_interval, compile_action, slot_type
-from .wiki_expressions import InvalidExpression, compatible, evaluate_expression, signature, validate_expression
+from .wiki_expressions import (CONDITIONAL_QUANTITY_CHOICE, InvalidExpression, compatible,
+                               evaluate_expression, signature, validate_expression)
 from .wiki_operational_rules import entry_kinds, field_type
 from .wiki_rule_eligibility import RATING_REGISTRY_V1
 from .wiki_schema import ENTITY_KINDS
@@ -157,7 +158,10 @@ class MechanismCompiler:
             # Pure calls may not smuggle an operation into an arithmetic tree.
             if plan["effectful"] or plan["stages"]:
                 raise InvalidExpression("Invoke effects as a stage or ordered operation, not inside a value expression.")
-            return plan["outputs"][name]
+            output_type = plan["outputs"][name]
+            if output_type == CONDITIONAL_QUANTITY_CHOICE:
+                raise InvalidExpression("Choose a common unit before using this named output in an expression.")
+            return output_type
         return plan
 
     def definition(self, definition):
@@ -250,8 +254,11 @@ class MechanismCompiler:
                 return "boolean", None
             return None
 
-        pure = lambda node: validate_expression(node, field_type, roles, typed_read=slot_type, special_type=special)
-        outputs = {name: pure(node) for name, node in definition.get("outputs", {}).items()}
+        def pure(node, *, named_value_alternatives=False):
+            return validate_expression(node, field_type, roles, typed_read=slot_type, special_type=special,
+                named_value_alternatives=named_value_alternatives)
+
+        outputs = {name: pure(node, named_value_alternatives=True) for name, node in definition.get("outputs", {}).items()}
         if any(value == ("collection", None) for value in outputs.values()):
             raise InvalidExpression("An empty output collection needs a typed conditional arm to declare its element domain.")
         for stage in stages.values():
@@ -826,7 +833,9 @@ class MechanismRuntime:
                                              expression.get("clause", identity), condition["kind"] == "unknown")
             else:
                 frame.run(expression, identity)
-            return {name: frame.value(node) for name, node in plan["source"].get("outputs", {}).items()}
+            return {name: frame.value(node, output=name,
+                        unresolved_output_units=plan["outputs"][name] == CONDITIONAL_QUANTITY_CHOICE)
+                    for name, node in plan["source"].get("outputs", {}).items()}
         finally:
             self.scoped(reason_start, identity)
             frame.bindings, frame.special_value, frame.invoke, frame.read_hook, frame.lookup_hook = previous

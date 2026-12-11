@@ -49,12 +49,12 @@ class ActorMechanismTests(TransactionTestCase):
         return self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
             "source_id": self.balance, "learned_at": 5, "about_tick": 0})
 
-    def preview(self, **changes):
+    def preview(self, *, key=None, **changes):
         request = {"kind": "actor_preview", "version": 2, "actor": self.holder, "definition_observation": self.lesson,
             "learned_by": 5, "tick": 0, "bindings": {"holder": {"id": self.holder, "kind": "character"}},
             "inputs": {"fee": quantity("4", self.resource)["value"]}, **changes}
         response = self.browser.post(self.path + "/actor-previews", request, content_type="application/json",
-            headers={"X-CSRFToken": self.token, "Idempotency-Key": str(uuid4())})
+            headers={"X-CSRFToken": self.token, "Idempotency-Key": str(key or uuid4())})
         self.assertEqual(response.status_code, 200, response.json())
         actor_validator("ActorResult").validate(response.json())
         return response.json()
@@ -270,6 +270,117 @@ class ActorMechanismTests(TransactionTestCase):
         self.assertEqual(self.preview(bindings={}, inputs={}), disclosed)
         self.apply({"op": "correct_fact", "assertion_id": amount, "value": "88"})
         self.assertEqual(self.preview(bindings={}, inputs={}), disclosed)
+
+    def test_taught_conditional_values_keep_output_identity_and_only_use_permitted_evidence(self):
+        from .models import WikiRuleWork
+        from .test_wiki_expressions import literal
+        from .wiki_actor_mechanisms import ActorWorkingFrame, evaluate_actor_mechanism
+
+        sample = self.entry("Measured sample", "item")
+        reserve = self.entry("Reserve sample", "item")
+        measured = self.fact(sample, "mass_kg", "2")
+        private = self.fact(reserve, "mass_kg", "762", author_only=True)
+        def condition():
+            return call("O03.GE", call("O02", subject=ref("item", sample), field=text("mass_kg")), quantity("10"))
+        definition = self.definition("Two possible measurements", {}, literal("boolean", value=True))
+        definition["outputs"] = {
+            "mass": call("O15", condition(), quantity("1"), quantity("0.5")),
+            "reserve": call("O15", condition(), call("O02", subject=ref("item", reserve), field=text("mass_kg")), quantity("2")),
+        }
+        revision = self.save(definition)
+        lesson = self.teach(revision)
+        key = uuid4()
+        before = self.canon()
+        read_original = ActorWorkingFrame.read
+        def only_observed_condition(frame, subject, field, qualifier):
+            self.assertEqual(subject["id"], sample, "An open branch was evaluated.")
+            return read_original(frame, subject, field, qualifier)
+
+        with patch.object(ActorWorkingFrame, "read", only_observed_condition), patch(
+                "cgs.worlds.wiki_action_composition.effective_values", side_effect=AssertionError("Canonical values read")):
+            unknown = self.preview(key=key, definition_observation=lesson, bindings={}, inputs={})
+        self.assertEqual(unknown["reasons"][0]["code"], "MECHANISM_OUTPUT_UNRESOLVED")
+        self.assertEqual(unknown["effects"], [])
+        choices = {}
+        for item in unknown["reasons"]:
+            if item["code"] == "CONDITIONAL_VALUE_ALTERNATIVES":
+                members = item["actual"]["members"]
+                pairs = dict((key["value"], value) for key, value in zip(members[::2], members[1::2]))
+                choices[pairs["output"]["value"]] = pairs
+                self.assertEqual(item["evidence"], [])
+        self.assertEqual(set(choices), {"mass", "reserve"})
+        self.assertEqual(choices["mass"]["when_true"], quantity("1")["value"])
+        self.assertEqual(choices["mass"]["when_false"], quantity("0.5")["value"])
+        self.assertEqual(choices["reserve"]["when_true"]["kind"], "unknown")
+        self.assertIn("O02", choices["reserve"]["when_true"]["reason"])
+        self.assertEqual(choices["reserve"]["when_false"], quantity("2")["value"])
+        self.assertEqual(unknown["visible_dependencies"], [{"id": lesson, "kind": "artifact_observation"}])
+        self.assertNotIn(private, str(unknown))
+        self.assertNotIn("'decimal': '762'", str(unknown))
+        self.assertEqual(self.canon(), before)
+
+        retained = WikiRuleWork.objects.get(payload__preview_key=str(key))
+        legacy = dict(retained.payload["request"])
+        legacy.pop("_conditional_value_profile")
+        prior_result = evaluate_actor_mechanism(self.world, self.owner.pk, legacy)["public"]
+        self.assertEqual(prior_result["outcome"], unknown["outcome"])
+        self.assertFalse(any(row["code"] == "CONDITIONAL_VALUE_ALTERNATIVES" for row in prior_result["reasons"]))
+
+        observation = self.apply({"op": "record_observation", "observer_id": self.holder, "source_kind": "assertion",
+            "source_id": measured, "learned_at": 7, "about_tick": 0})
+        self.apply({"op": "correct_fact", "assertion_id": private, "value": "763"})
+        with patch.object(ActorWorkingFrame, "read", only_observed_condition):
+            known = self.preview(definition_observation=lesson, learned_by=7, bindings={}, inputs={})
+        self.assertEqual(known["reasons"][0]["code"], "MECHANISM_READY")
+        self.assertEqual(known["effects"], [])
+        values = known["outcome"]["value"]["members"]
+        self.assertEqual(dict((key["value"], value) for key, value in zip(values[::2], values[1::2])),
+            {"mass": quantity("0.5")["value"], "reserve": quantity("2")["value"]})
+        self.assertIn({"id": observation, "kind": "observation"}, known["visible_dependencies"])
+        self.assertFalse(any(row["code"] == "CONDITIONAL_VALUE_ALTERNATIVES" for row in known["reasons"]))
+        self.assertEqual(self.preview(key=key, definition_observation=lesson, bindings={}, inputs={}), unknown)
+
+    def test_unlearned_child_body_is_never_a_conditional_value(self):
+        from .test_wiki_expressions import literal
+
+        child = self.definition("Unread calibration", {}, literal("boolean", value=True))
+        child["outputs"] = {"reading": quantity("349")}
+        child_revision = self.save(child)
+        root = self.definition("Taught conditional calibration", {"selection": "boolean"}, literal("boolean", value=True))
+        root["outputs"] = {"reading": call("O15", role("selection"),
+            call("O24", definition=ref("definition_revision", child_revision), output=text("reading")), quantity("2"))}
+        lesson = self.teach(self.save(root))
+        inputs = {"selection": {"kind": "unknown", "reason": "Calibration has no selection."}}
+        missing = self.preview(definition_observation=lesson, bindings={}, inputs=inputs)
+        self.assertEqual(missing["reasons"][0]["code"], "MECHANISM_KNOWLEDGE_REQUIRED")
+        self.assertFalse(any(row["code"] == "CONDITIONAL_VALUE_ALTERNATIVES" for row in missing["reasons"]))
+        self.assertNotIn("'decimal': '349'", str(missing))
+        self.teach(child_revision)
+        reviewed = self.preview(definition_observation=lesson, bindings={}, inputs=inputs)
+        choice, = [row for row in reviewed["reasons"] if row["code"] == "CONDITIONAL_VALUE_ALTERNATIVES"]
+        self.assertIn("O24", str(choice["actual"]))
+        self.assertNotIn("'decimal': '349'", str(reviewed))
+        self.assertEqual(reviewed["effects"], [])
+
+    def test_mixed_unit_taught_output_retains_both_readings_without_inference(self):
+        from .test_wiki_expressions import literal
+
+        definition = self.definition("Taught unlike measurements", {"selection": "boolean"}, literal("boolean", value=True))
+        definition["outputs"] = {"reading": call("O15", role("selection"), quantity("1"), quantity("2", "cm"))}
+        lesson = self.teach(self.save(definition))
+        for selected in ({"kind": "unknown", "reason": "Selection unavailable"}, {"kind": "boolean", "value": True}):
+            preview = self.preview(definition_observation=lesson, bindings={}, inputs={"selection": selected})
+            self.assertEqual(preview["reasons"][0]["code"], "MECHANISM_OUTPUT_UNRESOLVED")
+            self.assertEqual(preview["outcome"]["value"]["members"][1]["kind"], "unknown")
+            self.assertEqual(preview["effects"], [])
+            reason, = [row for row in preview["reasons"] if row["code"] == "CONDITIONAL_VALUE_ALTERNATIVES"]
+            members = reason["actual"]["members"]
+            pairs = dict((key["value"], value) for key, value in zip(members[::2], members[1::2]))
+            self.assertEqual(pairs, {
+                "output": {"kind": "text", "value": "reading"},
+                "needs_common_unit": {"kind": "boolean", "value": True},
+                "when_true": quantity("1")["value"], "when_false": quantity("2", "cm")["value"],
+            })
 
     def test_existing_pure_profile_request_is_not_silently_upgraded_to_composition(self):
         from .models import WikiRuleWork

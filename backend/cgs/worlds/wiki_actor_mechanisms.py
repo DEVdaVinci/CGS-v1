@@ -1,6 +1,6 @@
 """Ordered hypothetical mechanisms over independently captured bodies and values."""
 from decimal import Decimal, DecimalException, Inexact, localcontext
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from django.db import transaction
 from cgs.api import resource_unavailable
@@ -17,11 +17,12 @@ from .wiki_expressions import UNITS, InvalidExpression
 from .wiki_mechanisms import MechanismCompiler, MechanismRuntime, bind_inputs, collection
 from .wiki_operational_rules import entry_kinds, field_type
 from .wiki_rule_revisions import matches_rule_time
-from .wiki_schema import FIELDS
+from .wiki_schema import ENTITY_KINDS, FIELDS
 from .wiki_work_budget import charge_nodes
 
 
 MECHANISM_PROFILE = "actor-mechanism-v2.2"
+CONDITIONAL_VALUE_PROFILE = "actor-conditional-values-v1"
 UNKNOWN = {"kind": "unknown", "reason": "Required permitted mechanism evidence is unresolved."}
 
 
@@ -73,6 +74,29 @@ class ActorWorkingFrame(WorkingFrame):
             self.read_hook(key, atoms)
         return list(atoms), evidence, {"subject": subject, "field": field, "qualifier": qualifier, "tick": self.tick,
             "evidence": [item["id"] for item in evidence], "absent": not atoms}
+
+    def permitted_conditional_literal(self, value):
+        # The reviewed lesson supplies the expression. A speculative arm does
+        # not establish an independently learned value or denomination pin.
+        pending = [value]
+        while pending:
+            atom = pending.pop()
+            charge_nodes()
+            if atom["kind"] == "collection":
+                pending.extend(atom["members"])
+            elif atom["kind"] == "ref":
+                if atom["ref"]["kind"] not in (*ENTITY_KINDS, "character", "entity") or atom["ref"]["id"] not in self.reader.known:
+                    return UNKNOWN
+            elif atom["kind"] == "quantity":
+                if atom.get("unit_version") or atom.get("unit_label"):
+                    return UNKNOWN
+                try:
+                    unit_id = str(UUID(atom["unit"]))
+                except ValueError:
+                    continue
+                if unit_id not in self.reader.known:
+                    return UNKNOWN
+        return value
 
     def validate_value(self, subject, field, qualifier, value):
         identities = {subject["id"], *([qualifier["id"]] if qualifier else []),
@@ -188,6 +212,8 @@ def evaluate_actor_mechanism(world_id, account_id, request):
         wiki = WikiWorld.objects.get(pk=world_id)
         compiler = CapturedCompiler(wiki, actor, request, lessons, reader, captured, artifacts)
         frame = ActorWorkingFrame(wiki, request["bindings"], request["tick"], reader)
+        frame.describe_conditional_values = request.get("_conditional_value_profile") == CONDITIONAL_VALUE_PROFILE
+        frame.conditional_literal = frame.permitted_conditional_literal
         try:
             definition = public.get("definition")
             if (definition is None or definition.get("format_version", 1) not in ((1, 2) if activation else (2,))

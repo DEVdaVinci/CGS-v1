@@ -238,6 +238,7 @@ class WorkingFrame:
         self.lookup_hook = None
         self.temporal_guard = False
         self.describe_conditional_values = describe_conditional_values
+        self.conditional_literal = None
 
     def entry_for(self, identity, kind=None):
         return entry_for(self.wiki, identity, kind)
@@ -310,10 +311,18 @@ class WorkingFrame:
         return capture_conversion(self.wiki, visible, source["unit_version"], target["unit_version"],
             [ref["id"] for ref in context], {"kind": "tick", "tick": self.tick})
 
-    def value(self, node):
+    def value(self, node, *, output=None, unresolved_output_units=False):
         value, reasons, dependencies = evaluate_expression(node, self.bindings, self.expression_read,
             special_value=self.special_value, lookup_audit=self.lookup_hook, capture_conversion=self.capture_unit_conversion,
-            describe_conditional_values=self.describe_conditional_values)
+            describe_conditional_values=self.describe_conditional_values,
+            conditional_literal=self.conditional_literal, unresolved_output_units=unresolved_output_units)
+        if output is not None:
+            for reason in reasons:
+                if reason["code"] == "CONDITIONAL_VALUE_ALTERNATIVES" and not any(
+                        atom == {"kind": "text", "value": "output"} for atom in reason["actual"]["members"][::2]):
+                    reason["actual"]["members"].extend((
+                        {"kind": "text", "value": "output"}, {"kind": "text", "value": output},
+                    ))
         self.reasons.extend(reasons)
         self.dependencies.extend(dependencies)
         return value

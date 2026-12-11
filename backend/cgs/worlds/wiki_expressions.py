@@ -17,6 +17,7 @@ UNITS = {"g": ("mass", Decimal("0.001")), "kg": ("mass", Decimal(1)),
          "tonne": ("mass", Decimal(1000)), "cm": ("length", Decimal("0.01")),
          "m": ("length", Decimal(1))}
 COMPARISONS = {"EQ", "NE", "LT", "LE", "GT", "GE"}
+CONDITIONAL_QUANTITY_CHOICE = ("conditional_quantity_choice", None)
 UNRESOLVED_UNIT = {"kind": "unknown", "reason": "Required unit version or explicit conversion is unresolved."}
 
 
@@ -107,7 +108,7 @@ def signature(value):
 
 
 def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None, special_type=None,
-                        authored_conversions=False):
+                        authored_conversions=False, named_value_alternatives=False):
     remaining = 512
 
     def visit(node, depth=0):
@@ -191,10 +192,14 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
                 raise InvalidExpression("Conversion requires compatible registered units.")
             return result
         if op == "O15" and len(types) == 3 and not bindings:
-            if types[0] != ("boolean", None) or (types[1] != types[2] and not (
-                    types[1][0] == types[2][0] == "collection" and compatible(types[1], types[2], units=units))):
+            condition, when_true, when_false = types
+            if (named_value_alternatives and depth == 0 and condition == ("boolean", None)
+                    and when_true[0] == when_false[0] == "quantity" and when_true != when_false):
+                return CONDITIONAL_QUANTITY_CHOICE
+            if condition != ("boolean", None) or (when_true != when_false and not (
+                    when_true[0] == when_false[0] == "collection" and compatible(when_true, when_false, units=units))):
                 raise InvalidExpression("Conditional branches need identical result types.")
-            return types[2] if types[1] == ("collection", None) else types[1]
+            return when_false if when_true == ("collection", None) else when_true
         raise InvalidExpression("Unsupported operator or operand shape.")
 
     try:
@@ -203,10 +208,10 @@ def validate_expression(root, read_type, roles, *, units=UNITS, typed_read=None,
         raise InvalidExpression("Provide every typed operand with valid numeric values.") from error
 
 
-def _unevaluated_choice_arm(branch):
+def _unevaluated_choice_arm(branch, literal_projection):
     kind = branch["kind"]
     if kind == "const":
-        return branch["value"]
+        return literal_projection(branch["value"]) if literal_projection is not None else branch["value"]
     if kind == "role":
         source = f"The {branch['name']} input"
     elif kind == "call":
@@ -221,7 +226,8 @@ def _unevaluated_choice_arm(branch):
 
 
 def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, scoped_evaluation=None, lookup=None,
-                        lookup_audit=None, capture_conversion=None, describe_conditional_values=False):
+                        lookup_audit=None, capture_conversion=None, describe_conditional_values=False,
+                        conditional_literal=None, unresolved_output_units=False):
     """Evaluate a validated tree; reads return (typed values, evidence, dependencies)."""
     reasons, dependencies = [], []
     unknown = {"kind": "unknown", "reason": "Required evidence is unresolved."}
@@ -232,6 +238,17 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
                 "CONDITION_MET" if value.get("value") else "CONDITION_UNMET")
         reasons.append({"id": str(uuid5(NAMESPACE_URL, node["clause"] + code)), "clause": node["clause"],
                         "code": code, "actual": actual, "expected": expected, "evidence": list(evidence), "parents": []})
+
+    def describe_choice(node, evidence, *, unresolved_units=False):
+        when_true, when_false = node["args"][1:]
+        members = [
+            {"kind": "text", "value": "when_true"}, _unevaluated_choice_arm(when_true, conditional_literal),
+            {"kind": "text", "value": "when_false"}, _unevaluated_choice_arm(when_false, conditional_literal),
+        ]
+        if unresolved_units:
+            members.extend(({"kind": "text", "value": "needs_common_unit"}, {"kind": "boolean", "value": True}))
+        reason(node, unknown, {"kind": "collection", "members": members}, evidence=evidence,
+            code="CONDITIONAL_VALUE_ALTERNATIVES")
 
     def visit(node):
         charge_nodes()
@@ -292,15 +309,14 @@ def evaluate_expression(root, roles, read, *, units=UNITS, special_value=None, s
             reason(node, value, value, target, evidence)
             return value, evidence
         if op == "O15":
+            if unresolved_output_units and node is root:
+                if describe_conditional_values:
+                    describe_choice(node, (), unresolved_units=True)
+                return unknown, []
             condition, evidence = visit(node["args"][0])
             if condition["kind"] == "unknown":
                 if describe_conditional_values:
-                    when_true, when_false = node["args"][1:]
-                    choices = {"kind": "collection", "members": [
-                        {"kind": "text", "value": "when_true"}, _unevaluated_choice_arm(when_true),
-                        {"kind": "text", "value": "when_false"}, _unevaluated_choice_arm(when_false),
-                    ]}
-                    reason(node, unknown, choices, evidence=evidence, code="CONDITIONAL_VALUE_ALTERNATIVES")
+                    describe_choice(node, evidence)
                 return unknown, evidence
             selected, selected_evidence = visit(node["args"][1 if condition["value"] else 2])
             return selected, evidence + selected_evidence

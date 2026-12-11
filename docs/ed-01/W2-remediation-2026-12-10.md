@@ -801,3 +801,19 @@ owner's stated sequence. The R03 work measurement did not justify a
 separate worker service for O3. O4 covers bounded W2 repair and rule
 reasoning in this sprint. Wider optimization remains a separate owner
 decision.
+
+### Reviewed actor alternatives
+
+A reviewed actor lesson now supports the same named choice summaries
+within its captured evidence. Dynamic or unlearned inputs stay
+unresolved. A direct output can retain individually valid quantities in
+different units and stays unresolved until a shared result type is
+established. That choice-type output cannot feed typed arithmetic.
+Older saved previews retain their pinned projection.
+
+An independent run passed 24 PostgreSQL controls and the Chrome
+author-and-actor journey. It exercised a missing condition, a later
+learned result, a private canonical correction, unevaluated alternative
+reads and separate mixed units. The grant and thermal regressions must
+still be repeated on the combined candidate with contextual rate
+teaching and the final build inputs.

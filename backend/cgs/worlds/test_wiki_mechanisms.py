@@ -148,6 +148,30 @@ class MechanismTests(TransactionTestCase):
         self.assertFalse(any(reason["code"] in ("STAGE_JOIN_ENTRY_GUARANTEED", "STAGE_JOIN_ONE_ENTRY_IN_EVERY_BINDING",
             "STAGE_JOIN_IMPOSSIBLE") for reason in outcome[4]))
 
+    def test_mixed_unit_named_choice_remains_unresolved_and_cannot_feed_an_expression(self):
+        revision, definition = self.mechanism(roles={"selection": "boolean"},
+            outputs={"reading": call("O15", role("selection"), quantity("1", "kg"), quantity("2", "cm"))})
+        before = self.canon()
+        request = {"kind": "preview", "version": 1, "purpose": "mechanism",
+            "subject": {"id": definition["entry"], "kind": "process"},
+            "definition": {"kind": "saved", "revision": revision}, "bindings": {},
+            "inputs": {"selection": {"kind": "boolean", "value": True}}, "overlay": [],
+            "frame": {"world": self.world, "branch": self.world, "source_edit": self.edit,
+                "perspective": {"kind": "canon"}, "time": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 20}]}}}
+        result = mechanism_preview(self.world, self.owner.pk, definition, request, [revision])
+        self.assertEqual(result["outcome"]["value"]["members"][1]["kind"], "unknown")
+        self.assertEqual(result["effects"], [])
+        self.assertTrue(rule_validator("Result").is_valid(result), result)
+        reason, = [row for row in result["reasons"] if row["code"] == "CONDITIONAL_VALUE_ALTERNATIVES"]
+        self.assertIn(quantity("1", "kg")["value"], reason["actual"]["members"])
+        self.assertIn(quantity("2", "cm")["value"], reason["actual"]["members"])
+        use = self.composed([])
+        use["outputs"] = {"reading": call("O24", definition=ref("definition_revision", revision),
+            output=text("reading"), selection=literal("boolean", value=True))}
+        with self.assertRaisesRegex(InvalidExpression, "common unit"):
+            self.compile(use)
+        self.assertEqual(self.canon(), before)
+
     def test_named_outputs_typed_inputs_wire_and_saved_readback(self):
         revision, definition = self.mechanism(roles={"mass": "quantity:kg"}, outputs={
             "mass": call("O09", role("mass"), quantity("1", "kg")), "description": literal("text", value="Measured")})
