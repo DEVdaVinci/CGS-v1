@@ -3,8 +3,10 @@
 ## Current disposition
 
 Opened on 10 December 2026 under the owner's approved six-phase assignment. W2
-qualification is open. Release, installed verification of a corrected build,
-and W3 each require the owner's separate decision. The baseline audit in
+qualification in the disposable environment is complete at the evidenced
+scope. The [final qualification checkpoint](#final-qualification-checkpoint)
+governs the earlier in-progress entries. Installed verification of the
+corrected build, release, and W3 each require the owner's separate decision. The baseline audit in
 `Audits/W2-Lab-20261210` remains the evidence of record for the original
 findings. Early synthetic evidence is in `Audits/W2-Remediation-20261210`.
 On 10 December the owner directed that subsequent evidence and installed
@@ -376,8 +378,8 @@ and Maps upload entry points, reopened identical image bytes, and kept
 strict world policy after an explicit flagged save of each individual map.
 The first runs used incorrect test selectors. The corrected selectors match
 the observed accessible controls and retain the submitted and saved record
-assertions. The alternate participant-article and scale qualification remain
-open.
+assertions. The final build also passed the participant-article route and
+the 289-pair paged discovery case.
 
 ### Phase 3 — Visible world names and missing history, E15
 
@@ -538,9 +540,9 @@ found that the article loading transition discarded the previous query.
 52b0721 lifts the return query to the account-and-world workspace. The
 older world-library browser cases also require their two named fixture
 accounts. With those accounts provisioned, all four Chrome cases passed
-on 52b0721, including the 375-pixel Wiki and keyboard return. R01's
-moderated task, zoom and screen-reader exercises remain
-qualification gates.
+on 52b0721, including the 375-pixel Wiki and keyboard return. The final
+checkpoint records the completed moderated task and the separate native
+Chrome accessibility verification.
 
 ### Phase 4 — Relevant work and shared architecture, R03
 
@@ -619,8 +621,8 @@ PostgreSQL cases. The separate correction run passed 31 controls and
 then the date-route case with its supported command fields. The matched
 Chrome pass verified the ordinary article path, the named undated point
 and exact historical readback. Migration 0081 preserves prior records.
-The complete integrated migration and actor teaching of position-aware
-evidence are still covered by the open qualification gate.
+The final checkpoint records the integrated migration and the
+position-aware teaching and recovery checks.
 
 ### Phase 5 — Relief transfer rehearsal
 
@@ -684,8 +686,8 @@ prior evidence in repair history. The second PostgreSQL suite passed
 31 of 31 after correcting the repeated-state graph and separating editable
 rating controls from the binding diagnostics limit. The two selection
 checks verified shared paths and stopped cycles. The wider first run
-passed 59 of 61, with those two failures retained. Exact final browser
-review and the populated reader rehearsal remain qualification work.
+passed 59 of 61, with those two failures retained. The final checkpoint
+records the completed browser review and the populated reader rehearsals.
 
 ### Independent queue assurance follow-up, E05, E07 and E19
 
@@ -796,7 +798,7 @@ of each E and R finding at 5ed08cb. Later bounded results appear above.
 
 | Audit clauses | Representative evidence in this delivery |
 | --- | --- |
-| F01a, F01b, F01d, X01a | Worlds and Wiki search retain focus, identity and date. Actual 200% Chrome zoom and browser accessibility roles were checked in the conflict workflow. Moderated assistive-technology use remains open. |
+| F01a, F01b, F01d, X01a | Worlds and Wiki search retain focus, identity and date. Actual 200% Chrome zoom and browser accessibility roles were checked in the conflict workflow. The participant's independently reopened result and the study limits are in the final checkpoint. |
 | F01c, F02a, F03c, G03a | Named/undated instantaneous points, structural date reversal, both insertion orders and cautious coarse bounds. Broad actor teaching and the compatible unknown-order cases require their own evidence. |
 | F02b, G01c, G04a, G06c | Typed author quantities, separate exact denominations, contextual rational conversions, proof and correction replay. The actor lesson and rate scope require the separate integrated checks. |
 | F02c, G01b, X02a, X02b | Exact draft references, permanent fact IDs, ordered term source identity, consumed operands, historic compatibility and explicit replacement/restoration. |
@@ -922,8 +924,8 @@ reader returned the exact stored positions. An older reader requesting
 the same page received 426. Four matching native cases covered selected
 and uncertain positions, the held downgrade after creation of a named
 rate, reversible ordinary rates and the previously taught numeric
-rate. The reviewed actor route for a taught named position and rate
-remains part of qualification.
+rate. The reviewed actor position and rate paths passed the later native,
+browser and populated recovery checks.
 
 The fresh cec1e4c build also passed the intact Thermal and Warming
 browser journey in 2.3 minutes. It authored the shared response, used it
@@ -1022,3 +1024,47 @@ whole-occurrence selector retain their existing projection.
 Qualification compares the old and current readers on the same saved
 lesson set and checks the learning cutoff, record order and cursor in
 both viewpoints.
+
+### Final qualification checkpoint
+
+The frozen runtime is commit `3eae0727a7513486bcebc332db88503ffba029f8` on
+`origin/codex-w2-remediation-20261210`. The API and worker share image
+`sha256:0218f02d527cafab9dff992ac8ee431c92e9d456ef1d0bc0aca989ae426ba6f5`.
+Chrome served `index-Dua1ZZcx.js` with SHA-256
+`53553D623E1C3C56126E7B1A0E678E6793CDD9B7BC35D5B8A97F3424345FCD9B`.
+
+The 18 reader and unit controls and 16 cross-phase PostgreSQL
+controls passed on the frozen candidate. The preceding combination
+passed all 26 worker and preview cases with the updated test fixture.
+The final Chrome runs checked the exact older reader and normal
+reload, session expiry and offline return, typed lessons and historical
+measurement, real 200% zoom and keyboard use, the participant article,
+289 discovery bindings, the Ward Step grant and repair paths, blank
+Thermal and Warming authoring and the synthetic relief transfer.
+The independent two-account comparison rechecked both pages and read
+side effects on the exact final bundle.
+
+A fresh database reached 0085 with distinct application and migration
+roles. The protected copy completed baseline, upgrade, rollback and
+re-upgrade through 0075 and 0085. Its four checks matched media,
+population and scoped reads and preserved the pending work. The
+separate paired synthetic restore also retained the learned measurement,
+named position, ordered rate, captured result and same receipt after
+a database restart and media recovery. Tests rejected an altered
+archive and rolled back a truncated restore.
+
+The participant's moderated integrated run used 4455c01. A fresh read
+confirmed birth 10, death 12 and zero findings. The two audited-build
+readbacks matched the result. The participant reported comparable
+navigation. The three repeated timings are descriptive. The live
+participant report establishes Narrator feedback in an audited-build
+round. The final browser automation separately proves the visible
+keyboard, zoom and accessible status path.
+
+Installed operation remains a separate decision. The stopped original
+services and original worktree were rechecked after the trial.
+The installed exposure review proposed no automatic corrections and
+retained two historical grant cases for review. The encrypted archives
+and separate profile-protected recovery key remain local. The complete
+evidence, exact run scopes and 25-finding disposition are recorded in
+the owner's local W2 qualification report.
