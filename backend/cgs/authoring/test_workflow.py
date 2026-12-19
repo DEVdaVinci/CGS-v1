@@ -75,9 +75,9 @@ class AuthoringWorkflowTests(TestCase):
                 response["records"].append(record)
         return json.dumps(response), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
 
-    def complete(self, run_id):
+    def complete(self, run_id, model=None):
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
-                patch("cgs.authoring.analysis.provider.infer", side_effect=self.synthetic_model):
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model or self.synthetic_model):
             for _ in range(4):
                 claim = claim_run()
                 self.assertIsNotNone(claim)
@@ -285,7 +285,17 @@ class AuthoringWorkflowTests(TestCase):
 
     def test_explicit_reuse_skips_checked_source_reads_and_preserves_provenance(self):
         session, source = self.session(self.world_id)
-        first = self.complete(self.start(session, source))
+
+        def model_with_known_unknown(token, name, instructions, data, *, heartbeat=None):
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            if "original" in json.loads(data):
+                result = json.loads(response)
+                result["limits"] = ["The source does not establish the visit date."]
+                response = json.dumps(result)
+            return response, usage
+
+        first = self.complete(self.start(session, source), model_with_known_unknown)
+        self.assertFalse(first.regions.filter(stage="recheck").exists())
         clarification = self.post(f"/sessions/{session}/sources", {"label": "Clarification", "kind": "clarification",
                                                                     "text": "Ada visits Jo. A scene depicts the visit."})
         self.assertEqual(clarification.status_code, 201)
@@ -299,9 +309,55 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(len(reused), 2)
         self.assertEqual({str(row.source_id) for row in reused}, {source})
         self.assertTrue(all(row.result["reused_from"]["run_id"] == str(first.pk) and row.attempts == 0 and not row.usage for row in reused))
+        self.assertTrue(all(row.result["limits"] == ["The source does not establish the visit date."] for row in reused))
         second = self.complete(second.id)
         self.assertEqual(sum(bool(row["reused_from"]) for row in second.report["regions"]), 2)
         self.assertEqual(second.proposals.count(), 2)
+
+    def test_partial_source_readings_reuse_completed_source_only_recheck(self):
+        session, source = self.session()
+        first_id = self.start(session, source)
+
+        def partial_model(token, name, instructions, data, *, heartbeat=None):
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            submitted = json.loads(data)
+            if "original" in submitted:
+                result = json.loads(response)
+                result.update(coverage="partial", limits=["Some words are missing from the transcript."])
+                response = json.dumps(result)
+            else:
+                self.assertTrue(any(limit["coverage"] == "partial" for limit in submitted["source_read_limits"]))
+            return response, usage
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=partial_model):
+            for _ in range(12):
+                claim = claim_run()
+                if not claim:
+                    break
+                process_run(*claim)
+        first = AuthoringRun.objects.get(pk=first_id)
+        self.assertEqual(first.state, "complete", first.error_code)
+        self.assertEqual(first.regions.filter(stage="recheck", completed_at__isnull=False).count(), 1)
+
+        body = {"connection_id": str(self.connection.pk), "model": "test-model", "method": "selective",
+                "source_ids": [source], "allow_provider": True, "reuse_completed_reads": True}
+        submitted = self.post(f"/sessions/{session}/runs", body)
+        self.assertEqual(submitted.status_code, 202, submitted.data)
+        second = AuthoringRun.objects.get(pk=submitted.data["run_id"])
+        self.assertEqual(second.regions.filter(completed_at__isnull=False).count(), 3)
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=partial_model) as infer:
+            for _ in range(4):
+                claim = claim_run()
+                if not claim:
+                    break
+                process_run(*claim)
+        second.refresh_from_db()
+        self.assertEqual(second.state, "complete", second.error_code)
+        self.assertEqual(infer.call_count, 1)
+        self.assertEqual(second.report["coverage_status"], "partial")
+        self.assertEqual(sum(bool(row["reused_from"]) for row in second.report["regions"]), 3)
 
     def test_long_source_partitions_reconcile_without_losing_occurrences(self):
         session, _ = self.session(self.world_id)

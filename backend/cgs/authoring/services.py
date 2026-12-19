@@ -296,7 +296,7 @@ def start_run(owner, session_id, key, data):
         raise invalid("Confirm the selected material may be processed by the connected model.")
     reuse = data.get("reuse_completed_reads", False)
     if type(reuse) is not bool:
-        raise invalid("Choose whether to reuse previous checked source readings.")
+        raise invalid("Choose whether to reuse previous completed source readings.")
     source_ids = data.get("source_ids")
     if not isinstance(source_ids, list) or len(source_ids) != len(set(map(str, source_ids))) or not source_ids:
         raise invalid("Select the source material.")
@@ -320,13 +320,22 @@ def start_run(owner, session_id, key, data):
         from .analysis import source_read_basis
         read_basis = source_read_basis()
         reusable = {}
+        selected_source_ids = {str(source.pk) for source in sources}
         if reuse:
             previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
                 run__report__read_basis=read_basis, source_id__in=[s.pk for s in sources],
-                stage__in=["extract", "audit"], completed_at__isnull=False).order_by("-completed_at")
+                stage__in=["extract", "audit", "recheck"], completed_at__isnull=False).select_related("run").order_by("-completed_at")
             for region in previous:
-                if region.result and region.result.get("coverage") == "checked" and not region.result.get("limits"):
-                    reusable.setdefault((region.source_id, region.start, region.end, region.stage), region)
+                if not region.result or region.result.get("coverage") not in ("checked", "partial"):
+                    continue
+                if region.stage == "recheck":
+                    # Challenges may have depended on all previously selected sources or project context.
+                    # Carry the rereading only from a completed source-only run with no excluded sources.
+                    context_used = region.run.context
+                    if (region.run.state != "complete" or not set(region.run.source_ids) <= selected_source_ids or
+                            any(context_used.get(key) for key in ("records", "wiki_catalog", "rejected", "browsing_context"))):
+                        continue
+                reusable.setdefault((region.source_id, region.start, region.end, region.stage), region)
         if data.get("include_wiki") is True and session.focus:
             candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
             if candidate:
@@ -343,8 +352,10 @@ def start_run(owner, session_id, key, data):
         regions = []
         for source in sources:
             for start, end in region_spans(source.text):
-                for stage in ("extract", "audit"):
+                for stage in ("extract", "audit", "recheck"):
                     prior = reusable.get((source.pk, start, end, stage))
+                    if stage == "recheck" and not prior:
+                        continue
                     reused = {}
                     if prior:
                         from django.utils import timezone

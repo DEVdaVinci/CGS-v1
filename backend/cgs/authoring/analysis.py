@@ -57,7 +57,7 @@ AUDIT_INSTRUCTIONS = ("Independently inventory the original material in source o
 def source_read_basis():
     from hashlib import sha256
     # Change the grounding version whenever the interpretation of anchors or
-    # source-only readings changes. An old read must never silently inherit it.
+    # source-only readings or rereading contract changes. An old read must never silently inherit it.
     return sha256((EXTRACT_INSTRUCTIONS + AUDIT_INSTRUCTIONS + canonical(EXTRACT) + "\ngrounding-v2").encode()).hexdigest()
 
 SYNTHESIS_INSTRUCTIONS = """Reconcile grounded readings into a usable, typed authoring
@@ -78,6 +78,8 @@ P5→P3: reopen identity/context when destination mapping exposes conflicts.
 P6→P4: revisit synthesis when an implication lacks independent support.
 Record actual triggered feedback and resolution, or state limitations. Preserve
 independent support. A later statement supersedes only its supported scope.
+Source reading limits identify unanswered questions or incomplete material. Resolve
+them only with supplied evidence; retain genuine uncertainty after clarification.
 Set requires_recheck=true when an unresolved material ambiguity or contradiction
 needs another reading of the original passage. Set it false when the earlier
 capability has been reconsidered and the supplied grounded readings already
@@ -190,6 +192,15 @@ def compact_readings(readings):
             for r in readings]
 
 
+def reading_limits(run, ordinals=None):
+    parts = run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False)
+    if ordinals is not None:
+        parts = parts.filter(ordinal__in=ordinals)
+    return [{"source_region": part.ordinal, "coverage": part.result["coverage"],
+             "limits": part.result["limits"], "unresolved": part.result["unresolved"]}
+            for part in parts if part.result["limits"] or part.result["unresolved"] or part.result["coverage"] == "partial"]
+
+
 def reading_references(readings):
     """Use compact, request-local handles; immutable source IDs remain in storage."""
     reading_keys = {row["key"]: f"R{index}" for index, row in enumerate(readings, 1)}
@@ -256,6 +267,7 @@ def region_request(region, run):
         common["previous_feedback"] = translate_reading_result({"feedback": run.report["feedback_requested"]}, reading_keys, evidence_ids)["feedback"]
         common["instruction"] = "Recheck findings are now present. Preserve independent support, and distinguish unanswered questions."
     if region.stage == "interpret":
+        common["source_read_limits"] = reading_limits(run)
         return ("Derive ideas and context across the grounded readings before mapping them to project records. "
                 "Identify shared and distinct identities, temporal frames, corrections, alternatives and limited implications. "
                 "Use only supplied reading IDs, preserve uncertainty, and record feedback challenges. Return JSON matching:\n" +
@@ -264,7 +276,9 @@ def region_request(region, run):
         previous = current_parts(run)
         earlier = [{"key": r["key"], "kind": r["kind"], "title": r["title"], "commitment": r["commitment"]}
                    for part in previous for r in part["records"]]
-        common.update({"readings": readings[region.start:region.end], "earlier_proposals": earlier,
+        detailed = readings[region.start:region.end]
+        common.update({"readings": detailed, "earlier_proposals": earlier,
+                       "source_read_limits": reading_limits(run, {r["source_region"] for r in detailed}),
                        "session_index": compact_readings(readings)})
         instructions = ("Map only the detailed readings in this partition. Earlier proposed identities may be "
                         "referenced by their exact indexed key. Do not create a second identity just because it occurs "
@@ -293,6 +307,7 @@ def region_request(region, run):
                 "Report ambiguity and actual feedback triggers with reading handles. Set requires_recheck only when original text must be reread to resolve a material issue. "
                 "Return only JSON satisfying:\n" + canonical(RECONCILIATION),
                 canonical({"proposals": compact, "reading_index": compact_readings(readings), **common}))
+    common["source_read_limits"] = reading_limits(run)
     data = canonical({"readings": readings, **common})
     if len(data) > 1_000_000:
         raise provider.ProviderError("synthesis_scope_too_large")
@@ -342,8 +357,12 @@ def schedule_rechecks(run, region, report):
         for ordinal in sorted(regions):
             triggers.setdefault(ordinal, []).append(item)
     if run.method == "selective":
+        reread_spans = {(read.source_id, read.start, read.end) for read in
+                        run.regions.filter(stage="recheck", completed_at__isnull=False)}
         for read in run.regions.filter(stage__in=("extract", "audit"), completed_at__isnull=False):
-            if read.result["coverage"] == "partial" or read.result["limits"]:
+            # Unknown story information can be a valid result of a complete reading.
+            # Only incomplete coverage or explicit feedback identifies a missing reading task.
+            if read.result["coverage"] == "partial" and (read.source_id, read.start, read.end) not in reread_spans:
                 triggers.setdefault(read.ordinal, []).append({"trigger": "Incomplete extent", "limits": read.result["limits"]})
     if not triggers:
         return False
