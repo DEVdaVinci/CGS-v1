@@ -1,5 +1,6 @@
 """Recoverable interpretation work with independently grounded region reads."""
 from datetime import timedelta
+from copy import deepcopy
 from time import monotonic
 from uuid import uuid4
 
@@ -18,12 +19,14 @@ from .contracts import (
 from .models import AuthoringConnection, AuthoringProposal, AuthoringRegion, AuthoringRun
 from .services import current_run_basis, rejection_signature, rejection_targets, context_signature
 from .context_recovery import recover_context_requests
+from .revision_recovery import recover_partition_revisions
 from .access import authority
 from .compact import (compact_reading_batch, compact_readings_index, plan_compact_batches,
                       compact_partition_context, compact_workspace_context, COMPACT_INPUT_INSTRUCTIONS,
                       COMPACT_PARTITION_INSTRUCTIONS, COMPACT_WORKSPACE_INSTRUCTIONS)
 from .compact_output import compact_content_schema, expand_reading, expand_record, COMPACT_OUTPUT_INSTRUCTIONS
 from .compact_transport import mapping_request, transport_output_schema, unpack_output
+from .candidate_references import CandidateReferences, CANDIDATE_REFERENCE_INSTRUCTIONS
 from .incremental import followup_scope
 from .audit_plan import plan_selective_audits
 from .metrics import request_metrics, elapsed_ms
@@ -310,6 +313,29 @@ def candidate_base(run):
     return checkpoint.result.get("candidate_checkpoint") if checkpoint else None
 
 
+def retained_recovery(run, region, result, base, field):
+    entries = list(base.get(field, [])) if base else []
+    entries.extend({"run_id": str(run.pk), "ordinal": part.ordinal, **part.result[field]}
+                   for part in run.regions.filter(completed_at__isnull=False).order_by("ordinal")
+                   if (part.result or {}).get(field))
+    if result.get(field):
+        entries.append({"run_id": str(run.pk), "ordinal": region.ordinal, **result[field]})
+    return list({(item["run_id"], item["ordinal"]): item for item in entries}.values())
+
+
+def include_recovery_report(report, checkpoint, field, review_metrics):
+    entries = checkpoint.get(field, [])
+    if not entries:
+        return
+    report[field] = entries
+    metrics = {key: sum(row["metrics"].get(key, 0) for row in entries) for key in entries[0]["metrics"]}
+    report[field + "_metrics"] = metrics
+    report["limitations"] = list(dict.fromkeys([*report["limitations"],
+        *(value for row in entries for value in row["limitations"])]))
+    if any(metrics.get(key) for key in review_metrics):
+        report["mapping_coverage_status"] = "requires_review"
+
+
 def synthesis_readings(run, readings):
     if not run.report.get("incremental_active"):
         return readings
@@ -536,8 +562,11 @@ def region_request(region, run):
                           "Supply the exact affected detailed origin_reading_ids and any needed permitted workspace_ids. "
                           "Use this only to obtain necessary already-grounded context; it will get one broader, targeted pass. "
                           "Do not request context that is already present. ")
-        return mapping_request(instructions, COMPACT_PARTITION_V5, context,
-                               run.report.get("synthesis_transport", "standard"))
+        mode = run.report.get("synthesis_transport", "standard")
+        if mode == "packed":
+            context = CandidateReferences(prior_rows).encode_context(context)
+            instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
+        return mapping_request(instructions, COMPACT_PARTITION_V5, context, mode)
     if region.stage == "partition":
         previous = current_parts(run)
         prior_rows = fold_partition_records(previous) if augment_enabled else [r for part in previous for r in part["records"]]
@@ -617,8 +646,11 @@ def region_request(region, run):
                 + feedback_instructions + "Return only JSON satisfying:\n")
         context = {"proposals": compact, "reading_index": compact_readings_index(readings) if optimized else compact_readings(readings), **common}
         if optimized:
-            return mapping_request(instructions, RECONCILIATION_V5, context,
-                                   run.report.get("synthesis_transport", "standard"))
+            mode = run.report.get("synthesis_transport", "standard")
+            if mode == "packed":
+                context = CandidateReferences(index).encode_context(context)
+                instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
+            return mapping_request(instructions, RECONCILIATION_V5, context, mode)
         return instructions + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION), canonical(context)
     common["source_read_limits"] = reading_limits(run)
     if optimized:
@@ -884,6 +916,7 @@ def process_run(run_id, generation):
         resynthesis_reason = ""
         context_requests = []
         context_recovery = None
+        revision_recovery = None
         confirmations = []
         update_merge_log = []
         if region.stage in READ_STAGES:
@@ -909,6 +942,10 @@ def process_run(run_id, generation):
                 except ValueError:
                     raise ContractError("invalid_transport_output") from None
                 result = decode(schema, canonical(expanded))
+                if region.stage in ("partition", "reconcile"):
+                    references = CandidateReferences(fold_partition_records(current_parts(run)))
+                    result = (references.decode_partition(result) if region.stage == "partition"
+                              else references.decode_reconciliation(result))
             else:
                 result = decode(schema, output)
             if optimized and "records" in result:
@@ -930,13 +967,37 @@ def process_run(run_id, generation):
                     allowed_workspace_ids=[row["id"] for key in ("records", "wiki_catalog", "rejected") for row in run.context.get(key, [])],
                     detailed_origin_ids=[row["key"] for row in detail])
                 result["context_requests"] = context_recovery.requests
-            result = partition_synthesis(result, ordinal,
-                                         readings=detail, all_reading_ids={r["key"] for r in readings},
-                                         previous=current_parts(run), existing=run.context["records"], catalog=run.context["wiki_catalog"],
-                                         allow_augmentations=run.report.get("synthesis_contract") in (3, 4, 5), allow_revisions=optimized)
+            previous = current_parts(run)
+            options = {"readings": detail, "all_reading_ids": {r["key"] for r in readings}, "previous": previous,
+                       "existing": run.context["records"], "catalog": run.context["wiki_catalog"],
+                       "allow_augmentations": run.report.get("synthesis_contract") in (3, 4, 5), "allow_revisions": optimized}
+            original_partition = deepcopy(result) if optimized and result.get("revisions") else None
+            try:
+                result = partition_synthesis(result, ordinal, **options)
+            except ContractError as error:
+                if original_partition is None or str(error) != "invalid_partition_revision_target":
+                    raise
+                revision_recovery = recover_partition_revisions(original_partition, readings=detail, previous=previous,
+                                                               existing=run.context["records"])
+                if not revision_recovery.diagnostics:
+                    raise
+                result = partition_synthesis(revision_recovery.partition, ordinal, **options)
             if optimized:
                 if run.report.get("incremental_active"):
                     result = defer_out_of_scope_mutations(result, candidate_base(run), set(run.report.get("affected_targets", [])))
+                if revision_recovery:
+                    anchors = {anchor["id"]: anchor for row in detail for anchor in row["evidence"]}
+                    prior_names = {row["key"]: row["title"] for row in fold_partition_records(previous)}
+                    diagnostics = []
+                    for item in revision_recovery.diagnostics:
+                        changes = [row["changes"] for row in item["revisions"]] + item["augmentations"]
+                        linked = {link["target"] for row in changes for link in row.get("links", [])} | {
+                            key for row in changes for key in row.get("requires", [])}
+                        diagnostics.append({**item, "prior_title": prior_names.get(item["verified_prior_target"]),
+                            "evidence": [anchors[key] for key in item["evidence_ids"]],
+                            "reference_titles": {key: prior_names[key] for key in linked & prior_names.keys()}})
+                    result["revision_recovery"] = {"diagnostics": diagnostics, "limitations": revision_recovery.limitations,
+                                                   "metrics": revision_recovery.metrics}
         elif final:
             if optimized:
                 context_requests = result.pop("context_requests", [])
@@ -982,15 +1043,10 @@ def process_run(run_id, generation):
                                                   "limitations": context_recovery.limitations,
                                                   "metrics": context_recovery.metrics}
         if final and optimized:
-            retained_recovery = list(base.get("context_request_recovery", [])) if base else []
-            retained_recovery.extend({"run_id": str(run.pk), "ordinal": part.ordinal, **part.result["context_request_recovery"]}
-                                     for part in run.regions.filter(completed_at__isnull=False).order_by("ordinal")
-                                     if (part.result or {}).get("context_request_recovery"))
-            if result.get("context_request_recovery"):
-                retained_recovery.append({"run_id": str(run.pk), "ordinal": region.ordinal, **result["context_request_recovery"]})
-            if retained_recovery:
-                checkpoint["context_request_recovery"] = list({(item["run_id"], item["ordinal"]): item
-                                                                for item in retained_recovery}.values())
+            for field in ("context_request_recovery", "revision_recovery"):
+                entries = retained_recovery(run, region, result, base, field)
+                if entries:
+                    checkpoint[field] = entries
         with transaction.atomic():
             run = lock_current(run_id, generation)
             region = run.regions.select_for_update().get(pk=region.pk)
@@ -1077,17 +1133,10 @@ def process_run(run_id, generation):
                         {"target": row["target"], "fields": sorted(row["changes"]), "reason": row["reason"],
                          "reading_ids": row["reading_ids"]}
                         for part in run.regions.filter(stage="partition", completed_at__isnull=False) for row in part.result.get("revisions", [])]
-                    recovered = checkpoint.get("context_request_recovery", [])
-                    if recovered:
-                        report["context_request_recovery"] = recovered
-                        report["context_request_recovery_metrics"] = {key: sum(row["metrics"].get(key, 0) for row in recovered)
-                            for key in recovered[0]["metrics"]}
-                        report["limitations"] = list(dict.fromkeys([*report["limitations"],
-                            *(value for row in recovered for value in row["limitations"])]))
-                        if any(row["metrics"]["context_requests_unroutable"] or
-                               row["metrics"]["context_request_invalid_reading_handles"] or
-                               row["metrics"]["context_request_invalid_workspace_handles"] for row in recovered):
-                            report["mapping_coverage_status"] = "requires_review"
+                    include_recovery_report(report, checkpoint, "context_request_recovery", (
+                        "context_requests_unroutable", "context_request_invalid_reading_handles",
+                        "context_request_invalid_workspace_handles"))
+                    include_recovery_report(report, checkpoint, "revision_recovery", ("revision_groups_held",))
                 if "failed_attempts" in run.report:
                     report["failed_attempts"] = run.report["failed_attempts"]
                 run.report = report

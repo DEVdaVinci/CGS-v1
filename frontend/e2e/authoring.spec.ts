@@ -761,6 +761,23 @@ run.report['saved_identity_consolidations'] = [
 run.report['candidate_revisions'] = [
     {'target':'internal-revised-candidate', 'fields':['attributes','requires'], 'reason':'The meaning in internal-revision-reading was clarified.', 'reading_ids':['internal-revision-reading','internal-revision-reading-two']},
 ]
+held_quote = 'Marker 02 is present.'
+held_evidence = quote_anchors(source, 0, len(source_text), held_quote, 'supports')
+held_target = 'internal-recovery-target'
+held_reference = 'internal-recovery-link'
+held_reading = 'internal-recovery-reading'
+held_metrics = {'revision_groups_held':1, 'revision_groups_merged':0}
+run.report['mapping_coverage_status'] = 'requires_review'
+run.report['revision_recovery_metrics'] = held_metrics
+run.report['revision_recovery'] = [{'run_id':str(run.pk), 'ordinal':first_extract.ordinal, 'limitations':[], 'metrics':held_metrics,
+    'diagnostics':[{'status':'held', 'code':'revision_and_substantive_augmentation_overlap', 'prior_title':'Marker 02',
+        'supplied_target':held_target, 'origin_reading_ids':[held_reading], 'evidence_ids':[held_evidence[0]['id']],
+        'reasons':['Reconsider internal-recovery-target using internal-recovery-reading.', 'Preserve the independent addition.'],
+        'revisions':[{'kind':'person', 'reason':'Reconsider internal-recovery-target using internal-recovery-reading.',
+                      'changes':{'description':'Held alternate wording.', 'links':[{'relation':'related_to', 'target':held_reference, 'role':'','qualifier':''}], 'requires':[held_reference]}}],
+        'augmentations':[{'target':held_target, 'kind':'person', 'reading_ids':[held_reading], 'evidence_ids':[held_evidence[0]['id']],
+                          'reason':'Preserve the independent addition.', 'qualifiers':['Held separate qualification.']}],
+        'reference_titles':{held_reference:'Marker 01'}, 'evidence':held_evidence}]}]
 confirmation_quote = 'Marker 24 is present.'
 run.report['existing_confirmations'] = [
     {'target':saved_identity['id'], 'kind':'person', 'reason':'The internal-confirmation-reading refers to the established identity.', 'reading_ids':['internal-confirmation-reading'],
@@ -794,6 +811,27 @@ run.save(update_fields=['state','report'])
   await page.getByText('Candidate revisions (1)', { exact: true }).click()
   await expect(page.getByText('Candidate · Changed fields — attributes, prerequisites · 2 supporting readings · The meaning in referenced reading was clarified.', { exact: false })).toBeVisible()
   await expect(page.getByText(/internal-(combined|held|revised|revision)/)).toHaveCount(0)
+  await expect(page.getByRole('alert').filter({ hasText: 'proposed revisions were held for review' })).toBeVisible()
+  const recovery = page.getByText('Revision recovery · 0 combined · 1 held for review', { exact: true })
+  await recovery.click()
+  await expect(page.getByText('Held revisions and additions remain unapplied.', { exact: false })).toBeVisible()
+  const held = page.getByText('Held revision — Marker 02', { exact: true })
+  await held.click()
+  const heldGroup = held.locator('..')
+  await expect(heldGroup.getByText('Overlapping revision and substantive addition', { exact: true })).toBeVisible()
+  await expect(heldGroup.getByText('Reconsider Marker 02 using referenced reading.', { exact: true })).toBeVisible()
+  await expect(heldGroup.getByText('Held alternate wording.', { exact: true })).toBeVisible()
+  await expect(heldGroup.getByText('Marker 01', { exact: true })).toHaveCount(2)
+  await expect(heldGroup.getByText('Held separate qualification.', { exact: true })).toBeVisible()
+  await expect(heldGroup.getByRole('button')).toHaveCount(0)
+  await heldGroup.getByText('Evidence (1)', { exact: true }).click()
+  await expect(heldGroup.getByText('Review fixture', { exact: true })).toBeVisible()
+  await expect(heldGroup.getByText('Marker 02 is present.', { exact: true })).toBeVisible()
+  await expect(heldGroup.getByRole('link', { name: 'Open original passage' })).toHaveAttribute('href', /\?session=[^&]+&source=[^&]+&start=\d+&end=\d+/)
+  await expect(heldGroup.getByText(/internal-recovery-/)).toHaveCount(0)
+  await heldGroup.screenshot({ path: info.outputPath('held-revision-review.png') })
+  await expect(card('Marker 02')).toContainText('Marker 02 is present.')
+  await expect(card('Marker 02')).not.toContainText('Held alternate wording.')
   const confirmationSummary = page.getByText('Existing record references (1)', { exact: true })
   const confirmations = confirmationSummary.locator('..')
   await confirmationSummary.click()

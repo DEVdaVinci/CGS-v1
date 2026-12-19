@@ -52,6 +52,13 @@ type InterpretationFeedback = {
   reread_reading_ids?: string[]; reread_question?: string
   reread_reason?: 'none' | 'unexamined_extent' | 'recoverable_evidence' | 'new_context'
 }
+type RevisionDiagnostic = {
+  status: 'held' | 'merged'; code: string; prior_title?: string | null; supplied_target?: string
+  reasons: string[]; revisions: { reason: string; kind?: string; changes: { [field: string]: unknown } }[]
+  augmentations: { reason: string; kind?: string; [field: string]: unknown }[]
+  evidence: Evidence[]; reference_titles: { [key: string]: string }
+  origin_reading_ids?: string[]; evidence_ids?: string[]
+}
 type RecordReport = {
   synthesis_transport?: 'schema' | 'packed'
   feedback?: InterpretationFeedback[]
@@ -68,6 +75,8 @@ type RecordReport = {
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
+  revision_recovery?: { run_id: string; ordinal: number; diagnostics: RevisionDiagnostic[]; limitations: string[]; metrics: { [key: string]: number } }[]
+  revision_recovery_metrics?: { revision_groups_merged?: number; revision_groups_held?: number }
   existing_confirmations?: { target: string; kind: string; reason: string; reading_ids: string[]; evidence: Evidence[] }[]
   failed_attempts?: { at: string; code: string; state: string; ordinal?: number; stage?: string; attempt?: number; usage?: { [key: string]: number } }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
@@ -158,6 +167,51 @@ function ExistingRecordReferences({ confirmations, records, sources }: {
         <EvidenceList evidence={item.evidence} sources={sources} hideRawSourceId />
       </li>
     })}</ul>
+  </details>
+}
+
+function RevisionRecoveryDetails({ report, names, sources, sessionId }: {
+  report: RecordReport; names: Map<string, string>; sources: Source[]; sessionId: string
+}) {
+  const groups = (report.revision_recovery || []).flatMap(pass => pass.diagnostics.map(diagnostic => ({ diagnostic, ordinal: pass.ordinal })))
+  if (!groups.length) return null
+  const held = report.revision_recovery_metrics?.revision_groups_held ?? groups.filter(group => group.diagnostic.status === 'held').length
+  const merged = report.revision_recovery_metrics?.revision_groups_merged ?? groups.filter(group => group.diagnostic.status === 'merged').length
+  const codeLabels: { [code: string]: string } = {
+    unknown_or_mismatched_revision_target: 'Earlier target could not be verified', empty_revision_changes: 'No specific revision changes supplied',
+    mismatched_augmentation_kind: 'Different record kinds', revision_and_substantive_augmentation_overlap: 'Overlapping revision and substantive addition',
+    conflicting_revision_changes: 'Conflicting proposed field changes', revision_changes_overlap_with_augmentation_support: 'Revision overlaps supporting evidence',
+    combined_revision_exceeds_contract: 'Combined changes exceed the supported record format', compatible_revision_rows_merged: 'Compatible revisions combined',
+  }
+  return <details><summary>Revision recovery · {merged} combined · {held} held for review</summary>
+    {held > 0 && <p>Held revisions and additions remain unapplied. Inspect the competing changes and their exact evidence before reviewing the corresponding proposals.</p>}
+    {merged > 0 && <p className="muted">Compatible revisions were combined into candidates for regular author review.</p>}
+    {groups.map(({ diagnostic, ordinal }, index) => {
+      const title = diagnostic.prior_title || 'Unresolved earlier candidate'
+      const referenceNames = new Map([...names, ...Object.entries(diagnostic.reference_titles || {})])
+      if (diagnostic.supplied_target) referenceNames.set(diagnostic.supplied_target, title)
+      const reasonLabels: [string, string][] = [...referenceNames, ...(diagnostic.origin_reading_ids || []).map(id => [id, 'referenced reading'] as [string, string]),
+        ...(diagnostic.evidence_ids || []).map(id => [id, 'verified evidence'] as [string, string])]
+      const actions = [
+        ...diagnostic.revisions.map(row => ({ type: 'Proposed revision', kind: row.kind, reason: row.reason, values: row.changes })),
+        ...diagnostic.augmentations.map(row => {
+          const { reason, kind, target, reading_ids, evidence_ids, ...values } = row
+          return { type: 'Proposed addition', kind, reason, values }
+        }),
+      ]
+      const extraReasons = diagnostic.reasons.filter(reason => !actions.some(action => action.reason === reason))
+      return <details key={index} className="authoring-proposal"><summary>{diagnostic.status === 'held' ? 'Held revision' : 'Combined revision'} — {title}</summary>
+        <p><strong>{codeLabels[diagnostic.code] || diagnostic.code.replaceAll('_', ' ')}</strong> · Region {ordinal + 1}</p>
+        {extraReasons.map((reason, i) => <p key={i}>{reportReason(reason, [...reasonLabels])}</p>)}
+        <ol>{actions.map((action, i) => <li key={i}><strong>{action.type}{action.kind && ` · ${action.kind.replaceAll('_', ' ')}`}</strong>
+          <p>{reportReason(action.reason, [...reasonLabels])}</p>
+          {Object.keys(action.values).length ? <PublicationValues value={Object.fromEntries(Object.entries(action.values)
+            .map(([field, value]) => [field === 'requires' ? 'prerequisites' : field, value]))} names={referenceNames} /> :
+            <p className="muted">Additional support without a proposed field change.</p>}
+        </li>)}</ol>
+        <EvidenceList evidence={diagnostic.evidence} sources={sources} sourceSessionId={sessionId} hideRawSourceId />
+      </details>
+    })}
   </details>
 }
 
@@ -1371,7 +1425,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               })}>Cancel</button>}</div>
               {run.state === 'complete' && <>
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
-                {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions could not be fully routed to verified context. Review the recorded limitations before approving affected material.</p>}
+                {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions remain unresolved or proposed revisions were held for review. Inspect the recorded limitations and evidence before approving affected material.</p>}
                 {['reported_checked', 'checked'].includes(run.report.coverage_status || '') &&
                   Boolean(run.report.unresolved?.length || run.report.limitations?.length || run.report.unmapped_readings?.length ||
                     run.report.remaining_context_requests?.length ||
@@ -1389,6 +1443,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                       {attempt.at && ` · ${new Date(attempt.at).toLocaleString()}`}</li>)}</ul></details> :
                     <p className="muted">No failed attempts recorded.</p>) : <p className="muted">Failed-attempt detail is unavailable for this analysis.</p>}
                   <CandidateChanges report={run.report} records={detail.records} candidates={candidateNames} />
+                  <RevisionRecoveryDetails report={run.report} names={names} sources={detail.sources} sessionId={detail.session.id} />
                   {run.report.existing_confirmations && run.report.existing_confirmations.length > 0 &&
                     <ExistingRecordReferences confirmations={run.report.existing_confirmations} records={detail.records} sources={detail.sources} />}
                   {run.report.audit_scope && run.report.audit_scope.length > 0 && <details><summary>Independent audit windows</summary><ul>

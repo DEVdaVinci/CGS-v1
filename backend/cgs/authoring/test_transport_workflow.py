@@ -4,6 +4,8 @@ from unittest.mock import patch
 from django.test import TestCase, override_settings
 
 from . import analysis, test_workflow
+from .candidate_references import CandidateReferences
+from .models import AuthoringRun
 from .compact_transport import (
     PROMPT_SCHEMA_INSTRUCTIONS, TRANSPORT_ROW_INSTRUCTIONS,
     expand_prompt_schema, pack_output, transport_output_schema,
@@ -63,7 +65,12 @@ class TransportWorkflowTests(TestCase):
                     self.assertIn("id", context["readings"][0])
                     self.assertNotIn("key", context["readings"][0])
                 context = unpack_partition_context(context)
-            requests[-1]["decoded"] = context
+            if packed and stage in ("partition", "reconcile"):
+                current = AuthoringRun.objects.get(pk=run_id)
+                references = CandidateReferences(analysis.fold_partition_records(analysis.current_parts(current)))
+                requests[-1]["decoded"] = references.decode_context(context)
+            else:
+                requests[-1]["decoded"] = context
             response, usage = self.synthetic_model(token, name, instructions, json.dumps(context), **kwargs)
             if packed:
                 output = json.loads(response)

@@ -213,6 +213,50 @@ class AuthoringWorkflowTests(TestCase):
         self.assertTrue(any("An additional comparison is uncertain." in value for value in run.report["limitations"]))
         self.assertFalse(run.report.get("remaining_context_requests"))
 
+    def test_conflicting_revision_group_is_held_without_repeating_independent_partition(self):
+        session, source = self.session(self.world_id)
+        injected = False
+
+        def model(token, name, instructions, data, **kwargs):
+            nonlocal injected
+            response, usage = self.synthetic_model(token, name, instructions, data, **kwargs)
+            submitted = json.loads(data)
+            earlier = self.earlier_rows(submitted)
+            event = next((row for row in earlier if row["kind"] == "event"), None)
+            detailed = [row for row in submitted.get("readings", []) if row["kind"] == "event"]
+            if event and detailed and not injected and "earlier_proposals" in submitted:
+                injected = True
+                output = json.loads(response)
+                origin = [row["key"] for row in detailed]
+                output["revisions"] = [{"target": event["key"], "kind": "event", "reading_ids": origin,
+                    "reason": reason, "changes": {"description": proposed}}
+                    for reason, proposed in (("Possible change A", "Proposed alternative A."),
+                                             ("Possible change B", "Proposed alternative B."))]
+                response = json.dumps(output)
+            return response, usage
+
+        def split(readings, source_manifest, **kwargs):
+            middle = len(readings) // 2
+            return [(0, middle), (middle, len(readings))]
+
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=split):
+            run = self.complete(self.start(session, source), model)
+        self.assertTrue(injected)
+        self.assertTrue(all(row.attempts == 1 for row in run.regions.filter(stage="partition")))
+        original = run.proposals.get(kind="event", payload__commitment="asserted")
+        self.assertEqual(original.payload["description"], "Ada visits Jo.")
+        self.assertTrue(run.proposals.filter(kind="scene", payload__commitment="asserted").exists())
+        self.assertEqual(run.report["mapping_coverage_status"], "requires_review")
+        self.assertEqual(run.report["revision_recovery_metrics"]["revision_groups_held"], 1)
+        held = run.report["revision_recovery"][0]["diagnostics"][0]
+        self.assertEqual(held["prior_title"], "Visit")
+        self.assertEqual(held["status"], "held")
+        self.assertTrue({"Possible change A", "Possible change B"} <= set(held["reasons"]))
+        self.assertEqual({row["changes"]["description"] for row in held["revisions"]},
+                         {"Proposed alternative A.", "Proposed alternative B."})
+        self.assertTrue(held["origin_reading_ids"])
+        self.assertTrue(held["evidence"] and all(anchor["quote"] == "Ada visits Jo." for anchor in held["evidence"]))
+
     def test_dependent_save_retry_and_later_edit(self):
         session, source = self.session(self.world_id)
         run = self.complete(self.start(session, source))
