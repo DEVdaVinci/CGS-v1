@@ -25,7 +25,11 @@
 
 ## GitHub delivery
 
-After each coding sprint, review the changed files, commit the sprint with a detailed message, and push the feature branch to the configured GitHub origin. Include the implemented behavior, relevant design decisions, and verification results in the commit message. Check that the remote branch points to the commit and report the branch and commit ID. Report any open or unverified milestone checks with the sprint result.
+Use `codex` as the ongoing development branch, tracking `origin/codex`. Before starting work, check the current branch and synchronize it with that remote branch while preserving the owner's local edits. Obtain the owner's approval before using a different development branch. Leave `main` untouched unless the owner explicitly changes that instruction.
+
+The repository is public. Keep the owner's local-only documents, transcripts, handoff bundles, and private source materials local. Review the working diff and stage only the files authorized for publication, including when a private document has a tracked public version.
+
+After each coding sprint, review the changed files, commit the sprint with a detailed message, and push `codex` to the configured GitHub origin. Include the implemented behavior, relevant design decisions, and verification results in the commit message. Check that the remote branch points to the commit and report the branch and commit ID. Report any open or unverified milestone checks with the sprint result.
 
 ## Wiki design and implementation
 
