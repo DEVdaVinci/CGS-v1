@@ -156,6 +156,8 @@ legacy=legacy_polarity, reread=prior_recheck. Other field names are unchanged.
 For reading and record rows, omitted optional fields mean the ordinary documented empty or
 unknown defaults. An optional _missing list records fields that were absent in a stored row;
 _extra contains unchanged extension fields if present. Neither is needed for ordinary output.
+Reconciliation proposals use the same compact record rows; their _extra contains the
+existing abbreviation indicators and support origins.
 Links are [relation,target,role,qualifier]; trailing role and qualifier default to empty strings.
 Time is [domain,description,lower,upper,exact]; trailing defaults are unknown, empty string,
 null, null, null respectively. An empty time tuple is fully unknown.
@@ -431,6 +433,8 @@ def pack_partition_context(context):
         earlier = result["earlier_proposals"]
         earlier["index"] = pack_global_index(earlier["index"], encode_handles=False)
         earlier["details"] = [pack_record(row) for row in earlier["details"]]
+    if "proposals" in result:
+        result["proposals"] = [pack_record(row) for row in result["proposals"]]
     return result
 
 
@@ -446,6 +450,8 @@ def unpack_partition_context(context):
         earlier = result["earlier_proposals"]
         earlier["index"] = unpack_global_index(earlier["index"])
         earlier["details"] = [unpack_record(row) for row in earlier["details"]]
+    if "proposals" in result:
+        result["proposals"] = [unpack_record(row) for row in result["proposals"]]
     return result
 
 

@@ -1,15 +1,17 @@
 from copy import deepcopy
+import json
 import unittest
 
 from jsonschema import Draft202012Validator
 
 from . import contracts
+from .candidate_references import CandidateReferences
 from .compact_output import compact_content_schema, expand_reading, expand_record
 from .compact import compact_reading_batch, plan_compact_batches
 from .compact_transport import (compact_prompt_schema, expand_prompt_schema, pack_global_index, unpack_global_index,
                                 pack_reading, unpack_reading, pack_record, unpack_record, pack_augmentation, unpack_augmentation,
                                 pack_revision, unpack_revision, pack_output, unpack_output, pack_partition_context,
-                                unpack_partition_context, transport_output_schema)
+                                unpack_partition_context, transport_output_schema, mapping_request)
 
 
 def with_compact_rows(schema, field, properties):
@@ -184,3 +186,42 @@ class GlobalTransportTests(unittest.TestCase):
                                                     "rows": [["P1", "person", "Character", "asserted", "", [["mentions", "P2"]], ["P2"], "G"]]},
                                          "details": [record()], "omitted_detail_count": 0}, "previous_feedback": {"unmodified": True}}
         self.assertEqual(unpack_partition_context(pack_partition_context(context)), context)
+
+    def test_reconciliation_context_uses_existing_record_codec_and_preserves_aliases_and_extensions(self):
+        saved = "55410fe3-ecce-4da8-93df-cc239cefa3dc"
+        first = {**record(), "key": "long-first-partition:candidate", "description": "Exact abbreviated meaning",
+                 "operation": "update", "target": saved, "reading_ids": ["R1", "R2"], "evidence_ids": ["E1", "E2"],
+                 "attributes": [attribute("Active", "boolean", False, "denied"), attribute("Count", "decimal", "0", "affirmed")],
+                 "links": [{"relation": "qualifies", "target": "long-second-partition:candidate", "role": "", "qualifier": "Condition"},
+                           {"relation": "related_to", "target": saved, "role": "", "qualifier": ""}],
+                 "requires": ["long-second-partition:candidate"], "description_abbreviated": True,
+                 "reason_abbreviated": False, "support_origins": ["S1", "S2"]}
+        second = {**record(), "key": "long-second-partition:candidate", "description_abbreviated": False,
+                  "reason_abbreviated": True, "support_origins": ["S3"]}
+        second.pop("attributes")
+        context = {"proposals": [first, second], "incremental_scope": {"active": True, "affected_targets": [first["key"]]},
+                   "permitted_context": {"records": [{"id": saved, "title": "Unchanged saved material"}]}}
+        original = deepcopy(context)
+        references = CandidateReferences(context["proposals"])
+        aliased = references.encode_context(context)
+        packed = pack_partition_context(aliased)
+        self.assertEqual(packed["proposals"], [pack_record(row) for row in aliased["proposals"]])
+        self.assertEqual(packed["proposals"][0]["id"], "P1")
+        self.assertEqual(packed["proposals"][0]["links"][0][1], "P2")
+        self.assertEqual(packed["proposals"][0]["req"], ["P2"])
+        self.assertEqual(packed["proposals"][0]["target"], saved)
+        self.assertEqual(packed["proposals"][0]["attrs"][0][2], False)
+        self.assertEqual(packed["proposals"][0]["_extra"], {"description_abbreviated": True,
+            "reason_abbreviated": False, "support_origins": ["S1", "S2"]})
+        self.assertEqual(packed["proposals"][1]["_missing"], ["attrs"])
+        self.assertEqual(unpack_partition_context(packed), aliased)
+        self.assertEqual(references.decode_context(unpack_partition_context(packed)), original)
+        self.assertEqual(context, original)
+        self.assertLess(len(contracts.canonical(packed)), len(contracts.canonical(aliased)))
+        for mode in ("standard", "schema"):
+            _, transmitted = mapping_request("Audit the proposals. ", contracts.RECONCILIATION_V5, context, mode)
+            self.assertEqual(json.loads(transmitted), original)
+        instructions, transmitted = mapping_request("Audit the proposals. ", contracts.RECONCILIATION_V5, aliased, "packed")
+        self.assertIn("Reconciliation proposals use the same compact record rows", instructions)
+        self.assertEqual(json.loads(transmitted), packed)
+        self.assertEqual(references.decode_context(unpack_partition_context(json.loads(transmitted))), original)
