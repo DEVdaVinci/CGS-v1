@@ -1068,3 +1068,38 @@ retained two historical grant cases for review. The encrypted archives
 and separate profile-protected recovery key remain local. The complete
 evidence, exact run scopes and 25-finding disposition are recorded in
 the owner's local W2 qualification report.
+
+## Repository consolidation · 18 December 2026
+
+The integration commit `421936f` joins the previous GitHub `codex`
+branch (`55e6be0`), the qualified W2 remediation history
+(`bb38659`), and the separately delivered Playwright relay
+(`1beae16`). All six other development-branch tips are ancestors.
+The integration has no application or migration difference against
+the previously qualified `3eae072` runtime. The source-only design
+assessment and other owner-local material stayed in the original
+checkout.
+
+The merged frontend and Docker image built successfully. The
+`index-Dua1ZZcx.js` SHA-256 was
+`53553D623E1C3C56126E7B1A0E678E6793CDD9B7BC35D5B8A97F3424345FCD9B`,
+matching the prior qualification. The isolated PostgreSQL fixture
+migrated through 0085, passed Django's system check, and reported
+zero retired runtime sessions.
+
+Eight focused Django cases from world names and missing history and
+named-position knowledge passed with their test-owned role settings.
+The initial invocation inherited production writer flags and was
+rejected by the runtime fence. The six Chrome cases from world and
+Wiki search and the world library passed across two runs. The first
+run passed five and reached second-account navigation before the
+remaining case's 30-second timeout. That case passed on retry with
+a 90-second limit. The internal Docker network had no published port,
+so Playwright owned the localhost relay on 127.0.0.1:8187 (node PIDs
+53380 and 47796 for the two runs). These runs used new synthetic
+accounts and disposable database and media volumes.
+
+This check establishes the integrated branch and the exercised
+workflows. The final W2 qualification remains recorded above.
+Installed operation, outstanding milestone checks, and future
+automatic authoring implementation retain their existing status.
