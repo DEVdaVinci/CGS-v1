@@ -205,6 +205,26 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(candidate.decision, "reject")
         self.assertIn(str(proposal.pk), second.report["retained_rejections"])
 
+    def test_explicit_reuse_skips_checked_source_reads_and_preserves_provenance(self):
+        session, source = self.session(self.world_id)
+        first = self.complete(self.start(session, source))
+        clarification = self.post(f"/sessions/{session}/sources", {"label": "Clarification", "kind": "clarification",
+                                                                    "text": "Ada visits Jo. A scene depicts the visit."})
+        self.assertEqual(clarification.status_code, 201)
+        body = {"connection_id": str(self.connection.pk), "model": "test-model", "method": "selective",
+                "source_ids": [source, clarification.data["id"]], "allow_provider": True,
+                "include_workspace": True, "include_wiki": True, "reuse_completed_reads": True}
+        submitted = self.post(f"/sessions/{session}/runs", body)
+        self.assertEqual(submitted.status_code, 202, submitted.data)
+        second = AuthoringRun.objects.get(pk=submitted.data["run_id"])
+        reused = list(second.regions.filter(completed_at__isnull=False))
+        self.assertEqual(len(reused), 2)
+        self.assertEqual({str(row.source_id) for row in reused}, {source})
+        self.assertTrue(all(row.result["reused_from"]["run_id"] == str(first.pk) and row.attempts == 0 and not row.usage for row in reused))
+        second = self.complete(second.id)
+        self.assertEqual(sum(bool(row["reused_from"]) for row in second.report["regions"]), 2)
+        self.assertEqual(second.proposals.count(), 2)
+
     def test_long_source_partitions_reconcile_without_losing_occurrences(self):
         session, _ = self.session(self.world_id)
         text = "\n".join(f"Observation-{i:03d} occurred. " + "Context filler. " * 65 for i in range(60))

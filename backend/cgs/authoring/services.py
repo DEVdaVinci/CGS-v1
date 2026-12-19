@@ -292,6 +292,9 @@ def start_run(owner, session_id, key, data):
         raise invalid("Choose an interpretation method.")
     if data.get("allow_provider") is not True:
         raise invalid("Confirm the selected material may be processed by the connected model.")
+    reuse = data.get("reuse_completed_reads", False)
+    if type(reuse) is not bool:
+        raise invalid("Choose whether to reuse previous checked source readings.")
     source_ids = data.get("source_ids")
     if not isinstance(source_ids, list) or len(source_ids) != len(set(map(str, source_ids))) or not source_ids:
         raise invalid("Select the source material.")
@@ -312,6 +315,16 @@ def start_run(owner, session_id, key, data):
         if model not in {m["id"] for m in connection.catalog}:
             raise invalid("Select a model from your connected account.")
         context = permitted_context(workspace, data.get("include_wiki") is True, data.get("include_workspace") is True)
+        from .analysis import source_read_basis
+        read_basis = source_read_basis()
+        reusable = {}
+        if reuse:
+            previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
+                run__report__read_basis=read_basis, source_id__in=[s.pk for s in sources],
+                stage__in=["extract", "audit"], completed_at__isnull=False).order_by("-completed_at")
+            for region in previous:
+                if region.result and region.result.get("coverage") == "checked" and not region.result.get("limits"):
+                    reusable.setdefault((region.source_id, region.start, region.end, region.stage), region)
         if data.get("include_wiki") is True and session.focus:
             candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
             if candidate:
@@ -322,15 +335,21 @@ def start_run(owner, session_id, key, data):
             method=method, source_revision=session.revision, workspace_revision=workspace.revision,
             wiki_revision=wiki_revision(workspace.world_id),
             authority=authority(owner.pk, workspace.world_id, capability={"delegate_draft", "read_source"}),
-            source_ids=[str(s.id) for s in sources], context=context)
+            source_ids=[str(s.id) for s in sources], context=context,
+            report={"read_basis": read_basis, "reuse_requested": reuse})
         ordinal = 0
         regions = []
         for source in sources:
             for start, end in region_spans(source.text):
-                regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage="extract"))
-                ordinal += 1
-                regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage="audit"))
-                ordinal += 1
+                for stage in ("extract", "audit"):
+                    prior = reusable.get((source.pk, start, end, stage))
+                    reused = {}
+                    if prior:
+                        from django.utils import timezone
+                        origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
+                        reused = {"result": {**prior.result, "reused_from": origin}, "completed_at": timezone.now()}
+                    regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
+                    ordinal += 1
         if method == "staged":
             regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="interpret"))
             ordinal += 1

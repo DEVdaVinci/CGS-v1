@@ -96,7 +96,7 @@ class SourceDownloadView(CgsView):
 class RunsView(CgsView):
     def post(self, request, session_id):
         data = require_object(request.data, {"connection_id", "model", "method", "source_ids",
-                                             "allow_provider", "include_workspace", "include_wiki"})
+                                             "allow_provider", "include_workspace", "include_wiki", "reuse_completed_reads"})
         return Response(start_run(request.user, session_id, key(request), data), status=202)
 
 

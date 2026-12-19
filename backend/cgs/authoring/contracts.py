@@ -68,12 +68,12 @@ EXTRACT = obj({"readings": array(READING, 250), "unresolved": array(string(2000)
 FEEDBACK = obj({"route": {"enum": ["P3→P1", "P4→P2", "P5→P3", "P6→P4"]},
                 "trigger": string(1200), "reading_ids": array(string(80), 40),
                 "resolution": string(2000)})
-SYNTH_FIELDS = {"key": string(80), **CONTENT, "evidence_ids": array(string(80), 100),
+SYNTH_FIELDS = {"key": string(80), **CONTENT, "evidence_ids": array(string(80), 5000),
                     "reading_ids": array(string(80), 100),
                     "operation": {"enum": ["create", "update"]}, "target": string(80, empty=True),
                     "group": string(80, empty=True), "requires": array(string(80), 100),
                     "canonical_ref": string(80, empty=True)}
-SYNTH_RECORD = obj(SYNTH_FIELDS, required=[key for key in SYNTH_FIELDS if key not in ("canonical_ref", "attributes")])
+SYNTH_RECORD = obj(SYNTH_FIELDS, required=[key for key in SYNTH_FIELDS if key not in ("canonical_ref", "attributes", "evidence_ids")])
 SYNTHESIS = obj({"records": array(SYNTH_RECORD, 1000), "feedback": array(FEEDBACK, 1500),
                  "unresolved": array(string(2000), 1500), "limitations": array(string(1500), 800)})
 RECONCILIATION_FIELDS = {
@@ -307,6 +307,21 @@ def validate_graph(records):
             raise ContractError("cyclic_draft_order_or_containment")
 
 
+def record_evidence_ids(record, reading_map, error_code):
+    if not record["reading_ids"] or set(record["reading_ids"]) - reading_map.keys():
+        raise ContractError(error_code)
+    allowed = set().union(*(reading_map[key] for key in record["reading_ids"]))
+    cited = set(record.get("evidence_ids", []))
+    # Inherit every original anchor when the model selects grounded readings
+    # without narrowing their evidence. An explicit subset must still ground
+    # every claimed reading and may never include an unrelated anchor.
+    if not cited:
+        cited = allowed
+    if not cited or len(cited) > 5000 or cited - allowed or any(not cited & reading_map[key] for key in record["reading_ids"]):
+        raise ContractError(error_code)
+    return sorted(cited)
+
+
 def grounded_synthesis(run, output, readings, existing, catalog=()):
     value = decode(SYNTHESIS, output)
     evidence = {e["id"]: e for reading in readings for e in reading["evidence"]}
@@ -345,12 +360,7 @@ def grounded_synthesis(run, output, readings, existing, catalog=()):
         targets.add(target)
     result, covered = [], set()
     for record in value["records"]:
-        if not record["reading_ids"] or not record["evidence_ids"] or set(record["reading_ids"]) - reading_map.keys():
-            raise ContractError("unverified_synthesis_support")
-        allowed = set().union(*(reading_map[i] for i in record["reading_ids"]))
-        cited = set(record["evidence_ids"])
-        if cited - allowed or any(not cited & reading_map[i] for i in record["reading_ids"]):
-            raise ContractError("unverified_synthesis_support")
+        cited = record_evidence_ids(record, reading_map, "unverified_synthesis_support")
         covered.update(record["reading_ids"])
         payload = content_from(record)
         dependencies = set()
@@ -374,7 +384,8 @@ def grounded_synthesis(run, output, readings, existing, catalog=()):
         prior = known.get(record_id)
         canonical_ref = record.get("canonical_ref") or (prior or {}).get("canonical_id")
         canonical_kind = wiki[canonical_ref]["record_type"] if canonical_ref in wiki else (prior or {}).get("canonical_kind", "")
-        anchors = [evidence[i] for i in dict.fromkeys(record["evidence_ids"])]
+        selected_evidence = set(cited)
+        anchors = [anchor for identifier, anchor in evidence.items() if identifier in selected_evidence]
         result.append({"record_id": record_id, "kind": record["kind"], "payload": payload,
                        "original": payload, "evidence": anchors, "dependencies": sorted(dependencies),
                        "explicit_dependencies": sorted(explicit_dependencies),
@@ -425,12 +436,9 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
         wiki = {r["id"]: r for r in catalog}
         for record in value["records"]:
             content_from(record)
-            if not record["reading_ids"] or not record["evidence_ids"] or set(record["reading_ids"]) - reading_map.keys():
-                raise ContractError("invalid_partition_support")
-            allowed = set().union(*(reading_map[rid] for rid in record["reading_ids"]))
-            cited = set(record["evidence_ids"])
-            if cited - allowed or any(not cited & reading_map[rid] for rid in record["reading_ids"]):
-                raise ContractError("invalid_partition_support")
+            if not record["reading_ids"] or set(record["reading_ids"]) - reading_map.keys():
+                raise ContractError("invalid_partition_reading")
+            record["evidence_ids"] = record_evidence_ids(record, reading_map, "invalid_partition_evidence")
             if {l["target"] for l in record["links"]} - (key_map.keys() | prior_keys | saved.keys()):
                 raise ContractError("invalid_partition_reference")
             if set(record["requires"]) - (key_map.keys() | prior_keys):

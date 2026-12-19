@@ -83,6 +83,10 @@ class InterpretationContractTests(SimpleTestCase):
         proposals, _ = grounded_synthesis(run, json.dumps(result), readings, [])
         self.assertEqual(proposals[0]["payload"]["links"][0]["target"], proposals[1]["record_id"])
         self.assertEqual(proposals[0]["dependencies"], [proposals[1]["record_id"]])
+        left["evidence_ids"] = []
+        inherited, _ = grounded_synthesis(run, json.dumps(result), readings, [])
+        self.assertEqual(inherited[0]["evidence"], a["evidence"])
+        left["evidence_ids"] = [a["evidence"][0]["id"]]
         left["reading_ids"] = [a["key"], b["key"]]
         with self.assertRaises(ContractError):
             grounded_synthesis(run, json.dumps(result), readings, [])

@@ -37,7 +37,7 @@ type RecordReport = {
   feedback?: { route: string; trigger: string; resolution: string }[]
   unresolved?: string[]; limitations?: string[]; unmapped_readings?: string[]
   coverage_status?: string
-  regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number })[]
+  regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
 type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
 
@@ -426,6 +426,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [method, setMethod] = useState('selective')
   const [includeWorkspace, setIncludeWorkspace] = useState(true)
   const [includeWiki, setIncludeWiki] = useState(false)
+  const [reuseReads, setReuseReads] = useState(false)
   const [allow, setAllow] = useState(false)
   const [tab, setTab] = useState<'review' | 'source' | 'saved'>('source')
   const [filter, setFilter] = useState('')
@@ -465,7 +466,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   }, [reloadConnections, report])
   useEffect(() => {
     setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false)
-    setPublishSelected([]); setPublication(undefined); setReuseSelected([])
+    setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false)
     if (!sessionId) return
     let active = true
     void request<SessionDetail>(ROOT + '/sessions/' + sessionId).then(value => {
@@ -612,10 +613,11 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option></select></label>
             <label className="authoring-check"><input type="checkbox" checked={includeWorkspace} onChange={e => { setIncludeWorkspace(e.target.checked); setAllow(false) }} />Include current saved authoring records as comparison context</label>
             <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { setIncludeWiki(e.target.checked); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
+            {detail.runs.length > 0 && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse checked readings of unchanged source regions with the same model and method</label>}
             <label className="authoring-check"><input type="checkbox" checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
             <button className="button primary" disabled={busy || !allow || !model || !selectedSources.length} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
-                { connection_id: connectionId, model, method, source_ids: selectedSources, allow_provider: true, include_workspace: includeWorkspace, include_wiki: includeWiki }, crypto.randomUUID())
+                { connection_id: connectionId, model, method, source_ids: selectedSources, allow_provider: true, include_workspace: includeWorkspace, include_wiki: includeWiki, reuse_completed_reads: reuseReads }, crypto.randomUUID())
               setRunId(value.run_id); setAllow(false); setTab('review'); await reloadSession(sessionId)
             })}>Analyze selected sources</button>
           </section>}
@@ -638,7 +640,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   {[...(run.report.limitations || []), ...(run.report.unresolved || [])].map((s, i) => <p key={i}>{s}</p>)}
                   {(run.report.feedback || []).map((f, i) => <p key={i}><strong>{f.route}</strong> {f.trigger} — {f.resolution}</p>)}
                   {(run.report.regions || []).map((r, i) =>
-                    <p key={i}>{detail.sources.find(s => s.id === r.source_id)?.label || r.source_id} · Characters {r.start}–{r.end} · {r.stage} · {r.coverage} · {r.reading_count ?? 'unrecorded'} readings {r.limits.length || r.unresolved.length ? ' · ' + [...r.limits, ...r.unresolved].join(' · ') : ''}</p>)}
+                    <p key={i}>{detail.sources.find(s => s.id === r.source_id)?.label || r.source_id} · Characters {r.start}–{r.end} · {r.stage} · {r.coverage} · {r.reading_count ?? 'unrecorded'} readings {r.reused_from && ' · Reused verified reading'} {r.limits.length || r.unresolved.length ? ' · ' + [...r.limits, ...r.unresolved].join(' · ') : ''}</p>)}
                   {(run.report.unmapped_readings || []).length > 0 && <p>{run.report.unmapped_readings?.length} unresolved destination assignments retained for review.</p>}
                 </details>
                 <div className="authoring-heading"><h3>{proposals.length} proposals · {selected.length} selected</h3>
