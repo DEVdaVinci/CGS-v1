@@ -59,6 +59,7 @@ type RecordReport = {
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
+  existing_confirmations?: { target: string; kind: string; reason: string; reading_ids: string[]; evidence: Evidence[] }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
 type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
@@ -132,6 +133,22 @@ function CandidateChanges({ report, records, candidates }: { report: RecordRepor
       })}</ul>
     </details>}
   </>
+}
+
+function ExistingRecordReferences({ confirmations, records, sources }: {
+  confirmations: NonNullable<RecordReport['existing_confirmations']>; records: Record[]; sources: Source[]
+}) {
+  const savedNames = new Map(records.map(record => [record.id, record.payload.title]))
+  return <details><summary>Existing record references ({confirmations.length})</summary>
+    <p className="muted">These grounded references remain interpretation evidence for existing saved records.</p>
+    <ul>{confirmations.map((item, index) => {
+      const title = savedNames.get(item.target) || 'Saved record'
+      return <li key={index}><strong>{title}</strong> · {item.kind.replaceAll('_', ' ')}
+        <p>{reportReason(item.reason, [[item.target, title], ...item.reading_ids.map(id => [id, 'referenced reading'] as [string, string])])}</p>
+        <EvidenceList evidence={item.evidence} sources={sources} hideRawSourceId />
+      </li>
+    })}</ul>
+  </details>
 }
 
 const reviewPageSize = 12
@@ -316,9 +333,10 @@ function ContentFields({ value, setValue, names }: { value: Content; setValue: (
   </div>
 }
 
-function EvidenceList({ evidence, sources }: { evidence: Evidence[]; sources: Source[] }) {
+function EvidenceList({ evidence, sources, hideRawSourceId = false }: { evidence: Evidence[]; sources: Source[]; hideRawSourceId?: boolean }) {
   return <details><summary>Evidence ({evidence.length})</summary>{evidence.map((item, i) =>
-    <blockquote key={i}><strong>{sources.find(s => s.id === item.source_id)?.label || item.source_label || item.source_id || 'Author action'}</strong>
+    <blockquote key={i}><strong>{sources.find(s => s.id === item.source_id)?.label || item.source_label ||
+      (item.source_id ? (hideRawSourceId ? 'Source passage' : item.source_id) : 'Author action')}</strong>
       {' · ' + item.relation}{item.start !== undefined && <span className="muted"> · Characters {item.start}–{item.end}</span>}
       {item.quote && <p>{item.quote}</p>}{item.source_session_id && item.source_id && <a href={'/authoring/?session=' + item.source_session_id + '&source=' + item.source_id + '&start=' + (item.start ?? '') + '&end=' + (item.end ?? '')}>Open original passage</a>}</blockquote>)}</details>
 }
@@ -830,6 +848,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
                   <CandidateChanges report={run.report} records={detail.records} candidates={candidateNames} />
+                  {run.report.existing_confirmations && run.report.existing_confirmations.length > 0 &&
+                    <ExistingRecordReferences confirmations={run.report.existing_confirmations} records={detail.records} sources={detail.sources} />}
                   {run.report.audit_scope && run.report.audit_scope.length > 0 && <details><summary>Independent audit windows</summary><ul>
                     {run.report.audit_scope.map(window => {
                       const region = run.regions.find(r => r.ordinal === window.extract_ordinal)

@@ -51,7 +51,8 @@ def followup_scope(readings, baseline, *, challenged_ids=(), broad_region_ids=()
     baseline_ids = set((baseline or {}).get("reading_ids", []))
     base_records = (baseline or {}).get("records", [])
     records = {record["key"]: record for record in base_records}
-    if (not baseline_ids or not baseline_ids <= by_id.keys() or not records or len(records) != len(base_records) or
+    if (not baseline_ids or not baseline_ids <= by_id.keys() or (not records and not (baseline or {}).get("confirmations")) or
+            len(records) != len(base_records) or
             any(not record.get("reading_ids") or not set(record["reading_ids"]) <= baseline_ids or
                 not set(record.get("requires", [])) <= records.keys() for record in records.values())):
         return _full(by_id, "baseline_source_or_candidates_unavailable")

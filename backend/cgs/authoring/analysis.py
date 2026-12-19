@@ -11,9 +11,9 @@ from . import provider
 from .contracts import (
     ContractError, EXTRACT, SYNTHESIS, PARTITION_SYNTHESIS, RECONCILIATION, INTERMEDIATE,
     SYNTHESIS_V4, PARTITION_SYNTHESIS_V4, RECONCILIATION_V4, INTERMEDIATE_V4,
-    PARTITION_SYNTHESIS_V5, RECONCILIATION_V5, READING_FIELDS, SYNTH_FIELDS, CONTEXT_REQUEST, array,
+    PARTITION_SYNTHESIS_V5, RECONCILIATION_V5, READING_FIELDS, SYNTH_FIELDS, CONTEXT_REQUEST, CONFIRMATION, array,
     canonical, decode, grounded_region, grounded_synthesis, partition_synthesis, fold_partition_records,
-    reconcile_partitions, validate_feedback_actions, record_evidence_ids,
+    reconcile_partitions, validate_feedback_actions, record_evidence_ids, validate_confirmations,
 )
 from .models import AuthoringConnection, AuthoringProposal, AuthoringRegion, AuthoringRun
 from .services import current_run_basis, rejection_signature, rejection_targets, context_signature
@@ -34,8 +34,16 @@ def with_compact_rows(schema, field, properties):
 
 EXTRACT_V5 = with_compact_rows(EXTRACT, "readings", READING_FIELDS)
 SYNTHESIS_V5 = with_compact_rows({**SYNTHESIS_V4, "properties": {**SYNTHESIS_V4["properties"],
-    "context_requests": array(CONTEXT_REQUEST, 100)}}, "records", SYNTH_FIELDS)
+    "context_requests": array(CONTEXT_REQUEST, 100), "confirmations": array(CONFIRMATION, 1000)}}, "records", SYNTH_FIELDS)
 COMPACT_PARTITION_V5 = with_compact_rows(PARTITION_SYNTHESIS_V5, "records", SYNTH_FIELDS)
+EXISTING_IDENTITY_INSTRUCTIONS = ("A selected source may explicitly correct a current saved field, name, relationship or assertion. "
+    "When it does, propose an update to the exact existing record ID, retain unrelated approved values, and represent "
+    "the earlier value as historical or superseded only when supported. Never create a second record for the same identity. "
+    "For a grounded reading that merely refers to or corroborates an existing saved record without an independently material change, "
+    "supply a confirmation with its exact target, matching kind, supported reading handles and reason; it creates no edit. "
+    "New events, roles, responsibilities or relationships can remain distinct proposals linked to that existing record. "
+    "Use confirmations for known identity readings alongside any separately mapped new meanings. "
+    "Do not use a confirmation to hide an unmodeled new assertion or to infer identity from resemblance alone.\n")
 REVISION_INSTRUCTIONS = ("Use revisions for evidence-supported changes to exact earlier candidate keys. "
                          "Supply only changed fields and supporting detailed readings. Preserve unaffected meaning, "
                          "including earlier evidence and dependencies. Distinguish historical, superseded and current assertions. "
@@ -333,7 +341,7 @@ def current_parts(run):
         if not base:
             raise ContractError("missing_candidate_checkpoint")
         parts.insert(0, {"records": base["records"], "feedback": [], "unresolved": base["unresolved"],
-                         "limitations": base["limitations"]})
+                         "limitations": base["limitations"], "confirmations": base.get("confirmations", [])})
     return parts
 
 
@@ -406,7 +414,7 @@ def translate_reading_result(result, reading_keys, evidence_ids):
     if "records" in result:
         translated["records"] = [{**row, "reading_ids": remap(row["reading_ids"], reading_keys),
                                   "evidence_ids": remap(row.get("evidence_ids", []), evidence_ids)} for row in result["records"]]
-    for field in ("augmentations", "revisions"):
+    for field in ("augmentations", "revisions", "confirmations"):
         if field in result:
             translated[field] = [{**row, "reading_ids": remap(row["reading_ids"], reading_keys),
                                   "evidence_ids": remap(row.get("evidence_ids", []), evidence_ids)} for row in result[field]]
@@ -471,7 +479,8 @@ def region_request(region, run):
                 feedback_instructions + canonical(INTERMEDIATE_V4 if targeted_feedback else INTERMEDIATE),
                 canonical({"readings": compact_readings(readings), **common}))
     if region.stage == "partition" and optimized:
-        prior_rows = fold_partition_records(current_parts(run))
+        prior_parts = current_parts(run)
+        prior_rows = fold_partition_records(prior_parts)
         earlier = translate_reading_result({"records": prior_rows}, reading_keys, evidence_ids)["records"]
         scoped_readings = synthesis_readings(run, original_readings)
         scope = {reading_keys[row["key"]] for row in scoped_readings}
@@ -489,6 +498,12 @@ def region_request(region, run):
                     required_related_ids=mandatory_readings)
         context["source_manifest"] = manifest
         related_ids = {row["key"] for row in context["related_readings"]}
+        prior_confirmations = translate_reading_result({"confirmations": [row for part in prior_parts
+            for row in part.get("confirmations", [])]}, reading_keys, evidence_ids)["confirmations"]
+        relevant_ids = related_ids | {row["key"] for row in detailed}
+        if prior_confirmations:
+            context["earlier_confirmations"] = [{key: value for key, value in row.items() if key != "evidence_ids"}
+                                                for row in prior_confirmations if relevant_ids.intersection(row["reading_ids"])]
         context["permitted_context"] = compact_workspace_context(run.context, detailed,
                     [r for r in readings if r["key"] in related_ids],
                     broaden=run.report.get("broaden_context", False) or run.report.get("force_full_synthesis", False),
@@ -508,7 +523,7 @@ def region_request(region, run):
                         "for a compatible augmentation or an explicitly grounded revision. Carry every approved value and "
                         "prior qualification forward. Use a separate alternative only for genuinely incompatible modifications. "
                         + SYNTHESIS_INSTRUCTIONS + polarity_instructions + PARTITION_AUGMENTATION_INSTRUCTIONS
-                        + REVISION_INSTRUCTIONS + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
+                        + REVISION_INSTRUCTIONS + EXISTING_IDENTITY_INSTRUCTIONS + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
                         + COMPACT_PARTITION_INSTRUCTIONS + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS
                         + " If omitted detailed context prevents a consequential mapping, request its exact reading handles and reason in context_requests. "
                           "Supply the exact affected detailed origin_reading_ids and any needed permitted workspace_ids. "
@@ -558,7 +573,12 @@ def region_request(region, run):
         if targeted_feedback:
             common["source_read_limits"] = reading_limits(run, {r["prior_recheck"] for r in readings if r.get("prior_recheck") is not None})
         if optimized:
-            update_targets = {row["target"] for row in index if row["operation"] == "update"}
+            prior_confirmations = translate_reading_result({"confirmations": [row for part in parts
+                for row in part.get("confirmations", [])]}, reading_keys, evidence_ids)["confirmations"]
+            if prior_confirmations:
+                common["earlier_confirmations"] = [{key: value for key, value in row.items() if key != "evidence_ids"}
+                                                   for row in prior_confirmations]
+            update_targets = {row["target"] for row in index if row["operation"] == "update"} | {row["target"] for row in prior_confirmations}
             requested_workspace = {key for request in run.report.get("active_context_requests", []) for key in request.get("workspace_ids", [])}
             common["permitted_context"] = compact_workspace_context(run.context, [], broaden=True,
                 required_ids=update_targets | requested_workspace)
@@ -576,7 +596,7 @@ def region_request(region, run):
                 "provide the reason. If the mapping is comprehensive, leave false and retain any genuine unresolved matters. "
                 "Use context_requests for a specific omitted detail that can be resolved from already-grounded readings; name the exact "
                 "reading handles, affected origin_reading_ids, optional permitted workspace_ids and reason. The system allows one targeted broader-context pass. "
-                + COMPACT_WORKSPACE_INSTRUCTIONS)
+                + EXISTING_IDENTITY_INSTRUCTIONS + COMPACT_WORKSPACE_INSTRUCTIONS)
         return ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
                 "missing links, conflicting context, missed qualifications and implications. "
                 "Only merge provably identical supported identities. Do not merge merely similar occurrences. "
@@ -600,7 +620,7 @@ def region_request(region, run):
         if len(data) > 1_000_000:
             raise provider.ProviderError("synthesis_scope_too_large")
         return (SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
-                + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS
+                + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS + EXISTING_IDENTITY_INSTRUCTIONS
                 + "Request omitted necessary workspace details in context_requests with exact workspace_ids and affected reading handles. "
                 + canonical(SYNTHESIS_V5)), data
     data = canonical({"readings": readings, **common})
@@ -845,6 +865,7 @@ def process_run(run_id, generation):
         optimized = run.report.get("synthesis_contract") == 5
         resynthesis_reason = ""
         context_requests = []
+        confirmations = []
         update_merge_log = []
         if region.stage in READ_STAGES:
             result = ground_source(run, region, output)
@@ -888,8 +909,11 @@ def process_run(run_id, generation):
         elif final:
             if optimized:
                 context_requests = result.pop("context_requests", [])
+                confirmations = result.pop("confirmations", [])
                 if region.stage == "reconcile":
-                    context_requests.extend(request for part in current_parts(run) for request in part.get("context_requests", []))
+                    parts = current_parts(run)
+                    context_requests.extend(request for part in parts for request in part.get("context_requests", []))
+                    confirmations.extend(item for part in parts for item in part.get("confirmations", []))
                 known = {row["key"] for row in readings}
                 allowed_workspace = {row["id"] for key in ("records", "wiki_catalog", "rejected") for row in run.context.get(key, [])}
                 for request in context_requests:
@@ -920,10 +944,12 @@ def process_run(run_id, generation):
                 reading_map = {row["key"]: {e["id"] for e in row["evidence"]} for row in readings}
                 for record in result["records"]:
                     record["evidence_ids"] = record_evidence_ids(record, reading_map, "unverified_synthesis_support")
-                checkpoint = {**result, "reading_ids": [row["key"] for row in readings]}
+                confirmations = validate_confirmations(confirmations, reading_map, run.context["records"])
+                checkpoint = {**result, "reading_ids": [row["key"] for row in readings], "confirmations": confirmations}
                 if base:
                     checkpoint["feedback"] = list({canonical(item): item for item in [*base["feedback"], *result["feedback"]]}.values())
-            proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"], run.context["wiki_catalog"])
+            proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"],
+                                                  run.context["wiki_catalog"], confirmations=confirmations)
             result = {**report, "candidate_checkpoint": checkpoint, "saved_identity_consolidations": update_merge_log} if optimized else report
         with transaction.atomic():
             run = lock_current(run_id, generation)

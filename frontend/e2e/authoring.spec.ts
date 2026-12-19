@@ -136,6 +136,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.test import APIClient
 from cgs.authoring.models import AuthoringConnection, AuthoringRun, AuthoringSource, AuthoringProposal
+from cgs.authoring.contracts import quote_anchors
 from cgs.authoring.test_contracts import content
 from cgs.worlds.services import create_world
 
@@ -216,6 +217,11 @@ run.report['saved_identity_consolidations'] = [
 run.report['candidate_revisions'] = [
     {'target':'internal-revised-candidate', 'fields':['attributes','requires'], 'reason':'The meaning in internal-revision-reading was clarified.', 'reading_ids':['internal-revision-reading','internal-revision-reading-two']},
 ]
+confirmation_quote = 'Marker 24 is present.'
+run.report['existing_confirmations'] = [
+    {'target':saved_identity['id'], 'kind':'person', 'reason':'The internal-confirmation-reading refers to the established identity.', 'reading_ids':['internal-confirmation-reading'],
+     'evidence':quote_anchors(source, 0, len(source_text), confirmation_quote, 'supports')},
+]
 run.save(update_fields=['state','report'])
 `)
   await page.goto('/authoring/')
@@ -242,6 +248,16 @@ run.save(update_fields=['state','report'])
   await page.getByText('Candidate revisions (1)', { exact: true }).click()
   await expect(page.getByText('Candidate · Changed fields — attributes, prerequisites · 2 supporting readings · The meaning in referenced reading was clarified.', { exact: false })).toBeVisible()
   await expect(page.getByText(/internal-(combined|held|revised|revision)/)).toHaveCount(0)
+  const confirmationSummary = page.getByText('Existing record references (1)', { exact: true })
+  const confirmations = confirmationSummary.locator('..')
+  await confirmationSummary.click()
+  await expect(confirmations.getByText('Existing saved identity · person', { exact: false })).toBeVisible()
+  await expect(confirmations.getByText('The referenced reading refers to the established identity.')).toBeVisible()
+  await confirmations.getByText('Evidence (1)', { exact: true }).click()
+  await expect(confirmations.getByText('Review fixture', { exact: true })).toBeVisible()
+  await expect(confirmations.getByText('Marker 24 is present.', { exact: true })).toBeVisible()
+  await expect(confirmations.getByRole('link', { name: 'Open original passage' })).toBeVisible()
+  await expect(confirmations.getByText(/internal-confirmation-reading/)).toHaveCount(0)
   await page.getByText('Independent audit windows', { exact: true }).click()
   await expect(page.getByText('selected · partial coverage', { exact: false })).toBeVisible()
   await expect(page.getByText('reused · distributed source sample', { exact: false })).toBeVisible()

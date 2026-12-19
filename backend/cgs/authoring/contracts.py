@@ -112,17 +112,20 @@ REVISION = obj({"target": string(80), "kind": {"enum": KINDS}, "reading_ids": SY
                 "changes": obj({**{key: value for key, value in CONTENT.items() if key != "kind"},
                                 "requires": SYNTH_FIELDS["requires"]}, required=[])},
                required=["target", "kind", "reading_ids", "reason", "changes"])
+CONFIRMATION = obj({"target": string(80), "kind": {"enum": KINDS}, "reading_ids": SYNTH_FIELDS["reading_ids"],
+                    "evidence_ids": SYNTH_FIELDS["evidence_ids"], "reason": string(1200)},
+                   required=["target", "kind", "reading_ids", "reason"])
 CONTEXT_REQUEST = obj({"reading_ids": array(string(80), 40), "origin_reading_ids": array(string(80), 40),
                        "workspace_ids": array(string(80), 40), "reason": string(1200)},
                       required=["reading_ids", "reason"])
 PARTITION_SYNTHESIS_V5 = obj({**PARTITION_SYNTHESIS_V4["properties"], "revisions": array(REVISION, 1000),
-                              "context_requests": array(CONTEXT_REQUEST, 40)},
+                              "context_requests": array(CONTEXT_REQUEST, 40), "confirmations": array(CONFIRMATION, 1000)},
                              required=[*PARTITION_SYNTHESIS_V4["required"], "revisions"])
 RECONCILIATION_V4 = obj({**RECONCILIATION_FIELDS, "feedback": array(FEEDBACK_V4, 300)},
                         required=RECONCILIATION["required"])
 RECONCILIATION_V5 = obj({**RECONCILIATION_V4["properties"], "resynthesis_required": {"type": "boolean"},
                          "resynthesis_reason": string(1500, empty=True),
-                         "context_requests": array(CONTEXT_REQUEST, 100)},
+                         "context_requests": array(CONTEXT_REQUEST, 100), "confirmations": array(CONFIRMATION, 1000)},
                         required=[*RECONCILIATION_V4["required"], "resynthesis_required", "resynthesis_reason"])
 INTERMEDIATE_V4 = obj({**INTERMEDIATE["properties"], "feedback": array(FEEDBACK_V4, 300)})
 RECORD_CONTENT = obj({k: v for k, v in CONTENT.items() if k != "kind"},
@@ -470,9 +473,27 @@ def record_evidence_ids(record, reading_map, error_code):
     return sorted(cited)
 
 
-def grounded_synthesis(run, output, readings, existing, catalog=()):
+def validate_confirmations(items, reading_map, existing):
+    """Ground explicit non-edits against the selected, authorized saved basis."""
+    known = {row["id"]: row for row in existing}
+    normalized = []
+    for item in items:
+        validate(CONFIRMATION, item)
+        prior = known.get(item["target"])
+        if not prior or prior["kind"] != item["kind"]:
+            raise ContractError("invalid_existing_confirmation_target")
+        cited = record_evidence_ids(item, reading_map, "unverified_existing_confirmation_support")
+        normalized.append({**item, "evidence_ids": cited})
+    return list({canonical(item): item for item in normalized}.values())
+
+
+def grounded_synthesis(run, output, readings, existing, catalog=(), *, confirmations=()):
     value = decode(SYNTHESIS, output)
     evidence = {e["id"]: e for reading in readings for e in reading["evidence"]}
+    if hasattr(run, "source_ids"):
+        selected_sources = {str(identifier) for identifier in run.source_ids}
+        if any(str(anchor.get("source_id")) not in selected_sources for anchor in evidence.values()):
+            raise ContractError("unselected_synthesis_evidence_source")
     reading_map = {r["key"]: {e["id"] for e in r["evidence"]} for r in readings}
     known = {r["id"]: r for r in existing}
     wiki = {r["id"]: r for r in catalog}
@@ -506,7 +527,8 @@ def grounded_synthesis(run, output, readings, existing, catalog=()):
             raise ContractError("duplicate_proposal_target")
         assigned[record["key"]] = target
         targets.add(target)
-    result, covered = [], set()
+    confirmed = validate_confirmations(confirmations, reading_map, existing)
+    result, covered = [], {key for item in confirmed for key in item["reading_ids"]}
     for record in value["records"]:
         cited = record_evidence_ids(record, reading_map, "unverified_synthesis_support")
         covered.update(record["reading_ids"])
@@ -560,8 +582,12 @@ def grounded_synthesis(run, output, readings, existing, catalog=()):
                        "operation": "create", "expected_revision": None})
     if any(set(f["reading_ids"]) - reading_map.keys() for f in value["feedback"]):
         raise ContractError("invalid_feedback_reference")
-    return result, {"feedback": value["feedback"], "unresolved": value["unresolved"],
-                    "limitations": value["limitations"], "unmapped_readings": residual}
+    report = {"feedback": value["feedback"], "unresolved": value["unresolved"],
+              "limitations": value["limitations"], "unmapped_readings": residual}
+    if confirmed:
+        report["existing_confirmations"] = [{**row, "evidence": [evidence[key] for key in row["evidence_ids"]]}
+                                            for row in confirmed]
+    return result, report
 
 
 def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, previous=(), existing=(), catalog=(),
@@ -595,6 +621,8 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
             raise ContractError("invalid_context_request")
         saved = {r["id"]: r for r in existing}
         wiki = {r["id"]: r for r in catalog}
+        if allow_revisions and "confirmations" in value:
+            value["confirmations"] = validate_confirmations(value["confirmations"], reading_map, existing)
         if allow_augmentations and set(key_map) & saved.keys():
             raise ContractError("invalid_partition_identity")
         for record in value["records"]:
