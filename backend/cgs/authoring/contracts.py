@@ -1,0 +1,570 @@
+"""Typed proposals and grounded interpretation output.
+
+The model may suggest content. Only CGS assigns record IDs, checks locators,
+resolves references and determines which data can be written.
+"""
+from hashlib import sha256
+import json
+import re
+from uuid import uuid5
+
+from jsonschema import Draft202012Validator
+
+
+KINDS = (
+    "person", "organism", "species", "group", "organization", "culture", "institution", "polity",
+    "place", "territory", "item", "resource", "ability", "rule", "definition", "role",
+    "event", "state", "relationship", "claim", "observation", "belief", "motive", "goal",
+    "work", "season", "episode", "volume", "chapter", "scene", "placement", "arc", "thread",
+    "dialogue", "theme", "audience", "direction", "question", "alternative", "note",
+)
+COMMITMENTS = ("asserted", "tentative", "conditional", "hypothetical", "disputed", "open", "reported",
+               "desired", "predicted", "superseded")
+RELATIONS = ("participant", "performer", "place", "subject", "object", "holder", "source", "includes",
+             "depicts", "mentions", "reveals", "before", "after", "overlaps", "depends_on", "supports",
+             "qualifies", "opposes", "supersedes", "alternative_to", "member_of", "related_to",
+             "causes", "enables", "prevents", "assigned_to", "part_of", "perspective", "aims_at", "other")
+
+
+def string(limit, *, empty=False):
+    return {"type": "string", "maxLength": limit, "minLength": 0 if empty else 1}
+
+
+def array(items, limit):
+    return {"type": "array", "items": items, "maxItems": limit}
+
+
+def obj(properties, required=None):
+    return {"type": "object", "properties": properties,
+            "required": list(properties) if required is None else required, "additionalProperties": False}
+
+
+LINK = obj({"relation": {"enum": RELATIONS}, "target": string(80), "role": string(150, empty=True),
+            "qualifier": string(800, empty=True)})
+TIME = obj({"domain": {"enum": ["world", "presentation", "unknown"]},
+            "description": string(1200, empty=True),
+            "lower": {"type": ["integer", "null"]}, "upper": {"type": ["integer", "null"]},
+            "exact": {"type": ["integer", "null"]}})
+ATTRIBUTE = obj({"field": string(150), "value_kind": {"enum": ["text", "decimal", "boolean", "unknown"]},
+                 "value": {"type": ["string", "boolean", "null"], "maxLength": 2000},
+                 "unit": string(150, empty=True), "polarity": {"enum": ["affirmed", "denied", "unknown"]},
+                 "commitment": {"enum": COMMITMENTS}, "qualifier": string(1200, empty=True),
+                 "holder": string(500, empty=True), "time": TIME})
+CONTENT = {
+    "kind": {"enum": KINDS}, "title": string(150), "description": string(10000),
+    "commitment": {"enum": COMMITMENTS}, "holder": string(500, empty=True),
+    "basis": {"enum": ["expressed", "contextual", "necessary", "defeasible", "speculative", "unknown"]},
+    "confidence": {"enum": ["strong", "mixed", "weak", "unknown"]},
+    "qualifiers": array(string(1200), 40), "classifications": array(string(100), 30),
+    "attributes": array(ATTRIBUTE, 60),
+    "time": TIME, "links": array(LINK, 100), "alternatives": array(string(2000), 24),
+    "reason": string(1200, empty=True),
+}
+EVIDENCE_QUOTE = obj({"quote": string(2000), "relation": {"enum": ["supports", "qualifies", "opposes", "supersedes"]}})
+READING_FIELDS = {"key": string(80), **CONTENT, "evidence": array(EVIDENCE_QUOTE, 24)}
+READING = obj(READING_FIELDS, required=[key for key in READING_FIELDS if key != "attributes"])
+EXTRACT = obj({"readings": array(READING, 250), "unresolved": array(string(2000), 60),
+               "coverage": {"enum": ["checked", "partial"]}, "limits": array(string(1500), 20)})
+FEEDBACK = obj({"route": {"enum": ["P3→P1", "P4→P2", "P5→P3", "P6→P4"]},
+                "trigger": string(1200), "reading_ids": array(string(80), 40),
+                "resolution": string(2000)})
+SYNTH_FIELDS = {"key": string(80), **CONTENT, "evidence_ids": array(string(80), 100),
+                    "reading_ids": array(string(80), 100),
+                    "operation": {"enum": ["create", "update"]}, "target": string(80, empty=True),
+                    "group": string(80, empty=True), "requires": array(string(80), 100),
+                    "canonical_ref": string(80, empty=True)}
+SYNTH_RECORD = obj(SYNTH_FIELDS, required=[key for key in SYNTH_FIELDS if key not in ("canonical_ref", "attributes")])
+SYNTHESIS = obj({"records": array(SYNTH_RECORD, 1000), "feedback": array(FEEDBACK, 1500),
+                 "unresolved": array(string(2000), 1500), "limitations": array(string(1500), 800)})
+RECONCILIATION_FIELDS = {
+    "identity_merges": array(obj({"from": string(80), "to": string(80), "reason": string(1500)}), 200),
+    "additional_links": array(obj({"from": string(80), "link": LINK}), 400),
+    "joint_groups": array(obj({"members": array(string(80), 100), "reason": string(1500)}), 200),
+    "feedback": array(FEEDBACK, 300), "unresolved": array(string(2000), 150),
+    "limitations": array(string(1500), 80),
+}
+RECONCILIATION = obj(RECONCILIATION_FIELDS, required=[key for key in RECONCILIATION_FIELDS if key != "joint_groups"])
+INTERMEDIATE = obj({
+    "connections": array(obj({"readings": array(string(80), 80), "relationship": string(2000),
+                              "commitment": {"enum": COMMITMENTS}}), 300),
+    "feedback": array(FEEDBACK, 300), "unresolved": array(string(2000), 150),
+    "limitations": array(string(1500), 80),
+})
+RECORD_CONTENT = obj({k: v for k, v in CONTENT.items() if k != "kind"},
+                     required=[k for k in CONTENT if k not in ("kind", "basis", "confidence", "attributes")])
+
+
+class ContractError(ValueError):
+    """Safe code. Model output and source data stay out of diagnostics."""
+
+
+def validate(schema, value):
+    if next(Draft202012Validator(schema).iter_errors(value), None):
+        raise ContractError("invalid_structured_output")
+
+
+def decode(schema, output):
+    if isinstance(output, str):
+        output = output.strip()
+        # Some models wrap the sole JSON document in a Markdown fence.
+        if output.startswith("```json\n") and output.endswith("\n```"):
+            output = output[len("```json\n"):-len("\n```")]
+    try:
+        value = json.loads(output)
+    except (TypeError, ValueError):
+        raise ContractError("invalid_json_output") from None
+    validate(schema, value)
+    return value
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def region_spans(text, size=12000, overlap=800):
+    """Cover every original character with bounded windows, preferring paragraph breaks."""
+    if size <= overlap or overlap < 0:
+        raise ValueError("Invalid region limits")
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            boundary = text.rfind("\n", start + size // 2, end)
+            if boundary > start + overlap:
+                end = boundary + 1
+        yield start, end
+        if end == len(text):
+            break
+        start = end - overlap
+
+
+def quote_anchors(source, start, end, quote, relation):
+    # Retain all locations for repeated wording. Never invent an offset.
+    passage = source.text[start:end]
+    matches = []
+    offset = 0
+    while (found := passage.find(quote, offset)) != -1:
+        first = start + found
+        last = first + len(quote)
+        digest = sha256(f"{source.id}:{first}:{last}:{relation}".encode()).hexdigest()
+        # Identical bytes at the same position are duplicate evidence, even if
+        # imported as different items. Other renditions retain their locators.
+        root = source
+        while getattr(root, "parent", None) is not None and getattr(root, "lineage_kind", "") in ("revision", "rendition"):
+            root = root.parent
+        # An exact, unique surrounding passage in a declared related rendition
+        # can establish shared support while both raw locators remain distinct.
+        # Short isolated or repeated language is insufficient for that alignment.
+        support_source, support_first, support_last = source, first, last
+        while getattr(support_source, "parent", None) is not None and getattr(support_source, "lineage_kind", "") in ("revision", "rendition"):
+            parent = support_source.parent
+            context_start = max(0, support_first - 30)
+            context_end = min(len(support_source.text), support_last + 30)
+            context = support_source.text[context_start:context_end]
+            aligned = parent.text.find(context)
+            if (len(context) < 60 or support_source.text.count(context) != 1 or
+                    aligned == -1 or parent.text.find(context, aligned + 1) != -1):
+                break
+            support_first = aligned + support_first - context_start
+            support_last = support_first + len(quote)
+            support_source = parent
+        source_digest = getattr(support_source, "digest", None) or sha256(support_source.text.encode()).hexdigest()
+        support_id = sha256(f"{root.id}:{source_digest}:{support_first}:{support_last}:{quote}".encode()).hexdigest()
+        matches.append({"id": digest, "source_id": str(source.id), "start": first, "end": last,
+                        "relation": relation, "quote": source.text[first:last], "support_id": support_id})
+        if getattr(source, "session_id", None):
+            matches[-1].update(source_session_id=str(source.session_id), source_label=source.label)
+        offset = found + 1
+    if not matches or len(matches) > 100:
+        raise ContractError("unverified_evidence_locator")
+    return matches
+
+
+def grounded_region(region, output):
+    value = decode(EXTRACT, output)
+    seen = set()
+    readings = []
+    key_map = {}
+    for item in value["readings"]:
+        content_from(item)
+        key = item["key"]
+        if key in seen or not item["evidence"]:
+            raise ContractError("invalid_reading_identity_or_evidence")
+        seen.add(key)
+        key_map[key] = str(uuid5(region.run_id, f"{region.ordinal}:{key}"))
+    for item in value["readings"]:
+        evidence = {}
+        for quoted in item["evidence"]:
+            for anchor in quote_anchors(region.source, region.start, region.end, quoted["quote"], quoted["relation"]):
+                evidence[anchor["id"]] = anchor
+        reading = {**item, "key": key_map[item["key"]], "evidence": list(evidence.values())}
+        reading["links"] = [{**link, "target": key_map.get(link["target"], link["target"])} for link in item["links"]]
+        readings.append(reading)
+    return {**value, "readings": readings}
+
+
+def content_from(item):
+    content = {field: item.get(field, [] if field == "attributes" else "unknown") for field in RECORD_CONTENT["properties"]}
+    validate_content(content)
+    return content
+
+
+def validate_content(payload):
+    validate(RECORD_CONTENT, payload)
+    validate_time(payload["time"])
+    for attribute in payload.get("attributes", []):
+        kind, value = attribute["value_kind"], attribute["value"]
+        if ((kind == "unknown" and value is not None) or
+                (kind == "boolean" and type(value) is not bool) or
+                (kind == "text" and (not isinstance(value, str) or not value.strip())) or
+                (kind == "decimal" and (not isinstance(value, str) or not re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)", value)))):
+            raise ContractError("invalid_typed_attribute_value")
+        validate_time(attribute["time"])
+
+
+def validate_time(time):
+    if time["lower"] is not None and time["upper"] is not None and time["lower"] > time["upper"]:
+        raise ContractError("invalid_interval")
+    if time["exact"] is not None and (
+            (time["lower"] is not None and time["exact"] < time["lower"]) or
+            (time["upper"] is not None and time["exact"] > time["upper"])):
+        raise ContractError("invalid_interval")
+    if time["domain"] == "unknown" and any(time[k] is not None for k in ("lower", "upper", "exact")):
+        raise ContractError("unknown_time_has_numeric_value")
+    if time["domain"] == "world" and any(time[k] is not None and time[k] < 0 for k in ("lower", "upper", "exact")):
+        raise ContractError("invalid_world_time")
+
+
+def validate_graph(records):
+    """Check containment and temporal constraints across the prospective draft."""
+    edges = {"containment": {}, "order": {}}
+    adjacent = {key: set() for key in records}
+    for record_id, (kind, content) in records.items():
+        for link in content["links"]:
+            target = link["target"]
+            if target not in records:
+                raise ContractError("dangling_draft_reference")
+            relation = link["relation"]
+            target_kind, target_content = records[target]
+            if relation in ("includes", "part_of"):
+                parent, child = (record_id, target) if relation == "includes" else (target, record_id)
+                edges["containment"].setdefault(parent, set()).add(child)
+            if relation in ("before", "after"):
+                source_domain, target_domain = content["time"]["domain"], target_content["time"]["domain"]
+                if source_domain != "unknown" and target_domain != "unknown" and source_domain != target_domain:
+                    raise ContractError("incompatible_order_domains")
+                first, second = (record_id, target) if relation == "before" else (target, record_id)
+                edges["order"].setdefault(first, set()).add(second)
+                adjacent[first].add(second)
+                adjacent[second].add(first)
+            if relation in ("depicts", "reveals") and kind not in (
+                    "scene", "placement", "chapter", "episode", "work", "dialogue", "direction", "audience", "thread"):
+                raise ContractError("invalid_narrative_link")
+    remaining = set(records)
+    while remaining:
+        todo = [remaining.pop()]
+        domains = set()
+        while todo:
+            key = todo.pop()
+            domain = records[key][1]["time"]["domain"]
+            if domain != "unknown":
+                domains.add(domain)
+            for neighbor in adjacent[key] & remaining:
+                remaining.remove(neighbor)
+                todo.append(neighbor)
+        if len(domains) > 1:
+            raise ContractError("incompatible_order_domains")
+    for kind, graph in edges.items():
+        # Kahn's algorithm checks the full graph without recursive stack growth.
+        counts = {key: 0 for key in records}
+        for targets in graph.values():
+            for target in targets:
+                counts[target] += 1
+        queue = [key for key, count in counts.items() if not count]
+        earliest = {}
+        if kind == "order":
+            for key, (_, payload) in records.items():
+                time = payload["time"]
+                earliest[key] = time["exact"] if time["exact"] is not None else time["lower"]
+        seen = 0
+        while queue:
+            key = queue.pop()
+            seen += 1
+            if kind == "order":
+                time = records[key][1]["time"]
+                latest = time["exact"] if time["exact"] is not None else time["upper"]
+                if earliest[key] is not None and latest is not None and earliest[key] > latest:
+                    raise ContractError("incompatible_order_bounds")
+            for target in graph.get(key, ()):
+                if kind == "order" and earliest[key] is not None:
+                    minimum = earliest[key] + 1
+                    if earliest[target] is None or minimum > earliest[target]:
+                        earliest[target] = minimum
+                counts[target] -= 1
+                if counts[target] == 0:
+                    queue.append(target)
+        if seen != len(records):
+            raise ContractError("cyclic_draft_order_or_containment")
+
+
+def grounded_synthesis(run, output, readings, existing, catalog=()):
+    value = decode(SYNTHESIS, output)
+    evidence = {e["id"]: e for reading in readings for e in reading["evidence"]}
+    reading_map = {r["key"]: {e["id"] for e in r["evidence"]} for r in readings}
+    known = {r["id"]: r for r in existing}
+    wiki = {r["id"]: r for r in catalog}
+    wiki_targets = {r["canonical_id"] for r in existing if r.get("canonical_id")}
+    assigned = {}
+    targets = set()
+    for record in value["records"]:
+        if record["key"] in assigned:
+            raise ContractError("duplicate_proposal_identity")
+        if record["operation"] == "update":
+            prior = known.get(record["target"])
+            if not prior or prior["kind"] != record["kind"]:
+                raise ContractError("invalid_update_target")
+            target = record["target"]
+        else:
+            if record["target"]:
+                raise ContractError("invalid_create_target")
+            target = str(uuid5(run.id, "record:" + record["key"]))
+        canonical_ref = record.get("canonical_ref")
+        if canonical_ref:
+            candidate = wiki.get(canonical_ref)
+            if not candidate or candidate["kind"] != record["kind"]:
+                raise ContractError("invalid_canonical_reference")
+            if record["operation"] == "update" and known[target].get("canonical_id") and known[target]["canonical_id"] != canonical_ref:
+                raise ContractError("canonical_identity_change_requires_review")
+            if canonical_ref in wiki_targets and (record["operation"] != "update" or
+                    known[target].get("canonical_id") != canonical_ref):
+                raise ContractError("duplicate_canonical_reference")
+            wiki_targets.add(canonical_ref)
+        if target in targets:
+            raise ContractError("duplicate_proposal_target")
+        assigned[record["key"]] = target
+        targets.add(target)
+    result, covered = [], set()
+    for record in value["records"]:
+        if not record["reading_ids"] or not record["evidence_ids"] or set(record["reading_ids"]) - reading_map.keys():
+            raise ContractError("unverified_synthesis_support")
+        allowed = set().union(*(reading_map[i] for i in record["reading_ids"]))
+        cited = set(record["evidence_ids"])
+        if cited - allowed or any(not cited & reading_map[i] for i in record["reading_ids"]):
+            raise ContractError("unverified_synthesis_support")
+        covered.update(record["reading_ids"])
+        payload = content_from(record)
+        dependencies = set()
+        mapped_links = []
+        for link in payload["links"]:
+            target = assigned.get(link["target"], link["target"])
+            if target not in targets and target not in known:
+                raise ContractError("unresolved_proposal_reference")
+            if target in targets and target != assigned[record["key"]]:
+                dependencies.add(target)
+            mapped_links.append({**link, "target": target})
+        payload["links"] = mapped_links
+        explicit_dependencies = set()
+        for required in record["requires"]:
+            if required not in assigned:
+                raise ContractError("unresolved_proposal_dependency")
+            if assigned[required] != assigned[record["key"]]:
+                explicit_dependencies.add(assigned[required])
+        dependencies.update(explicit_dependencies)
+        record_id = assigned[record["key"]]
+        prior = known.get(record_id)
+        canonical_ref = record.get("canonical_ref") or (prior or {}).get("canonical_id")
+        canonical_kind = wiki[canonical_ref]["record_type"] if canonical_ref in wiki else (prior or {}).get("canonical_kind", "")
+        anchors = [evidence[i] for i in dict.fromkeys(record["evidence_ids"])]
+        result.append({"record_id": record_id, "kind": record["kind"], "payload": payload,
+                       "original": payload, "evidence": anchors, "dependencies": sorted(dependencies),
+                       "explicit_dependencies": sorted(explicit_dependencies),
+                       "group": record["group"], "operation": record["operation"],
+                       "before": prior["payload"] if prior else None,
+                       "canonical_id": canonical_ref, "canonical_kind": canonical_kind,
+                       "expected_revision": prior["revision"] if prior else None})
+    # Preserve a checked reading even when synthesis failed to give it a destination.
+    # Its status is explicitly open and the audit identifies the residual.
+    residual = []
+    for reading in readings:
+        if reading["key"] in covered:
+            continue
+        residual.append(reading["key"])
+        payload = content_from(reading)
+        unresolved_links = payload["links"]
+        payload["links"] = []
+        payload["commitment"] = "open"
+        payload["reason"] = ("No verified structured destination was assigned. Review this retained reading. "
+                             + ("Unresolved links: " + canonical(unresolved_links) if unresolved_links else ""))[:1200]
+        result.append({"record_id": str(uuid5(run.id, "residual:" + reading["key"])),
+                       "kind": reading["kind"], "payload": payload, "original": payload,
+                       "evidence": reading["evidence"], "dependencies": [], "group": "",
+                       "operation": "create", "expected_revision": None})
+    if any(set(f["reading_ids"]) - reading_map.keys() for f in value["feedback"]):
+        raise ContractError("invalid_feedback_reference")
+    return result, {"feedback": value["feedback"], "unresolved": value["unresolved"],
+                    "limitations": value["limitations"], "unmapped_readings": residual}
+
+
+def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, previous=(), existing=(), catalog=()):
+    """Namespace proposal identities while keeping earlier globally exposed keys."""
+    validate(SYNTHESIS, value)
+    def scoped_key(key):
+        combined = f"{ordinal}:{key}"
+        return combined if len(combined) <= 80 else f"{ordinal}:{sha256(key.encode()).hexdigest()}"
+
+    key_map = {record["key"]: scoped_key(record["key"]) for record in value["records"]}
+    if len(key_map) != len(value["records"]) or len(set(key_map.values())) != len(key_map):
+        raise ContractError("invalid_partition_identity")
+    if readings is not None:
+        reading_map = {r["key"]: {e["id"] for e in r["evidence"]} for r in readings}
+        allowed_feedback = set(all_reading_ids) if all_reading_ids is not None else reading_map.keys()
+        if any(set(item["reading_ids"]) - allowed_feedback for item in value["feedback"]):
+            raise ContractError("invalid_feedback_reference")
+        prior_keys = {r["key"] for part in previous for r in part["records"]}
+        saved = {r["id"]: r for r in existing}
+        wiki = {r["id"]: r for r in catalog}
+        for record in value["records"]:
+            content_from(record)
+            if not record["reading_ids"] or not record["evidence_ids"] or set(record["reading_ids"]) - reading_map.keys():
+                raise ContractError("invalid_partition_support")
+            allowed = set().union(*(reading_map[rid] for rid in record["reading_ids"]))
+            cited = set(record["evidence_ids"])
+            if cited - allowed or any(not cited & reading_map[rid] for rid in record["reading_ids"]):
+                raise ContractError("invalid_partition_support")
+            if {l["target"] for l in record["links"]} - (key_map.keys() | prior_keys | saved.keys()):
+                raise ContractError("invalid_partition_reference")
+            if set(record["requires"]) - (key_map.keys() | prior_keys):
+                raise ContractError("invalid_partition_dependency")
+            if record["operation"] == "update":
+                if record["target"] not in saved or saved[record["target"]]["kind"] != record["kind"]:
+                    raise ContractError("invalid_partition_target")
+                if (record.get("canonical_ref") and saved[record["target"]].get("canonical_id") and
+                        record["canonical_ref"] != saved[record["target"]]["canonical_id"]):
+                    raise ContractError("canonical_identity_change_requires_review")
+            elif record["target"]:
+                raise ContractError("invalid_partition_target")
+            if record.get("canonical_ref") and (record["canonical_ref"] not in wiki or
+                    wiki[record["canonical_ref"]]["kind"] != record["kind"]):
+                raise ContractError("invalid_partition_canonical_reference")
+    result = []
+    for record in value["records"]:
+        result.append({**record, "key": key_map[record["key"]],
+                       "links": [{**link, "target": key_map.get(link["target"], link["target"])} for link in record["links"]],
+                       "requires": [key_map.get(key, key) for key in record["requires"]],
+                       "group": scoped_key(record["group"]) if record["group"] else ""})
+    return {**value, "records": result}
+
+
+def reconcile_partitions(parts, resolution, *, evidence_support=None):
+    """Apply bounded reconciliation. Never erase an identified reading or its support."""
+    validate(RECONCILIATION, resolution)
+    records = {r["key"]: dict(r) for part in parts for r in part["records"]}
+    if len(records) != sum(len(p["records"]) for p in parts):
+        raise ContractError("duplicate_partition_identity")
+    aliases = {}
+    evidence_support = evidence_support or {}
+    for merge in resolution["identity_merges"]:
+        old, new = merge["from"], merge["to"]
+        if old == new or old not in records or new not in records or old in aliases or new in aliases:
+            raise ContractError("invalid_identity_merge")
+        left, right = records[old], records[new]
+        left_support = {evidence_support.get(e, e) for e in left["evidence_ids"]}
+        right_support = {evidence_support.get(e, e) for e in right["evidence_ids"]}
+        # Merging an update target, conflicting existing Wiki reference, or distinct
+        # commitment changes meaning. Leave such cases for author review.
+        if (left["kind"] != right["kind"] or left["commitment"] != right["commitment"] or
+                left["operation"] != "create" or right["operation"] != "create" or
+                left.get("canonical_ref") != right.get("canonical_ref") or
+                left["time"] != right["time"] or left["holder"] != right["holder"] or
+                left["group"] or right["group"] or
+                (left["kind"] in ("event", "scene", "placement", "claim", "relationship") and
+                 not left_support & right_support)):
+            continue
+        original = dict(right)
+        joined = right["description"]
+        if left["description"] not in joined:
+            joined += "\n" + left["description"]
+        if len(joined) > 10000:
+            continue
+        right["description"] = joined
+        for field in ("reading_ids", "evidence_ids", "qualifiers", "classifications", "alternatives", "requires"):
+            right[field] = list(dict.fromkeys(right[field] + left[field]))
+        right["attributes"] = list({canonical(item): item for item in [*right.get("attributes", []), *left.get("attributes", [])]}.values())
+        if left["title"] != right["title"]:
+            right["qualifiers"] = [*right["qualifiers"], f"Proposed identity also described as {left['title']}."]
+        right["links"] = right["links"] + left["links"]
+        try:
+            validate(SYNTH_RECORD, right)
+        except ContractError:
+            records[new] = original
+            continue
+        aliases[old] = new
+        del records[old]
+    def resolve(key):
+        seen = set()
+        while key in aliases:
+            if key in seen:
+                raise ContractError("invalid_identity_merge")
+            seen.add(key)
+            key = aliases[key]
+        return key
+    for additional in resolution["additional_links"]:
+        origin, target = resolve(additional["from"]), resolve(additional["link"]["target"])
+        if origin not in records or target not in records:
+            raise ContractError("unknown_cross_partition_link")
+        records[origin]["links"] = [*records[origin]["links"], {**additional["link"], "target": target}]
+    # Conflicting modifications to the same persisted record remain explicit
+    # alternative draft records. They cannot both overwrite the same identity.
+    targets = {}
+    unresolved = []
+    for record in records.values():
+        if record["operation"] != "update":
+            continue
+        target = record["target"]
+        if target not in targets:
+            targets[target] = record
+            continue
+        first = targets[target]
+        if first["operation"] == "update":
+            first["operation"], first["target"] = "create", ""
+            first["canonical_ref"] = ""
+            first["links"] = [*first["links"], {"relation": "alternative_to", "target": target, "role": "",
+                                               "qualifier": "Competing proposed modification; preserve the current saved record."}]
+        first["commitment"] = "open"
+        first["reason"] = "Another partition proposed a different modification; review before resolving."
+        record["operation"], record["target"] = "create", ""
+        record["commitment"] = "open"
+        record["canonical_ref"] = ""
+        record["links"] = [*record["links"], {"relation": "alternative_to", "target": target, "role": "", "qualifier": "Competing modification to the same existing record"}]
+        unresolved.append("Two proposed modifications target the same saved record; both are open for review.")
+    canonical_keys = {}
+    for record in records.values():
+        canonical_id = record.get("canonical_ref")
+        if not canonical_id:
+            continue
+        if canonical_id not in canonical_keys:
+            canonical_keys[canonical_id] = record["key"]
+            continue
+        record["canonical_ref"] = ""
+        record["commitment"] = "open"
+        record["links"] = [*record["links"], {"relation": "alternative_to", "target": canonical_keys[canonical_id],
+                                              "role": "", "qualifier": "Additional description of the same proposed Wiki identity"}]
+        unresolved.append("Multiple descriptions refer to one Wiki identity. Review the additional open material before combining them.")
+    for group in resolution.get("joint_groups", []):
+        members = {resolve(key) for key in group["members"]}
+        if members - records.keys():
+            raise ContractError("unknown_joint_group_member")
+        for prior_group in {records[key]["group"] for key in members} - {""}:
+            members.update(key for key, r in records.items() if r["group"] == prior_group)
+        label = "joint-" + sha256("|".join(sorted(members)).encode()).hexdigest()[:24]
+        for member in members:
+            records[member]["group"] = label
+    for record in records.values():
+        record["links"] = list({canonical(link): link for link in
+                                ({**link, "target": resolve(link["target"])} for link in record["links"])}.values())
+        record["requires"] = list(dict.fromkeys(resolve(key) for key in record["requires"] if resolve(key) != record["key"]))
+    result = {"records": list(records.values()), "feedback": [*resolution["feedback"], *(f for p in parts for f in p["feedback"])],
+              "unresolved": list(dict.fromkeys([*unresolved, *resolution["unresolved"], *(u for p in parts for u in p["unresolved"])])),
+              "limitations": [*resolution["limitations"], *(l for p in parts for l in p["limitations"])]}
+    validate(SYNTHESIS, result)
+    return result

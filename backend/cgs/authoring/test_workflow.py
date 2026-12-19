@@ -1,0 +1,346 @@
+import json
+import re
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
+
+from cgs.worlds.models import WikiEntry, WikiEvent, WorldAccess
+from cgs.worlds.services import create_world
+from .analysis import claim_run, process_run
+from .models import AuthoringConnection, AuthoringRun, AuthoringRecord, AuthoringReceipt
+from .test_contracts import content
+
+
+@override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
+class AuthoringWorkflowTests(TestCase):
+    def setUp(self):
+        account_model = get_user_model()
+        self.owner = account_model.objects.create_user(username="authoring-owner", password="test-password")
+        self.other = account_model.objects.create_user(username="authoring-other", password="test-password")
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        _, created = create_world(self.owner.pk, uuid4(), "Test authoring world")
+        self.world_id = created["world"]["id"]
+        self.connection = AuthoringConnection.objects.create(owner=self.owner, client_id="test-registration",
+            subject="test-subject", label="Test connection", plan_enabled=True, enabled=True, spending_confirmed=True,
+            catalog=[{"id": "test-model", "label": "Synthetic model"}])
+
+    def post(self, path, value, key=None):
+        return self.client.post("/api/v1/authoring" + path, value, format="json",
+                                HTTP_IDEMPOTENCY_KEY=str(key or uuid4()))
+
+    def session(self, world_id=None):
+        response = self.post("/sessions", {"title": "Unstructured notes", "world_id": world_id})
+        self.assertEqual(response.status_code, 201, response.data)
+        session = response.data["id"]
+        response = self.post(f"/sessions/{session}/sources", {"label": "Transcript", "kind": "transcript",
+                                                              "text": "Ada visits Jo. A scene depicts the visit."})
+        self.assertEqual(response.status_code, 201, response.data)
+        return session, response.data["id"]
+
+    def start(self, session, source):
+        response = self.post(f"/sessions/{session}/runs", {
+            "connection_id": str(self.connection.pk), "model": "test-model", "method": "selective",
+            "source_ids": [source], "allow_provider": True, "include_workspace": True, "include_wiki": True,
+        })
+        self.assertEqual(response.status_code, 202, response.data)
+        return response.data["run_id"]
+
+    @staticmethod
+    def synthetic_model(token, model, instructions, data):
+        data = json.loads(data)
+        if "original" in data:
+            response = {"readings": [
+                {"key": "visit", **content("Visit", kind="event"), "description": "Ada visits Jo.",
+                 "evidence": [{"quote": "Ada visits Jo.", "relation": "supports"}]},
+                {"key": "scene", **content("Visit scene", kind="scene"), "description": "A scene depicts the visit.",
+                 "links": [{"relation": "depicts", "target": "visit", "role": "", "qualifier": ""}],
+                 "evidence": [{"quote": "A scene depicts the visit.", "relation": "supports"}]},
+            ], "coverage": "checked", "unresolved": [], "limits": []}
+        else:
+            readings = data["readings"]
+            response = {"records": [], "feedback": [], "unresolved": [], "limitations": []}
+            for kind, key in (("event", "visit"), ("scene", "scene")):
+                relevant = [r for r in readings if r["kind"] == kind]
+                reading = relevant[0]
+                record = {"key": key, **content(reading["title"], kind=kind),
+                          "description": reading["description"], "reading_ids": [r["key"] for r in relevant],
+                          "evidence_ids": list(dict.fromkeys(e["id"] for r in relevant for e in r["evidence"])),
+                          "operation": "create", "target": "", "group": "visit", "requires": []}
+                if kind == "scene":
+                    record["links"] = [{"relation": "depicts", "target": "visit", "role": "", "qualifier": ""}]
+                response["records"].append(record)
+        return json.dumps(response), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+    def complete(self, run_id):
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=self.synthetic_model):
+            for _ in range(4):
+                claim = claim_run()
+                self.assertIsNotNone(claim)
+                process_run(*claim)
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual(run.state, "complete", run.error_code)
+        return run
+
+    def approve(self, session, run, proposal):
+        response = self.post(f"/sessions/{session}/runs/{run.id}/proposals/{proposal.id}",
+                             {"decision": "accept", "expected_revision": proposal.review_revision})
+        self.assertEqual(response.status_code, 200, response.data)
+        proposal.refresh_from_db()
+        return {"id": str(proposal.id), "revision": proposal.review_revision}
+
+    def test_dependent_save_retry_and_later_edit(self):
+        session, source = self.session(self.world_id)
+        run = self.complete(self.start(session, source))
+        event = run.proposals.get(kind="event")
+        scene = run.proposals.get(kind="scene")
+        self.assertFalse(AuthoringRecord.objects.exists())
+        self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world_id).exists())
+        event_choice = self.approve(session, run, event)
+        response = self.post(f"/sessions/{session}/runs/{run.id}/save", {"selection": [event_choice]})
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertFalse(AuthoringRecord.objects.exists())
+        scene_choice = self.approve(session, run, scene)
+        key = uuid4()
+        body = {"selection": [scene_choice, event_choice]}
+        path = f"/sessions/{session}/runs/{run.id}/save"
+        response = self.post(path, body, key)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.post(path, body, key).data, response.data)
+        self.assertEqual(AuthoringRecord.objects.count(), 2)
+        event_record = AuthoringRecord.objects.get(kind="event")
+        scene_record = AuthoringRecord.objects.get(kind="scene")
+        self.assertEqual(scene_record.payload["links"][0]["target"], str(event_record.pk))
+        edit = dict(event_record.payload, title="Revised visit")
+        path = f"/workspaces/{event_record.workspace_id}/records/{event_record.pk}"
+        result = self.post(path, {"operation": "edit", "expected_revision": 1, "payload": edit})
+        self.assertEqual(result.status_code, 200, result.data)
+        response = self.post(path, {"operation": "reverse", "expected_revision": 2, "target_revision": 2})
+        self.assertEqual(response.status_code, 200, response.data)
+        event_record.refresh_from_db()
+        self.assertEqual(event_record.payload["title"], "Visit")
+        self.assertEqual(event_record.history.count(), 3)
+        scene_record.refresh_from_db()
+        self.assertEqual(scene_record.revision, 1)
+        self.assertEqual(scene_record.payload["links"][0]["target"], str(event_record.pk))
+        response = self.post(path, {"operation": "reverse", "expected_revision": 3, "target_revision": 1})
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world_id).exists())
+
+    def test_other_account_and_stale_grant(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get("/api/v1/authoring/sessions/" + session).status_code, 404)
+        self.client.force_authenticate(self.owner)
+        grant = WorldAccess.objects.get(world_id=self.world_id, account=self.owner)
+        WorldAccess.objects.filter(pk=grant.pk).update(enabled=False)
+        WorldAccess.objects.filter(pk=grant.pk).update(enabled=True)
+        with patch("cgs.authoring.analysis.provider.infer") as inference:
+            process_run(*claim_run())
+            inference.assert_not_called()
+        self.assertEqual(AuthoringRun.objects.get(pk=run_id).state, "superseded")
+
+    def test_source_and_run_retry_after_inbox_assignment(self):
+        session, _ = self.session()
+        source_key, run_key = uuid4(), uuid4()
+        path = f"/sessions/{session}/sources"
+        source_body = {"label": "Retried notes", "kind": "writing", "text": "The visit is uncertain."}
+        source = self.post(path, source_body, source_key)
+        run_path = f"/sessions/{session}/runs"
+        run_body = {"connection_id": str(self.connection.pk), "model": "test-model", "method": "direct",
+                    "source_ids": [source.data["id"]], "allow_provider": True}
+        queued = self.post(run_path, run_body, run_key)
+        self.assertEqual(queued.status_code, 202, queued.data)
+        self.assertEqual(self.post(f"/sessions/{session}", {"world_id": self.world_id}).status_code, 200)
+        self.assertEqual(self.post(path, source_body, source_key).data, source.data)
+        self.assertEqual(self.post(run_path, run_body, run_key).data, queued.data)
+        self.assertEqual(AuthoringRun.objects.filter(session_id=session).count(), 1)
+        self.assertEqual(AuthoringRun.objects.get(pk=queued.data["run_id"]).state, "superseded")
+
+    def test_feedback_returns_to_original_passage_before_finalizing(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+        challenged = False
+
+        def model(token, name, instructions, data):
+            nonlocal challenged
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            submitted = json.loads(data)
+            if "readings" in submitted and not challenged:
+                challenged = True
+                result = json.loads(response)
+                result["feedback"] = [{"route": "P4→P2", "trigger": "Check the visit's occurrence",
+                                       "reading_ids": [submitted["readings"][0]["key"]], "resolution": "Requires source reread"}]
+                response = json.dumps(result)
+            return response, usage
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model):
+            for _ in range(10):
+                claim = claim_run()
+                if not claim:
+                    break
+                process_run(*claim)
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual(run.state, "complete", run.error_code)
+        self.assertTrue(run.regions.filter(stage="recheck", source_id=source, completed_at__isnull=False).exists())
+        self.assertEqual(run.report["feedback_requested"][0]["route"], "P4→P2")
+        self.assertEqual(run.proposals.count(), 2)
+
+    def test_prior_rejection_of_linked_material_survives_new_run_ids(self):
+        session, source = self.session(self.world_id)
+        first = self.complete(self.start(session, source))
+        proposal = first.proposals.get(kind="scene")
+        response = self.post(f"/sessions/{session}/runs/{first.pk}/proposals/{proposal.pk}",
+                             {"decision": "reject", "expected_revision": proposal.review_revision})
+        self.assertEqual(response.status_code, 200, response.data)
+        second = self.complete(self.start(session, source))
+        candidate = second.proposals.get(kind="scene")
+        self.assertNotEqual(candidate.record_id, proposal.record_id)
+        self.assertEqual(candidate.decision, "reject")
+        self.assertIn(str(proposal.pk), second.report["retained_rejections"])
+
+    def test_long_source_partitions_reconcile_without_losing_occurrences(self):
+        session, _ = self.session(self.world_id)
+        text = "\n".join(f"Observation-{i:03d} occurred. " + "Context filler. " * 65 for i in range(60))
+        source = self.post(f"/sessions/{session}/sources", {"label": "Long synthetic transcript", "kind": "transcript", "text": text})
+        self.assertEqual(source.status_code, 201, source.data)
+        run_id = self.start(session, source.data["id"])
+
+        def model(token, name, instructions, data):
+            submitted = json.loads(data)
+            if "original" in submitted:
+                readings = [{"key": match[0], **content(match[0], kind="event"), "description": match[0],
+                             "evidence": [{"quote": match[0], "relation": "supports"}]}
+                            for match in re.finditer(r"Observation-\d{3} occurred\.", submitted["original"])]
+                result = {"readings": readings, "coverage": "checked", "unresolved": [], "limits": []}
+            elif "earlier_proposals" in submitted:
+                groups = {}
+                for reading in submitted["readings"]:
+                    groups.setdefault(reading["title"], []).append(reading)
+                result = {"records": [{"key": f"record-{index}", **content(title, kind="event"), "description": title,
+                                       "reading_ids": [r["key"] for r in readings],
+                                       "evidence_ids": list(dict.fromkeys(e["id"] for r in readings for e in r["evidence"])),
+                                       "operation": "create", "target": "", "group": "", "requires": []}
+                                      for index, (title, readings) in enumerate(groups.items())],
+                          "feedback": [], "unresolved": [], "limitations": []}
+            else:
+                first, merges = {}, []
+                for proposed in submitted["proposals"]:
+                    if proposed["title"] in first:
+                        merges.append({"from": proposed["key"], "to": first[proposed["title"]], "reason": "Same exact occurrence"})
+                    else:
+                        first[proposed["title"]] = proposed["key"]
+                result = {"identity_merges": merges, "additional_links": [], "joint_groups": [],
+                          "feedback": [], "unresolved": [], "limitations": []}
+            return json.dumps(result), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model):
+            for _ in range(120):
+                claim = claim_run()
+                if not claim:
+                    break
+                process_run(*claim)
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual(run.state, "complete", run.error_code)
+        self.assertGreater(run.regions.filter(stage="partition", completed_at__isnull=False).count(), 1)
+        self.assertTrue(run.regions.filter(stage="reconcile", completed_at__isnull=False).exists())
+        self.assertEqual(set(run.proposals.values_list("payload__title", flat=True)), {f"Observation-{i:03d} occurred." for i in range(60)})
+        self.assertEqual(run.proposals.count(), 60)
+        self.assertEqual(run.report["unmapped_readings"], [])
+
+    def test_personal_reuse_preserves_links_original_evidence_and_manual_creation(self):
+        session, source = self.session()
+        run = self.complete(self.start(session, source))
+        choices = [self.approve(session, run, p) for p in run.proposals.all()]
+        response = self.post(f"/sessions/{session}/runs/{run.id}/save", {"selection": choices})
+        self.assertEqual(response.status_code, 200, response.data)
+        event = AuthoringRecord.objects.get(kind="event")
+        scene = AuthoringRecord.objects.get(kind="scene")
+        workspace = event.workspace
+        path = f"/workspaces/{workspace.pk}/reuse"
+        selection = [{"id": str(scene.pk), "revision": 1}]
+        self.assertEqual(self.post(path, {"world_id": self.world_id, "selection": selection}).status_code, 409)
+        selection.append({"id": str(event.pk), "revision": 1})
+        key = uuid4()
+        body = {"world_id": self.world_id, "selection": selection}
+        response = self.post(path, body, key)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.post(path, body, key).data, response.data)
+        destination = AuthoringRecord.objects.get(workspace__world_id=self.world_id, kind="scene")
+        new_event = AuthoringRecord.objects.get(workspace__world_id=self.world_id, kind="event")
+        self.assertEqual(destination.payload["links"][0]["target"], str(new_event.pk))
+        self.assertEqual(destination.evidence[-1]["origin_record_id"], str(scene.pk))
+        self.assertEqual(destination.evidence[0]["source_session_id"], session)
+        self.assertEqual(destination.evidence[0]["source_id"], source)
+        self.assertEqual(scene.payload["links"][0]["target"], str(event.pk))
+        payload = content("Manual outline note", kind="note")
+        payload.pop("kind")
+        path = f"/workspaces/{destination.workspace_id}/records"
+        response = self.post(path, {"kind": "note", "payload": payload, "expected_revision": 1})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["record"]["evidence"][0]["relation"], "author_creation")
+        self.assertEqual(self.client.get(f"/api/v1/authoring/sessions/{session}/sources/{source}/original").content,
+                         b"Ada visits Jo. A scene depicts the visit.")
+
+    def test_world_publication_requires_separate_exact_review_and_is_attributable(self):
+        session, source = self.session(self.world_id)
+        run = self.complete(self.start(session, source))
+        choices = [self.approve(session, run, p) for p in run.proposals.all()]
+        response = self.post(f"/sessions/{session}/runs/{run.id}/save", {"selection": choices})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(WikiEvent.objects.filter(wiki_id=self.world_id).exists())
+        record = AuthoringRecord.objects.get(kind="event")
+        workspace = record.workspace
+        path = f"/workspaces/{workspace.id}/publication"
+        selection = [{"id": str(record.id), "revision": record.revision}]
+        preview = self.post(path, {"operation": "preview", "selection": selection})
+        self.assertEqual(preview.status_code, 200, preview.data)
+        bad = self.post(path, {"operation": "publish", "selection": selection, "reviewed_digest": "wrong"})
+        self.assertEqual(bad.status_code, 409, bad.data)
+        self.assertFalse(WikiEvent.objects.filter(wiki_id=self.world_id).exists())
+        key = uuid4()
+        body = {"operation": "publish", "selection": selection, "reviewed_digest": preview.data["digest"]}
+        response = self.post(path, body, key)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.post(path, body, key).data, response.data)
+        record.refresh_from_db()
+        event = WikiEvent.objects.get(pk=record.canonical_id, wiki_id=self.world_id)
+        self.assertEqual(event.name, "Visit")
+        self.assertIsNone(event.tick)
+        self.assertEqual(event.date_precision, "unknown")
+        self.assertEqual(WikiEvent.objects.filter(wiki_id=self.world_id).count(), 1)
+        self.assertIsNone(AuthoringRecord.objects.get(kind="scene").canonical_id)
+
+    def test_publication_group_rolls_back_prior_member_and_stale_authority(self):
+        from .models import AuthoringWorkspace
+        workspace = AuthoringWorkspace.objects.create(owner=self.owner, world_id=self.world_id)
+        place_payload = content("Place", kind="place")
+        place_payload.pop("kind")
+        place = AuthoringRecord.objects.create(workspace=workspace, kind="place", revision=1, payload=place_payload)
+        event_payload = content("Invalid participant", kind="event")
+        event_payload.pop("kind")
+        event_payload["links"] = [{"relation": "participant", "target": str(place.pk), "role": "", "qualifier": ""}]
+        event = AuthoringRecord.objects.create(workspace=workspace, kind="event", revision=1, payload=event_payload)
+        selection = [{"id": str(r.pk), "revision": 1} for r in (place, event)]
+        path = f"/workspaces/{workspace.pk}/publication"
+        preview = self.post(path, {"operation": "preview", "selection": selection})
+        self.assertEqual(preview.status_code, 200, preview.data)
+        body = {"operation": "publish", "selection": selection, "reviewed_digest": preview.data["digest"]}
+        grant = WorldAccess.objects.get(world_id=self.world_id, account=self.owner)
+        WorldAccess.objects.filter(pk=grant.pk).update(enabled=False)
+        WorldAccess.objects.filter(pk=grant.pk).update(enabled=True)
+        self.assertEqual(self.post(path, body).status_code, 409)
+        preview = self.post(path, {"operation": "preview", "selection": selection})
+        body["reviewed_digest"] = preview.data["digest"]
+        response = self.post(path, body)
+        self.assertEqual(response.status_code, 422, response.data)
+        self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world_id).exists())
+        self.assertFalse(WikiEvent.objects.filter(wiki_id=self.world_id).exists())
+        self.assertFalse(AuthoringRecord.objects.filter(workspace=workspace).exclude(canonical_id=None).exists())

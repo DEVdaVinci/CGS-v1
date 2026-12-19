@@ -1,0 +1,208 @@
+from uuid import uuid4
+from hashlib import sha256
+
+from django.db import transaction
+from django.http import HttpResponse
+from django.conf import settings
+from django.views.decorators.http import require_GET
+from django.utils.http import content_disposition_header
+from rest_framework.response import Response
+
+from cgs.api import CgsView, resource_unavailable
+from .access import authority, session_for, workspace_for
+from .connections import require_object
+from .models import AuthoringInstallation, AuthoringRun, AuthoringWorkspace
+from .publication import preview_publication, publish
+from .services import (
+    add_source, create_session, current_run_basis, record_public, review, run_public,
+    save_selection, session_public, source_public, start_run, uuid_value, workspace_public, invalid,
+    edit_saved, revision_public, propose_reversal,
+    assign_session,
+    bulk_review,
+    create_manual_record,
+    reuse_personal_records,
+)
+
+
+def key(request):
+    return uuid_value(request.headers.get("Idempotency-Key"))
+
+
+@require_GET
+def installation_check(request):
+    if "http://" + request.get_host() != settings.AUTHORING_LOOPBACK_ORIGIN:
+        return HttpResponse(status=404)
+    identity = AuthoringInstallation.objects.filter(pk=1).values_list("host_id", flat=True).first()
+    if not identity:
+        return HttpResponse(status=503)
+    response = HttpResponse(sha256(("CGS installation " + str(identity)).encode()).hexdigest(), content_type="text/plain")
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+class SessionsView(CgsView):
+    def get(self, request):
+        workspaces = []
+        sessions = []
+        for workspace in AuthoringWorkspace.objects.filter(owner=request.user).select_related("world"):
+            try:
+                authority(request.user.pk, workspace.world_id, capability={"read_source"})
+            except Exception as error:
+                from cgs.api import CgsError
+                if isinstance(error, CgsError):
+                    continue
+                raise
+            workspaces.append(workspace_public(workspace))
+            sessions.extend(session_public(s) for s in workspace.sessions.order_by("-updated_at"))
+        return Response({"workspaces": workspaces, "sessions": sessions})
+
+    def post(self, request):
+        data = require_object(request.data, {"title", "world_id", "focus"})
+        return Response(create_session(request.user, key(request), data.get("title"), data.get("world_id"), data.get("focus")), status=201)
+
+
+class SessionDetailView(CgsView):
+    def get(self, request, session_id):
+        session = session_for(request.user, session_id, capability={"read_source"})
+        workspace = session.workspace
+        return Response({"session": session_public(session), "workspace": workspace_public(workspace),
+                         "sources": [source_public(s) for s in session.sources.all()],
+                         "runs": [run_public(r) for r in session.runs.order_by("-created_at")],
+                         "records": [record_public(r) for r in workspace.records.filter(active=True).order_by("kind", "id")]})
+
+    def post(self, request, session_id):
+        data = require_object(request.data, {"world_id"})
+        return Response(assign_session(request.user, session_id, key(request), data.get("world_id")))
+
+
+class SourcesView(CgsView):
+    def post(self, request, session_id):
+        data = require_object(request.data, {"label", "text", "kind", "parent_id", "start_ms", "end_ms", "lineage_kind", "original_base64"})
+        return Response(add_source(request.user, session_id, key(request), data), status=201)
+
+
+class SourceDownloadView(CgsView):
+    def get(self, request, session_id, source_id):
+        session = session_for(request.user, session_id, capability={"read_source"})
+        source = session.sources.filter(pk=source_id).first()
+        if not source:
+            raise resource_unavailable()
+        response = HttpResponse(bytes(source.original_bytes) if source.original_bytes is not None else source.text.encode("utf-8"),
+                                content_type="application/octet-stream")
+        response["Content-Disposition"] = content_disposition_header(True, source.label + ".txt")
+        return response
+
+
+class RunsView(CgsView):
+    def post(self, request, session_id):
+        data = require_object(request.data, {"connection_id", "model", "method", "source_ids",
+                                             "allow_provider", "include_workspace", "include_wiki"})
+        return Response(start_run(request.user, session_id, key(request), data), status=202)
+
+
+class RunView(CgsView):
+    def get(self, request, session_id, run_id):
+        session = session_for(request.user, session_id, capability={"read_source"})
+        run = session.runs.filter(pk=run_id).first()
+        if not run:
+            raise resource_unavailable()
+        return Response(run_public(run, include_proposals=True))
+
+    def post(self, request, session_id, run_id):
+        data = require_object(request.data, {"operation"})
+        with transaction.atomic():
+            session = session_for(request.user, session_id, lock=True)
+            run = session.runs.select_for_update().filter(pk=run_id).first()
+            if not run:
+                raise resource_unavailable()
+            operation = data.get("operation")
+            if operation == "cancel" and run.state in ("queued", "running", "paused"):
+                run.state = "cancelled"
+            elif operation == "resume" and run.state == "paused":
+                current_run_basis(run)
+                from .models import AuthoringConnection
+                connection = AuthoringConnection.objects.select_for_update().get(pk=run.connection_id)
+                if not connection.enabled or not connection.plan_enabled or not connection.spending_confirmed or (
+                        run.model not in {item["id"] for item in connection.catalog}):
+                    raise invalid("Reconnect the same account, confirm its usage settings and refresh its model list before resuming.")
+                if connection.generation != run.connection_generation:
+                    run.report["connection_renewals"] = [*run.report.get("connection_renewals", []),
+                                                         str(run.connection_generation)]
+                    run.connection_generation = connection.generation
+                run.state = "queued"
+            else:
+                raise invalid("This action is unavailable for the current analysis state.")
+            run.generation = uuid4()
+            run.lease_until = None
+            run.error_code = ""
+            run.save(update_fields=["state", "generation", "lease_until", "error_code", "updated_at",
+                                    "report", "connection_generation"])
+            return Response(run_public(run))
+
+
+class ProposalView(CgsView):
+    def post(self, request, session_id, run_id, proposal_id):
+        data = require_object(request.data, {"decision", "payload", "expected_revision"})
+        return Response(review(request.user, session_id, run_id, proposal_id, data))
+
+
+class SaveView(CgsView):
+    def post(self, request, session_id, run_id):
+        data = require_object(request.data, {"selection"})
+        return Response(save_selection(request.user, session_id, run_id, key(request), data))
+
+
+class BulkReviewView(CgsView):
+    def post(self, request, session_id, run_id):
+        data = require_object(request.data, {"selection"})
+        return Response(bulk_review(request.user, session_id, run_id, data.get("selection")))
+
+
+class WorkspaceView(CgsView):
+    def get(self, request, workspace_id):
+        workspace = workspace_for(request.user, workspace_id, capability={"read_source"})
+        return Response({"workspace": workspace_public(workspace),
+                         "sessions": [session_public(s) for s in workspace.sessions.order_by("-updated_at")],
+                         "records": [record_public(r) for r in workspace.records.filter(active=True).order_by("kind", "id")]})
+
+
+class SavedRecordView(CgsView):
+    def get(self, request, workspace_id, record_id):
+        workspace = workspace_for(request.user, workspace_id, capability={"read_source"})
+        record = workspace.records.filter(pk=record_id).first()
+        if not record:
+            raise resource_unavailable()
+        result = {"record": record_public(record), "history": [revision_public(r) for r in record.history.all()]}
+        target = request.query_params.get("reverse")
+        if target is not None:
+            if not target.isdigit() or len(target) > 18:
+                raise invalid()
+            result["reversal"] = propose_reversal(record, int(target))
+        return Response(result)
+
+    def post(self, request, workspace_id, record_id):
+        data = require_object(request.data, {"operation", "expected_revision", "payload", "target_revision"})
+        return Response(edit_saved(request.user, workspace_id, record_id, key(request), data))
+
+
+class ManualRecordView(CgsView):
+    def post(self, request, workspace_id):
+        data = require_object(request.data, {"kind", "payload", "expected_revision"})
+        return Response(create_manual_record(request.user, workspace_id, key(request), data), status=201)
+
+
+class ReusePersonalView(CgsView):
+    def post(self, request, workspace_id):
+        data = require_object(request.data, {"world_id", "selection"})
+        return Response(reuse_personal_records(request.user, workspace_id, key(request), data), status=201)
+
+
+class PublicationView(CgsView):
+    def post(self, request, workspace_id):
+        data = require_object(request.data, {"operation", "selection", "reviewed_digest"})
+        if data.get("operation") == "preview":
+            workspace = workspace_for(request.user, workspace_id, capability={"publish_world", "read_source"})
+            return Response(preview_publication(workspace, data.get("selection")))
+        if data.get("operation") == "publish":
+            return Response(publish(request.user, workspace_id, key(request), data))
+        raise invalid()

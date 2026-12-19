@@ -1051,7 +1051,7 @@ def save_wiki_change(world_id, account_id, request_key, payload):
         record(interactive_checks=budget.completed_checks)
 
 
-def _save_immediate(world_id, account_id, request_key, payload):
+def _save_immediate(world_id, account_id, request_key, payload, *, group_member=False):
     from .wiki_pending_saves import check_save_receipt_digest, save_receipt_response
     from .wiki_write_authority import current_write_authority
 
@@ -1119,6 +1119,10 @@ def _save_immediate(world_id, account_id, request_key, payload):
             # The first lookup can miss a receipt committed while we waited for this lock.
             return save_receipt_response(receipt)
 
+    if group_member:
+        # The enclosing group owns the transaction and performs its readback
+        # after commit. A read-only transaction cannot start inside that group.
+        return {"receipt_id": str(receipt.pk), **receipt.result}
     with transaction.atomic():
         _scoped_read()
         wiki_access(world_id, account_id, writing=True)

@@ -17,6 +17,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "cgs.accounts",
     "cgs.worlds",
+    "cgs.authoring",
 ]
 
 MIDDLEWARE = [
@@ -81,6 +82,8 @@ STATIC_URL = "/static/"
 FRONTEND_BUILD_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 STATICFILES_DIRS = [("cgs", FRONTEND_BUILD_DIR)] if FRONTEND_BUILD_DIR.is_dir() else []
 MEDIA_ROOT = Path(os.environ.get("CGS_MEDIA_ROOT", Path(__file__).resolve().parents[1] / "media"))
+AUTHORING_CREDENTIAL_ROOT = Path(os.environ.get("CGS_AUTHORING_CREDENTIAL_ROOT", Path(__file__).resolve().parents[1] / "authoring-credentials"))
+AUTHORING_LOOPBACK_ORIGIN = os.environ.get("CGS_AUTHORING_LOOPBACK_ORIGIN", "http://127.0.0.1:8000")
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LOGGING = {

@@ -1,0 +1,45 @@
+# Combine explicitly with compose.yaml and a dedicated local environment.
+# The original installation's compose.override.yaml is not used.
+services:
+  migrate:
+    image: ${CGS_AUTHORING_IMAGE:-cgs-authoring:development}
+  rule-worker:
+    image: ${CGS_AUTHORING_IMAGE:-cgs-authoring:development}
+  api:
+    image: ${CGS_AUTHORING_IMAGE:-cgs-authoring:development}
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000", "--insecure"]
+    environment:
+      CGS_DEBUG: "0"
+      CGS_AUTHORING_LOOPBACK_ORIGIN: "http://127.0.0.1:${CGS_AUTHORING_PORT:-8010}"
+    ports: !override ["127.0.0.1:${CGS_AUTHORING_PORT:-8010}:8000"]
+  authoring-worker:
+    image: ${CGS_AUTHORING_IMAGE:-cgs-authoring:development}
+    init: true
+    command: ["python", "manage.py", "process_authoring", "--watch"]
+    restart: unless-stopped
+    environment:
+      CGS_SECRET_KEY: ${CGS_SECRET_KEY:?Set a private local secret}
+      CGS_DB_HOST: db
+      CGS_DB_NAME: ${CGS_DB_NAME:?Set CGS_DB_NAME}
+      CGS_DB_USER: ${CGS_RUNTIME_DB_USER:-${CGS_DB_USER:?Set CGS_DB_USER}}
+      CGS_DB_PASSWORD: ${CGS_RUNTIME_DB_PASSWORD:-${CGS_DB_PASSWORD:?Set CGS_DB_PASSWORD}}
+      CGS_DEBUG: "0"
+      CGS_AUTHORING_CREDENTIAL_ROOT: /private/authoring-credentials
+    volumes:
+      - authoring-credentials:/private/authoring-credentials
+    networks:
+      default: {}
+      provider-egress:
+        gw_priority: 1
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+networks:
+  default:
+    internal: true
+  provider-egress:
+    ipam:
+      config:
+        - subnet: ${CGS_AUTHORING_EGRESS_SUBNET:-10.251.240.0/28}
+volumes:
+  authoring-credentials:

@@ -62,7 +62,7 @@ export class ApiError extends Error {
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'application/json')
-  const scope = /^\/worlds(?:\/|\?|$)/.test(path) ? requestSession : null
+  const scope = /^\/(?:worlds|authoring)(?:\/|\?|$)/.test(path) ? requestSession : null
   if (scope) {
     if (!scope.accountId) throw new ApiError(401, 'SIGN_IN_REQUIRED')
     headers.set('X-CGS-Account', scope.accountId)

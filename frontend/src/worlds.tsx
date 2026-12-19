@@ -212,6 +212,7 @@ export function WorldLibrary({
         >
           Create world
         </button>
+        <a className="button secondary" href="/authoring/">Capture ideas</a>
         {resume && <a className="button secondary" href={'/worlds/' + resume.id + '/'} aria-label={'Continue ' + worldDisplayName(resume.name, resume.id)}>
           Continue working <span aria-hidden="true">↗</span>
         </a>}
@@ -483,6 +484,7 @@ export function WorldOverview({ account, worldId, onAuthError }: {
         <>
           {wikiAccess ? <WikiHome worldId={world.id} worldName={world.name} home={home} canCreate={canEdit} nameEditor={renameArea} actions={<>
             <a className="button primary" href={wikiHref(world.id)}>Open Wiki</a>
+            {canEdit && <a className="button secondary" href={'/authoring/?world=' + world.id}>Authoring</a>}
             {canEdit && <a className="button secondary" href={wikiHref(world.id) + '?edit_home=1'}>Edit world home</a>}
             <a className="button secondary" href={'/worlds/' + world.id + '/draft/'}>{canEdit ? 'Edit draft' : 'View draft'}</a>
             {canRename && <button ref={renameButton} className="button secondary" type="button" aria-expanded={renameOpen}

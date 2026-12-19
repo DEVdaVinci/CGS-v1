@@ -1733,6 +1733,9 @@ export function Wiki({ account, worldId, onAuthError }: {
               </div>}
               {canBuild && <button className="button primary" type="button" disabled={navigationLocked}
                 onClick={() => beginEdit({ kind: 'create' })}>New entry</button>}
+              {canBuild && !navigationLocked && <a className="button secondary" href={'/authoring/?' + new URLSearchParams({
+                world: worldId, ...(entryId ? { entry: entryId } : location.eventId ? { event: location.eventId } : {}),
+              }).toString()}>Add from ideas</a>}
               {view.viewpoint && <button className="button secondary" type="button" onClick={showOverview}>Exit character view</button>}
             </div>
           </header>

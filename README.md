@@ -38,6 +38,52 @@ Use the same Compose command from this directory. Keep the machine-local `compos
 
 After restarting, check that `rule-worker` is running and run `docker compose exec api python manage.py verify_history_runtime`. Expect the compatible role and zero retired sessions. If the override or credentials are missing, recover them before starting services. Using only the base Compose file would select the retired login. Existing worlds keep conservative checking until an author rebuilds their indexes from **Build → Definitions → Rule checking**.
 
+## Local automatic authoring
+
+The Windows authoring launcher creates a dedicated persistent CGS installation with an isolated PostgreSQL database, Wiki media volume, and provider credential volume. Start Docker Desktop, then run the following from the repository in PowerShell.
+
+```powershell
+docker build -f backend/Dockerfile -t cgs-authoring:development .
+& .\tools\start_authoring_local.ps1
+```
+
+Open [Automatic authoring](http://127.0.0.1:8010/authoring/). The launcher creates a local `cgs-author` account. Retrieve its generated password securely for sign-in through PowerShell on the machine and Windows account that created the installation.
+
+```powershell
+$config = Join-Path $env:LOCALAPPDATA 'CGS/authoring/cgs-authoring-local'
+$secure = Get-Content -LiteralPath (Join-Path $config 'owner.dpapi') | ConvertTo-SecureString
+$credential = [PSCredential]::new('cgs-author', $secure)
+$credential.GetNetworkCredential().Password | Set-Clipboard
+```
+
+Paste the password into the local CGS sign-in form, then clear the clipboard. The dedicated machine-local configuration and Docker volumes should be included in protected recovery planning. Keep account credentials separate from project data exports.
+
+Select **Continue with ChatGPT** to connect an account through the official sign-in flow. A supported plan with the app usage permission is required for analysis. Review the provider's [usage settings](https://chatgpt.com/settings/usage) and confirm the app credit controls in CGS before sending any material. Refresh the model list after connecting if needed. CGS displays source selection and optional project context before submission. You can create and edit material manually with no connected account.
+
+Create an authoring session in the personal inbox or a world. Add a UTF-8 text file or paste a transcript and add any background or clarification sources. Choose the source set and interpretation method. Review the grounded proposals, classifications, typed attributes and links, then save your approved selection into the authoring draft. Saved material can be searched and corrected with revision history, including without a connected model. A separate publication review shows the supported mapping into the existing Wiki. Unmapped material remains accessible in the authoring project.
+
+Reopen the same installation with `& .\tools\start_authoring_local.ps1 -Restart`. For a custom project, port or image, pass the same options used when creating it. To stop the default local installation while retaining its project data, run:
+
+```powershell
+$project = 'cgs-authoring-local'
+$config = Join-Path $env:LOCALAPPDATA "CGS/authoring/$project"
+docker compose --project-name $project --env-file (Join-Path $config 'local.env') -f compose.yaml -f compose.authoring.yaml -f (Join-Path $config 'local.yaml') stop
+```
+
+### Recovering saved authoring material
+
+Back up PostgreSQL and the Wiki media volume to protected machine-local storage. Pause analysis and finish or reconcile pending Wiki saves before making the backup. Stop the API, authoring worker and rule worker while taking a coordinated backup. Leave the database running for `pg_dump`.
+
+Use a custom-format `pg_dump` with `--no-owner --no-acl` and these table-data exclusions: `authoring_authoringconsent`, `authoring_authoringconnectionaction`, `authoring_authoringinstallation`, and `django_session`. For example, with the default dedicated database container:
+
+```powershell
+docker exec cgs-authoring-local-db-1 pg_dump -U cgs_authoring_admin -d cgs_authoring -Fc --no-owner --no-acl --exclude-table-data=authoring_authoringconsent --exclude-table-data=authoring_authoringconnectionaction --exclude-table-data=authoring_authoringinstallation --exclude-table-data=django_session -f /tmp/cgs-authoring.dump
+```
+
+Copy the archive to your protected backup directory using `docker cp`. Archive the contents of `cgs-authoring-local_wiki-media` separately. The provider credential volume is excluded from the project backup. The database archive contains private project text and account metadata. Keep it private.
+
+Rehearse recovery into a new, empty database and media volume. Restore using `pg_restore --no-owner --no-acl --exit-on-error` under the migration role, reestablish the restricted runtime grants, and keep both workers stopped. Disable all restored provider connections, reset their generations, clear model catalogs and pause queued or running authoring work. Create a fresh installation identity. Review any pending Wiki work before resuming the rule worker. Verify source digests, record identities, relationships, revisions and Wiki publication receipts before allowing new writes. Reconnect your account only when ready to authorize new analysis.
+
 ## Alternative setup with native PostgreSQL 17
 
 Use these steps to run CGS directly on Windows. Install Python 3.14 and Node.js 24, then create a dedicated CGS database and a PostgreSQL login that owns it. To run Django's tests, give the development login permission to create databases. The database login belongs to PostgreSQL. You sign in to CGS with a Django account created in that database.

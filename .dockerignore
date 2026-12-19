@@ -13,6 +13,8 @@
 **/.env.*
 backend/media/
 backend/media/**
+backend/authoring-credentials/
+backend/authoring-credentials/**
 **/__pycache__/
 **/node_modules/
 **/dist/

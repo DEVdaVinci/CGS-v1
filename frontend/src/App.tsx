@@ -4,6 +4,7 @@ import { WorldLibrary, WorldOverview } from './worlds'
 import { DraftEditor } from './draft-editor'
 import { Wiki } from './wiki'
 import { HomeMasthead } from './home-masthead'
+import { Authoring } from './authoring'
 
 type SessionState =
   | { phase: 'loading' | 'failed' }
@@ -94,6 +95,7 @@ export function App() {
   const [signOutError, setSignOutError] = useState('')
   const worldRoute = /^\/worlds\/([0-9a-f-]+)\/(?:(draft|wiki)\/)?$/.exec(window.location.pathname)
   const worldId = worldRoute?.[1]
+  const authoringRoute = window.location.pathname === '/authoring/'
   const account = state.phase === 'ready' && state.session.authenticated ? state.session : null
 
   const refreshSession = useCallback((message = '') => {
@@ -247,7 +249,7 @@ export function App() {
         <main className={worldRoute?.[2] === 'wiki' ? 'workspace wiki-shell' : worldRoute?.[2] === 'draft' ? 'workspace' : 'workspace home-shell'}>
           {notice && <p className="notice" role="status">{notice}</p>}
           {signOutError && <p className="error-message" role="alert">{signOutError}</p>}
-          {worldId ? (
+          {authoringRoute ? <Authoring key={account.account_id} account={account} onAuthError={onAuthError} /> : worldId ? (
             worldRoute?.[2] === 'wiki'
               ? <Wiki key={account.account_id + worldId} account={account} worldId={worldId} onAuthError={onAuthError} />
               : worldRoute?.[2] === 'draft'

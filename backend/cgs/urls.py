@@ -2,6 +2,8 @@ from django.contrib import admin
 from django.urls import path
 
 from cgs.accounts import views as sessions
+from cgs.authoring import connections
+from cgs.authoring import views as authoring
 from cgs.worlds.wiki_views import WikiRetentionRepairView, WikiRetentionRepairHistoryView
 from cgs.worlds.wiki_property_modifier_history import WikiPropertyModifierHistoryView
 from cgs.worlds.wiki_unit_views import WikiActorOrderedRateView, WikiOrderedRateReviewView, WikiUnitHistoryView
@@ -19,6 +21,26 @@ from cgs.worlds.wiki_views import (
 
 
 urlpatterns = [
+    path("authoring/", world_library, name="authoring"),
+    path("authoring/installation-check", authoring.installation_check),
+    path("auth/callback", connections.authorization_callback, name="authoring-oauth-callback"),
+    path("api/v1/authoring/connections", connections.ConnectionsView.as_view()),
+    path("api/v1/authoring/connections/connect", connections.ConnectView.as_view()),
+    path("api/v1/authoring/connections/<uuid:connection_id>", connections.ConnectionView.as_view()),
+    path("api/v1/authoring/sessions", authoring.SessionsView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>", authoring.SessionDetailView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/sources", authoring.SourcesView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/sources/<uuid:source_id>/original", authoring.SourceDownloadView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs", authoring.RunsView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>", authoring.RunView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/proposals/<uuid:proposal_id>", authoring.ProposalView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/save", authoring.SaveView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/bulk-review", authoring.BulkReviewView.as_view()),
+    path("api/v1/authoring/workspaces/<uuid:workspace_id>", authoring.WorkspaceView.as_view()),
+    path("api/v1/authoring/workspaces/<uuid:workspace_id>/records/<uuid:record_id>", authoring.SavedRecordView.as_view()),
+    path("api/v1/authoring/workspaces/<uuid:workspace_id>/records", authoring.ManualRecordView.as_view()),
+    path("api/v1/authoring/workspaces/<uuid:workspace_id>/reuse", authoring.ReusePersonalView.as_view()),
+    path("api/v1/authoring/workspaces/<uuid:workspace_id>/publication", authoring.PublicationView.as_view()),
     path("", world_library, name="world-library"),
     path("worlds/<uuid:world_id>/", world_library, name="world-overview"),
     path("worlds/<uuid:world_id>/draft/", world_library, name="world-editor"),
