@@ -7,9 +7,11 @@ from django.test import SimpleTestCase
 
 from .contracts import (
     ContractError, region_spans, grounded_region, grounded_synthesis,
-    quote_anchors, validate_graph, validate_content, partition_synthesis, reconcile_partitions,
+    quote_anchors, validate_graph, validate_content, ambiguous_attribute_polarity, partition_synthesis, reconcile_partitions,
+    fold_partition_records,
 )
 from .provider import ProviderError, completed_output
+from .analysis import partition_context_index
 
 
 def content(title, *, kind="person"):
@@ -25,6 +27,20 @@ def stream(*items):
 
 
 class InterpretationContractTests(SimpleTestCase):
+    def test_partition_context_retains_all_reading_handles_and_link_targets(self):
+        readings = [{"key": "R1", **content("First"), "description": "A" * 350, "source_region": 0,
+                     "evidence": [{"support_id": "S1"}], "links": [{"relation": "related_to", "target": "R2"}]},
+                    {"key": "R2", **content("Second"), "description": "B" * 350, "source_region": 1,
+                     "evidence": [{"support_id": "S2"}]},
+                    {"key": "R3", **content("Third"), "description": "C" * 350, "source_region": 2,
+                     "evidence": [{"support_id": "S3"}]}]
+        index = partition_context_index(readings, readings[:1])
+        self.assertEqual([row["key"] for row in index], ["R1", "R2", "R3"])
+        self.assertEqual(index[0]["links"], [["related_to", "R2"]])
+        self.assertEqual([len(row["description"]) for row in index], [0, 300, 100])
+        self.assertTrue(all(row["description_abbreviated"] for row in index))
+        self.assertEqual(len(readings[0]["description"]), 350)
+
     def test_typed_values_keep_zero_denial_and_unknown_distinct(self):
         payload = content("Gate")
         payload.pop("kind")
@@ -38,6 +54,17 @@ class InterpretationContractTests(SimpleTestCase):
         payload["attributes"][2]["value"] = "0"
         with self.assertRaises(ContractError):
             validate_content(payload)
+
+    def test_denial_value_ambiguity_distinguishes_zero_and_boolean_predicate(self):
+        for kind, value, polarity, ambiguous in [
+            ("boolean", True, "denied", False), ("boolean", False, "affirmed", False),
+            ("boolean", False, "denied", True), ("decimal", "0", "affirmed", False),
+            ("decimal", "-0.00", "denied", True), ("decimal", "-3.5", "denied", False),
+            ("unknown", None, "unknown", False),
+        ]:
+            with self.subTest(kind=kind, value=value, polarity=polarity):
+                self.assertEqual(ambiguous_attribute_polarity({"attributes": [{"value_kind": kind, "value": value,
+                                                                                "polarity": polarity}]}), ambiguous)
 
     def test_regions_cover_every_character_and_bound_overlap(self):
         text = ("x" * 180 + "\n") * 1400 + "end"
@@ -138,6 +165,122 @@ class InterpretationContractTests(SimpleTestCase):
                       "additional_links": [], "feedback": [], "unresolved": [], "limitations": []}
         result = reconcile_partitions(parts, resolution)
         self.assertEqual(len(result["records"]), 2)
+
+    def test_partition_augmentation_folds_support_without_creating_a_draft_record(self):
+        readings = [{"key": f"r{i}", "evidence": [{"id": f"e{i}", "support_id": "shared" if i < 3 else "other"}]}
+                    for i in range(1, 4)]
+        base = {"key": "a", **content("Ada"), "operation": "create", "target": "", "group": "joint", "requires": [],
+                "reading_ids": ["r1"]}
+        attribute = {"field": "capacity", "value_kind": "decimal", "value": "0", "unit": "kg",
+                     "polarity": "affirmed", "commitment": "reported", "qualifier": "", "holder": "Observer",
+                     "time": base["time"]}
+        base["attributes"] = [attribute]
+        empty = {"feedback": [], "unresolved": [], "limitations": [], "augmentations": []}
+        prior = partition_synthesis({**empty, "records": [base]}, 5, readings=readings[:1], allow_augmentations=True)
+        original = json.dumps(prior, sort_keys=True)
+        other = {"key": "b", **content("Jo"), "operation": "create", "target": "", "group": "", "requires": [],
+                 "reading_ids": ["r3"], "links": [{"relation": "related_to", "target": "5:a", "role": "friend", "qualifier": ""}]}
+        addition = {"target": "5:a", "kind": "person", "reading_ids": ["r2"], "reason": "Same named individual.",
+                    "description": "A later supported detail.", "qualifiers": ["At the later stage."],
+                    "attributes": [attribute, {**attribute, "value": "2", "commitment": "tentative", "holder": "Author"}],
+                    "alternatives": ["The reported value could change."], "classifications": ["Friend"], "requires": ["b"],
+                    "links": [{"relation": "related_to", "target": "b", "role": "friend", "qualifier": "Later detail"}]}
+        feedback = [{"route": route, "trigger": "Later evidence", "reading_ids": ["r1", "r2"],
+                     "resolution": "Preserve the scoped reading", "requires_recheck": False}
+                    for route in ("P3→P1", "P4→P2", "P5→P3", "P6→P4")]
+        current = partition_synthesis({**empty, "records": [other], "augmentations": [addition], "feedback": feedback},
+                                      6, readings=readings[1:], all_reading_ids={r["key"] for r in readings},
+                                      previous=[prior], allow_augmentations=True)
+        self.assertEqual(json.dumps(prior, sort_keys=True), original)
+        folded = fold_partition_records([prior, current])
+        self.assertEqual([row["key"] for row in folded], ["5:a", "6:b"])
+        self.assertEqual(folded[0]["reading_ids"], ["r1", "r2"])
+        self.assertEqual(folded[0]["evidence_ids"], ["e1", "e2"])
+        self.assertEqual(folded[0]["attributes"], addition["attributes"])
+        self.assertEqual(folded[0]["links"][0]["target"], "6:b")
+        self.assertEqual(folded[0]["requires"], ["6:b"])
+        self.assertEqual(folded[0]["description"], base["description"] + "\n" + addition["description"])
+        self.assertEqual(folded[0]["qualifiers"], addition["qualifiers"])
+        self.assertEqual(folded[0]["classifications"], addition["classifications"])
+        self.assertEqual(folded[0]["alternatives"], addition["alternatives"])
+        self.assertEqual(folded[0]["group"], "5:joint")
+        for field in ("operation", "target", "time", "commitment", "holder", "kind", "title"):
+            self.assertEqual(folded[0][field], base[field])
+        resolution = {"identity_merges": [], "additional_links": [], "feedback": [], "unresolved": [], "limitations": []}
+        result = reconcile_partitions([prior, current], resolution)
+        proposals, report = grounded_synthesis(SimpleNamespace(id=uuid4()), json.dumps(result), readings, [])
+        self.assertEqual(len(proposals), 2)
+        self.assertEqual(report["unmapped_readings"], [])
+        self.assertEqual(report["feedback"], feedback)
+        self.assertEqual(proposals[0]["evidence"], [readings[0]["evidence"][0], readings[1]["evidence"][0]])
+        self.assertEqual(proposals[0]["dependencies"], [proposals[1]["record_id"]])
+        self.assertEqual(proposals[0]["payload"]["links"][0]["target"], proposals[1]["record_id"])
+        self.assertEqual(json.dumps(prior, sort_keys=True), original)
+
+    def test_partition_augmentation_checks_exact_scope_and_references(self):
+        reading = {"key": "r1", "evidence": [{"id": "e1"}]}
+        later = {"key": "r2", "evidence": [{"id": "e2"}]}
+        unrelated = {"key": "r3", "evidence": [{"id": "e3"}]}
+        saved_id = str(uuid4())
+        base = {"key": "a", **content("Ada"), "operation": "update", "target": saved_id, "group": "", "requires": [],
+                "reading_ids": ["r1"]}
+        existing = [{"id": saved_id, "kind": "person"}]
+        empty = {"feedback": [], "unresolved": [], "limitations": [], "augmentations": []}
+        prior = partition_synthesis({**empty, "records": [base]}, 5, readings=[reading], existing=existing,
+                                    allow_augmentations=True)
+        original = json.dumps(prior, sort_keys=True)
+        addition = {"target": "5:a", "kind": "person", "reading_ids": ["r2"], "reason": "Same person."}
+        valid = partition_synthesis({**empty, "records": [], "augmentations": [dict(addition)]}, 6, readings=[later],
+                                    previous=[prior], allow_augmentations=True)
+        folded = fold_partition_records([prior, valid])[0]
+        self.assertEqual((folded["operation"], folded["target"]), ("update", saved_id))
+        for bad, code in [
+            ({"target": saved_id}, "invalid_partition_augmentation_target"),
+            ({"target": "nonexistent"}, "invalid_partition_augmentation_target"),
+            ({"kind": "event"}, "invalid_partition_augmentation_target"),
+            ({"reading_ids": ["r1"]}, "invalid_partition_evidence"),
+            ({"evidence_ids": ["e3"]}, "invalid_partition_evidence"),
+            ({"reading_ids": ["r2", "r3"], "evidence_ids": ["e2"]}, "invalid_partition_evidence"),
+            ({"links": [{"relation": "related_to", "target": "missing", "role": "", "qualifier": ""}]}, "invalid_partition_reference"),
+            ({"links": [{"relation": "supports", "target": "5:a", "role": "", "qualifier": ""}]}, "invalid_partition_reference"),
+            ({"requires": ["5:a"]}, "invalid_partition_dependency"),
+            ({"requires": ["missing"]}, "invalid_partition_dependency"),
+            ({"commitment": "hypothetical"}, "invalid_structured_output"),
+            ({"group": "new-group"}, "invalid_structured_output"),
+        ]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ContractError, code):
+                partition_synthesis({**empty, "records": [], "augmentations": [{**addition, **bad}]}, 6,
+                                    readings=[later, unrelated], previous=[prior], existing=existing, allow_augmentations=True)
+        other = {**base, "key": "b", "reading_ids": ["r2"], "evidence_ids": [], "operation": "create", "target": ""}
+        for forbidden_target in ("b", "6:b"):
+            with self.subTest(forbidden_target=forbidden_target), self.assertRaisesRegex(ContractError, "invalid_partition_augmentation_target"):
+                partition_synthesis({**empty, "records": [dict(other)], "augmentations": [{**addition, "target": forbidden_target}]}, 6,
+                                    readings=[later], previous=[prior], existing=existing, allow_augmentations=True)
+        for shadowed_key in ("5:a", saved_id):
+            with self.subTest(shadowed_key=shadowed_key), self.assertRaisesRegex(ContractError, "invalid_partition_identity"):
+                partition_synthesis({**empty, "records": [{**other, "key": shadowed_key}]}, 6,
+                                    readings=[later], previous=[prior], existing=existing, allow_augmentations=True)
+        self.assertEqual(json.dumps(prior, sort_keys=True), original)
+
+    def test_partition_augmentation_refuses_overflow_without_losing_provenance(self):
+        readings = [{"key": f"r{i}", "evidence": [{"id": f"e{i}"}]} for i in range(101)]
+        base = {"key": "a", **content("Ada"), "operation": "create", "target": "", "group": "", "requires": [],
+                "reading_ids": [r["key"] for r in readings[:100]]}
+        empty = {"feedback": [], "unresolved": [], "limitations": [], "augmentations": []}
+        prior = partition_synthesis({**empty, "records": [base]}, 5, readings=readings[:100], allow_augmentations=True)
+        original = json.dumps(prior, sort_keys=True)
+        addition = {"target": "5:a", "kind": "person", "reading_ids": ["r100"], "reason": "Same person."}
+        with self.assertRaisesRegex(ContractError, "partition_augmentation_limit"):
+            partition_synthesis({**empty, "records": [], "augmentations": [addition]}, 6, readings=readings[100:],
+                                previous=[prior], allow_augmentations=True)
+        self.assertEqual(json.dumps(prior, sort_keys=True), original)
+        self.assertEqual(len(fold_partition_records([prior])[0]["evidence_ids"]), 100)
+
+    def test_legacy_partition_does_not_accept_internal_augmentations(self):
+        empty = {"records": [], "feedback": [], "unresolved": [], "limitations": []}
+        self.assertEqual(partition_synthesis(empty, 5), empty)
+        with self.assertRaisesRegex(ContractError, "invalid_structured_output"):
+            partition_synthesis({**empty, "augmentations": []}, 5)
 
 
 class StreamContractTests(SimpleTestCase):

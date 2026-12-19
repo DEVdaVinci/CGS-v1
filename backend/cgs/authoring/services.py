@@ -11,7 +11,7 @@ from cgs.api import CgsError, resource_unavailable
 from cgs.worlds.models import WikiEntry, WikiEvent
 from cgs.worlds.services import digest_json
 from .access import authority, session_for, wiki_revision, workspace_for
-from .contracts import KINDS, ContractError, validate_content, validate_graph, region_spans
+from .contracts import KINDS, ContractError, ambiguous_attribute_polarity, validate_content, validate_graph, region_spans
 from .models import (
     AuthoringConnection, AuthoringDecision, AuthoringProposal, AuthoringReceipt, AuthoringRecord, AuthoringRegion,
     AuthoringRevision, AuthoringRun, AuthoringSession, AuthoringSource, AuthoringWorkspace,
@@ -94,6 +94,7 @@ def proposal_public(proposal):
             "evidence": proposal.evidence, "dependencies": proposal.dependencies, "explicit_dependencies": proposal.explicit_dependencies, "group": proposal.group,
             "decision": proposal.decision, "review_revision": proposal.review_revision,
             "routine_eligible": routine_eligible(proposal),
+            "polarity_review_required": ambiguous_attribute_polarity(proposal.payload),
             "expected_revision": proposal.expected_revision,
             "decision_history": [{"revision": d.revision, "decision": d.decision, "reason": d.reason,
                                   "dependencies": d.dependencies, "explicit_dependencies": d.explicit_dependencies,
@@ -317,13 +318,13 @@ def start_run(owner, session_id, key, data):
         if model not in {m["id"] for m in connection.catalog}:
             raise invalid("Select a model from your connected account.")
         context = permitted_context(workspace, data.get("include_wiki") is True, data.get("include_workspace") is True)
-        from .analysis import source_read_basis
+        from .analysis import legacy_source_read_basis, source_read_basis
         read_basis = source_read_basis()
         reusable = {}
         selected_source_ids = {str(source.pk) for source in sources}
         if reuse:
             previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
-                run__report__read_basis=read_basis, source_id__in=[s.pk for s in sources],
+                run__report__read_basis__in=(read_basis, legacy_source_read_basis()), source_id__in=[s.pk for s in sources],
                 stage__in=["extract", "audit", "recheck"], completed_at__isnull=False).select_related("run").order_by("-completed_at")
             for region in previous:
                 if not region.result or region.result.get("coverage") not in ("checked", "partial"):
@@ -347,7 +348,7 @@ def start_run(owner, session_id, key, data):
             wiki_revision=wiki_revision(workspace.world_id),
             authority=authority(owner.pk, workspace.world_id, capability={"delegate_draft", "read_source"}),
             source_ids=[str(s.id) for s in sources], context=context,
-            report={"read_basis": read_basis, "reuse_requested": reuse})
+            report={"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 3})
         ordinal = 0
         regions = []
         for source in sources:
@@ -360,7 +361,9 @@ def start_run(owner, session_id, key, data):
                     if prior:
                         from django.utils import timezone
                         origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
-                        reused = {"result": {**prior.result, "reused_from": origin}, "completed_at": timezone.now()}
+                        reused = {"result": {**prior.result, "reused_from": origin,
+                                             "read_basis": prior.result.get("read_basis", prior.run.report.get("read_basis"))},
+                                  "completed_at": timezone.now()}
                     regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
                     ordinal += 1
         if method == "staged":
@@ -406,6 +409,12 @@ def review(owner, session_id, run_id, proposal_id, data):
             validate_content(payload)
         except ContractError:
             raise invalid("Check the proposed fields.") from None
+        polarity_confirmation = data.get("confirm_polarity", False)
+        if type(polarity_confirmation) is not bool:
+            raise invalid("Confirm the meaning of the affected attributes.")
+        polarity_review = decision in ("accept", "open") and ambiguous_attribute_polarity(payload)
+        if polarity_review and not polarity_confirmation:
+            raise invalid("Review the original evidence and confirm the property value and denial before deciding.")
         old_group = proposal.group
         group = text_value(data["group"], 100, empty=True).strip() if "group" in data else old_group
         explicit = data.get("explicit_dependencies", proposal.explicit_dependencies)
@@ -442,7 +451,7 @@ def review(owner, session_id, run_id, proposal_id, data):
             proposal.evidence = [*proposal.evidence, {"relation": "author_review_structure" if structure_changed else "author_revision", "author_id": str(owner.pk),
                                                     "review_revision": proposal.review_revision}]
         proposal.save()
-        record_decision(proposal, "author_review")
+        record_decision(proposal, "author_review_polarity_confirmed" if polarity_review else "author_review")
         if changed:
             invalidate_dependents(run, {str(proposal.record_id)}, {old_group, proposal.group} - {""}, {proposal.id})
         return proposal_public(proposal)
@@ -454,6 +463,7 @@ def routine_eligible(proposal):
     return (proposal.decision == "pending" and proposal.operation == "create" and
             proposal.canonical_id is None and payload["commitment"] == "asserted" and not payload["alternatives"] and
             payload.get("basis") == "expressed" and payload.get("confidence") == "strong" and
+            not ambiguous_attribute_polarity(payload) and
             all(a["commitment"] == "asserted" and a["polarity"] != "unknown" and a["value_kind"] != "unknown" for a in attributes) and
             len({a["field"].casefold() for a in attributes}) == len(attributes) and
             proposal.kind not in {"question", "alternative", "note", "claim", "relationship", "belief",
@@ -558,6 +568,9 @@ def save_selection(owner, session_id, run_id, key, data):
         saved_proposals = {str(p.record_id) for p in proposals if p.decision == "saved"}
         canonical_targets = {r.canonical_id: r.id for r in workspace.records.exclude(canonical_id=None)}
         for p in chosen:
+            if ambiguous_attribute_polarity(p.payload) and not p.decisions.filter(
+                    revision=p.review_revision, reason="author_review_polarity_confirmed").exists():
+                raise conflict("A selected proposal requires a current individual polarity review.")
             if p.group and any(other.group == p.group and other.id not in selected and other.decision != "saved" for other in proposals):
                 raise conflict("A required group member is held. Save an independent group instead.")
             references = {link["target"] for link in p.payload["links"]}

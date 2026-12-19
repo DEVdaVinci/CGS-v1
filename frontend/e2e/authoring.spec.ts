@@ -63,11 +63,14 @@ print(AuthoringRun.objects.filter(session__title='${sessionName}',state='queued'
 `)).toContain('True')
   syntheticFixture(`from unittest.mock import patch
 from cgs.authoring.analysis import claim_run, process_run
+from cgs.authoring.models import AuthoringRun
 from cgs.authoring.test_workflow import AuthoringWorkflowTests
 with patch('cgs.authoring.analysis.provider.access_token',return_value='synthetic'), patch('cgs.authoring.analysis.provider.infer',side_effect=AuthoringWorkflowTests.synthetic_model):
     for i in range(4):
         process_run(*claim_run())
-
+event = AuthoringRun.objects.get(session__title='${sessionName}').proposals.get(kind='event')
+event.payload['attributes'] = [{'field':'Visit occurs','value_kind':'boolean','value':False,'unit':'','polarity':'denied','commitment':'asserted','holder':'','qualifier':'','time':event.payload['time']}]
+event.save(update_fields=['payload'])
 `)
   const event = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Visit', exact: true }) })
   const scene = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Visit scene', exact: true }) })
@@ -79,6 +82,9 @@ with patch('cgs.authoring.analysis.provider.access_token',return_value='syntheti
   await expect(event.getByRole('textbox', { name: 'Joint review group (leave blank for separate review)' })).toHaveValue('visit')
   await expect(event.getByRole('combobox', { name: 'Add prerequisite', exact: true })).toBeVisible()
   await event.getByRole('button', { name: 'Cancel edit' }).click()
+  await expect(event.getByRole('button', { name: 'Accept', exact: true })).toBeDisabled()
+  await event.getByLabel('I reviewed the evidence and confirm').check()
+  await expect(event.getByRole('button', { name: 'Accept', exact: true })).toBeEnabled()
   await page.screenshot({ path: info.outputPath('interpretation-review.png'), fullPage: true })
   await event.getByRole('button', { name: 'Accept', exact: true }).click()
   await scene.getByRole('button', { name: 'Accept', exact: true }).click()
@@ -88,6 +94,7 @@ with patch('cgs.authoring.analysis.provider.access_token',return_value='syntheti
   await page.getByRole('tab', { name: 'Saved material' }).click()
   await expect(scene).toContainText('depicts → Visit')
   await expect(event).toContainText('revision 1')
+  await expect(event).toContainText('Visit occurs · false · stated value denied')
   await event.getByRole('button', { name: 'Edit saved record' }).click()
   await event.getByLabel('Title').fill('Revised visit')
   await event.getByRole('button', { name: 'Save correction' }).click()
@@ -108,6 +115,124 @@ with patch('cgs.authoring.analysis.provider.access_token',return_value='syntheti
   await expect(revised.getByRole('link', { name: 'Open Wiki record' })).toBeVisible()
   await revised.getByRole('link', { name: 'Open Wiki record' }).click()
   await expect(page.getByText('Revised visit', { exact: true }).first()).toBeVisible()
+})
+
+test('reviews a large analysis across pages and saves the exact selected group', async ({ page }, info) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(150_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const sessionName = 'Synthetic paged review ' + crypto.randomUUID().slice(0, 8)
+  syntheticFixture(`from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.models import AuthoringConnection, AuthoringRun, AuthoringSource, AuthoringProposal
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-e2e-fixture', defaults=dict(client_id='synthetic', label='Offline test model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+_, world = create_world(owner.pk, uuid4(), '${sessionName}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == expected, f"Fixture {path.rsplit('/', 1)[-1]} returned HTTP {response.status_code}, expected {expected}"
+    return response.data
+session_id = post('/sessions', {'title':'${sessionName}', 'world_id':world['world']['id']}, 201)['id']
+session_path = '/sessions/' + session_id
+source_text = 'Ada visits Jo. ' + ' '.join(f'Marker {i:02d} is present.' for i in range(1, 25)) + ' A scene depicts the visit.'
+source_id = post(session_path + '/sources', {'label':'Review fixture', 'kind':'transcript', 'text':source_text}, 201)['id']
+run_id = post(session_path + '/runs', {'connection_id':str(connection.pk), 'model':'test-model', 'method':'selective', 'source_ids':[source_id], 'allow_provider':True, 'include_workspace':True, 'include_wiki':False}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+source = AuthoringSource.objects.get(pk=source_id)
+def proposal(title, kind, quote, *, group='', links=None, dependencies=None, polarity=False):
+    payload = content(title, kind=kind)
+    payload.pop('kind')
+    payload['description'] = quote
+    payload['links'] = links or []
+    if polarity:
+        payload['attributes'] = [{'field':'Present', 'value_kind':'boolean', 'value':False, 'unit':'', 'polarity':'denied', 'commitment':'asserted', 'holder':'', 'qualifier':'', 'time':payload['time']}]
+    start = source_text.index(quote)
+    return AuthoringProposal.objects.create(run=run, kind=kind, payload=payload, original=payload, group=group, dependencies=dependencies or [], evidence=[{'source_id':str(source.pk), 'source_session_id':str(source.session_id), 'source_label':source.label, 'start':start, 'end':start+len(quote), 'quote':quote, 'relation':'supports'}])
+event = proposal('Visit', 'event', 'Ada visits Jo.', group='visit')
+for i in range(1, 25):
+    proposal(f'Marker {i:02d}', 'person', f'Marker {i:02d} is present.', polarity=i == 2)
+proposal('Visit scene', 'scene', 'A scene depicts the visit.', group='visit', links=[{'relation':'depicts','target':str(event.record_id),'role':'','qualifier':''}], dependencies=[str(event.record_id)])
+run.regions.update(completed_at=timezone.now())
+run.state = 'complete'
+run.report['coverage_status'] = 'reported_checked'
+run.report['unresolved'] = ['The visit duration is unspecified.']
+run.save(update_fields=['state','report'])
+`)
+  await page.goto('/authoring/')
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: new RegExp(sessionName) }).click()
+  const titles = ['Visit', ...Array.from({ length: 24 }, (_, i) => `Marker ${String(i + 1).padStart(2, '0')}`), 'Visit scene']
+  const cards = page.locator('article')
+  const card = (title: string) => cards.filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  const navigation = page.getByRole('navigation', { name: 'Proposal pages (top)' })
+  const status = page.locator('#authoring-review-results')
+  await expect(status).toHaveText('Showing 1–12 of 26 matching proposals')
+  await expect(page.getByText('Source extent reviewed; unresolved questions or source limitations remain.')).toBeVisible()
+  await page.getByText('Coverage and interpretation checks', { exact: true }).click()
+  await expect(page.getByText('The visit duration is unspecified.')).toBeVisible()
+  const acrossPages: string[] = []
+  for (let p = 1; p <= 3; p++) {
+    await navigation.getByLabel('Page').selectOption(String(p))
+    await expect(status).toHaveText(`Showing ${(p - 1) * 12 + 1}–${Math.min(p * 12, 26)} of 26 matching proposals`)
+    await expect(cards).toHaveCount(p === 3 ? 2 : 12)
+    await expect(cards.getByText('Evidence (1)', { exact: true })).toHaveCount(p === 3 ? 2 : 12)
+    acrossPages.push(...await cards.getByRole('heading', { level: 3 }).allTextContents())
+  }
+  expect(acrossPages).toEqual(titles)
+  const scene = card('Visit scene')
+  await expect(scene).toContainText('depicts → Visit')
+  await scene.getByText('Evidence (1)', { exact: true }).click()
+  await expect(scene).toContainText('A scene depicts the visit.')
+  await expect(scene.getByRole('link', { name: 'Open original passage' })).toBeVisible()
+  await scene.getByRole('button', { name: 'Accept', exact: true }).click()
+  await expect(page.getByLabel('Include Visit scene in this save')).toBeChecked()
+  await navigation.getByLabel('Page').selectOption('1')
+  await card('Visit').getByRole('button', { name: 'Accept', exact: true }).click()
+  await expect(page.getByLabel('Include Visit in this save')).toBeChecked()
+  await card('Marker 01').getByRole('button', { name: 'Accept', exact: true }).click()
+  const excluded = page.getByLabel('Include Marker 01 in this save')
+  await expect(excluded).toBeChecked()
+  await excluded.uncheck()
+  const decision = page.getByRole('combobox', { name: 'Decision', exact: true })
+  const kind = page.getByRole('combobox', { name: 'Proposal kind', exact: true })
+  const risk = page.getByRole('combobox', { name: 'Review requirement', exact: true })
+  await expect(decision.getByRole('option', { name: 'Accepted (3)', exact: true })).toHaveCount(1)
+  await decision.selectOption('excluded')
+  await expect(cards.getByRole('heading', { level: 3 })).toHaveText(['Marker 01'])
+  await expect(excluded).not.toBeChecked()
+  await decision.selectOption('pending')
+  await kind.selectOption('person')
+  await risk.selectOption('individual')
+  await expect(cards.getByRole('heading', { level: 3 })).toHaveText(['Marker 02'])
+  await risk.selectOption('polarity')
+  await expect(card('Marker 02').getByRole('button', { name: 'Accept', exact: true })).toBeDisabled()
+  await page.getByLabel('Find proposals').fill('no matching marker here')
+  await expect(status).toHaveText('No proposals match these filters.')
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(status).toHaveText('Showing 1–12 of 26 matching proposals')
+  await decision.selectOption('included')
+  await expect(cards.getByRole('heading', { level: 3 })).toHaveText(['Visit', 'Visit scene'])
+  await expect(page.getByText('2 approved for this save across all pages.', { exact: false })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('paged-selection.png'), fullPage: true })
+  await page.getByRole('button', { name: 'Save approved changes' }).click()
+  await expect(page.getByText('2 changes saved to the authoring draft.', { exact: true })).toBeVisible()
+  await page.reload()
+  await page.getByRole('tab', { name: 'Saved material' }).click()
+  await expect(cards.getByRole('heading', { level: 3 })).toHaveText(['Visit', 'Visit scene'])
+  await expect(card('Visit scene')).toContainText('depicts → Visit')
+  await card('Visit').getByText('Evidence (1)', { exact: true }).click()
+  await expect(card('Visit')).toContainText('Ada visits Jo.')
 })
 
 test('reopens prior authoring material disconnected, inspects original passage and makes a manual draft', async ({ page }) => {
@@ -152,7 +277,7 @@ AuthoringConnection.objects.filter(subject='synthetic-e2e-fixture').update(enabl
   await page.reload()
   await page.getByRole('tab', { name: 'Saved material' }).click()
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 30_000 })
-  await expect(page.locator('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })).toContainText('Capacity · 0 kg · affirmed · asserted')
+  await expect(page.locator('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })).toContainText('Capacity · 0 kg · stated value affirmed · asserted')
   await page.getByLabel('Find saved material').fill('capacity')
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
   await expect(revised).toHaveCount(0)

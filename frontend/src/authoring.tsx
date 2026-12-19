@@ -27,6 +27,7 @@ type Proposal = {
   decision: string; review_revision: number; group: string; dependencies: string[]; explicit_dependencies: string[]; evidence: Evidence[]
   before: Content | null
   routine_eligible: boolean
+  polarity_review_required: boolean
   decision_history?: { revision: number; decision: string; reason: string; group: string | null; explicit_dependencies: string[] | null }[]
 }
 type ReviewStructure = { group: string; explicit_dependencies: string[] }
@@ -43,6 +44,36 @@ type RecordReport = {
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
 type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
+
+const reviewPageSize = 12
+const reviewDecisionOptions = [
+  ['all', 'All decisions'], ['pending', 'Pending'], ['accept', 'Accepted'], ['open', 'Kept open'],
+  ['defer', 'Deferred'], ['reject', 'Rejected'], ['saved', 'Saved'],
+  ['included', 'Included in this save'], ['excluded', 'Excluded from this save'],
+] as const
+const reviewRiskOptions = [
+  ['all', 'All review requirements'], ['individual', 'Individual review needed'],
+  ['routine', 'Routine review eligible'], ['polarity', 'Polarity check required'],
+  ['joint', 'Joint group or prerequisite'],
+] as const
+
+function reviewDecisionMatches(proposal: Proposal, decision: string, excluded: Set<string>) {
+  if (decision === 'all') return true
+  if (decision === 'included' || decision === 'excluded') {
+    return ['accept', 'open'].includes(proposal.decision) && excluded.has(proposal.id) === (decision === 'excluded')
+  }
+  return proposal.decision === decision
+}
+
+function reviewRiskMatches(proposal: Proposal, risk: string) {
+  switch (risk) {
+    case 'individual': return proposal.decision === 'pending' && !proposal.routine_eligible
+    case 'routine': return proposal.routine_eligible
+    case 'polarity': return proposal.decision !== 'saved' && proposal.polarity_review_required
+    case 'joint': return Boolean(proposal.group || proposal.dependencies.length)
+    default: return true
+  }
+}
 
 const ROOT = '/authoring'
 const usageUrl = 'https://chatgpt.com/settings/usage'
@@ -117,7 +148,7 @@ const unknownTime = (): InterpretationTime => ({ domain: 'unknown', description:
 function AttributeValues({ attributes }: { attributes?: Attribute[] }) {
   if (!attributes?.length) return null
   return <ul>{attributes.map((attribute, index) => <li key={index}><strong>{attribute.field}</strong> · {attribute.value_kind === 'unknown' ? 'Unknown' : String(attribute.value)}{attribute.unit && ' ' + attribute.unit}
-    {' · ' + attribute.polarity + ' · ' + attribute.commitment}{attribute.holder && ' · ' + attribute.holder}{attribute.qualifier && ' · ' + attribute.qualifier}
+    {' · ' + (attribute.polarity === 'denied' ? 'stated value denied' : attribute.polarity === 'affirmed' ? 'stated value affirmed' : 'polarity unknown') + ' · ' + attribute.commitment}{attribute.holder && ' · ' + attribute.holder}{attribute.qualifier && ' · ' + attribute.qualifier}
     {attribute.time.description && ' · ' + attribute.time.description}
     {attribute.time.exact !== null ? ' · ' + attribute.time.domain + ' ' + attribute.time.exact : attribute.time.lower !== null || attribute.time.upper !== null ? ` · ${attribute.time.domain} ${attribute.time.lower ?? '?'}–${attribute.time.upper ?? '?'}` : ''}
   </li>)}</ul>
@@ -128,6 +159,7 @@ function AttributeFields({ attributes, change }: { attributes: Attribute[]; chan
     change(attributes.map((attribute, i) => i === index ? { ...attribute, ...patch } : attribute))
   }
   return <details><summary>Structured attributes ({attributes.length})</summary>
+    <p className="muted">Polarity affirms or denies the stated property and value. A true value with denied polarity means the predicate does not hold. Affirmed zero means zero; denied zero excludes zero.</p>
     {attributes.map((attribute, index) => <div key={index} className="authoring-fields authoring-proposal">
       <label className="field">Property or predicate<input required maxLength={150} value={attribute.field} onChange={e => update(index, { field: e.target.value })} /></label>
       <label className="field">Value type<select value={attribute.value_kind} onChange={e => update(index, { value_kind: e.target.value, value: e.target.value === 'unknown' ? null : e.target.value === 'boolean' ? false : '' })}>
@@ -241,14 +273,15 @@ function ManualRecord({ names, busy, create }: { names: Map<string, string>; bus
 
 function ProposalCard({ proposal, sources, names, candidateNames, decide, working }: {
   proposal: Proposal; sources: Source[]; names: Map<string, string>; candidateNames: Map<string, string>; working: boolean
-  decide: (proposal: Proposal, decision: string, content?: Content, structure?: ReviewStructure) => Promise<boolean>
+  decide: (proposal: Proposal, decision: string, content?: Content, structure?: ReviewStructure, confirmPolarity?: boolean) => Promise<boolean>
 }) {
   const [editing, setEditing] = useState(false)
   const [content, setContent] = useState(proposal.payload)
   const [group, setGroup] = useState(proposal.group)
   const [requires, setRequires] = useState(proposal.explicit_dependencies)
   const [nextRequirement, setNextRequirement] = useState('')
-  function resetEdit() { setContent(proposal.payload); setGroup(proposal.group); setRequires(proposal.explicit_dependencies); setNextRequirement('') }
+  const [confirmPolarity, setConfirmPolarity] = useState(false)
+  function resetEdit() { setContent(proposal.payload); setGroup(proposal.group); setRequires(proposal.explicit_dependencies); setNextRequirement(''); setConfirmPolarity(false) }
   useEffect(resetEdit, [proposal.review_revision])
   const chosen = proposal.decision === 'saved'
   return <article className="authoring-proposal">
@@ -264,6 +297,8 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
     {proposal.payload.qualifiers.length > 0 && <ul>{proposal.payload.qualifiers.map((q, i) => <li key={i}>{q}</li>)}</ul>}
     {proposal.payload.classifications.length > 0 && <p className="muted">Classifications · {proposal.payload.classifications.join(' · ')}</p>}
     <AttributeValues attributes={proposal.payload.attributes} />
+    {proposal.polarity_review_required && !chosen && <div className="authoring-fields"><p className="error-message">A property has false or zero together with denied polarity. Check its original evidence. These combinations can reverse or obscure the intended meaning.</p>
+      {!editing && <label className="authoring-check"><input type="checkbox" checked={confirmPolarity} onChange={e => setConfirmPolarity(e.target.checked)} />I reviewed the evidence and confirm the stated property and denial mean what I intend.</label>}</div>}
     {proposal.payload.alternatives.length > 0 && <><strong>Alternatives</strong><ul>{proposal.payload.alternatives.map((q, i) => <li key={i}>{q}</li>)}</ul></>}
     {proposal.payload.links.length > 0 && <ul>{proposal.payload.links.map((l, i) => <li key={i}>{l.relation.replaceAll('_', ' ')} → {names.get(l.target) || l.target}{l.role && ' · ' + l.role}{l.qualifier && ' · ' + l.qualifier}</li>)}</ul>}
     {(proposal.group || proposal.dependencies.length > 0) && <p className="muted">
@@ -283,8 +318,8 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
         ...content, qualifiers: content.qualifiers.filter(Boolean), classifications: content.classifications.filter(Boolean), alternatives: content.alternatives.filter(Boolean),
       }, { group, explicit_dependencies: requires }).then(saved => { if (saved) setEditing(false) })}>Apply correction for review</button></>}
     {!chosen && <div className="authoring-actions">
-      <button className="button primary" disabled={working || editing} onClick={() => void decide(proposal, 'accept')}>Accept</button>
-      <button className="button secondary" disabled={working || editing} onClick={() => void decide(proposal, 'open')}>Keep open</button>
+      <button className="button primary" disabled={working || editing || proposal.polarity_review_required && !confirmPolarity} onClick={() => void decide(proposal, 'accept', undefined, undefined, confirmPolarity)}>Accept</button>
+      <button className="button secondary" disabled={working || editing || proposal.polarity_review_required && !confirmPolarity} onClick={() => void decide(proposal, 'open', undefined, undefined, confirmPolarity)}>Keep open</button>
       <button className="button secondary" disabled={working || editing} onClick={() => void decide(proposal, 'defer')}>Defer</button>
       <button className="button secondary" disabled={working || editing} onClick={() => void decide(proposal, 'reject')}>Reject</button>
       <button className="button secondary" disabled={working} onClick={() => { resetEdit(); setEditing(!editing) }}>{editing ? 'Cancel edit' : 'Edit proposal'}</button>
@@ -445,6 +480,11 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [allow, setAllow] = useState(false)
   const [tab, setTab] = useState<'review' | 'source' | 'saved'>('source')
   const [filter, setFilter] = useState('')
+  const [reviewFilter, setReviewFilter] = useState('')
+  const [reviewDecision, setReviewDecision] = useState('all')
+  const [reviewKind, setReviewKind] = useState('all')
+  const [reviewRisk, setReviewRisk] = useState('all')
+  const [reviewPage, setReviewPage] = useState(1)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -491,6 +531,10 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     }, report)
     return () => { active = false }
   }, [sessionId, report])
+  useEffect(() => {
+    setExcluded([])
+    setReviewFilter(''); setReviewDecision('all'); setReviewKind('all'); setReviewRisk('all'); setReviewPage(1)
+  }, [sessionId, runId])
   useEffect(() => {
     setRun(undefined)
     if (!sessionId || !runId) return
@@ -540,16 +584,49 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const candidateNames = new Map(proposals.map(row => [row.record_id, row.payload.title]))
   const accepted = proposals.filter(p => ['accept', 'open'].includes(p.decision))
   const routine = proposals.filter(p => p.routine_eligible)
-  const selected = accepted.filter(p => !excluded.includes(p.id))
-  const matches = ({ kind, payload }: { kind: string; payload: Content }) => [kind, payload.title, payload.description,
+  const excludedIds = new Set(excluded)
+  const selected = accepted.filter(p => !excludedIds.has(p.id))
+  const matches = ({ kind, payload }: { kind: string; payload: Content }, search = filter) => !search.trim() || [kind, payload.title, payload.description,
     payload.holder, ...payload.classifications, ...payload.qualifiers, ...payload.alternatives,
     ...payload.links.map(link => [link.relation, names.get(link.target) || link.target, link.role, link.qualifier].join(' ')),
     ...(payload.attributes || []).map(attribute => [attribute.field, attribute.value, attribute.unit, attribute.holder, attribute.qualifier].join(' '))]
-    .join(' ').toLowerCase().includes(filter.trim().toLowerCase())
-  async function decide(proposal: Proposal, decision: string, payload?: Content, structure?: ReviewStructure) {
+    .join(' ').toLowerCase().includes(search.trim().toLowerCase())
+  const reviewKindCounts = new Map<string, number>()
+  for (const p of proposals) reviewKindCounts.set(p.kind, (reviewKindCounts.get(p.kind) || 0) + 1)
+  const reviewKinds = [...reviewKindCounts.keys()].sort((a, b) => a.localeCompare(b))
+  const matchingProposals = proposals.filter(p =>
+    reviewDecisionMatches(p, reviewDecision, excludedIds) &&
+    (reviewKind === 'all' || p.kind === reviewKind) &&
+    reviewRiskMatches(p, reviewRisk) && matches(p, reviewFilter))
+  const pageCount = Math.max(1, Math.ceil(matchingProposals.length / reviewPageSize))
+  const currentPage = Math.min(reviewPage, pageCount)
+  const pageStart = (currentPage - 1) * reviewPageSize
+  const visibleProposals = matchingProposals.slice(pageStart, pageStart + reviewPageSize)
+  useEffect(() => setReviewPage(page => Math.min(page, pageCount)), [pageCount])
+
+  function resetReviewFilters() {
+    setReviewFilter(''); setReviewDecision('all'); setReviewKind('all'); setReviewRisk('all'); setReviewPage(1)
+  }
+
+  function reviewNavigation(position: 'top' | 'bottom') {
+    if (pageCount <= 1) return null
+    return <nav className="authoring-review-navigation" aria-label={`Proposal pages (${position})`}>
+      <button className="button secondary" disabled={currentPage === 1} onClick={() => changeReviewPage(currentPage - 1, position)}>Previous page</button>
+      {position === 'top' ? <label className="field">Page<select value={currentPage} onChange={e => setReviewPage(Number(e.target.value))}>
+        {Array.from({ length: pageCount }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} of {pageCount}</option>)}
+      </select></label> : <span>Page {currentPage} of {pageCount}</span>}
+      <button className="button secondary" disabled={currentPage === pageCount} onClick={() => changeReviewPage(currentPage + 1, position)}>Next page</button>
+    </nav>
+  }
+
+  function changeReviewPage(page: number, position: 'top' | 'bottom') {
+    setReviewPage(page)
+    if (position === 'bottom') document.getElementById('authoring-review-results')?.focus()
+  }
+  async function decide(proposal: Proposal, decision: string, payload?: Content, structure?: ReviewStructure, confirmPolarity?: boolean) {
     return act(async () => {
       await post('/sessions/' + sessionId + '/runs/' + runId + '/proposals/' + proposal.id, account,
-        { expected_revision: proposal.review_revision, decision, ...(payload ? { payload } : {}), ...structure })
+        { expected_revision: proposal.review_revision, decision, ...(payload ? { payload } : {}), ...structure, ...(confirmPolarity ? { confirm_polarity: true } : {}) })
       await reloadRun(sessionId, runId)
     })
   }
@@ -652,6 +729,10 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               })}>Cancel</button>}</div>
               {run.state === 'complete' && <>
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
+                {['reported_checked', 'checked'].includes(run.report.coverage_status || '') &&
+                  Boolean(run.report.unresolved?.length || run.report.limitations?.length || run.report.unmapped_readings?.length ||
+                    run.report.regions?.some(region => region.unresolved.length || region.limits.length)) &&
+                  <p className="muted">Source extent reviewed; unresolved questions or source limitations remain.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
                   {[...(run.report.limitations || []), ...(run.report.unresolved || [])].map((s, i) => <p key={i}>{s}</p>)}
                   {(run.report.feedback || []).map((f, i) => <p key={i}><strong>{f.route}</strong> {f.trigger} — {f.resolution}{f.requires_recheck === false && ' · Resolved during interpretation'}</p>)}
@@ -674,11 +755,32 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                     await reloadRun(sessionId, runId)
                   })}>Accept these {routine.length} proposals</button>
                 </details>}
-                <label className="field">Find proposals<input value={filter} onChange={e => setFilter(e.target.value)} /></label>
-                {proposals.filter(matches).map(p => <div key={p.id}>{accepted.some(a => a.id === p.id) &&
-                  <label className="authoring-check"><input type="checkbox" checked={!excluded.includes(p.id)} onChange={e =>
+                <div className="authoring-review-filters" role="group" aria-label="Filter proposals">
+                  <label className="field">Find proposals<input value={reviewFilter} onChange={e => { setReviewFilter(e.target.value); setReviewPage(1) }} /></label>
+                  <label className="field">Decision<select value={reviewDecision} onChange={e => { setReviewDecision(e.target.value); setReviewPage(1) }}>
+                    {reviewDecisionOptions.map(([value, label]) => <option key={value} value={value}>{label} ({proposals.filter(p => reviewDecisionMatches(p, value, excludedIds)).length})</option>)}
+                  </select></label>
+                  <label className="field">Proposal kind<select value={reviewKind} onChange={e => { setReviewKind(e.target.value); setReviewPage(1) }}>
+                    <option value="all">All kinds ({proposals.length})</option>
+                    {reviewKinds.map(kind => <option key={kind} value={kind}>{kind.replaceAll('_', ' ')} ({reviewKindCounts.get(kind)})</option>)}
+                  </select></label>
+                  <label className="field">Review requirement<select value={reviewRisk} onChange={e => { setReviewRisk(e.target.value); setReviewPage(1) }}>
+                    {reviewRiskOptions.map(([value, label]) => <option key={value} value={value}>{label} ({proposals.filter(p => reviewRiskMatches(p, value)).length})</option>)}
+                  </select></label>
+                </div>
+                <div className="authoring-heading">
+                  <div><p id="authoring-review-results" role="status" tabIndex={-1}>{matchingProposals.length ?
+                    `Showing ${pageStart + 1}–${pageStart + visibleProposals.length} of ${matchingProposals.length} matching proposals` :
+                    proposals.length ? 'No proposals match these filters.' : 'This analysis contains no proposals.'}</p>
+                    <p className="muted">Filter counts cover the full analysis. {selected.length} approved for this save across all pages.</p></div>
+                  <button className="button secondary" disabled={!reviewFilter && reviewDecision === 'all' && reviewKind === 'all' && reviewRisk === 'all'} onClick={resetReviewFilters}>Clear filters</button>
+                </div>
+                {reviewNavigation('top')}
+                {visibleProposals.map(p => <div key={p.id}>{['accept', 'open'].includes(p.decision) &&
+                  <label className="authoring-check"><input type="checkbox" checked={!excludedIds.has(p.id)} onChange={e =>
                     setExcluded(old => e.target.checked ? old.filter(id => id !== p.id) : [...old, p.id])} />Include {p.payload.title} in this save</label>}
                   <ProposalCard proposal={p} sources={detail.sources} names={names} candidateNames={candidateNames} decide={decide} working={busy} /></div>)}
+                {reviewNavigation('bottom')}
               </>}
             </>}
           </section>}
@@ -728,7 +830,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 setPublication(undefined); setPublishSelected([]); await reloadSession(sessionId)
               })}>Publish reviewed world changes</button><button className="button secondary" onClick={() => setPublication(undefined)}>Cancel publication</button></div>
             </section>}
-            {detail.records.filter(matches).filter(r => facet === 'all' || (facet === 'story' && storyKinds.has(r.kind)) ||
+            {detail.records.filter(r => matches(r)).filter(r => facet === 'all' || (facet === 'story' && storyKinds.has(r.kind)) ||
               (facet === 'world' && !storyKinds.has(r.kind) && !['question','alternative','note'].includes(r.kind)) ||
               (facet === 'open' && (['question','alternative','note'].includes(r.kind) || ['open','conditional','disputed','tentative','hypothetical'].includes(r.payload.commitment)))).map(r => <div key={r.id}>
               {!detail.workspace.world_id && <label className="authoring-check"><input type="checkbox" checked={reuseSelected.includes(r.id)} onChange={e =>

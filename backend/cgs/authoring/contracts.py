@@ -77,6 +77,14 @@ SYNTH_FIELDS = {"key": string(80), **CONTENT, "evidence_ids": array(string(80), 
 SYNTH_RECORD = obj(SYNTH_FIELDS, required=[key for key in SYNTH_FIELDS if key not in ("canonical_ref", "attributes", "evidence_ids")])
 SYNTHESIS = obj({"records": array(SYNTH_RECORD, 1000), "feedback": array(FEEDBACK, 1500),
                  "unresolved": array(string(2000), 1500), "limitations": array(string(1500), 800)})
+AUGMENTATION = obj({
+    "target": string(80), "kind": {"enum": KINDS}, "reading_ids": SYNTH_FIELDS["reading_ids"],
+    "evidence_ids": SYNTH_FIELDS["evidence_ids"], "reason": string(1200),
+    "description": CONTENT["description"], "attributes": CONTENT["attributes"],
+    "qualifiers": CONTENT["qualifiers"], "classifications": CONTENT["classifications"],
+    "alternatives": CONTENT["alternatives"], "links": CONTENT["links"], "requires": SYNTH_FIELDS["requires"],
+}, required=["target", "kind", "reading_ids", "reason"])
+PARTITION_SYNTHESIS = obj({**SYNTHESIS["properties"], "augmentations": array(AUGMENTATION, 1000)})
 RECONCILIATION_FIELDS = {
     "identity_merges": array(obj({"from": string(80), "to": string(80), "reason": string(1500)}), 200),
     "additional_links": array(obj({"from": string(80), "link": LINK}), 400),
@@ -235,6 +243,18 @@ def validate_content(payload):
                 (kind == "decimal" and (not isinstance(value, str) or not re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)", value)))):
             raise ContractError("invalid_typed_attribute_value")
         validate_time(attribute["time"])
+
+
+def ambiguous_attribute_polarity(payload):
+    """Earlier model output used both these encodings to express absence.
+
+    Preserve the literal value and polarity; a source-backed author review is
+    required before writing either potentially ambiguous combination.
+    """
+    return any(attribute["polarity"] == "denied" and (
+        attribute["value_kind"] == "boolean" and attribute["value"] is False or
+        attribute["value_kind"] == "decimal" and re.fullmatch(r"[+-]?0+(?:\.0+)?", str(attribute["value"]))
+    ) for attribute in payload.get("attributes", []))
 
 
 def validate_time(time):
@@ -431,9 +451,10 @@ def grounded_synthesis(run, output, readings, existing, catalog=()):
                     "limitations": value["limitations"], "unmapped_readings": residual}
 
 
-def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, previous=(), existing=(), catalog=()):
+def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, previous=(), existing=(), catalog=(),
+                        allow_augmentations=False):
     """Namespace proposal identities while keeping earlier globally exposed keys."""
-    validate(SYNTHESIS, value)
+    validate(PARTITION_SYNTHESIS if allow_augmentations else SYNTHESIS, value)
     def scoped_key(key):
         combined = f"{ordinal}:{key}"
         return combined if len(combined) <= 80 else f"{ordinal}:{sha256(key.encode()).hexdigest()}"
@@ -441,14 +462,21 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
     key_map = {record["key"]: scoped_key(record["key"]) for record in value["records"]}
     if len(key_map) != len(value["records"]) or len(set(key_map.values())) != len(key_map):
         raise ContractError("invalid_partition_identity")
+    prior_keys = {r["key"] for part in previous for r in part["records"]}
+    augmentations = value.get("augmentations", [])
+    if allow_augmentations and set(key_map) & prior_keys:
+        raise ContractError("invalid_partition_identity")
+    if augmentations and readings is None:
+        raise ContractError("invalid_partition_reading")
     if readings is not None:
         reading_map = {r["key"]: {e["id"] for e in r["evidence"]} for r in readings}
         allowed_feedback = set(all_reading_ids) if all_reading_ids is not None else reading_map.keys()
         if any(set(item["reading_ids"]) - allowed_feedback for item in value["feedback"]):
             raise ContractError("invalid_feedback_reference")
-        prior_keys = {r["key"] for part in previous for r in part["records"]}
         saved = {r["id"]: r for r in existing}
         wiki = {r["id"]: r for r in catalog}
+        if allow_augmentations and set(key_map) & saved.keys():
+            raise ContractError("invalid_partition_identity")
         for record in value["records"]:
             content_from(record)
             if not record["reading_ids"] or set(record["reading_ids"]) - reading_map.keys():
@@ -469,21 +497,80 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
             if record.get("canonical_ref") and (record["canonical_ref"] not in wiki or
                     wiki[record["canonical_ref"]]["kind"] != record["kind"]):
                 raise ContractError("invalid_partition_canonical_reference")
+        for augmentation in augmentations:
+            augmentation["evidence_ids"] = record_evidence_ids(augmentation, reading_map, "invalid_partition_evidence")
+            target = augmentation["target"]
+            if target not in prior_keys:
+                raise ContractError("invalid_partition_augmentation_target")
+            links = {link["target"] for link in augmentation.get("links", [])}
+            dependencies = set(augmentation.get("requires", []))
+            if target in links or links - (key_map.keys() | prior_keys | saved.keys()):
+                raise ContractError("invalid_partition_reference")
+            if target in dependencies or dependencies - (key_map.keys() | prior_keys):
+                raise ContractError("invalid_partition_dependency")
     result = []
     for record in value["records"]:
         result.append({**record, "key": key_map[record["key"]],
                        "links": [{**link, "target": key_map.get(link["target"], link["target"])} for link in record["links"]],
                        "requires": [key_map.get(key, key) for key in record["requires"]],
                        "group": scoped_key(record["group"]) if record["group"] else ""})
-    return {**value, "records": result}
+    partition = {**value, "records": result}
+    if allow_augmentations:
+        partition["augmentations"] = [{**augmentation,
+                                      "links": [{**link, "target": key_map.get(link["target"], link["target"])}
+                                                for link in augmentation.get("links", [])],
+                                      "requires": [key_map.get(key, key) for key in augmentation.get("requires", [])]}
+                                     for augmentation in augmentations]
+        # Check the complete prospective fold before accepting this checkpoint.
+        # Earlier checkpoints stay immutable and a failed addition is never partial.
+        fold_partition_records([*previous, partition])
+    return partition
+
+
+def fold_partition_records(parts):
+    """Assemble additive support in partition order without modifying stored parts."""
+    records = {}
+    for part in parts:
+        prior_keys = set(records)
+        for record in part["records"]:
+            if record["key"] in records:
+                raise ContractError("duplicate_partition_identity")
+            records[record["key"]] = dict(record)
+        for augmentation in part.get("augmentations", []):
+            validate(AUGMENTATION, augmentation)
+            target = augmentation["target"]
+            if target not in prior_keys or records[target]["kind"] != augmentation["kind"]:
+                raise ContractError("invalid_partition_augmentation_target")
+            prior = records[target]
+            if (not augmentation["reading_ids"] or not augmentation.get("evidence_ids") or
+                    not prior["reading_ids"] or not prior.get("evidence_ids")):
+                raise ContractError("invalid_partition_evidence")
+            candidate = dict(prior)
+            description = augmentation.get("description", "")
+            if description and description not in candidate["description"]:
+                candidate["description"] += "\n" + description
+            for field in ("reading_ids", "evidence_ids", "qualifiers", "classifications", "alternatives", "requires"):
+                if field in augmentation:
+                    candidate[field] = list(dict.fromkeys([*candidate.get(field, []), *augmentation[field]]))
+            # Keep conflicting values with their individual commitment, holder and time.
+            # Only exactly repeated attribute and link rows may be coalesced.
+            for field in ("attributes", "links"):
+                if field in augmentation:
+                    candidate[field] = list({canonical(item): item for item in
+                                             [*candidate.get(field, []), *augmentation[field]]}.values())
+            try:
+                validate(SYNTH_RECORD, candidate)
+            except ContractError:
+                raise ContractError("partition_augmentation_limit") from None
+            content_from(candidate)
+            records[target] = candidate
+    return list(records.values())
 
 
 def reconcile_partitions(parts, resolution, *, evidence_support=None):
     """Apply bounded reconciliation. Never erase an identified reading or its support."""
     validate(RECONCILIATION, resolution)
-    records = {r["key"]: dict(r) for part in parts for r in part["records"]}
-    if len(records) != sum(len(p["records"]) for p in parts):
-        raise ContractError("duplicate_partition_identity")
+    records = {record["key"]: record for record in fold_partition_records(parts)}
     aliases = {}
     evidence_support = evidence_support or {}
     for merge in resolution["identity_merges"]:

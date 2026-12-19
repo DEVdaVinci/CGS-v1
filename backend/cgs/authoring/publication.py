@@ -3,12 +3,12 @@ from uuid import uuid5
 
 from django.db import transaction
 
-from cgs.api import CgsError, resource_unavailable
-from cgs.worlds.models import WikiEntry, WikiEvent, WikiWorld
+from cgs.api import CgsError
+from cgs.worlds.models import MutationReceipt, WikiEntry, WikiEvent
 from cgs.worlds.services import digest_json
 from cgs.worlds.wiki_candidate_ids import candidate_ids
 from cgs.worlds.wiki_pending_saves import NeedsValidation
-from cgs.worlds.wiki_schema import WikiWriteInput
+from cgs.worlds.wiki_schema import EVENT_LINKS, WikiWriteInput
 from cgs.worlds.wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
 from cgs.worlds.wiki_writes import _save_immediate
 from .access import authority, workspace_for, wiki_revision
@@ -19,8 +19,23 @@ from .services import check_receipt, conflict, invalid, uuid_value
 ENTRY_KINDS = set(WikiEntry.Kind.values) - {"health_case", "relation", "map", "source"}
 EVENT_ROLES = {"participant": "participant_ids", "performer": "performer_ids", "place": "place_ids",
                "object": "target_ids"}
-ROLE_FIELDS = {"participant_ids": "participant", "performer_ids": "performer",
-               "place_ids": "place", "target_ids": "target"}
+ROLE_FIELDS = {field: role for field, role, _ in EVENT_LINKS}
+DATE_FIELDS = ("tick", "date_precision", "start_tick", "end_tick")
+
+
+def event_roles(event, fields=ROLE_FIELDS):
+    result = {field: [] for field in fields}
+    field_by_role = {ROLE_FIELDS[field]: field for field in fields}
+    for role, entry_id in event.links.filter(role__in=field_by_role).order_by("entry_id").values_list("role", "entry_id"):
+        result[field_by_role[role]].append(str(entry_id))
+    return result
+
+
+def canonical_values(record, expected):
+    actual = {field: getattr(record, field) for field in expected if field != "roles"}
+    if "roles" in expected:
+        actual["roles"] = event_roles(record, expected["roles"])
+    return actual
 
 
 def preview_publication(workspace, selection):
@@ -47,9 +62,14 @@ def preview_publication(workspace, selection):
             raise invalid("The selected kind has no compatible canonical Wiki representation. Its draft is retained.")
         if payload["commitment"] != "asserted":
             raise invalid("Only explicitly asserted world material is eligible for canonical publication.")
-        if len(payload["title"]) > (120 if record.kind == "event" else 100) or len(payload["description"]) > 1500:
+        name = payload["title"].strip()
+        if not name:
+            raise invalid("Give the selected draft a nonblank canonical title.")
+        if len(name) > (120 if record.kind == "event" else 100) or len(payload["description"]) > 1500:
             raise invalid("The selected title or description exceeds the canonical field limit. Review a shorter value.")
         if record.canonical_id:
+            if record.canonical_kind != ("event" if record.kind == "event" else "entry"):
+                raise conflict("The linked Wiki identity does not match the draft kind.")
             if record.canonical_kind == "entry":
                 existing = WikiEntry.objects.filter(pk=record.canonical_id, wiki_id=workspace.world_id,
                                                     kind=record.kind).first()
@@ -61,22 +81,24 @@ def preview_publication(workspace, selection):
                 if not existing:
                     raise conflict("The linked Wiki event is unavailable.")
                 prior = {"name": existing.name, "description": existing.description,
-                         "tick": existing.tick, "date_precision": existing.date_precision,
-                         "start_tick": existing.start_tick, "end_tick": existing.end_tick,
-                         "roles": {field: [str(i) for i in existing.links.filter(role=role).order_by("entry_id").values_list("entry_id", flat=True)]
-                                   for field, role in ROLE_FIELDS.items()}}
+                         **{field: getattr(existing, field) for field in DATE_FIELDS},
+                         "roles": event_roles(existing)}
         else:
             prior = None
         if record.kind == "event":
             time = payload["time"]
             if time["domain"] == "world" and time["exact"] is not None:
                 timing = {"tick": time["exact"], "date_precision": "exact", "start_tick": None, "end_tick": None}
+                if prior and prior["date_precision"] == "exact" and prior["tick"] == time["exact"]:
+                    # An unchanged effective time does not imply removal of the
+                    # separately authored canonical duration.
+                    timing = {field: prior[field] for field in DATE_FIELDS}
             elif time["domain"] == "world" and time["lower"] is not None and time["upper"] is not None:
                 timing = {"tick": None, "date_precision": "bounded", "start_tick": time["lower"], "end_tick": time["upper"]}
             else:
                 timing = {"tick": None, "date_precision": "unknown", "start_tick": None, "end_tick": None}
                 if prior and prior["date_precision"] != "unknown":
-                    timing = {name: prior[name] for name in ("tick", "date_precision", "start_tick", "end_tick")}
+                    timing = {field: prior[field] for field in DATE_FIELDS}
             linked = {}
             for link in payload["links"]:
                 field = EVENT_ROLES.get(link["relation"])
@@ -86,15 +108,16 @@ def preview_publication(workspace, selection):
                 if not target or (not target.canonical_id and target.id not in selected):
                     raise invalid("The event needs a published or jointly selected linked identity.")
                 linked.setdefault(field, []).append(str(target.id))
-            mapped = {"name": payload["title"], "description": payload["description"], **timing, "linked_records": linked}
+            mapped = {"name": name, "description": payload["description"], **timing, "linked_records": linked}
         else:
-            mapped = {"name": payload["title"], "overview": payload["description"]}
+            mapped = {"name": name, "overview": payload["description"]}
         retained = {k: v for k, v in payload.items() if k not in ("title", "description") and v}
+        if payload["title"] != name:
+            retained["title"] = payload["title"]
         items.append({"id": str(record.id), "revision": record.revision, "kind": record.kind,
                       "canonical_id": str(record.canonical_id) if record.canonical_id else None,
                       "prior": prior, "mapped": mapped, "retained_in_draft": retained})
     # Entries first. New occurrence links can then resolve to canonical identities.
-    # Cause links between occurrences require the earlier target first.
     ready = {str(r.id) for r in records.values() if r.canonical_id}
     ordered = []
     pending = sorted(items, key=lambda i: (i["kind"] == "event", i["id"]))
@@ -133,23 +156,30 @@ def _publish(owner, workspace_id, key, data):
                 prior = item["prior"]
                 if item["kind"] == "event":
                     linked = mapped.pop("linked_records")
+                    expected_roles = {field: sorted(set((prior or {}).get("roles", {}).get(field, [])) |
+                                                    {mapping[rid] for rid in linked.get(field, [])})
+                                      for field in ROLE_FIELDS}
                     if prior:
-                        # Extend explicitly mapped roles without erasing previously saved roles.
-                        for field, targets in linked.items():
-                            prior_ids = prior["roles"][field]
-                            mapped[field] = list(dict.fromkeys(prior_ids + [mapping[i] for i in targets]))
-                        commands = [{"op": "edit_event", "event_id": str(draft.canonical_id), **mapped}]
+                        # Only edit changed fields. Preserve the separately
+                        # authored roles, event detail, and unchanged dates.
+                        changes = {field: value for field, value in mapped.items() if value != prior[field]}
+                        changes.update({field: values for field, values in expected_roles.items()
+                                        if values != prior["roles"][field]})
+                        commands = [{"op": "edit_event", "event_id": str(draft.canonical_id), "name": mapped["name"],
+                                     **changes}] if changes else []
                     else:
-                        commands = [{"op": "record_event", **mapped, **{field: [mapping[rid] for rid in targets]
-                                                                       for field, targets in linked.items()}}]
+                        commands = [{"op": "record_event", **mapped, **{field: expected_roles[field] for field in linked}}]
+                    expected = {**mapped, "roles": expected_roles}
                 elif prior:
                     commands = []
                     if prior["name"] != mapped["name"]:
                         commands.append({"op": "rename_entry", "entry_id": str(draft.canonical_id), "name": mapped["name"]})
                     if prior["overview"] != mapped["overview"]:
                         commands.append({"op": "update_overview", "entry_id": str(draft.canonical_id), "overview": mapped["overview"]})
+                    expected = mapped
                 else:
                     commands = [{"op": "create_entry", "kind": draft.kind, **mapped}]
+                    expected = mapped
                 member_receipts = []
                 for index, command in enumerate(commands):
                     serializer = WikiWriteInput(data={"expected_edit": wiki_edit, "command": command})
@@ -158,6 +188,9 @@ def _publish(owner, workspace_id, key, data):
                     with candidate_ids(request_key), work_budget(WorkBudget(profile())):
                         result = _save_immediate(workspace.world_id, owner.pk, request_key, serializer.validated_data,
                                                  group_member=True)
+                    if (result.get("pending") or result["edit_counter"] != wiki_edit + 1 or
+                            (item["id"] in mapping and mapping[item["id"]] != result["record_id"])):
+                        raise conflict("The canonical writer returned a different publication member.")
                     wiki_edit = result["edit_counter"]
                     member_receipts.append(result["receipt_id"])
                     mapping[item["id"]] = result["record_id"]
@@ -167,22 +200,9 @@ def _publish(owner, workspace_id, key, data):
                 draft.canonical_kind = "event" if draft.kind == "event" else "entry"
                 draft.save(update_fields=["canonical_id", "canonical_kind", "updated_at"])
                 model = WikiEvent if draft.kind == "event" else WikiEntry
-                persisted = model.objects.get(pk=draft.canonical_id, wiki_id=workspace.world_id)
-                if persisted.name != mapped["name"] or getattr(persisted, "description" if draft.kind == "event" else "overview") != draft.payload["description"]:
-                    raise conflict("Canonical readback did not match the reviewed fields.")
-                if draft.kind == "event":
-                    if any(getattr(persisted, field) != mapped[field] for field in ("tick", "date_precision", "start_tick", "end_tick")):
-                        raise conflict("Canonical date readback did not match the review.")
-                    for field, ids in linked.items():
-                        expected = {mapping[rid] for rid in ids} | set((prior or {}).get("roles", {}).get(field, []))
-                        actual = {str(i) for i in persisted.links.filter(role=ROLE_FIELDS[field]).values_list("entry_id", flat=True)}
-                        if actual != expected:
-                            raise conflict("Canonical role readback did not match the review.")
-                expected = {"name": persisted.name, "description" if draft.kind == "event" else "overview": draft.payload["description"]}
-                if draft.kind == "event":
-                    expected.update({field: getattr(persisted, field) for field in ("tick", "date_precision", "start_tick", "end_tick")})
-                    expected["roles"] = {field: sorted(str(i) for i in persisted.links.filter(role=role).values_list("entry_id", flat=True))
-                                         for field, role in ROLE_FIELDS.items()}
+                persisted = model.objects.filter(pk=draft.canonical_id, wiki_id=workspace.world_id).first()
+                if persisted is None or canonical_values(persisted, expected) != expected:
+                    raise conflict("Canonical readback did not match the reviewed fields and preserved roles.")
                 effects.append({"id": item["id"], "canonical_id": str(persisted.pk), "receipt_ids": member_receipts,
                                 "wiki_revision": wiki_edit, "kind": draft.kind, "expected": expected})
         except (NeedsValidation, WorkBudgetExceeded):
@@ -201,23 +221,28 @@ def _publish(owner, workspace_id, key, data):
 def publish(owner, workspace_id, key, data):
     result = _publish(owner, workspace_id, key, data)
     # Independent read after commit. If intervening work changes the Wiki, do
-    # not reapply the publication or represent current values as ours.
-    workspace = workspace_for(owner, workspace_id, capability={"publish_world", "read_source"})
-    from cgs.worlds.models import MutationReceipt
+    # not reapply the publication or represent current values as ours. Read all
+    # members while holding the canonical writer's world fence so the result
+    # describes one state even if another author starts a write immediately.
     readback = []
-    for effect in result["effects"]:
-        kind = effect["kind"]
-        model = WikiEvent if kind == "event" else WikiEntry
-        record = model.objects.filter(pk=effect["canonical_id"], wiki_id=workspace.world_id).first()
-        attributable = MutationReceipt.objects.filter(pk__in=effect["receipt_ids"], world_id=workspace.world_id,
-                                                       principal_id=owner.pk).count() == len(effect["receipt_ids"])
-        expected = effect["expected"]
-        if record is None or not attributable:
-            readback.append({"id": effect["id"], "status": "unverified"})
-            continue
-        actual = {field: getattr(record, field) for field in expected if field != "roles"}
-        if "roles" in expected:
-            actual["roles"] = {field: sorted(str(i) for i in record.links.filter(role=role).values_list("entry_id", flat=True))
-                               for field, role in ROLE_FIELDS.items()}
-        readback.append({"id": effect["id"], "status": "current_confirmed" if actual == expected else "changed_since_publication"})
+    with transaction.atomic():
+        workspace = workspace_for(owner, workspace_id, capability={"publish_world", "read_source"}, lock=True)
+        for effect in result["effects"]:
+            model = WikiEvent if effect["kind"] == "event" else WikiEntry
+            record = model.objects.filter(pk=effect["canonical_id"], wiki_id=workspace.world_id).first()
+            receipt_ids = effect["receipt_ids"]
+            receipts = {str(receipt.pk): receipt for receipt in MutationReceipt.objects.filter(
+                pk__in=receipt_ids, world_id=workspace.world_id, principal_id=owner.pk, operation="wiki_change",
+                scope_key=f"wiki:{workspace.world_id}", response_status=200)}
+            attributable = all(receipt_id in receipts and
+                               receipts[receipt_id].request_key == uuid5(key, effect["id"] + ":" + str(index)) and
+                               receipts[receipt_id].result == {"record_id": effect["canonical_id"],
+                                                               "edit_counter": effect["wiki_revision"] - len(receipt_ids) + index + 1}
+                               for index, receipt_id in enumerate(receipt_ids))
+            expected = effect["expected"]
+            if record is None or not attributable:
+                readback.append({"id": effect["id"], "status": "unverified"})
+                continue
+            actual = canonical_values(record, expected)
+            readback.append({"id": effect["id"], "status": "current_confirmed" if actual == expected else "changed_since_publication"})
     return {**result, "readback": readback}

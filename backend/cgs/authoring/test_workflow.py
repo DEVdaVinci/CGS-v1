@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from cgs.worlds.models import WikiEntry, WikiEvent, WorldAccess
 from cgs.worlds.services import create_world
-from .analysis import claim_run, process_run
+from .analysis import claim_run, legacy_source_read_basis, process_run, source_read_basis
 from .models import AuthoringConnection, AuthoringRun, AuthoringRecord, AuthoringReceipt
 from .test_contracts import content
 
@@ -131,6 +131,39 @@ class AuthoringWorkflowTests(TestCase):
         response = self.post(path, {"operation": "reverse", "expected_revision": 3, "target_revision": 1})
         self.assertEqual(response.status_code, 409)
         self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world_id).exists())
+
+    def test_ambiguous_legacy_polarity_requires_individual_confirmation(self):
+        session, source = self.session(self.world_id)
+        run = self.complete(self.start(session, source))
+        event = run.proposals.get(kind="event")
+        scene = run.proposals.get(kind="scene")
+        ambiguous = {"field": "Visit occurs", "value_kind": "boolean", "value": False, "unit": "",
+                     "polarity": "denied", "commitment": "asserted", "holder": "", "qualifier": "",
+                     "time": event.payload["time"]}
+        event.payload["attributes"] = [ambiguous]
+        event.save(update_fields=["payload"])
+        path = f"/sessions/{session}/runs/{run.id}"
+        detail = self.client.get("/api/v1/authoring" + path).data
+        visible = next(p for p in detail["proposals"] if p["id"] == str(event.pk))
+        self.assertTrue(visible["polarity_review_required"])
+        self.assertFalse(visible["routine_eligible"])
+        rejected = self.post(path + "/proposals/" + str(event.pk), {"decision": "accept", "expected_revision": 0})
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        scene_choice = self.approve(session, run, scene)
+
+        # An existing approval recorded before the polarity contract cannot bypass review.
+        event.decision = "accept"
+        event.review_revision = 1
+        event.save(update_fields=["decision", "review_revision"])
+        selection = [scene_choice, {"id": str(event.pk), "revision": 1}]
+        self.assertEqual(self.post(path + "/save", {"selection": selection}).status_code, 409)
+        confirmed = self.post(path + "/proposals/" + str(event.pk), {"decision": "accept", "expected_revision": 1,
+                                                                  "confirm_polarity": True})
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        selection[1]["revision"] = confirmed.data["review_revision"]
+        saved = self.post(path + "/save", {"selection": selection})
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(AuthoringRecord.objects.get(kind="event").payload["attributes"], [ambiguous])
 
     def test_author_can_revise_explicit_requirements_and_split_group_without_losing_links(self):
         session, source = self.session(self.world_id)
@@ -317,12 +350,17 @@ class AuthoringWorkflowTests(TestCase):
         def model_with_known_unknown(token, name, instructions, data, *, heartbeat=None):
             response, usage = self.synthetic_model(token, name, instructions, data)
             if "original" in json.loads(data):
+                self.assertIn("Mark partial coverage if anything could not be interpreted.", instructions)
                 result = json.loads(response)
                 result["limits"] = ["The source does not establish the visit date."]
                 response = json.dumps(result)
             return response, usage
 
-        first = self.complete(self.start(session, source), model_with_known_unknown)
+        first_id = self.start(session, source)
+        legacy = AuthoringRun.objects.get(pk=first_id)
+        legacy.report["read_basis"] = legacy_source_read_basis()
+        legacy.save(update_fields=["report"])
+        first = self.complete(first_id, model_with_known_unknown)
         self.assertFalse(first.regions.filter(stage="recheck").exists())
         clarification = self.post(f"/sessions/{session}/sources", {"label": "Clarification", "kind": "clarification",
                                                                     "text": "Ada visits Jo. A scene depicts the visit."})
@@ -338,7 +376,20 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual({str(row.source_id) for row in reused}, {source})
         self.assertTrue(all(row.result["reused_from"]["run_id"] == str(first.pk) and row.attempts == 0 and not row.usage for row in reused))
         self.assertTrue(all(row.result["limits"] == ["The source does not establish the visit date."] for row in reused))
-        second = self.complete(second.id)
+        self.assertTrue(all(row.result["read_basis"] == legacy_source_read_basis() for row in reused))
+        self.assertEqual(second.report["read_basis"], source_read_basis())
+        def current_model(token, name, instructions, data, *, heartbeat=None):
+            submitted = json.loads(data)
+            if "original" in submitted:
+                self.assertIn("Use checked when the entire supplied extent was examined", instructions)
+                self.assertNotIn("Mark partial coverage if anything could not be interpreted.", instructions)
+            else:
+                self.assertTrue(any(reading["legacy_polarity"] for reading in submitted["readings"]))
+                self.assertTrue(any(not reading["legacy_polarity"] for reading in submitted["readings"]))
+                self.assertIn("Polarity affirms or denies the proposition", instructions)
+            return self.synthetic_model(token, name, instructions, data)
+
+        second = self.complete(second.id, current_model)
         self.assertEqual(sum(bool(row["reused_from"]) for row in second.report["regions"]), 2)
         self.assertEqual(second.proposals.count(), 2)
 
@@ -405,12 +456,17 @@ class AuthoringWorkflowTests(TestCase):
                 groups = {}
                 for reading in submitted["readings"]:
                     groups.setdefault(reading["title"], []).append(reading)
-                result = {"records": [{"key": f"record-{index}", **content(title, kind="event"), "description": title,
-                                       "reading_ids": [r["key"] for r in readings],
-                                       "evidence_ids": list(dict.fromkeys(e["id"] for r in readings for e in r["evidence"])),
-                                       "operation": "create", "target": "", "group": "", "requires": []}
-                                      for index, (title, readings) in enumerate(groups.items())],
-                          "feedback": [], "unresolved": [], "limitations": []}
+                earlier = {row["title"]: row for row in submitted["earlier_proposals"]}
+                result = {"records": [], "augmentations": [], "feedback": [], "unresolved": [], "limitations": []}
+                for index, (title, related) in enumerate(groups.items()):
+                    support = {"reading_ids": [r["key"] for r in related],
+                               "evidence_ids": list(dict.fromkeys(e["id"] for r in related for e in r["evidence"]))}
+                    if title in earlier:
+                        result["augmentations"].append({"target": earlier[title]["key"], "kind": "event",
+                                                        "reason": "Same exact occurrence", **support})
+                    else:
+                        result["records"].append({"key": f"record-{index}", **content(title, kind="event"), "description": title,
+                                                  "operation": "create", "target": "", "group": "", "requires": [], **support})
             else:
                 first, merges = {}, []
                 for proposed in submitted["proposals"]:
@@ -436,6 +492,7 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(set(run.proposals.values_list("payload__title", flat=True)), {f"Observation-{i:03d} occurred." for i in range(60)})
         self.assertEqual(run.proposals.count(), 60)
         self.assertEqual(run.report["unmapped_readings"], [])
+        self.assertTrue(any(region.result.get("augmentations") for region in run.regions.filter(stage="partition")))
 
     def test_personal_reuse_preserves_links_original_evidence_and_manual_creation(self):
         session, source = self.session()

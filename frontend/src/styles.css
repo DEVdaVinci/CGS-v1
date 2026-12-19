@@ -38,6 +38,9 @@ body { margin: 0; }
 .authoring-check input { flex: none; margin-top: .2rem; }
 .authoring-proposal { display: grid; gap: .65rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; overflow-wrap: anywhere; }
 .authoring-proposal ul { margin-block: .2rem; padding-left: 1.3rem; }
+.authoring-review-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; }
+.authoring-review-navigation { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .65rem; }
+.authoring-review-navigation .field { flex: 0 1 auto; }
 .authoring-publication-values { display: grid; gap: .4rem; margin: .4rem 0; }
 .authoring-publication-values > div { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: .65rem; }
 .authoring-publication-values dt { font-weight: 600; text-transform: capitalize; }
