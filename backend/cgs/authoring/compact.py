@@ -22,8 +22,9 @@ only; return the normal output schema with exact reading and evidence handles.
 
 COMPACT_PARTITION_INSTRUCTIONS = """Every reading identity, typed link and support origin is visible in session_index.
 Full descriptions are supplied in readings and related_readings.
-The related_readings list provides selected full context from outside this partition, including
-explicit links, common support, lexical overlap and nearby or related source regions. It can
+The related_readings list provides full detail for every known directly linked reading outside
+this partition, including incoming links, plus selected common support, lexical overlap and
+nearby or related source regions. It can
 omit context, including distant evidence. An absent detail is not evidence of absence.
 Use all indexed identities and connections when evaluating whether meanings could overlap;
 where omitted detail is necessary for a material decision, retain the ambiguity and identify
@@ -176,6 +177,8 @@ def _related_readings(readings, detailed, source_manifest, *, broaden, required_
         if row["key"] in detailed_ids:
             continue
         linked = row["key"] in links or any(link["target"] in detailed_ids for link in row["links"])
+        if linked:
+            required.add(row["key"])
         shared = any(anchor["support_id"] in support for anchor in row["evidence"])
         same_title = row["title"].casefold() in titles
         overlap = terms_by_key[row["key"]] & detail_terms
@@ -196,20 +199,26 @@ def _related_readings(readings, detailed, source_manifest, *, broaden, required_
     candidates.sort(key=lambda item: (item[2]["key"] not in required, -item[0], item[1]))
     chosen = []
     budget = 32000 if broaden else 12000
+    optional_floor = 16000 if broaden else 6000
     maximum = 40 if broaden else 20
-    used = 0
+    mandatory_bytes = optional_bytes = optional_count = 0
     for score, _, row in candidates:
-        mandatory = row["key"] in required
-        # Even without a shared cue, keep a small deterministic context fallback.
-        if not mandatory and score == 0 and len(chosen) >= 2 and not broaden:
-            break
         size = _size(compact_reading_batch([row], source_manifest))
-        if not mandatory and chosen and used + size > budget:
+        if row["key"] in required:
+            chosen.append(row)
+            mandatory_bytes += size
             continue
-        if not mandatory and len(chosen) >= maximum:
+        # Known relationships must not crowd out the discovery of potential
+        # new connections. Preserve a bounded optional allowance of its own.
+        if score == 0 and optional_count >= 2 and not broaden:
             break
+        if optional_count >= max(4, maximum - len(required)):
+            break
+        if optional_bytes + size > max(optional_floor, budget - mandatory_bytes) and (chosen or optional_count):
+            continue
         chosen.append(row)
-        used += size
+        optional_bytes += size
+        optional_count += 1
     return chosen
 
 

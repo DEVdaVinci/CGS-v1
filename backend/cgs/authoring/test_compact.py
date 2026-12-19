@@ -83,6 +83,23 @@ class CompactInputTests(unittest.TestCase):
         broader = compact_partition_context([detail, *filler, distant], [detail], SOURCES, broaden=True)
         self.assertLess(broader["related_detail_omitted_count"], data["related_detail_omitted_count"])
 
+    def test_direct_incoming_outgoing_links_are_mandatory_and_leave_optional_context(self):
+        detail = reading("R1", "Distinct hylomorph", [anchor("E1", "original", "S1")],
+                         links=[{"relation": "supersedes", "target": "R9", "role": "", "qualifier": "Earlier meaning"}])
+        outgoing = reading("R9", "Earlier distinct meaning", [anchor("E9", "other", "S9")],
+                           description="x" * 30000)
+        incoming = reading("R10", "Distant correction", [anchor("E10", "other", "S10")],
+                           description="y" * 30000,
+                           links=[{"relation": "qualifies", "target": "R1", "role": "scope", "qualifier": "Actual limitation"}])
+        lexical = reading("R11", "Indirect hylomorph", [anchor("E11", "other", "S11")],
+                          description="Further hylomorph detail")
+        result = compact_partition_context([detail, outgoing, incoming, lexical], [detail], SOURCES)
+        related = {row["key"]: row for row in result["related_readings"]}
+        self.assertEqual(set(related), {"R9", "R10", "R11"})
+        self.assertEqual(related["R9"]["description"], outgoing["description"])
+        self.assertEqual(related["R10"]["links"], incoming["links"])
+        self.assertEqual(result["related_detail_omitted_count"], 0)
+
     def test_requested_related_readings_are_exact_and_bypass_budget(self):
         far = reading("R5", "Distant meaning", [anchor("E5", "other", "S5")], region=99, description="x" * 36000)
         second = reading("R6", "Distant companion", [anchor("E6", "revision", "S6")], region=100, description="y" * 36000,
