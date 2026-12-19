@@ -103,6 +103,75 @@ class InterpretationContractTests(SimpleTestCase):
         self.assertEqual(original["support_id"], rendition["support_id"])
         self.assertNotEqual(original["id"], rendition["id"])
 
+    def test_source_recheck_recovers_only_verified_locators_and_keeps_coverage_partial(self):
+        source = SimpleNamespace(id=uuid4(), text="Opening. Ada\tmet\n Jo. Closing.")
+        region = SimpleNamespace(run_id=uuid4(), ordinal=3, source=source, start=0, end=len(source.text))
+        raw = {"readings": [
+            {"key": "a", **content("Ada"), "evidence": [{"quote": "Ada met Jo", "relation": "supports"},
+                                                       {"quote": "unverified-a", "relation": "qualifies"}],
+             "links": [{"relation": "related_to", "target": "b", "role": "", "qualifier": ""},
+                       {"relation": "related_to", "target": "c", "role": "", "qualifier": ""},
+                       {"relation": "mentions", "target": "external", "role": "", "qualifier": ""}]},
+            {"key": "b", **content("Unlocated"), "evidence": [{"quote": "unverified-b", "relation": "supports"}]},
+            {"key": "c", **content("Closing"), "confidence": "weak",
+             "evidence": [{"quote": "Closing.", "relation": "supports"}],
+             "links": [{"relation": "mentions", "target": "b", "role": "", "qualifier": ""}]},
+        ], "coverage": "checked", "unresolved": ["Original question."], "limits": ["Original limitation."]}
+        with self.assertRaisesRegex(ContractError, "unverified_evidence_locator"):
+            grounded_region(region, json.dumps(raw))
+        result = grounded_region(region, json.dumps(raw), recover_invalid_quotes=True)
+        self.assertEqual(result["coverage"], "partial")
+        self.assertEqual(result["quote_recovery"], {"rejected_quotes": 2, "affected_readings": 2, "omitted_readings": 1,
+                                                   "removed_links": 2, "retained_readings": 2, "retained_anchors": 2})
+        self.assertEqual(result["limits"][0], raw["limits"][0])
+        self.assertEqual(result["unresolved"][0], raw["unresolved"][0])
+        self.assertIn("remain unresolved", result["unresolved"][-1])
+        left, right = result["readings"]
+        self.assertEqual([left["title"], right["title"]], ["Ada", "Closing"])
+        self.assertEqual(left["evidence"], quote_anchors(source, 0, len(source.text), "Ada\tmet\n Jo", "supports"))
+        self.assertEqual(right["evidence"], quote_anchors(source, 0, len(source.text), "Closing.", "supports"))
+        self.assertEqual([link["target"] for link in left["links"]], [right["key"], "external"])
+        self.assertEqual(right["links"], [])
+        self.assertEqual(left["confidence"], "mixed")
+        self.assertEqual(right["confidence"], "weak")
+        self.assertEqual(left["commitment"], "asserted")
+        self.assertIn("remain unresolved", left["qualifiers"][-1])
+        self.assertNotIn("unverified-a", json.dumps(result))
+        self.assertNotIn("unverified-b", json.dumps(result))
+
+    def test_source_recheck_refuses_fully_unlocated_readings_and_malformed_schema(self):
+        source = SimpleNamespace(id=uuid4(), text="Verified fact.")
+        region = SimpleNamespace(run_id=uuid4(), ordinal=3, source=source, start=0, end=len(source.text))
+        raw = {"readings": [{"key": "a", **content("Candidate"), "evidence": [{"quote": "Unlocated", "relation": "supports"}]}],
+               "coverage": "checked", "unresolved": [], "limits": []}
+        with self.assertRaisesRegex(ContractError, "unverified_evidence_locator"):
+            grounded_region(region, json.dumps(raw), recover_invalid_quotes=True)
+        raw["readings"][0]["evidence"] = [{"quote": "Verified fact.", "relation": "invalid"}]
+        with self.assertRaisesRegex(ContractError, "invalid_structured_output"):
+            grounded_region(region, json.dumps(raw), recover_invalid_quotes=True)
+        raw["readings"][0]["evidence"] = [{"quote": "Verified fact.", "relation": "supports"}]
+        self.assertEqual(grounded_region(region, json.dumps(raw), recover_invalid_quotes=True),
+                         grounded_region(region, json.dumps(raw)))
+
+    def test_source_recheck_preserves_full_notice_lists_within_original_bounds(self):
+        source = SimpleNamespace(id=uuid4(), text="Verified fact.")
+        region = SimpleNamespace(run_id=uuid4(), ordinal=3, source=source, start=0, end=len(source.text))
+        raw = {"readings": [{"key": "a", **content("Candidate"),
+                            "qualifiers": [f"Qualifier {i}" for i in range(40)],
+                            "evidence": [{"quote": "Verified fact.", "relation": "supports"},
+                                         {"quote": "Unlocated", "relation": "supports"}]}],
+               "coverage": "checked", "unresolved": [f"Question {i}" for i in range(60)],
+               "limits": [f"Limit {i}" for i in range(20)]}
+        result = grounded_region(region, json.dumps(raw), recover_invalid_quotes=True)
+        for original, recovered in [(raw["limits"], result["limits"]), (raw["unresolved"], result["unresolved"]),
+                                    (raw["readings"][0]["qualifiers"], result["readings"][0]["qualifiers"])]:
+            self.assertEqual(len(original), len(recovered))
+            self.assertEqual(original[:-1], recovered[:-1])
+            self.assertTrue(recovered[-1].startswith(original[-1] + "\n"))
+        raw["limits"] = ["x" * 1500] * 20
+        with self.assertRaisesRegex(ContractError, "quote_recovery_limit"):
+            grounded_region(region, json.dumps(raw), recover_invalid_quotes=True)
+
     def test_synthesis_requires_grounding_and_resolves_links(self):
         run = SimpleNamespace(id=uuid4())
         source = SimpleNamespace(id=uuid4(), text="Ada meets Jo. They may visit the city.")

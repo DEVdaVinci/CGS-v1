@@ -512,7 +512,10 @@ def process_run(run_id, generation):
         output, usage = provider.infer(token, run.model, instructions, data, heartbeat=heartbeat)
         final = region.stage in ("synthesize", "reconcile")
         if region.stage in READ_STAGES:
-            result = grounded_region(region, output)
+            # After two unsuccessful verification attempts on a reread, an
+            # explicitly resumed region may retain only independently located
+            # anchors and expose any omitted material as incomplete coverage.
+            result = grounded_region(region, output, recover_invalid_quotes=region.stage == "recheck" and region.attempts >= 2)
             result["read_basis"] = run.report.get("read_basis")
         else:
             readings = run_readings(run)
@@ -574,6 +577,8 @@ def process_run(run_id, generation):
                                       "reading_count": len(r.result["readings"]), "reused_from": r.result.get("reused_from"),
                                       "read_basis": r.result.get("read_basis", run.report.get("read_basis"))}
                                      for r in run.regions.filter(stage__in=READ_STAGES)]
+                report["recovered_quote_regions"] = [r.ordinal for r in run.regions.filter(stage__in=READ_STAGES)
+                                                     if r.result.get("quote_recovery")]
                 report["coverage_status"] = "partial" if any(r["coverage"] == "partial" for r in report["regions"]) else "reported_checked"
                 report["feedback_requested"] = run.report.get("feedback_requested", [])
                 report["rechecks"] = run.report.get("rechecks", {})

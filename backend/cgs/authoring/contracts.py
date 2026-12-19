@@ -203,7 +203,24 @@ def quote_anchors(source, start, end, quote, relation):
     return matches
 
 
-def grounded_region(region, output):
+def recovery_notice(values, notice, schema):
+    """Keep original notices intact when a recovery needs a bounded extra notice."""
+    result = list(values)
+    if len(result) < schema["maxItems"]:
+        result.append(notice)
+    else:
+        for index in range(len(result) - 1, -1, -1):
+            combined = result[index] + "\n" + notice
+            if len(combined) <= schema["items"]["maxLength"]:
+                result[index] = combined
+                break
+        else:
+            raise ContractError("quote_recovery_limit")
+    validate(schema, result)
+    return result
+
+
+def grounded_region(region, output, *, recover_invalid_quotes=False):
     value = decode(EXTRACT, output)
     seen = set()
     readings = []
@@ -215,15 +232,64 @@ def grounded_region(region, output):
             raise ContractError("invalid_reading_identity_or_evidence")
         seen.add(key)
         key_map[key] = str(uuid5(region.run_id, f"{region.ordinal}:{key}"))
+    rejected = {}
+    omitted = set()
     for item in value["readings"]:
         evidence = {}
+        key = key_map[item["key"]]
         for quoted in item["evidence"]:
-            for anchor in quote_anchors(region.source, region.start, region.end, quoted["quote"], quoted["relation"]):
+            try:
+                anchors = quote_anchors(region.source, region.start, region.end, quoted["quote"], quoted["relation"])
+            except ContractError as error:
+                if not recover_invalid_quotes or str(error) != "unverified_evidence_locator":
+                    raise
+                rejected[key] = rejected.get(key, 0) + 1
+                continue
+            for anchor in anchors:
                 evidence[anchor["id"]] = anchor
-        reading = {**item, "key": key_map[item["key"]], "evidence": list(evidence.values())}
+        if not evidence:
+            omitted.add(key)
+            continue
+        reading = {**item, "key": key, "evidence": list(evidence.values())}
         reading["links"] = [{**link, "target": key_map.get(link["target"], link["target"])} for link in item["links"]]
         readings.append(reading)
-    return {**value, "readings": readings}
+    result = {**value, "readings": readings}
+    if not rejected:
+        return result
+    if not readings:
+        raise ContractError("unverified_evidence_locator")
+    removed_links = 0
+    for reading in readings:
+        notices = []
+        count = rejected.get(reading["key"], 0)
+        if count:
+            notices.append(f"Source recheck omitted {count} unverified quotation(s). Only the retained locators are verified; "
+                           "details dependent on omitted evidence remain unresolved.")
+            if reading["confidence"] == "strong":
+                reading["confidence"] = "mixed"
+        links = [link for link in reading["links"] if link["target"] not in omitted]
+        missing_links = len(reading["links"]) - len(links)
+        if missing_links:
+            removed_links += missing_links
+            reading["links"] = links
+            notices.append(f"Source recheck omitted {missing_links} link(s) to readings that had no verified locator. "
+                           "Those relationships remain unresolved.")
+        if notices:
+            reading["qualifiers"] = recovery_notice(reading["qualifiers"], " ".join(notices), CONTENT["qualifiers"])
+    recovery = {"rejected_quotes": sum(rejected.values()), "affected_readings": len(rejected),
+                "omitted_readings": len(omitted), "removed_links": removed_links,
+                "retained_readings": len(readings), "retained_anchors": sum(len(r["evidence"]) for r in readings)}
+    result["quote_recovery"] = recovery
+    result["coverage"] = "partial"
+    result["limits"] = recovery_notice(result["limits"],
+        f"Source recheck could not verify {recovery['rejected_quotes']} requested quotation(s) across "
+        f"{recovery['affected_readings']} reading(s). {recovery['omitted_readings']} reading(s) and "
+        f"{removed_links} link(s) to omitted readings were excluded. All retained evidence has verified original locators.",
+        EXTRACT["properties"]["limits"])
+    result["unresolved"] = recovery_notice(result["unresolved"],
+        "The omitted quotations and details or relationships dependent on them remain unresolved. "
+        "Only individually verified evidence was retained in this partial recheck.", EXTRACT["properties"]["unresolved"])
+    return result
 
 
 def content_from(item):
