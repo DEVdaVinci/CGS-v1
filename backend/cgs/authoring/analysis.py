@@ -498,9 +498,15 @@ def region_request(region, run):
         context["source_read_limits"] = reading_limits(run, limit_regions)
         context["prior_open_questions"] = translate_reading_result({"context_requests": requests}, reading_keys, evidence_ids)["context_requests"]
         context["incremental_scope"] = {"active": run.report.get("incremental_active", False),
+            "context_only": run.report.get("context_only_mapping", False),
             "affected_targets": run.report.get("affected_targets", [])}
         instructions = ("Map the detailed readings and preserve existing supported candidates. "
                         "Cite only detailed reading handles. Preserve distinct meanings and all new evidence. "
+                        "When context_only is true, compare the requested already-grounded material and keep other meaning intact. "
+                        "Request wider reconsideration only for an actual consequential unresolved implication or dependency. "
+                        "If an earlier candidate already updates the exact same saved identity, use its candidate key "
+                        "for a compatible augmentation or an explicitly grounded revision. Carry every approved value and "
+                        "prior qualification forward. Use a separate alternative only for genuinely incompatible modifications. "
                         + SYNTHESIS_INSTRUCTIONS + polarity_instructions + PARTITION_AUGMENTATION_INSTRUCTIONS
                         + REVISION_INSTRUCTIONS + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
                         + COMPACT_PARTITION_INSTRUCTIONS + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS
@@ -552,12 +558,20 @@ def region_request(region, run):
         if targeted_feedback:
             common["source_read_limits"] = reading_limits(run, {r["prior_recheck"] for r in readings if r.get("prior_recheck") is not None})
         if optimized:
+            update_targets = {row["target"] for row in index if row["operation"] == "update"}
+            requested_workspace = {key for request in run.report.get("active_context_requests", []) for key in request.get("workspace_ids", [])}
             common["permitted_context"] = compact_workspace_context(run.context, [], broaden=True,
-                required_ids={key for request in run.report.get("active_context_requests", []) for key in request.get("workspace_ids", [])})
+                required_ids=update_targets | requested_workspace)
             common.pop("previous_feedback", None)
             common["incremental_scope"] = {"active": run.report.get("incremental_active", False),
+                                           "context_only": run.report.get("context_only_mapping", False),
                                            "affected_targets": run.report.get("affected_targets", [])}
             relationship_guidance += ("Inspect the entire global reading index and proposal identities/links. "
+                "Several candidates may name the exact same saved update target. Use identity_merges for genuinely compatible "
+                "append-only supported additions to that one saved identity, with a reason explaining compatibility. "
+                "The exact current saved payload for every update target is supplied. Preserve every existing approved field, "
+                "protected attribute and independent new meaning. Do not merge conflicting values or nonadditive changes. "
+                "Leave those for explicit author review. "
                 "Set resynthesis_required true only when a concrete material meaning or dependency requires broader detailed mapping; "
                 "provide the reason. If the mapping is comprehensive, leave false and retain any genuine unresolved matters. "
                 "Use context_requests for a specific omitted detail that can be resolved from already-grounded readings; name the exact "
@@ -634,8 +648,10 @@ def plan_synthesis(run, region):
             for reread in run.regions.filter(stage="recheck", ordinal__in=recent, completed_at__isnull=False):
                 if any(not item.get("reading_ids") for item in rechecks.get(str(reread.ordinal), [])):
                     broad_regions.extend(run.regions.filter(source=reread.source, start=reread.start, end=reread.end).values_list("ordinal", flat=True))
-            scope = followup_scope(raw, base, challenged_ids=requested_ids, broad_region_ids=broad_regions)
+            scope = followup_scope(raw, base, challenged_ids=requested_ids, broad_region_ids=broad_regions,
+                                   context_only=bool(run.report.get("active_context_requests")) and not recent)
         run.report["incremental_active"] = scope["mode"] == "incremental"
+        run.report["context_only_mapping"] = scope["reason"] == "targeted_existing_context"
         run.report["synthesis_scope_ids"] = scope["reading_ids"]
         run.report["affected_targets"] = scope["affected_targets"]
         run.report.setdefault("scope_history", []).append({"mode": scope["mode"], "reason": scope["reason"],
@@ -829,6 +845,7 @@ def process_run(run_id, generation):
         optimized = run.report.get("synthesis_contract") == 5
         resynthesis_reason = ""
         context_requests = []
+        update_merge_log = []
         if region.stage in READ_STAGES:
             result = ground_source(run, region, output)
         else:
@@ -892,7 +909,8 @@ def process_run(run_id, generation):
                     if required:
                         resynthesis_reason = reason
                 support = {e["id"]: e["support_id"] for reading in readings for e in reading["evidence"]}
-                result = reconcile_partitions(current_parts(run), result, evidence_support=support)
+                result = reconcile_partitions(current_parts(run), result, evidence_support=support,
+                    existing=run.context["records"] if optimized else (), update_merge_log=update_merge_log if optimized else None)
             if optimized:
                 base = candidate_base(run)
                 if resynthesis_reason and not run.report.get("incremental_active"):
@@ -906,7 +924,7 @@ def process_run(run_id, generation):
                 if base:
                     checkpoint["feedback"] = list({canonical(item): item for item in [*base["feedback"], *result["feedback"]]}.values())
             proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"], run.context["wiki_catalog"])
-            result = {**report, "candidate_checkpoint": checkpoint} if optimized else report
+            result = {**report, "candidate_checkpoint": checkpoint, "saved_identity_consolidations": update_merge_log} if optimized else report
         with transaction.atomic():
             run = lock_current(run_id, generation)
             region = run.regions.select_for_update().get(pk=region.pk)
@@ -984,6 +1002,9 @@ def process_run(run_id, generation):
                     remaining_rereads = [item for item in report.get("feedback", []) if item.get("action") == "source_reread"]
                     if remaining_rereads:
                         report["remaining_source_reread_requests"] = remaining_rereads
+                    report["saved_identity_consolidations"] = [
+                        item for part in run.regions.filter(stage="reconcile", completed_at__isnull=False)
+                        for item in part.result.get("saved_identity_consolidations", [])]
                     report["candidate_revisions"] = [
                         {"target": row["target"], "fields": sorted(row["changes"]), "reason": row["reason"],
                          "reading_ids": row["reading_ids"]}

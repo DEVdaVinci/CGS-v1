@@ -148,8 +148,12 @@ def post(path, payload, expected):
     response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
     assert response.status_code == expected, f"Fixture {path.rsplit('/', 1)[-1]} returned HTTP {response.status_code}, expected {expected}"
     return response.data
-session_id = post('/sessions', {'title':'${sessionName}', 'world_id':world['world']['id']}, 201)['id']
+session = post('/sessions', {'title':'${sessionName}', 'world_id':world['world']['id']}, 201)
+session_id = session['id']
 session_path = '/sessions/' + session_id
+saved_payload = content('Existing saved identity', kind='person')
+saved_payload.pop('kind')
+saved_identity = post('/workspaces/' + session['workspace_id'] + '/records', {'kind':'person', 'payload':saved_payload, 'expected_revision':0}, 201)['record']
 source_text = 'Ada visits Jo. ' + ' '.join(f'Marker {i:02d} is present.' for i in range(1, 25)) + ' A scene depicts the visit.'
 source_id = post(session_path + '/sources', {'label':'Review fixture', 'kind':'transcript', 'text':source_text}, 201)['id']
 run_id = post(session_path + '/runs', {'connection_id':str(connection.pk), 'model':'test-model', 'method':'selective', 'source_ids':[source_id], 'allow_provider':True, 'include_workspace':True, 'include_wiki':False}, 202)['run_id']
@@ -205,6 +209,13 @@ run.report['feedback'] = [
 run.report['feedback_requested'] = [feedback('Original wording', 'Inspect first passage.', 'source_reread', 'Does the first passage name Jo?')]
 run.report['previous_candidate_feedback'] = [feedback('Prior placement', 'The earlier interpretation retained a separate placement.', 'context_review')]
 run.report['remaining_context_requests'] = [{'reading_ids':['prior-reading-one','prior-reading-two'], 'reason':'The earlier relationship needs additional grounded context.'}]
+run.report['saved_identity_consolidations'] = [
+    {'from':'internal-combined-first', 'to':'internal-combined-second', 'target':saved_identity['id'], 'reason':'The details in internal-combined-first are compatible.', 'consolidated':True},
+    {'from':'internal-held-first', 'to':'internal-held-second', 'target':saved_identity['id'], 'reason':'The incompatible alternatives require author review.', 'consolidated':False},
+]
+run.report['candidate_revisions'] = [
+    {'target':'internal-revised-candidate', 'fields':['attributes','requires'], 'reason':'The meaning in internal-revision-reading was clarified.', 'reading_ids':['internal-revision-reading','internal-revision-reading-two']},
+]
 run.save(update_fields=['state','report'])
 `)
   await page.goto('/authoring/')
@@ -225,6 +236,12 @@ run.save(update_fields=['state','report'])
   await page.getByText('Coverage and interpretation checks', { exact: true }).click()
   await expect(page.getByText('Full mapping · 28 of 28 readings selected', { exact: false })).toBeVisible()
   await expect(page.getByText('Incremental mapping · 4 of 28 readings selected · 2 earlier candidates affected', { exact: false })).toBeVisible()
+  await page.getByText('Saved identity updates · 1 combined · 1 held separately', { exact: true }).click()
+  await expect(page.getByText('Existing saved identity · Combined candidates for review — The details in earlier candidate are compatible.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Existing saved identity · Held separately for review — The incompatible alternatives require author review.', { exact: false })).toBeVisible()
+  await page.getByText('Candidate revisions (1)', { exact: true }).click()
+  await expect(page.getByText('Candidate · Changed fields — attributes, prerequisites · 2 supporting readings · The meaning in referenced reading was clarified.', { exact: false })).toBeVisible()
+  await expect(page.getByText(/internal-(combined|held|revised|revision)/)).toHaveCount(0)
   await page.getByText('Independent audit windows', { exact: true }).click()
   await expect(page.getByText('selected · partial coverage', { exact: false })).toBeVisible()
   await expect(page.getByText('reused · distributed source sample', { exact: false })).toBeVisible()
@@ -290,7 +307,7 @@ run.save(update_fields=['state','report'])
   await expect(page.getByText('2 changes saved to the authoring draft.', { exact: true })).toBeVisible()
   await page.reload()
   await page.getByRole('tab', { name: 'Saved material' }).click()
-  await expect(cards.getByRole('heading', { level: 3 })).toHaveText(['Visit', 'Visit scene'])
+  await expect(cards.getByRole('heading', { level: 3 })).toHaveText(['Visit', 'Existing saved identity', 'Visit scene'])
   await expect(card('Visit scene')).toContainText('depicts → Visit')
   await card('Visit').getByText('Evidence (1)', { exact: true }).click()
   await expect(card('Visit')).toContainText('Ada visits Jo.')

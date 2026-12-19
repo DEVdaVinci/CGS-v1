@@ -25,6 +25,19 @@ def filler(count=12):
 
 
 class IncrementalScopeTests(unittest.TestCase):
+    def test_context_only_comparison_does_not_regenerate_connected_inventory(self):
+        old = [reading(f"R{i}", links=[("related_to", f"R{(i+1)%20}")]) for i in range(20)]
+        prior = baseline(old, [proposal(f"P{i}", [f"R{i}"], requires=[f"P{(i+1)%20}"]) for i in range(20)])
+        requested = ["R1", "R7", "R8"]
+        context = followup_scope(old, prior, challenged_ids=requested, context_only=True)
+        self.assertEqual(context["mode"], "incremental")
+        self.assertEqual(context["reason"], "targeted_existing_context")
+        self.assertEqual(context["reading_ids"], requested)
+        self.assertEqual(context["affected_targets"], ["P1", "P7", "P8"])
+        correction = followup_scope([*old, reading("N", links=[("qualifies", "R1")])], prior,
+                                   challenged_ids=requested, context_only=True)
+        self.assertEqual(correction["mode"], "full")
+
     def test_unchanged_inventory_needs_no_mapping(self):
         old = [reading("A")]
         result = followup_scope(old, baseline(old, [proposal("PA", ["A"])]))

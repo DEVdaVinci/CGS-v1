@@ -722,17 +722,127 @@ def fold_partition_records(parts):
     return list(records.values())
 
 
-def reconcile_partitions(parts, resolution, *, evidence_support=None):
+def _normalized_label(value):
+    return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+
+
+def _append_only_text(base, additions):
+    suffixes = []
+    for value in additions:
+        if not value.startswith(base):
+            return None
+        suffix = value[len(base):]
+        if suffix and base and not base[-1].isspace() and not suffix[0].isspace():
+            return None
+        suffix = suffix.strip()
+        if suffix and suffix not in suffixes:
+            suffixes.append(suffix)
+    return "\n".join(part for part in [base, *suffixes] if part)
+
+
+def consolidate_append_only_updates(left, right, saved, reason):
+    """Consolidate model-confirmed compatible additions against the exact saved basis.
+
+    Nonadditive, protected or conflicting structured changes remain individual
+    alternatives for review. The model must explicitly request semantic
+    consolidation; these structural guards cannot prove prose compatibility.
+    """
+    if (left["kind"] != right["kind"] or left["kind"] != saved["kind"] or
+            left["operation"] != "update" or right["operation"] != "update" or
+            left["target"] != right["target"] or left["target"] != saved["id"] or
+            left["group"] or right["group"] or left.get("canonical_ref", "") != right.get("canonical_ref", "") or
+            (right.get("canonical_ref") and right["canonical_ref"] != saved.get("canonical_id"))):
+        return None
+    base = content_from({"kind": saved["kind"], **saved["payload"]})
+    for field in ("title", "commitment", "holder", "basis", "confidence"):
+        if any(record[field] != base[field] for record in (left, right)):
+            return None
+    merged = dict(right)
+    description = _append_only_text(base["description"], [right["description"], left["description"]])
+    if description is None:
+        return None
+    merged["description"] = description
+    time = base["time"]
+    if any(any(record["time"][field] != time[field] for field in ("domain", "lower", "upper", "exact"))
+           for record in (left, right)):
+        return None
+    time_description = _append_only_text(time["description"], [right["time"]["description"], left["time"]["description"]])
+    if time_description is None:
+        return None
+    merged["time"] = {**time, "description": time_description}
+    for field in ("qualifiers", "classifications", "attributes", "links", "alternatives"):
+        original = {canonical(item) for item in base[field]}
+        if any(not original <= {canonical(item) for item in record.get(field, [])} for record in (left, right)):
+            return None
+        merged[field] = list({canonical(item): item for item in [*right.get(field, []), *left.get(field, [])]}.values())
+    protected = saved.get("reviewed_changes", {})
+    if any(field in merged and merged[field] != base.get(field) for field in protected.get("fields", [])):
+        return None
+    removed = {_normalized_label(label) for label in protected.get("removed_attributes", [])}
+    changed = {_normalized_label(label) for label in protected.get("changed_attributes", [])}
+    original_attributes = {canonical(item) for item in base["attributes"]}
+    signatures = {}
+    # Existing accepted alternatives can legitimately contain distinct values.
+    # Reject a newly introduced conflicting scalar assertion, not the old data.
+    attributes = sorted(merged["attributes"], key=lambda item: canonical(item) not in original_attributes)
+    for attribute in attributes:
+        label = _normalized_label(attribute["field"])
+        new = canonical(attribute) not in original_attributes
+        if new and (label in removed or label in changed):
+            return None
+        bounds = {key: value for key, value in attribute["time"].items() if key != "description"}
+        key = (label, _normalized_label(attribute["holder"]), canonical(bounds))
+        signature = canonical({field: attribute[field] for field in ("value_kind", "value", "unit", "polarity", "commitment")})
+        prior_signatures = signatures.setdefault(key, set())
+        if new and prior_signatures - {signature}:
+            return None
+        prior_signatures.add(signature)
+    opposite = {"before": "after", "after": "before", "supports": "opposes", "opposes": "supports",
+                "enables": "prevents", "prevents": "enables"}
+    original_links = {canonical(link) for link in base["links"]}
+    link_keys = {(link["target"], _normalized_label(link["role"]), link["relation"]) for link in merged["links"]}
+    update_keys = {left["key"], right["key"], saved["id"]}
+    for link in merged["links"]:
+        if canonical(link) in original_links:
+            continue
+        if link["target"] in update_keys or (link["target"], _normalized_label(link["role"]), opposite.get(link["relation"])) in link_keys:
+            return None
+    if update_keys.intersection([*left["requires"], *right["requires"]]):
+        return None
+    for field in ("reading_ids", "evidence_ids", "requires"):
+        merged[field] = list(dict.fromkeys([*right[field], *left[field]]))
+    merged["reason"] = reason[:1200]
+    try:
+        validate(SYNTH_RECORD, merged)
+        content_from(merged)
+    except ContractError:
+        return None
+    return merged
+
+
+def reconcile_partitions(parts, resolution, *, evidence_support=None, existing=(), update_merge_log=None):
     """Apply bounded reconciliation. Never erase an identified reading or its support."""
     validate(RECONCILIATION, resolution)
     records = {record["key"]: record for record in fold_partition_records(parts)}
     aliases = {}
     evidence_support = evidence_support or {}
+    saved_targets = {row["id"]: row for row in existing}
     for merge in resolution["identity_merges"]:
         old, new = merge["from"], merge["to"]
         if old == new or old not in records or new not in records or old in aliases or new in aliases:
             raise ContractError("invalid_identity_merge")
         left, right = records[old], records[new]
+        if (left["operation"] == right["operation"] == "update" and left["target"] == right["target"] and
+                left["target"] in saved_targets):
+            combined = consolidate_append_only_updates(left, right, saved_targets[left["target"]], merge["reason"])
+            if update_merge_log is not None:
+                update_merge_log.append({"from": old, "to": new, "target": left["target"],
+                                         "reason": merge["reason"], "consolidated": combined is not None})
+            if combined is not None:
+                records[new] = combined
+                aliases[old] = new
+                del records[old]
+            continue
         left_support = {evidence_support.get(e, e) for e in left["evidence_ids"]}
         right_support = {evidence_support.get(e, e) for e in right["evidence_ids"]}
         # Merging an update target, conflicting existing Wiki reference, or distinct

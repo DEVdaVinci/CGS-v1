@@ -43,7 +43,7 @@ def _full(by_id, reason, affected=()):
     return {"mode": "full", "reason": reason, "reading_ids": list(by_id), "affected_targets": sorted(affected)}
 
 
-def followup_scope(readings, baseline, *, challenged_ids=(), broad_region_ids=(), max_fraction=0.5):
+def followup_scope(readings, baseline, *, challenged_ids=(), broad_region_ids=(), context_only=False, max_fraction=0.5):
     readings = list(readings)
     challenged_ids = set(challenged_ids)
     broad_region_ids = set(broad_region_ids)
@@ -63,6 +63,15 @@ def followup_scope(readings, baseline, *, challenged_ids=(), broad_region_ids=()
     new_ids = set(by_id) - baseline_ids
     if not new_ids and not challenged_ids and not broad_region_ids:
         return {"mode": "incremental", "reason": "unchanged_grounded_inventory", "reading_ids": [], "affected_targets": []}
+    if context_only and not new_ids and not broad_region_ids:
+        # Comparing omitted detail in an unchanged grounded inventory is not
+        # itself a change to every connected fact. Keep other candidates intact;
+        # requested/undertaken changes are still fenced and globally reconciled.
+        affected = {key for key, record in records.items() if set(record["reading_ids"]) & challenged_ids}
+        if len(challenged_ids) == len(by_id) or len(challenged_ids) > max(2, len(by_id) * max_fraction):
+            return _full(by_id, "requested_context_scope_is_broad", affected)
+        return {"mode": "incremental", "reason": "targeted_existing_context",
+                "reading_ids": [key for key in by_id if key in challenged_ids], "affected_targets": sorted(affected)}
     scope = new_ids | challenged_ids
     scope.update(row["key"] for row in readings if row["source_region"] in broad_region_ids)
 

@@ -57,6 +57,8 @@ type RecordReport = {
   audit_scope?: { extract_ordinal: number; audit: 'selected' | 'reused' | 'not_selected'; reasons: string[] }[]
   scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number }[]
   broader_mapping_reason?: string
+  saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
+  candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
 type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
@@ -97,6 +99,39 @@ function MappingHistory({ history }: { history: NonNullable<RecordReport['scope_
     {pass.affected_targets > 0 && ` · ${pass.affected_targets.toLocaleString()} earlier candidates affected`}
     {pass.reason && ` · ${pass.reason.replaceAll('_', ' ')}`}
   </li>)}</ol></div>
+}
+
+function reportReason(reason: string, labels: [string, string][]) {
+  return labels.sort(([left], [right]) => right.length - left.length)
+    .reduce((text, [id, label]) => {
+      if (!id) return text
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return text.replace(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, 'g'), () => label)
+    }, reason)
+}
+
+function CandidateChanges({ report, records, candidates }: { report: RecordReport; records: Record[]; candidates: Map<string, string> }) {
+  const consolidations = report.saved_identity_consolidations || []
+  const revisions = report.candidate_revisions || []
+  const savedNames = new Map(records.map(record => [record.id, record.payload.title]))
+  const combined = consolidations.filter(item => item.consolidated).length
+  return <>
+    {consolidations.length > 0 && <details><summary>Saved identity updates · {combined} combined · {consolidations.length - combined} held separately</summary>
+      <ul>{consolidations.map((item, index) => {
+        const title = savedNames.get(item.target) || 'Saved record'
+        return <li key={index}><strong>{title}</strong> · {item.consolidated ? 'Combined candidates for review' : 'Held separately for review'}
+          {' — '}{reportReason(item.reason, [[item.target, title], [item.from, 'earlier candidate'], [item.to, 'later candidate']])}</li>
+      })}</ul>
+    </details>}
+    {revisions.length > 0 && <details><summary>Candidate revisions ({revisions.length})</summary>
+      <ul>{revisions.map((item, index) => {
+        const title = savedNames.get(item.target) || candidates.get(item.target) || 'Candidate'
+        const fields = item.fields.map(field => field === 'requires' ? 'prerequisites' : field.replaceAll('_', ' '))
+        return <li key={index}><strong>{title}</strong> · Changed fields — {fields.join(', ')}
+          {' · '}{item.reading_ids.length} supporting readings · {reportReason(item.reason, [[item.target, title], ...item.reading_ids.map(id => [id, 'referenced reading'] as [string, string])])}</li>
+      })}</ul>
+    </details>}
+  </>
 }
 
 const reviewPageSize = 12
@@ -794,6 +829,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <details><summary>Coverage and interpretation checks</summary>
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
+                  <CandidateChanges report={run.report} records={detail.records} candidates={candidateNames} />
                   {run.report.audit_scope && run.report.audit_scope.length > 0 && <details><summary>Independent audit windows</summary><ul>
                     {run.report.audit_scope.map(window => {
                       const region = run.regions.find(r => r.ordinal === window.extract_ordinal)

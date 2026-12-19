@@ -16,6 +16,7 @@ from .test_contracts import content
 
 
 @override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
+@patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "1"})
 class AuthoringWorkflowTests(TestCase):
     def setUp(self):
         account_model = get_user_model()

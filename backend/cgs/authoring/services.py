@@ -651,7 +651,20 @@ def save_selection(owner, session_id, run_id, key, data):
             if record:
                 record.revision += 1
                 record.payload = p.payload
-                record.evidence = p.evidence
+                # The approved update changes the current payload, but its
+                # supporting locators do not replace earlier verified evidence.
+                # Author/review events may repeat identical fields in different
+                # revisions; preserve those distinct provenance entries.
+                known_anchors = {digest_json(anchor) for anchor in record.evidence if anchor.get("source_id")}
+                new_evidence = []
+                for anchor in p.evidence:
+                    if anchor.get("source_id"):
+                        identity = digest_json(anchor)
+                        if identity in known_anchors:
+                            continue
+                        known_anchors.add(identity)
+                    new_evidence.append(anchor)
+                record.evidence = [*record.evidence, *new_evidence]
                 if p.canonical_id:
                     record.canonical_id, record.canonical_kind = p.canonical_id, p.canonical_kind
                 record.save()
