@@ -1,29 +1,43 @@
 from collections import defaultdict
+from contextlib import nullcontext
+from decimal import Decimal
 from itertools import chain
 
 from django.db import transaction
 from django.db.models import Q
 
 from cgs.api import CgsError, resource_unavailable
+from cgs.performance import record, stage
 
 from .drafts import _scoped_read
 from .models import (
     MutationReceipt, WikiAssertion, WikiCausalAccount, WikiCausalTerm, WikiClaim, WikiDiscovery, WikiEntry, WikiEvent, WikiEventLink, WikiEventReport,
-    WikiFinding, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiProposition, WikiWorld, World,
+    WikiAbilityAssignment, WikiFinding, WikiLearnedAbility, WikiMapImage, WikiObservation, WikiProposition, WikiWorld, World,
 )
 from .services import digest_json
 from .wiki import (
-    at_tick, check_hierarchies, check_interval, contains_tick, date_window_bounds, entry_for, reject, typed_assertion,
-    typed_value, unit_at, value_slot, wiki_access,
+    at_tick, check_health_records, check_hierarchies, check_interval, contains_tick, date_window_bounds, entry_for, reject, typed_assertion,
+    probability_range_bounds, typed_value, value_slot, wiki_access,
 )
 from .wiki_events import (
     attach_event, check_event_tree, event_bounds, organize_event, update_event_causes, update_event_references,
 )
-from .wiki_layouts import save_connection, save_layout, save_waypoint
+from .wiki_grant_evaluations import record_grant_evaluation, record_quest_award, refresh_grant_evaluations
+from .wiki_layouts import record_position, save_connection, save_layout, save_waypoint
+from .wiki_signals import capture_signal, deliver_signal
+from .wiki_unit_declarations import measurement_unit
+from .wiki_unit_conversions import save_unit_conversion
 from .wiki_maps import attach_map_image, remove_map_pin, save_map_pin
 from .wiki_relationships import RELATIONSHIP_FINDING_CODES, refresh_relationship_findings
+from .wiki_rule_revisions import save_rule_revision
+from .wiki_operational_rules import record_operational_check, refresh_operational_checks
+from .wiki_repair_writes import apply_reviewed_repair, finalize_repair
+from .wiki_responses import record_property_value, refresh_response_evidence, save_response_evidence
+from .wiki_property_modifiers import record_property_modifier
+from .wiki_discovery import continue_rule_discovery, refresh_event_discovery, restart_rule_discovery, review_rule_candidate
+from .wiki_analysis_indexes import Impact, before_change
 from .wiki_schema import (
-    ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_PERFORMERS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
+    ACTORS, DATE_WINDOW_FIELDS, ENTITY_KINDS, EVENT_LINKS, EXACT_DATE_FIELDS, FIELDS, LIFESPAN_START_FIELDS,
 )
 
 
@@ -190,22 +204,37 @@ def _record_fact(wiki, command):
 
 def _correct_fact(wiki, command):
     fact = _in_world(WikiAssertion.objects.filter(entry__wiki=wiki).select_related("entry"), command["assertion_id"])
+    if "from_tick" in command:
+        if fact.opened_by_id is not None:
+            reject("EVENT_OWNS_FACT_START", "Use Correct event date to move this event and its changes together.")
+        if FIELDS[fact.field].kinds != (WikiEntry.Kind.HEALTH_CASE,):
+            reject("FACT_START_UNAVAILABLE", "This correction can change the start of a standalone health fact.")
+        check_interval(command["from_tick"], fact.until_tick)
+        fact.from_tick = command["from_tick"]
     fact.value = typed_value(fact.entry, fact.field, command["value"])
     fact.source = command.get("source", fact.source)
     if "citation_id" in command:
         fact.citation = _citation(wiki, command["citation_id"])
     fact.author_only = command.get("author_only", fact.author_only)
     if command.get("bind_unit"):
-        fact.recorded_unit, fact.unit_source_id = unit_at(fact.field, fact.qualifier_id, fact.from_tick)
-        if fact.recorded_unit is None:
+        anchor = getattr(fact, "event_anchor", None) if fact.from_tick is None else None
+        unit, declaration, version, intrinsic = measurement_unit(fact.field, fact.qualifier_id, fact.from_tick,
+            occurrence_id=fact.opened_by_id if fact.from_tick is None else None, step_id=anchor.step_id if anchor else None)
+        fact.recorded_unit, fact.unit_source_id, fact.unit_version_id, fact.unit_is_intrinsic = (
+            unit, declaration, version, intrinsic)
+        if fact.unit_version_id is None:
             reject("UNIT_UNAVAILABLE", "Define one applicable unit on the measurement's Resource or Trait before rebinding it.")
-    fact.save(update_fields=["value", "source", "citation", "author_only", "recorded_unit", "unit_source"])
+    fact.save(update_fields=["from_tick", "value", "source", "citation", "author_only", "recorded_unit", "unit_source",
+        "unit_version", "unit_is_intrinsic"])
     return fact.pk, {_field_of(fact)}
 
 
-def _apply_transition(fact, event, mode):
+def _apply_transition(fact, event, mode, wiki=None, account_id=None):
     tick = event.tick
     timeline = _slot_query(fact)
+    if timeline.filter(Q(from_tick__isnull=True) | Q(event_boundaries__isnull=False) | Q(applied_end__isnull=False)).exists():
+        from .wiki_temporal_transitions import apply_temporal_transition
+        return apply_temporal_transition(wiki, account_id, fact, event, mode)
     current = list(at_tick(timeline, tick).order_by("from_tick", "id")[:2])
     if len(current) > 1 or (current and current[0].from_tick == tick):
         reject("AMBIGUOUS_TRANSITION", f"Resolve the existing {FIELDS[fact.field].label.lower()} records at this time.")
@@ -231,22 +260,9 @@ def _apply_transition(fact, event, mode):
         fact.save()
 
 
-EVENT_LINKS = (
-    ("participant_ids", WikiEventLink.Role.PARTICIPANT, (*ACTORS, WikiEntry.Kind.GROUP)),
-    ("performer_ids", WikiEventLink.Role.PERFORMER, EVENT_PERFORMERS),
-    ("target_ids", WikiEventLink.Role.TARGET, ENTITY_KINDS),
-    ("place_ids", WikiEventLink.Role.PLACE, (WikiEntry.Kind.PLACE,)),
-    ("item_ids", WikiEventLink.Role.ITEM, (WikiEntry.Kind.ITEM,)),
-    ("purpose_ids", WikiEventLink.Role.PURPOSE, (WikiEntry.Kind.GOAL,)),
-    ("fulfillment_ids", WikiEventLink.Role.FULFILLMENT, (WikiEntry.Kind.REQUIREMENT, WikiEntry.Kind.METHOD_STEP)),
-    ("behavior_ids", WikiEventLink.Role.BEHAVIOR, (WikiEntry.Kind.BEHAVIOR,)),
-    ("backstory_ids", WikiEventLink.Role.BACKSTORY, ENTITY_KINDS),
-    ("era_ids", WikiEventLink.Role.ERA, (WikiEntry.Kind.ERA,)),
-)
-
-
 def _save_event_details(wiki, event, command):
     event.name = _named(command["name"])
+    event.significance = command.get("significance", event.significance)
     event.source = command.get("source", event.source)
     if "citation_id" in command:
         event.citation = _citation(wiki, command["citation_id"])
@@ -258,6 +274,8 @@ def _save_event_details(wiki, event, command):
     event_bounds(event)
     if event.node_kind == WikiEvent.Kind.GROUP and (command.get("performer_ids") or command.get("target_ids")):
         reject("GROUP_EFFECT", "Record performers and targets on an action or occurrence within the group.")
+    if event.node_kind == WikiEvent.Kind.GROUP and ("manual_rules" in command or "rule_association_edits" in command):
+        reject("GROUP_RULE_BINDING", "Link rules to an action or occurrence within the group.")
     if "ability_use" in command:
         use = command["ability_use"]
         if use and event.node_kind == WikiEvent.Kind.GROUP:
@@ -289,7 +307,7 @@ def _save_event_details(wiki, event, command):
         WikiEventLink.objects.bulk_create(entries)
 
 
-def _record_event(wiki, command):
+def _record_event(wiki, command, account_id=None):
     precision = command.get("date_precision", WikiEvent.Precision.EXACT)
     if precision != WikiEvent.Precision.EXACT and command.get("changes"):
         reject("EFFECT_TIME_REQUIRED", "Give this event an exact effective time before adding state changes.")
@@ -311,7 +329,7 @@ def _record_event(wiki, command):
             reject("DUPLICATE_CHANGE", "An event can change each effective value once.")
         slots.add(slot)
         mode = change.get("mode", "add" if FIELDS[fact.field].many else "set")
-        _apply_transition(fact, event, mode)
+        _apply_transition(fact, event, mode, wiki, account_id)
         affected.add(_field_of(fact))
     return event.pk, affected
 
@@ -325,17 +343,24 @@ def _record_event_group(wiki, command):
 
 def _edit_event(wiki, command):
     event = _in_world(WikiEvent.objects.filter(wiki=wiki), command["event_id"])
+    before_dates = (event.date_precision, event.tick, event.start_tick, event.end_tick)
     if "date_precision" in command or "tick" in command:
         precision, tick = command.get("date_precision", event.date_precision), command.get("tick", event.tick)
         if event.node_kind == WikiEvent.Kind.GROUP:
             reject("GROUP_DATE", "Edit the group range in its start and end fields.")
         if (precision != event.date_precision or tick != event.tick) and (
-            event.opened_assertions.exists() or event.closed_assertions.exists()
+            event.opened_assertions.filter(from_tick__isnull=False).exists() or event.closed_assertions.exists()
         ):
             reject("EFFECT_TIME_REQUIRED", "This event has state changes. Use Correct event date to move their effective time.")
         event.date_precision, event.tick = precision, tick
-    _save_event_details(wiki, event, command)
-    return event.pk, set()
+    from .wiki_temporal_validity import temporal_affected_slots
+    from .wiki_temporal_writes import preserve_standing_endings
+    date_fields = {"date_precision", "tick", "start_tick", "end_tick"}
+    checks_endings = event.node_kind != WikiEvent.Kind.GROUP and bool(date_fields & command.keys())
+    guard = preserve_standing_endings(wiki, {event.pk}) if checks_endings else nullcontext()
+    with guard:
+        _save_event_details(wiki, event, command)
+    return event.pk, temporal_affected_slots(wiki, event_ids={event.pk}) if before_dates != (event.date_precision, event.tick, event.start_tick, event.end_tick) else set()
 
 
 def _correct_event_date(wiki, command):
@@ -346,12 +371,13 @@ def _correct_event_date(wiki, command):
     if event.date_precision != WikiEvent.Precision.EXACT:
         reject("EVENT_DATE_NOT_EXACT", "Use Edit event details to change an approximate or unknown date.")
     records = list(
-        WikiAssertion.objects.filter(entry__wiki=wiki).filter(Q(opened_by=event) | Q(closed_by=event))
+        WikiAssertion.objects.filter(entry__wiki=wiki, from_tick__isnull=False).filter(Q(opened_by=event) | Q(closed_by=event))
     )
     if tick == event.tick:
         return event.pk, set()
     limits = sorted((tick, event.tick))
-    affected = {_field_of(record) for record in records}
+    from .wiki_temporal_validity import temporal_affected_slots
+    affected = {_field_of(record) for record in records} | temporal_affected_slots(wiki, event_ids={event.pk})
     ids = [record.pk for record in records]
     for record in records:
         unrelated = _slot_query(record).exclude(pk__in=ids)
@@ -364,16 +390,18 @@ def _correct_event_date(wiki, command):
             record.until_tick = tick
         if record.until_tick is not None and record.until_tick <= record.from_tick:
             reject("INTERVENING_BOUNDARY", "This date crosses another boundary on the timeline.")
-    WikiAssertion.objects.bulk_update(records, ["from_tick", "until_tick"])
-    offset = tick - event.tick
-    if event.start_tick is not None:
-        event.start_tick += offset
-    if event.end_tick is not None:
-        event.end_tick += offset
-    event.tick = tick
-    event_bounds(event)
-    event.save(update_fields=["tick", "start_tick", "end_tick"])
-    check_event_tree(event)
+    from .wiki_temporal_writes import preserve_standing_endings
+    with preserve_standing_endings(wiki, {event.pk}):
+        WikiAssertion.objects.bulk_update(records, ["from_tick", "until_tick"])
+        offset = tick - event.tick
+        if event.start_tick is not None:
+            event.start_tick += offset
+        if event.end_tick is not None:
+            event.end_tick += offset
+        event.tick = tick
+        event_bounds(event)
+        event.save(update_fields=["tick", "start_tick", "end_tick"])
+        check_event_tree(event)
     return event.pk, affected
 
 
@@ -405,6 +433,12 @@ def _save_claim_citations(wiki, claim, command):
         claim.additional_citations.remove(claim.citation_id)
 
 
+def _claim_anchor(wiki, event_id):
+    if event_id is None:
+        return None
+    return _in_world(WikiEvent.objects.filter(wiki=wiki).exclude(node_kind=WikiEvent.Kind.GROUP), event_id)
+
+
 def _record_claim(wiki, command):
     entry = entry_for(wiki, command["entry_id"])
     speaker = _actor_for(wiki, command["speaker_id"]) if command.get("speaker_id") else None
@@ -414,6 +448,7 @@ def _record_claim(wiki, command):
     dates = _claim_dates(command)
     claim = WikiClaim.objects.create(
         **_value_arguments(entry, command, dates["tick"]), **dates,
+        anchor_event=_claim_anchor(wiki, command.get("anchor_event_id")),
         speaker=speaker, citation=citation, source=command["source"], author_only=command["author_only"],
     )
     _save_claim_citations(wiki, claim, command)
@@ -428,15 +463,21 @@ def _correct_claim(wiki, command):
     claim.author_only = command.get("author_only", claim.author_only)
     if "citation_id" in command:
         claim.citation = _citation(wiki, command["citation_id"])
+    if "anchor_event_id" in command:
+        claim.anchor_event = _claim_anchor(wiki, command["anchor_event_id"])
     if not claim.speaker_id and not claim.citation_id:
         reject("CLAIM_ATTRIBUTION_REQUIRED", "Keep a source article for this claim while its speaker is unknown.")
     if command.get("bind_unit"):
-        claim.recorded_unit, claim.unit_source_id = unit_at(claim.field, claim.qualifier_id, dates["tick"])
-        if claim.recorded_unit is None:
+        unit, declaration, version, intrinsic = measurement_unit(
+            claim.field, claim.qualifier_id, dates["tick"])
+        claim.recorded_unit, claim.unit_source_id, claim.unit_version_id, claim.unit_is_intrinsic = (
+            unit, declaration, version, intrinsic)
+        if claim.unit_version_id is None:
             reject("UNIT_UNAVAILABLE", "Choose an exact statement time with one applicable unit before rebinding it.")
     for name, value in dates.items():
         setattr(claim, name, value)
-    claim.save(update_fields=["value", "source", "author_only", "citation", "recorded_unit", "unit_source", *dates])
+    claim.save(update_fields=["value", "source", "author_only", "citation", "anchor_event", "recorded_unit", "unit_source",
+        "unit_version", "unit_is_intrinsic", *dates])
     _save_claim_citations(wiki, claim, command)
     return claim.pk, {_field_of(claim)}
 
@@ -457,10 +498,17 @@ def _actor_for(wiki, entry_id):
 
 
 def _record_observation(wiki, command):
+    from django.db.models import Exists, OuterRef
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
     observer = _actor_for(wiki, command["observer_id"])
     is_assertion = command["source_kind"] == "assertion"
     model = WikiAssertion if is_assertion else WikiClaim
-    source = _in_world(model.objects.filter(entry__wiki=wiki).select_related("entry"), command["source_id"])
+    query = model.objects.filter(entry__wiki=wiki).select_related("entry")
+    if is_assertion:
+        query = query.annotate(_wiki_temporal_boundary_present=(Exists(
+            WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk")))))
+    source = _in_world(query, command["source_id"])
     definition = FIELDS[source.field]
     author_only = command.get("author_only", False)
     if not author_only:
@@ -475,13 +523,24 @@ def _record_observation(wiki, command):
             reject("PRIVATE_EVIDENCE", "Mark this observation author only to reference a protected entry.")
     about_tick = command.get("about_tick", source.from_tick if is_assertion else source.tick)
     learned = command["learned_at"]
-    compatible = contains_tick(source, about_tick) if is_assertion else _compatible_claim_time(source, about_tick, learned)
+    if is_assertion:
+        from .wiki_temporal_validity import assertion_validity_at
+        validity = assertion_validity_at(wiki, source, about_tick)
+        if validity in ("undetermined", "conflict"):
+            reject("OBSERVATION_TIME_UNRESOLVED", "Choose an exact time supported by the source's effective history, persistence and ordering evidence.")
+        compatible = validity == "proven"
+    else:
+        compatible = _compatible_claim_time(source, about_tick, learned)
     if not compatible or (about_tick is not None and learned < about_tick):
         reject("INVALID_LEARNING_TIME", "Choose an observation time consistent with the source and before learning.")
+    learning_source = _citation(wiki, command.get("learning_source_id"))
     observation = WikiObservation.objects.create(
         observer=observer, assertion=source if is_assertion else None, claim=source if not is_assertion else None,
         value=source.value, recorded_unit=source.recorded_unit, unit_source_id=source.unit_source_id,
-        about_tick=about_tick, learned_at=learned, learning_note=command.get("learning_note", ""), author_only=author_only,
+        unit_version_id=source.unit_version_id, unit_is_intrinsic=source.unit_is_intrinsic,
+        about_tick=about_tick, learned_at=learned,
+        learning_note=command.get("learning_note", ""),
+        learning_source=learning_source, author_only=author_only,
     )
     return observation.pk, set()
 
@@ -556,11 +615,15 @@ def _save_proposition(wiki, command):
     if not existing or binding_changed:
         proposition.recorded_unit = values["recorded_unit"]
         proposition.unit_source_id = values["unit_source_id"]
+        proposition.unit_version_id = values["unit_version_id"]
+        proposition.unit_is_intrinsic = values["unit_is_intrinsic"]
         if evidence and evidence.value == values["value"] and (about is None or about == evidence.about_tick):
             source = evidence.assertion or evidence.claim
             if (source.entry_id, source.field, source.qualifier_id) == measurement_slot:
                 proposition.recorded_unit = evidence.recorded_unit
                 proposition.unit_source_id = evidence.unit_source_id
+                proposition.unit_version_id = evidence.unit_version_id
+                proposition.unit_is_intrinsic = evidence.unit_is_intrinsic
     proposition.holder, proposition.subject = holder, subject
     proposition.field, proposition.value, proposition.qualifier = values["field"], values["value"], values["qualifier"]
     proposition.about_tick = about
@@ -569,6 +632,28 @@ def _save_proposition(wiki, command):
     proposition.save()
     proposition.additional_evidence.set(additional)
     return proposition.pk, set()
+
+
+def _change_belief(wiki, command):
+    previous = _in_world(
+        WikiProposition.objects.filter(holder__wiki=wiki).select_related("holder"), command["previous_belief_id"],
+    )
+    qualifier_id = str(previous.qualifier_id) if previous.qualifier_id else None
+    selection = (str(previous.holder_id), str(previous.subject_id), previous.field, qualifier_id)
+    requested = (command["holder_id"], command["entry_id"], command["field"], command.get("qualifier_id"))
+    if previous.holder.kind not in ACTORS or selection != requested:
+        reject("INVALID_BELIEF_SLOT", "Record the change for the same belief holder, subject, field and qualifier.")
+    start = command["from_tick"]
+    if start <= previous.from_tick or not contains_tick(previous, start):
+        reject("INVALID_BELIEF_CHANGE_TIME", "Choose a time after the belief started and before it ended.")
+
+    successor = dict(command)
+    successor.setdefault("until_tick", previous.until_tick)
+    successor.setdefault("author_only", previous.author_only)
+    result = _save_proposition(wiki, successor)
+    previous.until_tick = start
+    previous.save(update_fields=["until_tick"])
+    return result
 
 
 def _save_causal_account(wiki, command):
@@ -609,7 +694,7 @@ def _set_calendar(wiki, command):
     return wiki.pk, set()
 
 
-def _record_learned_ability(wiki, command):
+def _record_learned_ability(wiki, command, account_id=None):
     character = _actor_for(wiki, command["character_id"])
     ability = entry_for(wiki, command["ability_id"], WikiEntry.Kind.ABILITY)
     learned, created = WikiLearnedAbility.objects.get_or_create(
@@ -618,20 +703,51 @@ def _record_learned_ability(wiki, command):
     )
     if not created:
         reject("ABILITY_ALREADY_LEARNED", "This ability already has a learning record for the character.")
+    from .wiki_publication_scope import active_generation
+    from .wiki_temporal_work import preparing_temporal
+    if active_generation() is None and preparing_temporal() != "candidate":
+        record_grant_evaluation(wiki, learned, command.get("policy", "strict"), account_id=account_id)
     return learned.pk, set()
 
 
-def _correct_learned_ability(wiki, command):
+def _correct_learned_ability(wiki, command, account_id=None):
     learned = _in_world(
         WikiLearnedAbility.objects.filter(character__wiki=wiki), command["learned_ability_id"],
     )
+    if learned.ended_at is not None and command["learned_at"] > learned.ended_at:
+        reject("GRANT_AFTER_ACCESS_END", "Keep acquisition on or before the recorded access end.")
+    if learned.assignments.filter(tick__lt=command["learned_at"]).exists():
+        reject("ASSIGNMENT_BEFORE_GRANT", "Review planned assignments before moving the grant past their time.")
     learned.learned_at = command["learned_at"]
     learned.source = command.get("source", learned.source)
     learned.save(update_fields=["learned_at", "source"])
+    from .wiki_publication_scope import active_generation
+    from .wiki_temporal_work import preparing_temporal
+    if active_generation() is None and preparing_temporal() != "candidate":
+        record_grant_evaluation(wiki, learned, command.get("policy", "strict"), account_id=account_id)
     return learned.pk, set()
 
 
+def _record_ability_assignment(wiki, command):
+    grant = _in_world(WikiLearnedAbility.objects.filter(character__wiki=wiki, ability__wiki=wiki), command["grant_id"])
+    if command["tick"] < grant.learned_at:
+        reject("ASSIGNMENT_BEFORE_GRANT", "Choose an assignment time on or after the grant.")
+    if wiki.rule_policy == "strict" and grant.ended_at is not None and command["tick"] >= grant.ended_at:
+        reject("ASSIGNMENT_AFTER_ACCESS_END", "Choose a grant active at the assignment time.")
+    assignment = WikiAbilityAssignment.objects.create(
+        grant=grant, name=command["name"], tick=command["tick"], required=command["required"],
+    )
+    return assignment.pk, set()
+
+
 OPERATIONS = {
+    "record_property_value": record_property_value,
+    "record_property_modifier": record_property_modifier,
+    "save_unit_conversion": save_unit_conversion,
+    "apply_repair": apply_reviewed_repair,
+    "save_definition_revision": save_rule_revision,
+    "record_quest_award": record_quest_award,
+    "record_ability_assignment": _record_ability_assignment,
     "create_entry": _create_entry,
     "rename_entry": _rename_entry,
     "set_variant_origin": _set_variant_origin,
@@ -650,15 +766,19 @@ OPERATIONS = {
     "record_claim": _record_claim,
     "correct_claim": _correct_claim,
     "record_observation": _record_observation,
+    "capture_signal": capture_signal,
+    "deliver_signal": deliver_signal,
     "record_event_report": _save_event_report,
     "correct_event_report": _save_event_report,
     "record_proposition": _save_proposition,
     "correct_proposition": _save_proposition,
+    "change_belief": _change_belief,
     "record_causal_account": _save_causal_account,
     "correct_causal_account": _save_causal_account,
     "set_calendar": _set_calendar,
     "save_layout": save_layout,
     "save_waypoint": save_waypoint,
+    "record_position": record_position,
     "save_connection": save_connection,
     "save_map_pin": save_map_pin,
     "remove_map_pin": remove_map_pin,
@@ -668,7 +788,13 @@ OPERATIONS = {
 
 
 def _active_findings(assertions):
+    from .wiki_temporal_findings import symbolic_overlap_findings
+    symbolic = symbolic_overlap_findings(assertions)
+    if symbolic is not None:
+        yield from symbolic
     for index, first in enumerate(assertions):
+        if symbolic is not None:
+            break
         for second in assertions[index + 1:]:
             if first.until_tick is not None and second.from_tick >= first.until_tick:
                 break
@@ -677,11 +803,16 @@ def _active_findings(assertions):
                 end = min((t for t in (first.until_tick, second.until_tick) if t is not None), default=None)
                 yield "canon:" + ":".join(ids), "CANON_CONFLICT", ids, second.from_tick, end
     snapshots = WikiObservation.objects.filter(assertion_id__in=[a.pk for a in assertions]).select_related("assertion")
+    by_id = {fact.pk: fact for fact in assertions}
     for known in snapshots:
-        fact = known.assertion
-        if (known.value, known.recorded_unit) != (fact.value, fact.recorded_unit) or not contains_tick(fact, known.about_tick):
+        fact = by_id[known.assertion_id]
+        from .wiki_temporal_validity import assertion_validity_at
+        numeric = fact.from_tick is not None and getattr(fact, "_wiki_temporal_boundary_present", None) is False
+        validity = assertion_validity_at(None if numeric else fact.entry.wiki, fact, known.about_tick)
+        changed = (known.value, known.recorded_unit) != (fact.value, fact.recorded_unit)
+        if changed or validity != "proven":
             yield (
-                f"evidence:{known.pk}", "OBSERVATION_SOURCE_CHANGED",
+                f"evidence:{known.pk}", "OBSERVATION_SOURCE_CHANGED" if changed or validity == "refuted" else "OBSERVATION_SOURCE_UNRESOLVED",
                 [str(fact.pk), str(known.pk)], known.about_tick, None,
             )
 
@@ -700,6 +831,11 @@ def _claim_findings(entry_id, field):
 
 
 def _overlap_interval(first, second):
+    from .wiki_temporal_findings import symbolic_pair_extent
+
+    symbolic = symbolic_pair_extent(first, second)
+    if symbolic is not None:
+        return symbolic
     start = max(first.from_tick, second.from_tick)
     end = min((tick for tick in (first.until_tick, second.until_tick) if tick is not None), default=None)
     return (start, end) if end is None or start < end else None
@@ -709,9 +845,19 @@ def _date_bounds(fact):
     return (fact.value, fact.value) if type(fact.value) is int else date_window_bounds(fact.value)
 
 
+def _finding_assertions(entry_id, **field_lookup):
+    from django.db.models import Exists, OuterRef
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
+
+    return WikiAssertion.objects.filter(entry_id=entry_id, **field_lookup).annotate(
+        _wiki_temporal_boundary_present=(Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))
+    ).order_by("from_tick", "id")
+
+
 def _lifespan_findings(entry_id, field, endings):
     start_field = LIFESPAN_START_FIELDS[EXACT_DATE_FIELDS.get(field, field)]
-    starts = list(WikiAssertion.objects.filter(entry_id=entry_id, field__in=(start_field, DATE_WINDOW_FIELDS[start_field])))
+    starts = list(_finding_assertions(entry_id, field__in=(start_field, DATE_WINDOW_FIELDS[start_field])))
     for start in starts:
         start_bounds = _date_bounds(start)
         if start_bounds is None:
@@ -723,7 +869,7 @@ def _lifespan_findings(entry_id, field, endings):
 
 
 def _date_window_findings(entry_id, field, windows):
-    dates = list(WikiAssertion.objects.filter(entry_id=entry_id, field=EXACT_DATE_FIELDS[field]))
+    dates = list(_finding_assertions(entry_id, field=EXACT_DATE_FIELDS[field]))
     for window in windows:
         bounds = date_window_bounds(window.value)
         if bounds is None:
@@ -731,6 +877,18 @@ def _date_window_findings(entry_id, field, windows):
         for date in dates:
             if not bounds[0] <= date.value <= bounds[1] and (interval := _overlap_interval(date, window)):
                 yield f"date-window:{date.pk}:{window.pk}", "DATE_OUTSIDE_WINDOW", [str(date.pk), str(window.pk)], *interval
+
+
+def _probability_range_findings(entry_id, ranges):
+    estimates = list(_finding_assertions(entry_id, field="context_probability"))
+    for limits in ranges:
+        lower, upper = probability_range_bounds(limits.value)
+        for estimate in estimates:
+            if not lower <= Decimal(estimate.value) <= upper and (interval := _overlap_interval(estimate, limits)):
+                yield (
+                    f"probability-range:{estimate.pk}:{limits.pk}", "PROBABILITY_OUTSIDE_RANGE",
+                    [str(estimate.pk), str(limits.pk)], *interval,
+                )
 
 
 def _refresh_findings(affected, edit_counter):
@@ -742,8 +900,10 @@ def _refresh_findings(affected, edit_counter):
         for end in (exact_end, DATE_WINDOW_FIELDS[exact_end])
     }
     date_windows = {(entry_id, DATE_WINDOW_FIELDS[field]) for entry_id, field in affected if field in DATE_WINDOW_FIELDS}
-    for entry_id, field in sorted(affected | related_lifespan_ends | date_windows):
-        assertions = list(WikiAssertion.objects.filter(entry_id=entry_id, field=field).order_by("from_tick", "id"))
+    probability_ranges = {(entry_id, "context_probability_range") for entry_id, field in affected
+                          if field == "context_probability"}
+    for entry_id, field in sorted(affected | related_lifespan_ends | date_windows | probability_ranges):
+        assertions = list(_finding_assertions(entry_id, field=field))
         open_keys = []
         slots = defaultdict(list)
         for assertion in assertions:
@@ -754,12 +914,14 @@ def _refresh_findings(affected, edit_counter):
             _lifespan_findings(entry_id, field, assertions)
             if EXACT_DATE_FIELDS.get(field, field) in LIFESPAN_START_FIELDS and assertions else (),
             _date_window_findings(entry_id, field, assertions) if field in EXACT_DATE_FIELDS and assertions else (),
+            _probability_range_findings(entry_id, assertions) if field == "context_probability_range" and assertions else (),
         )
-        for key, code, record_ids, start, end in findings:
+        for key, code, record_ids, start, end, *details in findings:
             WikiFinding.objects.update_or_create(
                 key=key, defaults={
                     "entry_id": entry_id, "field": field, "code": code, "record_ids": record_ids,
                     "from_tick": start, "until_tick": end, "resolved_at_edit": None,
+                    "details": details[0] if details else {},
                 },
             )
             open_keys.append(key)
@@ -768,14 +930,139 @@ def _refresh_findings(affected, edit_counter):
         ).exclude(key__in=open_keys).update(resolved_at_edit=edit_counter)
 
 
+def apply_candidate(wiki, command, account_id):
+    """Apply one command inside the caller's transaction, without refresh/publication."""
+    from .wiki_temporal_runtime import HISTORY_OPERATIONS, require_history_runtime
+    require_history_runtime(command)
+    if command["op"] in HISTORY_OPERATIONS:
+        from .wiki_temporal_writes import (correct_event_boundary, record_canonical_history, write_event_order,
+                                           write_event_step, write_history_coverage)
+        handler = {"record_canonical_history": record_canonical_history, "record_event_order": write_event_order,
+                   "record_event_step": write_event_step, "record_history_coverage": write_history_coverage,
+                   "correct_event_boundary": correct_event_boundary}[command["op"]]
+        record_id, affected = handler(wiki, command)
+    elif command["op"] == "record_event":
+        record_id, affected = _record_event(wiki, command, account_id)
+    elif command["op"] in ("create_image_map", "attach_map_image"):
+        record_id, affected = _save_map_image(wiki, command, account_id)
+    elif command["op"] == "record_rule_evaluation":
+        record_id, affected = record_operational_check(wiki, command, account_id)
+    elif command["op"] == "review_rule_candidate":
+        record_id, affected = review_rule_candidate(wiki, command, account_id)
+    elif command["op"] == "continue_rule_discovery":
+        record_id, affected = continue_rule_discovery(wiki, command, account_id)
+    elif command["op"] == "restart_rule_discovery":
+        record_id, affected = restart_rule_discovery(wiki, command, account_id)
+    elif command["op"] == "record_response_evidence":
+        if command["expected_edit"] != wiki.edit_counter:
+            raise CgsError(409, "STALE_WIKI", "Reopen the current emission before saving evidence.", conflict_revision=wiki.edit_counter)
+        record_id, affected = save_response_evidence(wiki, command, account_id)
+    elif command["op"] in ("record_learned_ability", "correct_learned_ability"):
+        handler = _record_learned_ability if command["op"] == "record_learned_ability" else _correct_learned_ability
+        record_id, affected = handler(wiki, command, account_id)
+    elif command["op"] == "apply_repair":
+        record_id, affected = apply_reviewed_repair(wiki, command, account_id)
+    elif command["op"] == "apply_retention_repair":
+        from .wiki_retention_repair_writes import apply_retention_repair
+        record_id, affected = apply_retention_repair(wiki, command, account_id)
+    elif command["op"] == "apply_operational_repair":
+        from .wiki_operational_repairs import apply_operational_repair
+        record_id, affected = apply_operational_repair(wiki, command)
+    elif command["op"] == "set_rule_policy":
+        wiki.rule_policy = command["policy"]
+        wiki.save(update_fields=["rule_policy"])
+        record_id, affected = wiki.pk, set()
+    elif command["op"] == "record_artifact_observation":
+        from .wiki_artifact_knowledge import record_artifact_observation
+        record_id, affected = record_artifact_observation(wiki, command, account_id)
+    else:
+        record_id, affected = OPERATIONS[command["op"]](wiki, command)
+    if command["op"] in ("record_event", "edit_event") and ("manual_rules" in command or "rule_association_edits" in command):
+        from .wiki_discovery import edit_associations, manual_associations
+        event = WikiEvent.objects.get(wiki=wiki, pk=record_id)
+        if "manual_rules" in command and "rule_association_edits" in command:
+            reject("CONFLICTING_RULE_EDITS", "Submit a single set of rule application changes.")
+        if "rule_association_edits" in command:
+            edit_associations(wiki, event, command["rule_association_edits"], account_id)
+        else:
+            manual_associations(wiki, event, command["manual_rules"], account_id)
+    check_health_records(affected)
+    check_hierarchies(wiki, affected)
+    return record_id, affected
+
+
+def blocking_findings(wiki):
+    return WikiFinding.objects.filter(entry__wiki=wiki, resolved_at_edit__isnull=True).exclude(
+        details__contains={"kind": "temporal_finding_scope", "state": "possible_overlap"},
+    )
+
+
+def finish_candidate(wiki, command, record_id, affected, prior_findings):
+    from .wiki_temporal_runtime import require_history_runtime
+    require_history_runtime(command)
+    if command["op"] == "apply_repair":
+        finalize_repair(wiki, record_id)
+    elif command["op"] == "apply_retention_repair":
+        from .wiki_retention_repair_writes import finalize_retention_repair
+        finalize_retention_repair(wiki, record_id)
+    wiki.edit_counter += 1
+    finding_slots = affected
+    if command["op"] == "deliver_signal":
+        from .wiki_signals import delivered_source_slots
+        finding_slots = finding_slots | delivered_source_slots(wiki, record_id)
+    _refresh_findings(finding_slots, wiki.edit_counter)
+    refresh_relationship_findings(wiki, affected, wiki.edit_counter)
+    reviewed_findings = prior_findings
+    if command["op"] == "apply_operational_repair":
+        from .wiki_operational_repairs import finalize_operational_repair
+        reviewed_findings = prior_findings | finalize_operational_repair(wiki, record_id)
+    if command.get("policy", wiki.rule_policy) == "strict" and blocking_findings(wiki).exclude(pk__in=reviewed_findings).exists():
+        reject("NEW_CONSISTENCY_CONFLICT", "Resolve the introduced consistency finding or explicitly save with a flag.")
+    wiki.save(update_fields=["edit_counter"])
+
+
 def save_wiki_change(world_id, account_id, request_key, payload):
+    if payload["command"]["op"] == "rebuild_analysis_indexes":
+        from .wiki_rule_work import rebuild_analysis_indexes
+        return rebuild_analysis_indexes(world_id, account_id, request_key, payload)
+    from uuid import uuid4
+    from .wiki_candidate_ids import candidate_ids
+    from .wiki_pending_saves import NeedsValidation, existing_pending_save, reserve_pending_save
+    from .wiki_work_budget import WorkBudget, WorkBudgetExceeded, profile, work_budget
+    from .wiki_temporal import TemporalProfileExceeded
+    from .wiki_temporal_work import profile_error
+    with stage("check_existing_receipt"):
+        pending = existing_pending_save(world_id, account_id, request_key, payload)
+    if pending is not None:
+        record(save_path="existing_receipt")
+        return pending
+    seed = uuid4()
+    budget = WorkBudget(profile())
+    try:
+        with candidate_ids(seed), work_budget(budget):
+            return _save_immediate(world_id, account_id, request_key, payload)
+    except TemporalProfileExceeded as error:
+        raise profile_error(error) from error
+    except (NeedsValidation, WorkBudgetExceeded) as error:
+        record(save_path="queue", queue_reason=error.boundary if isinstance(error, WorkBudgetExceeded) else "scope")
+        with stage("reserve_queue"):
+            return reserve_pending_save(world_id, account_id, request_key, payload, seed)
+    finally:
+        record(interactive_checks=budget.completed_checks)
+
+
+def _save_immediate(world_id, account_id, request_key, payload):
+    from .wiki_pending_saves import check_save_receipt_digest, save_receipt_response
+    from .wiki_write_authority import current_write_authority
+
     digest = digest_json(payload)
     receipt_scope = {
         "principal_id": account_id, "operation": "wiki_change",
         "scope_key": f"wiki:{world_id}", "request_key": request_key,
     }
     with transaction.atomic():
-        world = World.objects.select_for_update().filter(pk=world_id).first()
+        with stage("acquire_world"):
+            world = World.objects.select_for_update().filter(pk=world_id).first()
         if world is None:
             raise resource_unavailable()
         wiki_access(world_id, account_id, writing=True)
@@ -785,21 +1072,52 @@ def save_wiki_change(world_id, account_id, request_key, payload):
             if wiki.edit_counter != payload["expected_edit"]:
                 raise CgsError(409, "STALE_WIKI", "This Wiki changed before you saved.", conflict_revision=wiki.edit_counter)
             command = payload["command"]
-            if command["op"] in ("create_image_map", "attach_map_image"):
-                record_id, affected = _save_map_image(wiki, command, account_id)
-            else:
-                record_id, affected = OPERATIONS[command["op"]](wiki, command)
-            check_hierarchies(wiki, affected)
-            wiki.edit_counter += 1
-            _refresh_findings(affected, wiki.edit_counter)
-            refresh_relationship_findings(wiki, affected, wiki.edit_counter)
-            wiki.save(update_fields=["edit_counter"])
+            from .wiki_temporal_source import proposed_temporal_source
+            with proposed_temporal_source(wiki.pk, wiki.edit_counter):
+                before = before_change(wiki, command)
+                selected_policy = command.get("policy", wiki.rule_policy)
+                prior_findings = set(blocking_findings(wiki)
+                                     .values_list("pk", flat=True)) if selected_policy == "strict" else set()
+                with stage("apply_candidate"):
+                    record_id, affected = apply_candidate(wiki, command, account_id)
+                impact = Impact(wiki, command, affected, record_id, before)
+                from .wiki_pending_saves import require_interactive_scope
+                from .wiki_direct_discovery import direct_contexts, evaluate_direct
+                with stage("find_affected_contexts"):
+                    direct = require_interactive_scope(wiki, command, affected, record_id, impact,
+                        direct_contexts(wiki, command, affected, before, record_id=record_id))
+                with stage("validate_grants"):
+                    refresh_grant_evaluations(wiki, command, affected, impact, account_id=account_id)
+                with stage("validate_operational"):
+                    refresh_operational_checks(wiki, command, account_id, impact)
+                with stage("validate_responses"):
+                    refresh_response_evidence(wiki, command, account_id, impact)
+                with stage("validate_events"):
+                    refresh_event_discovery(wiki, command, record_id, account_id, impact)
+                with stage("validate_direct"):
+                    for context in direct:
+                        evaluate_direct(wiki, command, context, account_id)
+                from .wiki_pending_saves import capture_outputs
+                from .wiki_work_budget import retain_output
+                from .wiki_pending_saves import output_queries
+                with stage("finalize_save"):
+                    retain_output(capture_outputs(wiki, [set()] * len(output_queries(wiki))))
+                    current_write_authority(world_id, account_id, lock=True)
+                    finish_candidate(wiki, command, record_id, affected, prior_findings)
             receipt = MutationReceipt.objects.create(
                 **receipt_scope, input_digest=digest, response_status=200, world=world,
                 result={"edit_counter": wiki.edit_counter, "record_id": str(record_id)},
             )
-        elif receipt.input_digest != digest:
-            raise CgsError(409, "KEY_REUSED", "This idempotency key was used for a different request.")
+            if command["op"] in ("apply_repair", "apply_retention_repair", "apply_operational_repair"):
+                from .wiki_repair_writes import attach_repair_receipt
+                attach_repair_receipt(command["op"], record_id, receipt)
+            elif command["op"] == "review_rule_candidate":
+                from .models import WikiRuleAssociationReview
+                WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)
+        else:
+            check_save_receipt_digest(receipt, digest)
+            # The first lookup can miss a receipt committed while we waited for this lock.
+            return save_receipt_response(receipt)
 
     with transaction.atomic():
         _scoped_read()

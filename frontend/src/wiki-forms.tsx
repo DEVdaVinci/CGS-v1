@@ -1,8 +1,9 @@
 import { type FormEvent, useEffect, useState } from 'react'
 import {
-  canPerformEvent, causalPhases, formatTimeWindow, getWiki, isWikiActor, type CausalPhase, type EventDatePrecision,
-  type WikiArticleSection, type WikiAssertion, type WikiCausalAccount, type WikiClaim, type WikiCommand, type WikiDiscovery, type WikiEntry, type WikiEvent,
-  type WikiEntryTemplate, type WikiEventReport, type WikiField, type WikiKind, type WikiLearnedAbility, type WikiObservation, type WikiProposition, type WikiValue,
+  assertionIntervalText, canPerformEvent, causalPhases, eventSignificances, formatTimeWindow, getWiki, isWikiActor,
+  type CausalPhase, type EventDatePrecision, type EventSignificance,
+  type WikiArticleSection, type WikiAssertion, type WikiCausalAccount, type WikiClaim, type WikiCommand, type WikiDiscovery, type WikiEntry, type WikiEvent, type WikiEventRuleEdit,
+  type WikiEntryTemplate, type WikiEventReport, type WikiField, type WikiKind, type WikiLearnedAbility, type WikiObservation, type WikiProposition, type WikiRuleRevision, type WikiValue,
 } from './wiki-api'
 import { DistributionInput, formatDistribution } from './wiki-distribution'
 
@@ -18,13 +19,15 @@ export const kindLabel: Record<WikiKind, string> = {
   method_step: 'Method step',
   body_fn: 'Body function', resource_mv: 'Resource movement',
   value_def: 'Value', preference: 'Preference', motivation: 'Motivation',
-  behavior: 'Behavior', rel_term: 'Term set',
+  behavior: 'Behavior', rel_term: 'Term set', health_case: 'Health record',
+  property: 'Property definition', stimulus: 'Stimulus definition', response: 'Shared response',
 }
 
 export function formatFieldValue(field: WikiField | undefined, value: WikiValue) {
   switch (field?.value_kind) {
     case 'distribution': return formatDistribution(value)
     case 'time_window': return formatTimeWindow(value)
+    case 'probability_range': return String(value).replace(':', ' to ')
     case 'entry_kind': return kindLabel[value as WikiKind] ?? value
     default: return value
   }
@@ -41,6 +44,8 @@ export type ArticleEdit =
   | { kind: 'rename' | 'overview' | 'sections' }
   | { kind: 'variant-origin'; originId?: string }
   | { kind: 'learn'; learned?: WikiLearnedAbility }
+  | { kind: 'ability-assignment'; learned: WikiLearnedAbility }
+  | { kind: 'quest-award' }
   | { kind: 'discovery'; discovery?: WikiDiscovery }
   | { kind: 'edit-event'; event: WikiEvent }
   | { kind: 'correct'; fact: WikiAssertion }
@@ -48,19 +53,30 @@ export type ArticleEdit =
   | { kind: 'correct-date'; event: WikiEvent }
   | { kind: 'observe'; source: WikiAssertion | WikiClaim; sourceKind: 'assertion' | 'claim'; privateSource?: boolean }
   | { kind: 'proposition'; record?: WikiProposition }
+  | { kind: 'belief-change'; record: WikiProposition }
   | { kind: 'causal-account'; account?: WikiCausalAccount }
   | { kind: 'event-report'; event: WikiEvent; report?: WikiEventReport }
 
 export type FormActions = { onSave: (command: WikiCommand) => void; onCancel: () => void; busy: boolean }
+export type DefinitionActions = FormActions & { onDraft?: (definition: WikiRuleRevision['definition']) => void }
+
+export function submitDefinition(event: FormEvent<HTMLFormElement>, actions: DefinitionActions,
+  command: Extract<WikiCommand, { op: 'save_definition_revision' }> & { definition: WikiRuleRevision['definition'] }) {
+  const button = (event.nativeEvent as SubmitEvent).submitter
+  if (button?.getAttribute('name') === 'preview-draft') actions.onDraft?.(command.definition)
+  else actions.onSave(command)
+}
 type EntryFormProps = FormActions & {
   entry: WikiEntry; fields: WikiField[]; entries: WikiEntry[]; at: number | null
-  observations?: WikiObservation[]
+  observations?: WikiObservation[]; relatedEvents?: WikiEvent[]
+  ruleOptions?: WikiRuleRevision[]
 }
 
-export function Actions({ busy, onCancel, submit }: Pick<FormActions, 'busy' | 'onCancel'> & { submit: string }) {
+export function Actions({ busy, onCancel, submit, onDraft }: Pick<DefinitionActions, 'busy' | 'onCancel' | 'onDraft'> & { submit: string }) {
   return (
     <div className="form-actions">
       <button className="button primary" type="submit" disabled={busy}>{busy ? 'Saving…' : submit}</button>
+      {onDraft && <button className="button secondary" type="submit" name="preview-draft" disabled={busy}>Preview draft</button>}
       <button className="button secondary" type="button" onClick={onCancel} disabled={busy}>Cancel</button>
     </div>
   )
@@ -82,8 +98,8 @@ const initialKeys: Partial<Record<WikiKind, string[]>> = {
   organism: [...biography, 'character_class', 'appearance', 'background', ...dimensions],
   class: definitionDefaults,
   species: definitionDefaults,
-  place: ['place_type', 'located_in'],
-  item: ['item_type', 'creation_tick', 'creation_window', 'destruction_tick', 'destruction_window', ...dimensions],
+  place: ['place_type', 'located_in', 'place_purpose', 'appearance'],
+  item: ['item_type', 'creation_tick', 'creation_window', 'destruction_tick', 'destruction_window', 'appearance', ...dimensions],
   group: ['group_type'],
   role: ['role_category', 'definition_issuer', 'parent_role', ...definitionTerms],
   status_def: ['definition_issuer', 'status_duration', ...definitionTerms],
@@ -113,6 +129,7 @@ const initialKeys: Partial<Record<WikiKind, string[]>> = {
   ],
   relation: ['relationship_type', 'first_party', 'second_party', 'first_party_role', 'second_party_role'],
   rel_term: ['term_for', 'term_party', 'acquire_requirement', 'retain_requirement', 'declared_capability', 'authority_scope'],
+  health_case: ['health_subject', 'health_part', 'health_course'],
   source: ['source_medium', 'source_tick', 'source_creator', 'source_custodian', 'source_person', 'source_locator', 'source_excerpt'],
 }
 
@@ -180,14 +197,15 @@ export function WikiEntryForm({ fixedTemplate, chooser, entries, fields, ownerId
       {template === 'map' && <p className="muted">Link an existing map through its asset location. Measured room layouts are edited from Places.</p>}
       {initialFields.length > 0 && <fieldset className="wiki-change-fields" key={template}>
         <legend>Initial facts</legend>
-        <TimeInput name="initial_at" label="Initial facts start at time" optional />
+        <TimeInput name="initial_at" label={kind === 'health_case' ? 'Condition start time' : 'Initial facts start at time'}
+          optional={kind !== 'health_case'} />
         {dateError && <p className="error-message" role="alert">Choose when the initial facts apply.</p>}
         {initialFields.filter((field) => !linkedFields.includes(field)).map((field) => (
           <ValueInput
             key={field.key} field={field} entries={entries} entryId="" name={field.key}
             label={initialLabel(field)}
-            initial={field.key === 'goal_owner' || field.key === 'term_for' ? ownerId : undefined}
-            required={false}
+            initial={['goal_owner', 'term_for', 'health_subject'].includes(field.key) ? ownerId : undefined}
+            required={field.key === 'health_subject'}
           />
         ))}
         {linkedFields.length > 0 && <details className="wiki-event-options">
@@ -267,6 +285,9 @@ export function ValueInput({
   if (field.value_kind === 'time_window') {
     return <DateWindowInput name={name} label={label} initial={initial} required={required} />
   }
+  if (field.value_kind === 'probability_range') {
+    return <ProbabilityRangeInput name={name} label={label} initial={initial} required={required} />
+  }
   return (
     <label className="field">{label}
       {field.choices.length ? (
@@ -285,6 +306,24 @@ export function ValueInput({
       )}
     </label>
   )
+}
+
+function ProbabilityRangeInput({ name, label, initial, required }: {
+  name: string; label: string; initial?: WikiValue; required: boolean
+}) {
+  const [initialLower, initialUpper] = String(initial ?? '').split(':')
+  const [lower, setLower] = useState(initialLower)
+  const [upper, setUpper] = useState(initialUpper ?? '')
+  return <fieldset className="wiki-change-fields">
+    <legend>{label}</legend>
+    <input type="hidden" name={name} value={lower || upper ? lower + ':' + upper : ''} />
+    <div className="wiki-form-row">
+      <label className="field">Lower probability<input value={lower} type="number" min={0} max={1}
+        step="any" onChange={(event) => setLower(event.target.value)} required={required || Boolean(upper)} /></label>
+      <label className="field">Upper probability<input value={upper} type="number" min={0} max={1}
+        step="any" onChange={(event) => setUpper(event.target.value)} required={required || Boolean(lower)} /></label>
+    </div>
+  </fieldset>
 }
 
 function DateWindowInput({ name, label, initial, required }: {
@@ -312,7 +351,7 @@ function DateWindowInput({ name, label, initial, required }: {
   </fieldset>
 }
 
-function readValue(value: FormDataEntryValue | null, field: WikiField): WikiValue {
+export function readValue(value: FormDataEntryValue | null, field: WikiField): WikiValue {
   const text = String(value ?? '')
   return field.value_kind === 'integer' ? Number(text) : text
 }
@@ -321,12 +360,14 @@ function PersonSelect({ name, label, entries, optional = false }: { name: string
   return <EntryPicker name={name} label={label} entries={entries.filter(isWikiActor)} required={!optional} />
 }
 
-export function CitationInput({ entries, initial }: { entries: WikiEntry[]; initial?: string | null }) {
-  return <EntryPicker name="citation_id" label="Source article" entries={entries.filter((entry) => entry.kind === 'source')}
+export function CitationInput({ entries, initial, name = 'citation_id', label = 'Source article' }: {
+  entries: WikiEntry[]; initial?: string | null; name?: string; label?: string
+}) {
+  return <EntryPicker name={name} label={label} entries={entries.filter((entry) => entry.kind === 'source')}
     initial={initial ?? undefined} required={false} />
 }
 
-function QualifierInput({ field, entries, name, initial }: {
+export function QualifierInput({ field, entries, name, initial }: {
   field: WikiField; entries: WikiEntry[]; name: string; initial?: string | null
 }) {
   if (!field.qualifier_kind) return null
@@ -340,17 +381,22 @@ export function optionalTime(values: FormData, name: string) {
   return value ? Number(value) : null
 }
 
-function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entry, fields, entries, at, ...actions }: EntryFormProps & {
+function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entry, fields, entries, at, relatedEvents, ...actions }: EntryFormProps & {
   mode: 'fact' | 'claim' | 'correct' | 'correct-claim'; fact?: WikiAssertion; claim?: WikiClaim; initialField?: string
   initialQualifier?: string
 }) {
   const record = fact ?? claim
   const isStatement = mode === 'claim' || mode === 'correct-claim'
   const [precision, setPrecision] = useState<EventDatePrecision>(claim?.date_precision ?? 'exact')
-  const validFields = fields.filter((field) => field.kinds.includes(entry.kind))
+  const validFields = fields.filter((field) => field.kinds.includes(entry.kind) && (mode !== 'fact' || !field.initial_only))
   const [fieldKey, setFieldKey] = useState(record?.field ?? initialField ?? validFields[0].key)
   const field = validFields.find((item) => item.key === fieldKey)!
   const title = fact ? 'Correct value' : claim ? 'Correct claim' : isStatement ? 'Record claim' : 'Record fact'
+  const standaloneHealthFact = fact && !fact.event_id && field.kinds.length === 1 && field.kinds[0] === 'health_case'
+  const subjectEvents = fact?.field === 'health_subject' ? relatedEvents?.filter((event) => (
+    event.changes.some((change) => change.entry_id === entry.id) &&
+    event.changes.some((change) => change.entry_id === fact.value)
+  )) ?? [] : []
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -361,12 +407,19 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
     const author_only = values.has('author_only')
     const details = { value, author_only, source, citation_id }
     const unit = values.has('bind_unit') ? { bind_unit: true } : {}
-    if (fact) return actions.onSave({ op: 'correct_fact', assertion_id: fact.id, ...details, ...unit })
+    if (fact) {
+      const start = standaloneHealthFact ? Number(values.get('corrected_start')) : fact.declared_interval.from_tick
+      return actions.onSave({ op: 'correct_fact', assertion_id: fact.id, ...details, ...unit,
+        ...(start !== null && start !== fact.declared_interval.from_tick ? { from_tick: start } : {}) })
+    }
     const dates = {
       date_precision: precision, tick: optionalTime(values, 'tick'),
       start_tick: optionalTime(values, 'statement_start'), end_tick: optionalTime(values, 'statement_end'),
     }
-    const supporting = isStatement ? { additional_citation_ids: values.getAll('additional_citations').map(String) } : {}
+    const supporting = isStatement ? {
+      additional_citation_ids: values.getAll('additional_citations').map(String),
+      anchor_event_id: String(values.get('anchor_event_id') ?? '') || null,
+    } : {}
     if (claim) return actions.onSave({ op: 'correct_claim', claim_id: claim.id, ...details, ...dates, ...unit, ...supporting })
     const qualifier = String(values.get('qualifier_id') ?? '')
     const change = {
@@ -383,7 +436,7 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
   return (
     <form className="wiki-form" aria-label={title} onSubmit={submit}>
       <h2>{title}</h2>
-      {record ? <p className="muted">{fieldName(field, entry.kind)}{fact && ' from time ' + fact.from_tick}</p> : (
+      {record ? <p className="muted">{fieldName(field, entry.kind)}{fact && ' · ' + assertionIntervalText(fact)}</p> : (
         <label className="field">Field
           <select value={fieldKey} onChange={(event) => setFieldKey(event.target.value)}>
             {validFields.map((item) => <option key={item.key} value={item.key}>
@@ -392,6 +445,12 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
           </select>
         </label>
       )}
+      {fact?.field === 'health_subject' && <div className="notice">
+        <p>The affected individual applies from the condition start. Timeline effects keep their saved targets.</p>
+        {subjectEvents.length > 0 && <p>Review these events after changing the individual: {subjectEvents.map((item) => item.name).join(', ')}.</p>}
+      </div>}
+      {standaloneHealthFact && <TimeInput name="corrected_start"
+        label={field.initial_only ? 'Condition start time' : 'Effective from'} day={fact.declared_interval.from_tick} />}
       <ValueInput key={fieldKey} field={field} entries={entries} entryId={entry.id} name="value" initial={record?.value} />
       {!record && <QualifierInput key={'qualifier-' + fieldKey} field={field} entries={entries} name="qualifier_id"
         initial={fieldKey === initialField ? initialQualifier : undefined} />}
@@ -404,6 +463,12 @@ function CanonicalForm({ mode, fact, claim, initialField, initialQualifier, entr
       </> : <p className="muted">An exact date records the unit from the selected definition.</p>)}
       {mode === 'claim' && <PersonSelect name="speaker_id" label="Speaker" entries={entries} optional />}
       {isStatement && <>
+        <label className="field">Related event<select name="anchor_event_id" defaultValue={claim?.anchor_event_id ?? ''}>
+          <option value="">No related event</option>
+          {relatedEvents?.filter((event) => event.node_kind !== 'group').map((event) => (
+            <option key={event.id} value={event.id}>{event.name}</option>
+          ))}
+        </select></label>
         <label className="field">Statement date precision<select value={precision} onChange={(change) => setPrecision(change.target.value as EventDatePrecision)}>
           <option value="exact">Exact time</option><option value="bounded">Approximate range</option><option value="unknown">Unknown</option>
         </select></label>
@@ -458,6 +523,7 @@ export function EntryChoices({ label, name, entries, initial }: {
 export function readEventContext(values: FormData) {
   return {
     summary: String(values.get('summary') ?? ''), method: String(values.get('method') ?? ''),
+    significance: (values.get('significance') ?? '') as EventSignificance | '',
     cause_event_ids: values.getAll('cause_events').map(String),
     cause_assertion_ids: values.getAll('cause_assertions').map(String),
     purpose_ids: values.getAll('purposes').map(String), backstory_ids: values.getAll('backstories').map(String),
@@ -465,6 +531,15 @@ export function readEventContext(values: FormData) {
     behavior_ids: values.getAll('behaviors').map(String),
     era_ids: values.getAll('eras').map(String),
   }
+}
+
+export function EventSignificanceField({ initial }: { initial?: EventSignificance }) {
+  return <label className="field">Significance
+    <select name="significance" defaultValue={initial ?? ''}>
+      <option value="">Unclassified</option>
+      {Object.entries(eventSignificances).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select>
+  </label>
 }
 
 export type EventContextProps = {
@@ -517,7 +592,7 @@ export function EventContextFields({ worldId, entries, fields, at, event, events
     const name = entries.find((item) => item.id === fact.value)?.name
     const qualifier = entries.find((item) => item.id === fact.qualifier_id)?.name
     const value = name ?? formatFieldValue(definition, fact.value)
-    return [definition?.label ?? fact.field, qualifier, value, 'from time ' + fact.from_tick].filter((part) => part != null).join(' · ')
+    return [definition?.label ?? fact.field, qualifier, value, assertionIntervalText(fact)].filter((part) => part != null).join(' · ')
   }
 
   return (
@@ -573,25 +648,50 @@ export function EventContextFields({ worldId, entries, fields, at, event, events
   )
 }
 
-export function WikiEventForm({ worldId, entry, fields, entries, at, event, events, parents = [], parentId, action, ...actions }: Omit<EntryFormProps, 'entry'> & {
+export function WikiEventForm({ worldId, entry, fields, entries, at, event, events, parents = [], parentId, action, ruleOptions = [], ...actions }: Omit<EntryFormProps, 'entry'> & {
   worldId: string; events?: WikiEvent[]
   entry?: WikiEntry; event?: WikiEvent; parents?: WikiEvent[]; parentId?: string; action?: boolean
 }) {
-  const [rows, setRows] = useState(entry ? [{ id: 0, entryId: entry.id, field: 'status' }] : [])
+  const fieldsFor = (id: string) => fields.filter((field) => {
+    const kind = entries.find((item) => item.id === id)?.kind
+    return kind !== undefined && field.kinds.includes(kind) && !field.initial_only
+  })
+  const initialFields = entry ? fieldsFor(entry.id) : []
+  const preferredField = entry?.kind === 'health_case' ? 'health_course' : 'status'
+  const defaultField = initialFields.find((field) => field.key === preferredField)?.key ?? initialFields[0]?.key ?? ''
+  const [rows, setRows] = useState(entry && defaultField ? [{ id: 0, entryId: entry.id, field: defaultField }] : [])
   const [nextId, setNextId] = useState(1)
   const [ability, setAbility] = useState(event?.ability_use?.ability_id ?? '')
   const [precision, setPrecision] = useState<EventDatePrecision>(event?.date_precision ?? 'exact')
-  const canChangePrecision = !entry && !event?.changes.length
+  const savedRules = event?.rule_discovery?.associations ?? []
+  const [ruleEdits, setRuleEdits] = useState<Record<string, WikiEventRuleEdit>>({})
+  const availableRules = ruleOptions.filter(rule => Object.values(rule.definition.roles).every(domain =>
+    !domain.startsWith('many:') && !domain.startsWith('quantity:') && domain !== 'boolean' && domain !== 'text'))
+  function updateRuleEdit(key: string, next?: WikiEventRuleEdit) {
+    setRuleEdits(current => {
+      const updated = { ...current }
+      if (next) updated[key] = next
+      else delete updated[key]
+      return updated
+    })
+  }
+  function boundChoices(domain: string) {
+    const kind = domain.replace(/^ref:/, '')
+    return kind === 'occurrence' ? (events ?? []).filter(item => item.node_kind !== 'group')
+      : entries.filter(item => kind === 'character' ? isWikiActor(item) : item.kind === kind)
+  }
+  const canChangePrecision = !entry && !event?.changes.some(change => change.intent !== 'canonical_history')
   const title = event ? 'Edit event details' : entry ? 'Record dated change' : action ? 'Record action' : 'New event'
-  const fieldsFor = (id: string) => fields.filter((field) => {
-    const kind = entries.find((item) => item.id === id)?.kind
-    return kind !== undefined && field.kinds.includes(kind)
-  })
-
   function submit(submission: FormEvent<HTMLFormElement>) {
     submission.preventDefault()
     const values = new FormData(submission.currentTarget)
+    const edits = Object.values(ruleEdits).filter(edit => {
+      if (edit.mode !== 'edit') return true
+      const saved = savedRules.find(row => row.id === edit.association_id)
+      return Object.entries(edit.bindings).some(([role, id]) => saved?.bindings[role]?.id !== id)
+    })
     const details = {
+      ...(edits.length ? { rule_association_edits: edits } : {}),
       ...readEventContext(values), name: String(values.get('name')), source: String(values.get('source') ?? ''),
       citation_id: String(values.get('citation_id') ?? '') || null,
       description: String(values.get('description') ?? ''),
@@ -628,6 +728,7 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
       <h2>{title}</h2>
       <div className="wiki-form-row">
         <label className="field">Event name<input name="name" maxLength={120} defaultValue={event?.name} required /></label>
+        <EventSignificanceField initial={event?.significance} />
         {canChangePrecision && <label className="field">Date precision
           <select value={precision} disabled={rows.length > 0} onChange={(change) => setPrecision(change.target.value as EventDatePrecision)}>
             <option value="exact">Exact time</option><option value="bounded">Approximate range</option><option value="unknown">Unknown</option>
@@ -650,7 +751,7 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
         <TimeInput name="start_tick" label="Earliest possible time" day={event?.date_precision === 'bounded' ? event.start_tick : null} />
         <TimeInput name="end_tick" label="Latest possible time" day={event?.date_precision === 'bounded' ? event.end_tick : null} />
       </div>}
-      {precision !== 'exact' && <p className="muted">State changes require an exact effective time.</p>}
+      {precision !== 'exact' && <p className="muted">Applying a dated state change requires an exact effective time.</p>}
       <label className="field">What happened<textarea name="description" rows={3} maxLength={1500} defaultValue={event?.description} /></label>
       <EventContextFields worldId={worldId} entries={entries} fields={fields} at={at} event={event} events={events} />
       <details className="wiki-event-options" open={!entry || Boolean(event)}>
@@ -668,6 +769,60 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
             initial={event?.links.filter((link) => link.role === 'item').map((link) => link.entry_id) ?? []} />
         </div>
       </details>
+      {(savedRules.length > 0 || availableRules.length > 0) && <details className="wiki-event-options" open={savedRules.length > 0}>
+        <summary>Rule applications</summary>
+        {savedRules.map(row => {
+          const edit = ruleEdits[row.id]
+          const revision = ruleOptions.find(rule => rule.id === row.revision_id)
+          const name = entries.find(item => item.id === (row.rule_entry_id ?? revision?.definition.entry))?.name ?? 'Saved rule'
+          return <fieldset key={row.id} disabled={actions.busy}>
+            <legend>{name} · {row.revision_number ? `revision ${row.revision_number}` : row.revision_id}</legend>
+            {Object.entries(row.bindings).map(([role, bound]) => {
+              const choices = boundChoices(bound.kind)
+              const previous = choices.find(item => item.id === bound.id)?.name ?? bound.id
+              return edit?.mode === 'edit' ? <label className="field" key={role}>{role} · saved as {previous}
+                <select required value={edit.bindings[role]} onChange={change => updateRuleEdit(row.id,
+                  { ...edit, bindings: { ...edit.bindings, [role]: change.currentTarget.value } })}>
+                  {!choices.some(item => item.id === bound.id) && <option value={bound.id}>{previous}</option>}
+                  {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label> : <p key={role}>{role} · {previous}</p>
+            })}
+            {!!row.inputs && <p>Saved typed inputs for {Object.keys(row.inputs).join(', ')} are kept with this application.</p>}
+            {edit?.mode === 'remove' && <p role="status">This application will be removed when you save the event.</p>}
+            {edit ? <button type="button" className="button secondary" onClick={() => updateRuleEdit(row.id)}>Undo application change</button>
+              : <div className="form-actions">
+                <button type="button" className="button secondary" onClick={() => updateRuleEdit(row.id,
+                  { mode: 'edit', association_id: row.id, revision_id: row.revision_id,
+                    bindings: Object.fromEntries(Object.entries(row.bindings).map(([role, bound]) => [role, bound.id])) })}>Edit bindings</button>
+                <button type="button" className="button secondary" onClick={() => updateRuleEdit(row.id,
+                  { mode: 'remove', association_id: row.id })}>Remove application</button>
+              </div>}
+          </fieldset>
+        })}
+        {Object.entries(ruleEdits).map(([key, edit]) => edit.mode === 'add' && <fieldset key={key} disabled={actions.busy}>
+          <legend>New rule application</legend>
+          <label className="field">Rule revision<select required value={edit.revision_id} onChange={change => {
+            const selected = availableRules.find(rule => rule.id === change.currentTarget.value)
+            updateRuleEdit(key, { mode: 'add', revision_id: selected?.id ?? '',
+              bindings: Object.fromEntries(Object.keys(selected?.definition.roles ?? {}).map(role => [role, ''])) })
+          }}>
+            <option value="">Choose a rule</option>
+            {availableRules.map(rule => <option key={rule.id} value={rule.id}>
+              {entries.find(item => item.id === rule.definition.entry)?.name ?? rule.definition.purpose} · revision {rule.revision}
+            </option>)}
+          </select></label>
+          {Object.entries(availableRules.find(rule => rule.id === edit.revision_id)?.definition.roles ?? {}).map(([role, domain]) =>
+            <label className="field" key={role}>{role}<select required value={edit.bindings[role]}
+              onChange={change => updateRuleEdit(key, { ...edit, bindings: { ...edit.bindings, [role]: change.currentTarget.value } })}>
+              <option value="">Choose a record</option>{boundChoices(domain).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select></label>)}
+          <button type="button" className="button secondary" onClick={() => updateRuleEdit(key)}>Cancel new application</button>
+        </fieldset>)}
+        {availableRules.length > 0 && <button type="button" className="button secondary"
+          disabled={actions.busy || Object.keys(ruleEdits).length >= 40}
+          onClick={() => updateRuleEdit(crypto.randomUUID(), { mode: 'add', revision_id: '', bindings: {} })}>Add rule application</button>}
+      </details>}
       {entries.some((item) => item.kind === 'ability') && (
         <details className="wiki-event-options" open={Boolean(event?.ability_use)}>
           <summary>Ability used</summary>
@@ -719,7 +874,7 @@ export function WikiEventForm({ worldId, entry, fields, entries, at, event, even
       {!event && precision === 'exact' && entries.length > 0 && rows.length < 40 && (
         <button className="button secondary wiki-add-change" type="button" onClick={() => {
           const available = entry && fieldsFor(entry.id).find((field) => !rows.some((row) => row.field === field.key))
-          setRows([...rows, { id: nextId, entryId: entry?.id ?? '', field: available?.key ?? (entry ? 'status' : '') }])
+          setRows([...rows, { id: nextId, entryId: entry?.id ?? '', field: available?.key ?? defaultField }])
           setNextId(nextId + 1)
         }}>{rows.length ? 'Add another change' : 'Add a state change'}</button>
       )}
@@ -738,12 +893,14 @@ export function WikiEvidenceForm({ edit, entries, at, ...actions }: FormActions 
     event.preventDefault()
     const values = new FormData(event.currentTarget)
     const tick = Number(values.get('tick'))
+    const learningSource = String(values.get('learning_source_id') ?? '')
     actions.onSave(edit.kind === 'correct-date'
       ? { op: 'correct_event_date', event_id: edit.event.id, tick }
       : {
           op: 'record_observation', observer_id: String(values.get('observer_id')), source_id: edit.source.id,
           source_kind: edit.sourceKind, learned_at: tick, learning_note: String(values.get('learning_note') ?? ''),
           author_only: values.has('author_only'),
+          ...(learningSource ? { learning_source_id: learningSource } : {}),
           ...(optionalTime(values, 'about_tick') === null ? {} : { about_tick: Number(values.get('about_tick')) }),
         })
   }
@@ -757,11 +914,12 @@ export function WikiEvidenceForm({ edit, entries, at, ...actions }: FormActions 
       <TimeInput
         name="tick" label={date ? 'Corrected event time' : 'Learned at'}
         day={edit.kind === 'correct-date' ? edit.event.tick : at === null ? null
-          : Math.max(at, 'from_tick' in edit.source ? edit.source.from_tick : edit.source.tick ?? edit.source.start_tick ?? 0)}
+          : Math.max(at, 'declared_interval' in edit.source ? edit.source.declared_interval.from_tick ?? at : edit.source.tick ?? edit.source.start_tick ?? 0)}
       />
       {edit.kind === 'observe' && <>
         <TimeInput name="about_tick" label="About time (optional)" optional />
         <label className="field">How they learned it (optional)<textarea name="learning_note" rows={3} maxLength={500} /></label>
+        <CitationInput entries={entries} name="learning_source_id" label="Learning source (optional)" />
         <label className="wiki-checkbox">
           <input type="checkbox" name="author_only" defaultChecked={edit.privateSource || edit.source.author_only} /> Author only
         </label>
@@ -782,10 +940,13 @@ export function WikiEditForm({ edit, overview, sections, propositions, ...props 
   if (edit.kind === 'overview') return <OverviewForm {...props} overview={overview} />
   if (edit.kind === 'sections') return <ArticleSectionsForm {...props} initial={sections ?? []} />
   if (edit.kind === 'learn') return <LearnAbilityForm {...props} learned={edit.learned} />
+  if (edit.kind === 'ability-assignment') return <AbilityAssignmentForm {...props} learned={edit.learned} />
+  if (edit.kind === 'quest-award') return <QuestAwardForm {...props} />
   if (edit.kind === 'discovery') return <DiscoveryForm {...props} discovery={edit.discovery} />
   if (edit.kind === 'correct') return <CanonicalForm {...props} mode="correct" fact={edit.fact} />
   if (edit.kind === 'correct-claim') return <CanonicalForm {...props} mode="correct-claim" claim={edit.claim} />
   if (edit.kind === 'proposition') return <PropositionForm {...props} record={edit.record} />
+  if (edit.kind === 'belief-change') return <PropositionForm {...props} previous={edit.record} />
   if (edit.kind === 'causal-account') return <CausalAccountForm {...props} account={edit.account} propositions={propositions ?? []} />
   if (edit.kind === 'event-report') return <WikiEventReportForm {...props} event={edit.event} report={edit.report} />
   if (edit.kind === 'fact') return <CanonicalForm {...props} mode="fact" initialField={edit.field} initialQualifier={edit.qualifierId} />
@@ -820,15 +981,16 @@ function DiscoveryForm({ entry, entries, discovery, ...actions }: EntryFormProps
   )
 }
 
-function PropositionForm({ entry, entries, fields, observations = [], record, at, ...actions }: EntryFormProps & {
-  record?: WikiProposition
+function PropositionForm({ entry, entries, fields, observations = [], record, previous, at, ...actions }: EntryFormProps & {
+  record?: WikiProposition; previous?: WikiProposition
 }) {
-  const [subjectId, setSubject] = useState(record?.subject_id ?? '')
-  const [fieldKey, setField] = useState(record?.field ?? 'status')
+  const original = previous ?? record
+  const [subjectId, setSubject] = useState(original?.subject_id ?? '')
+  const [fieldKey, setField] = useState(original?.field ?? 'status')
   const subject = entries.find((item) => item.id === subjectId)
   const eligible = subject ? fields.filter((field) => field.kinds.includes(subject.kind)) : []
   const field = eligible.find((item) => item.key === fieldKey)
-  const holder = entries.find((item) => item.id === record?.holder_id) ?? entry
+  const holder = entries.find((item) => item.id === original?.holder_id) ?? entry
   const goal = holder.kind === 'goal' || holder.kind === 'milestone'
   const evidence = observations.filter((observation) => observation.observer_id === holder.id)
   const observationLabels = evidence.map((observation) => {
@@ -840,14 +1002,14 @@ function PropositionForm({ entry, entries, fields, observations = [], record, at
     }
   })
   const noun = goal ? 'desired state' : 'belief'
-  const title = (record ? 'Correct ' : 'Record ') + noun
+  const title = previous ? 'Record belief change' : (record ? 'Correct ' : 'Record ') + noun
 
   return (
     <form className="wiki-form" aria-label={title} onSubmit={(event) => {
       event.preventDefault()
       if (!field) return
       const data = new FormData(event.currentTarget)
-      const qualifier = String(data.get('qualifier') ?? '')
+      const qualifier = previous?.qualifier_id ?? String(data.get('qualifier') ?? '')
       const details = {
         holder_id: holder.id, entry_id: subjectId, field: field.key, value: readValue(data.get('value'), field),
         from_tick: Number(data.get('from_tick')), until_tick: optionalTime(data, 'until_tick'),
@@ -859,25 +1021,28 @@ function PropositionForm({ entry, entries, fields, observations = [], record, at
         }),
         ...(qualifier ? { qualifier_id: qualifier } : {}),
       }
-      actions.onSave(record
+      actions.onSave(previous ? { ...details, op: 'change_belief', previous_belief_id: previous.id } : record
         ? { ...details, op: 'correct_proposition', proposition_id: record.id }
         : { ...details, op: 'record_proposition' })
     }}>
       <h2>{title}</h2>
       <p className="muted">{holder.name}</p>
-      <EntryPicker label="Subject" entries={entries} initial={subjectId}
-        onChange={(id) => { setSubject(id); setField('status') }} />
+      {previous ? <>
+        <p>{[subject?.name, field?.label, entries.find((item) => item.id === previous.qualifier_id)?.name].filter(Boolean).join(' · ')}</p>
+        <p className="muted">The earlier belief ends at the new effective time. Its value and evidence stay in History.</p>
+      </> : <EntryPicker label="Subject" entries={entries} initial={subjectId}
+        onChange={(id) => { setSubject(id); setField('status') }} />}
       {field && <>
-        <label className="field">Field<select value={fieldKey} onChange={(event) => setField(event.target.value)}>
+        {!previous && <label className="field">Field<select value={fieldKey} onChange={(event) => setField(event.target.value)}>
           {eligible.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
-        </select></label>
+        </select></label>}
         <ValueInput key={subjectId + ':' + fieldKey} name="value" field={field} entries={entries} entryId={subjectId}
           initial={record?.subject_id === subjectId && record.field === fieldKey ? record.value : undefined} />
-        <QualifierInput key={'qualifier-' + fieldKey} name="qualifier" field={field} entries={entries} initial={record?.qualifier_id} />
+        {!previous && <QualifierInput key={'qualifier-' + fieldKey} name="qualifier" field={field} entries={entries} initial={record?.qualifier_id} />}
       </>}
       <div className="wiki-form-row">
-        <TimeInput name="from_tick" label="Effective from" day={record?.from_tick ?? at} />
-        <TimeInput name="until_tick" label="Effective until (optional)" day={record?.until_tick ?? undefined} optional />
+        <TimeInput name="from_tick" label="Effective from" day={previous ? undefined : record?.from_tick ?? at} />
+        <TimeInput name="until_tick" label="Effective until (optional)" day={original?.until_tick ?? undefined} optional />
         <TimeInput name="about_tick" label="About time (optional)" day={record?.about_tick ?? undefined} optional />
       </div>
       {!goal && <>
@@ -894,8 +1059,8 @@ function PropositionForm({ entry, entries, fields, observations = [], record, at
           entries={observationLabels} />
       </>}
       <label className="field">Source (optional)<input name="source" maxLength={500} defaultValue={record?.source} /></label>
-      <label className="wiki-checkbox"><input type="checkbox" name="author_only" defaultChecked={record?.author_only} /> Author only</label>
-      <Actions {...actions} submit={'Save ' + noun} />
+      <label className="wiki-checkbox"><input type="checkbox" name="author_only" defaultChecked={original?.author_only} /> Author only</label>
+      <Actions {...actions} submit={previous ? 'Save belief change' : 'Save ' + noun} />
     </form>
   )
 }
@@ -1143,6 +1308,45 @@ function ArticleSectionsForm({ entry, initial, ...actions }: FormActions & { ent
   )
 }
 
+function QuestAwardForm({ entry, entries, at, ...actions }: EntryFormProps) {
+  return <form className="wiki-form" aria-label="Record quest award" onSubmit={event => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const until = String(form.get('until_tick') ?? '')
+    actions.onSave({
+      op: 'record_quest_award', holder_id: entry.id,
+      ability_id: String(form.get('ability_id')), issuer_id: String(form.get('issuer_id')),
+      source_id: String(form.get('source_id')), from_tick: Number(form.get('from_tick')),
+      until_tick: until === '' ? null : Number(until),
+    })
+  }}>
+    <h2>Record quest award</h2>
+    <EntryPicker name="ability_id" label="Awarded ability" entries={entries.filter(item => item.kind === 'ability')} />
+    <EntryPicker name="issuer_id" label="Award issuer" entries={entries.filter(item => isWikiActor(item) || item.kind === 'group')} />
+    <EntryPicker name="source_id" label="Award evidence" entries={entries.filter(item => item.kind === 'source')} />
+    <TimeInput name="from_tick" label="Effective from" day={at ?? 0} />
+    <TimeInput name="until_tick" label="Effective until (optional)" optional />
+    <Actions {...actions} submit="Save quest award" />
+  </form>
+}
+
+function AbilityAssignmentForm({ learned, at, ...actions }: EntryFormProps & { learned: WikiLearnedAbility }) {
+  return <form className="wiki-form" aria-label="Record planned assignment" onSubmit={event => {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    actions.onSave({
+      op: 'record_ability_assignment', grant_id: learned.id,
+      name: String(values.get('name')), tick: Number(values.get('tick')), required: values.has('required'),
+    })
+  }}>
+    <h2>Record planned assignment</h2>
+    <label className="field">Assignment name<input name="name" required maxLength={120} /></label>
+    <TimeInput name="tick" label="Assignment time" day={Math.max(at ?? 0, learned.learned_at)} />
+    <label><input name="required" type="checkbox" /> This assignment must be fulfilled</label>
+    <Actions {...actions} submit="Save planned assignment" />
+  </form>
+}
+
 function LearnAbilityForm({ entry, entries, at, learned, ...actions }: EntryFormProps & { learned?: WikiLearnedAbility }) {
   const title = learned ? 'Correct ability record' : 'Record learned ability'
   return (
@@ -1151,9 +1355,10 @@ function LearnAbilityForm({ entry, entries, at, learned, ...actions }: EntryForm
       const values = new FormData(event.currentTarget)
       const learned_at = Number(values.get('learned_at'))
       const source = String(values.get('source') ?? '')
+      const policy = values.has('flag') ? { policy: 'flag' as const } : {}
       actions.onSave(learned
-        ? { op: 'correct_learned_ability', learned_ability_id: learned.id, learned_at, source }
-        : { op: 'record_learned_ability', character_id: entry.id, ability_id: String(values.get('ability_id')), learned_at, source })
+        ? { op: 'correct_learned_ability', learned_ability_id: learned.id, learned_at, source, ...policy }
+        : { op: 'record_learned_ability', character_id: entry.id, ability_id: String(values.get('ability_id')), learned_at, source, ...policy })
     }}>
       <h2>{title}</h2>
       {learned ? <p>{entries.find((candidate) => candidate.id === learned.ability_id)?.name}</p> : (
@@ -1161,6 +1366,7 @@ function LearnAbilityForm({ entry, entries, at, learned, ...actions }: EntryForm
       )}
       <TimeInput name="learned_at" label="Learned at" day={learned?.learned_at ?? at} />
       <label className="field">Source (optional)<input name="source" maxLength={500} defaultValue={learned?.source} /></label>
+      <label><input name="flag" type="checkbox" /> Save with a flag if requirements fail or need evidence</label>
       <Actions {...actions} submit={learned ? 'Save ability correction' : 'Save learned ability'} />
     </form>
   )

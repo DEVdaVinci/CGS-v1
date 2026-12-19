@@ -6,14 +6,52 @@ from rest_framework import serializers
 from cgs.api import StrictSerializer, TextField
 
 from .draft_validation import canonical_input
-from .models import WikiCausalTerm, WikiEntry, WikiEvent
+from .models import WikiCausalTerm, WikiEntry, WikiEvent, WikiEventLink
 
 
 MAX_CLOCK = 9_007_199_254_740_991
+
+
+class WorkingHistoryQuery(StrictSerializer):
+    historical = serializers.BooleanField(default=False)
+    offset = serializers.IntegerField(default=0, min_value=0, max_value=256)
+    limit = serializers.IntegerField(default=5, min_value=1, max_value=10)
+
+
+class AuthorityEvidenceQuery(WorkingHistoryQuery):
+    section = serializers.ChoiceField(choices=("cases", "revisions", "reads", "temporal_reads"), default="cases")
+    offset = serializers.IntegerField(default=0, min_value=0, max_value=512)
+
+
+class AuthorityCatalogQuery(StrictSerializer):
+    source_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    limit = serializers.IntegerField(default=20, min_value=1, max_value=50)
+    after = serializers.UUIDField(required=False)
+    entry_id = serializers.UUIDField(required=False)
+
+
+class AuthorityRevisionHistoryQuery(StrictSerializer):
+    source_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    limit = serializers.IntegerField(default=20, min_value=1, max_value=50)
+    before = serializers.IntegerField(required=False, min_value=1)
+
+
 ACTORS = ("person", "organism")
 EVENT_PERFORMERS = (*ACTORS, "group", "item")
 DEFINITIONS = ("class", "species")
 ENTITY_KINDS = tuple(WikiEntry.Kind.values)
+EVENT_LINKS = (
+    ("participant_ids", WikiEventLink.Role.PARTICIPANT, (*ACTORS, WikiEntry.Kind.GROUP)),
+    ("performer_ids", WikiEventLink.Role.PERFORMER, EVENT_PERFORMERS),
+    ("target_ids", WikiEventLink.Role.TARGET, ENTITY_KINDS),
+    ("place_ids", WikiEventLink.Role.PLACE, (WikiEntry.Kind.PLACE,)),
+    ("item_ids", WikiEventLink.Role.ITEM, (WikiEntry.Kind.ITEM,)),
+    ("purpose_ids", WikiEventLink.Role.PURPOSE, (WikiEntry.Kind.GOAL,)),
+    ("fulfillment_ids", WikiEventLink.Role.FULFILLMENT, (WikiEntry.Kind.REQUIREMENT, WikiEntry.Kind.METHOD_STEP)),
+    ("behavior_ids", WikiEventLink.Role.BEHAVIOR, (WikiEntry.Kind.BEHAVIOR,)),
+    ("backstory_ids", WikiEventLink.Role.BACKSTORY, ENTITY_KINDS),
+    ("era_ids", WikiEventLink.Role.ERA, (WikiEntry.Kind.ERA,)),
+)
 VISUAL_ASSETS = ("image", "model_3d", "texture", "animation", "map")
 PHYSICAL_ENTITIES = (*ACTORS, *DEFINITIONS, "item", "place")
 RESOURCE_HOLDERS = (*ACTORS, "group", "place", "item")
@@ -40,7 +78,7 @@ MEASURED_FIELDS = (
     "resource_amount", "declared_reward", "declared_cost", "actual_rating", "physical_average", "physical_distribution",
     "power_average", "power_distribution", "physical_measure",
     "processing_speed", "mental_bandwidth", "processing_efficiency", "processing_cost",
-    "processing_overload", "emotional_stress", "weight_measure", "movement_amount",
+    "processing_overload", "emotional_stress", "weight_measure", "movement_amount", "health_severity", "context_difficulty",
 )
 IDENTITY = "Identity and classification"
 PHYSICAL = "Physical traits and condition"
@@ -70,6 +108,7 @@ class WikiField:
     acyclic: bool = False
     minimum: int | None = None
     maximum: int | None = None
+    initial_only: bool = False
 
     @property
     def target_kinds(self):
@@ -89,6 +128,7 @@ class WikiField:
             "qualifier_required": self.qualifier_required,
             "many": self.many,
             "uses_unit": self.key in MEASURED_FIELDS,
+            "initial_only": self.initial_only,
             "minimum": self.minimum,
             "maximum": self.maximum,
         }
@@ -109,11 +149,12 @@ FIELDS = {
                   section=SPATIAL),
         WikiField("affiliation", "Primary affiliation", (*ACTORS, "group"), "reference", "group",
                   section=RELATIONSHIPS),
-        WikiField("appearance", "Appearance", (*ACTORS, *DEFINITIONS), section=PHYSICAL, inherited=True),
+        WikiField("appearance", "Appearance", (*PHYSICAL_ENTITIES, "body_part"), section=PHYSICAL, inherited=True),
         WikiField("background", "Background", ACTORS, section=IDENTITY),
         WikiField("character_class", "Class", ACTORS, "reference", "class", section=IDENTITY),
         WikiField("place_type", "Place type", ("place",), section=SPATIAL,
                   choices=("Area", "Region", "Settlement", "Terrain", "Building", "Wing", "Floor", "Room", "Landmark")),
+        WikiField("place_purpose", "Place purpose", ("place",), section=SPATIAL, many=True),
         WikiField("alias", "Alias", ENTITY_KINDS, section=IDENTITY, many=True),
         WikiField("epithet", "Epithet", ENTITY_KINDS, section=IDENTITY, many=True),
         WikiField("birth_tick", "Birth time", ACTORS, "integer", section=IDENTITY),
@@ -160,6 +201,14 @@ FIELDS = {
                   qualifier_kind="body_part", qualifier_required=True, minimum=0, maximum=100),
         WikiField("part_function_pct", "Part functionality (%)", ACTORS, "decimal", section=PHYSICAL,
                   qualifier_kind="body_part", qualifier_required=True, minimum=0, maximum=100),
+        WikiField("health_subject", "Affected individual", ("health_case",), "reference", section=PHYSICAL,
+                  targets=ACTORS, inverse="Health records", initial_only=True),
+        WikiField("health_part", "Affected body part", ("health_case",), "reference", "body_part", section=PHYSICAL,
+                  inverse="Health records involving this part"),
+        WikiField("health_course", "Course status", ("health_case",), section=PHYSICAL,
+                  choices=("Ongoing", "Resolved")),
+        WikiField("health_severity", "Severity", ("health_case",), "decimal", section=PHYSICAL,
+                  qualifier_kind="trait", qualifier_required=True),
         WikiField("parent", "Parent", ACTORS, "reference", section=RELATIONSHIPS,
                   targets=ACTORS, many=True, inverse="Children", acyclic=True),
         WikiField("sibling", "Sibling", ACTORS, "reference", section=RELATIONSHIPS, targets=ACTORS, many=True),
@@ -185,7 +234,7 @@ FIELDS = {
         WikiField("territory", "Territory", ("place", "group"), "reference", "territory",
                   section=SPATIAL, many=True, inverse="Places and groups in this territory"),
         WikiField("map", "Map", ("place", "group", "territory"), "reference", "map",
-                  section=SPATIAL, many=True),
+                  section=SPATIAL, many=True, inverse="Mapped entries"),
         WikiField("landscape", "Landscape", ("territory",), section=SPATIAL),
         WikiField("terrain", "Terrain reference", ("territory",), "reference", "place",
                   section=SPATIAL, many=True),
@@ -265,8 +314,14 @@ FIELDS = {
                   section=PHYSICAL, many=True, inverse="Used in items"),
         WikiField("inventory", "Inventory quantity", (*ACTORS, *DEFINITIONS, "group"), "integer",
                   section=RESOURCES, qualifier_kind="item", qualifier_required=True, inherited=True),
-        WikiField("resource_amount", "Resource amount", (*ACTORS, "group"), "decimal",
+        WikiField("resource_amount", "Resource amount", RESOURCE_HOLDERS, "decimal",
                   section=RESOURCES, qualifier_kind="resource", qualifier_required=True),
+        WikiField("resource_controller", "Registered resource controller", RESOURCE_HOLDERS, "reference",
+                  section=RESOURCES, qualifier_kind="resource", qualifier_required=True, many=True,
+                  targets=(*ACTORS, "group", "item"), inverse="Controlled resource stores"),
+        WikiField("signal_recipient", "Signal recipient", ENTITY_KINDS, "reference",
+                  section=RELATIONSHIPS, qualifier_kind="relation", qualifier_required=True, many=True,
+                  targets=ENTITY_KINDS, inverse="Signals from"),
         WikiField("movement_sender", "From holder", ("resource_mv",), "reference", section=RESOURCES,
                   targets=RESOURCE_HOLDERS, inverse="Outgoing resource movements"),
         WikiField("movement_recipient", "To holder", ("resource_mv",), "reference", section=RESOURCES,
@@ -344,6 +399,10 @@ FIELDS = {
                   targets=ENTITY_KINDS),
         WikiField("context_probability", "Success probability (0–1)", ("context",), "decimal", section=MIND,
                   minimum=0, maximum=1),
+        WikiField("context_probability_range", "Success probability range (0–1)", ("context",),
+                  "probability_range", section=MIND),
+        WikiField("context_difficulty", "Difficulty", ("context",), "decimal", section=MIND,
+                  qualifier_kind="trait", qualifier_required=True),
         WikiField("processing_speed", "Processing speed", (*ACTORS, "process", "skill", "context"), "decimal", section=MIND,
                   qualifier_kind="trait", qualifier_required=True, minimum=0),
         WikiField("mental_bandwidth", "Mental bandwidth", (*ACTORS, "context"), "decimal", section=MIND,
@@ -417,6 +476,26 @@ class WikiRef(serializers.UUIDField):
         return str(super().to_internal_value(data))
 
 
+class WikiAuthorQuery(StrictSerializer):
+    """Author-only routes accept no audience or other query overrides."""
+
+
+class WikiHistoryPageQuery(StrictSerializer):
+    base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    after = WikiRef(required=False)
+    focus = WikiRef(required=False)
+
+    def validate(self, attrs):
+        if attrs.get("after") and attrs.get("focus"):
+            raise serializers.ValidationError("Choose an older page or one linked saved record.")
+        return attrs
+
+
+class WikiGrantHistoryQuery(WikiHistoryPageQuery):
+    phase = serializers.ChoiceField(choices=("acquisition", "retention"))
+    at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+
+
 class WikiLocationQuery(StrictSerializer):
     at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, required=False)
     view_as = WikiRef(required=False)
@@ -427,6 +506,68 @@ class WikiLocationQuery(StrictSerializer):
             raise serializers.ValidationError("Use a dated read to select a time or character viewpoint.")
         attrs["at"] = None if attrs["overview"] else attrs.get("at", 0)
         return attrs
+
+
+class WikiGrantRepairQuery(StrictSerializer):
+    base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    from_tick = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    keep_access = serializers.BooleanField()
+    proposed_ratings = serializers.JSONField(required=False, binary=True)
+    route_page = serializers.IntegerField(required=False, min_value=1, max_value=MAX_CLOCK)
+
+    def validate_proposed_ratings(self, value):
+        from .wiki import EXACT_DECIMAL
+        if not isinstance(value, dict) or len(value) > 32:
+            raise serializers.ValidationError("Provide at most 32 explicit proposed ratings.")
+        result = {}
+        for key, number in value.items():
+            identity = str(WikiRef().run_validation(key))
+            if not isinstance(number, str) or not EXACT_DECIMAL.fullmatch(number):
+                raise serializers.ValidationError("Use saved rating precision: at most 15 integer and 9 decimal digits.")
+            result[identity] = number
+        return result
+
+
+class SelectedGrantRepairQuery(WikiGrantRepairQuery):
+    allowed_ratings = serializers.JSONField(required=False, binary=True)
+
+    def validate_allowed_ratings(self, value):
+        if not isinstance(value, list) or len(value) > 32:
+            raise serializers.ValidationError("Choose up to 32 editable ratings.")
+        identities = [str(WikiRef().run_validation(item)) for item in value]
+        if len(set(identities)) != len(identities):
+            raise serializers.ValidationError("Choose each rating once.")
+        return sorted(identities)
+    operational_goals = serializers.JSONField(required=False, binary=True)
+
+    def validate_operational_goals(self, value):
+        if not isinstance(value, list) or len(value) > 64:
+            raise serializers.ValidationError("Select up to 64 saved operational checks.")
+        identities = [str(WikiRef().run_validation(item)) for item in value]
+        if len(set(identities)) != len(identities):
+            raise serializers.ValidationError("Select each check once.")
+        return sorted(identities)
+
+
+class WikiRetentionRepairQuery(WikiGrantRepairQuery):
+    goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
+    repair_version = serializers.IntegerField(min_value=1, max_value=2, default=1)
+
+
+class SelectedGrantRepairInput(SelectedGrantRepairQuery):
+    allowed_ratings = serializers.JSONField(required=False)
+    proposed_ratings = serializers.JSONField(required=False)
+    operational_goals = serializers.JSONField(required=False)
+
+
+class WikiRetentionRepairInput(WikiRetentionRepairQuery):
+    proposed_ratings = serializers.JSONField(required=False)
+
+
+class WikiRetentionRepairHistoryQuery(StrictSerializer):
+    base_edit = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+    after = WikiRef(required=False)
+    reader_version = serializers.IntegerField(min_value=1, max_value=3, default=1)
 
 
 class WikiSearchQuery(StrictSerializer):
@@ -450,13 +591,20 @@ class CreateEntry(StrictSerializer):
     variant_of_id = WikiRef(required=False, allow_null=True)
     initial_at = ExactClock(required=False)
     initial_values = DefinedValue(many=True, required=False, max_length=len(FIELDS))
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
 
     def validate(self, attrs):
+        if "policy" in attrs and attrs["kind"] != WikiEntry.Kind.MAP:
+            raise serializers.ValidationError({"policy": "This save choice applies to map creation."})
         if "catalog_type" in attrs and attrs["kind"] != WikiEntry.Kind.ITEM:
             raise serializers.ValidationError({"catalog_type": "This catalog type is supported on items."})
         # Legacy API clients can still replay the original create command.
-        workspace_entry = "overview" in attrs or "catalog_type" in attrs
-        if workspace_entry and attrs.get("initial_values") and "initial_at" not in attrs:
+        values = attrs.get("initial_values", ())
+        health_record = attrs["kind"] == WikiEntry.Kind.HEALTH_CASE
+        if health_record and not any(value["field"] == "health_subject" for value in values):
+            raise serializers.ValidationError({"initial_values": "Choose the character or organism affected by this condition."})
+        workspace_entry = health_record or "overview" in attrs or "catalog_type" in attrs
+        if workspace_entry and values and "initial_at" not in attrs:
             raise serializers.ValidationError({"initial_at": "Choose when the initial facts apply."})
         return attrs
 
@@ -539,10 +687,128 @@ class RecordFact(StateValue):
     citation_id = WikiRef(allow_null=True, required=False)
 
 
+class TemporalPosition(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("tick", "event", "event_step"))
+    tick = ExactClock(required=False)
+    event_id = WikiRef(required=False)
+    step_id = WikiRef(required=False)
+
+    def validate(self, attrs):
+        expected = {
+            "tick": {"kind", "tick"}, "event": {"kind", "event_id"},
+            "event_step": {"kind", "event_id", "step_id"},
+        }[attrs["kind"]]
+        if set(attrs) != expected:
+            raise serializers.ValidationError("Choose an exact tick, an occurrence, or a named position within an occurrence.")
+        return attrs
+
+
+class CanonicalHistoryBasis(StrictSerializer):
+    basis = serializers.ChoiceField(choices=("world_authored_canon",))
+    source_id = WikiRef()
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
+
+
+class RecordCanonicalHistory(StateValue, CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_canonical_history",))
+    intent = serializers.ChoiceField(choices=("canonical_history",))
+    event_id = WikiRef()
+    step_id = WikiRef(required=False)
+    declaration = serializers.ChoiceField(choices=("value", "member", "end"))
+    persistence = serializers.ChoiceField(choices=("standing", "instant"))
+    end_assertion_id = WikiRef(allow_null=True, default=None)
+    end_relation = serializers.ChoiceField(choices=("same_boundary",), required=False)
+    source_note = TextField(max_length=500, allow_blank=True, default="")
+
+
+class RecordEventStep(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_event_step",))
+    event_id = WikiRef()
+    name = TextField(max_length=100)
+    ordinal = serializers.IntegerField(min_value=1, max_value=64)
+
+
+class RecordEventOrder(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_event_order",))
+    before_id = WikiRef()
+    after_id = WikiRef()
+    revision_id = WikiRef(required=False)
+    active = serializers.BooleanField(default=True)
+
+
+class RecordHistoryCoverage(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("record_history_coverage",))
+    entry_id = WikiRef()
+    field = serializers.ChoiceField(choices=tuple(FIELDS))
+    qualifier_id = WikiRef(allow_null=True, default=None)
+    member_value = serializers.JSONField(allow_null=True, default=None)
+    selection = serializers.ChoiceField(choices=("slot", "collection"))
+    scope = serializers.ChoiceField(choices=("all_producers",))
+    initial_state_complete = serializers.BooleanField()
+    through = TemporalPosition()
+    revision_id = WikiRef(required=False)
+    active = serializers.BooleanField(default=True)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["from"] = TemporalPosition()
+        return fields
+
+
+class CorrectEventBoundary(CanonicalHistoryBasis):
+    op = serializers.ChoiceField(choices=("correct_event_boundary",))
+    intent = serializers.ChoiceField(choices=("canonical_history",))
+    revision_id = WikiRef()
+    event_id = WikiRef()
+    step_id = WikiRef(required=False)
+    active = serializers.BooleanField()
+    end_relation = serializers.ChoiceField(choices=("same_boundary",), required=False)
+
+
+class StateAssessmentQuestion(StrictSerializer):
+    entry_id = WikiRef()
+    field = serializers.ChoiceField(choices=tuple(FIELDS))
+    qualifier_id = WikiRef(allow_null=True, default=None)
+    member_value = serializers.JSONField(allow_null=True, default=None)
+    query = TemporalPosition()
+
+
+class StateAssessmentInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("state_assessment",))
+    version = serializers.IntegerField(min_value=1, max_value=1)
+    source_edit = ExactClock()
+    questions = StateAssessmentQuestion(many=True, min_length=1, max_length=8)
+
+
+class HistoryEvidenceQuery(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("assertions", "boundaries", "orders", "coverages", "occurrences", "steps"))
+    subject = WikiRef(required=False)
+    event = WikiRef(required=False)
+    boundary = WikiRef(required=False)
+    field = serializers.ChoiceField(choices=tuple(FIELDS), required=False)
+    qualifier = WikiRef(required=False)
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+    q = TextField(max_length=100, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if attrs["kind"] != "occurrences" and not any(attrs.get(key) for key in ("subject", "event", "boundary")):
+            raise serializers.ValidationError("Choose the subject or occurrence whose history is being reviewed.")
+        if attrs["kind"] == "steps" and not attrs.get("event"):
+            raise serializers.ValidationError("Choose the occurrence whose ordered positions are being reviewed.")
+        if attrs.get("boundary") and attrs["kind"] != "boundaries":
+            raise serializers.ValidationError("A boundary identity belongs to the ending catalog.")
+        if attrs["q"] and attrs["kind"] != "occurrences":
+            raise serializers.ValidationError("Name search belongs to the occurrence picker.")
+        if (attrs.get("field") and attrs["kind"] not in ("assertions", "boundaries", "coverages")) or (attrs.get("qualifier") and not attrs.get("field")):
+            raise serializers.ValidationError("Slot filters belong to a declaration, ending or coverage catalog.")
+        return attrs
+
+
 class CorrectFact(StrictSerializer):
     op = serializers.ChoiceField(choices=("correct_fact",))
     assertion_id = WikiRef()
     value = serializers.JSONField()
+    from_tick = ExactClock(required=False)
     source = TextField(max_length=500, allow_blank=True, required=False)
     citation_id = WikiRef(allow_null=True, required=False)
     bind_unit = serializers.BooleanField(required=False)
@@ -554,8 +820,30 @@ class AbilityUse(StrictSerializer):
     actor_id = WikiRef()
 
 
+class ManualEventRule(StrictSerializer):
+    family_id = WikiRef()
+    subject_id = WikiRef()
+
+
+class EventRuleEdit(StrictSerializer):
+    mode = serializers.ChoiceField(choices=("add", "edit", "remove"))
+    association_id = WikiRef(required=False)
+    revision_id = WikiRef(required=False)
+    bindings = serializers.DictField(child=WikiRef(), required=False)
+
+    def validate(self, attrs):
+        mode = attrs["mode"]
+        expected = {"mode", "revision_id", "bindings"} if mode == "add" else {"mode", "association_id"}
+        if mode == "edit":
+            expected.update(("revision_id", "bindings"))
+        if set(attrs) != expected or len(attrs.get("bindings", {})) > 32:
+            raise serializers.ValidationError("Choose the saved application, rule revision and roles for this operation.")
+        return attrs
+
+
 class EventDetails(StrictSerializer):
     name = TextField(max_length=120)
+    significance = serializers.ChoiceField(choices=WikiEvent.Significance.values, allow_blank=True, required=False)
     source = TextField(max_length=500, allow_blank=True, required=False)
     citation_id = WikiRef(allow_null=True, required=False)
     description = TextField(max_length=1500, allow_blank=True, required=False)
@@ -585,6 +873,8 @@ class EventChange(StateValue):
 
 
 class RecordEvent(EventDetails):
+    manual_rules = ManualEventRule(many=True, required=False, max_length=40)
+    rule_association_edits = EventRuleEdit(many=True, required=False, max_length=40)
     op = serializers.ChoiceField(choices=("record_event",))
     tick = ExactClock(allow_null=True)
     date_precision = serializers.ChoiceField(choices=WikiEvent.Precision.values, required=False)
@@ -600,6 +890,8 @@ class RecordEventGroup(EventDetails):
 
 
 class EditEvent(EventDetails):
+    manual_rules = ManualEventRule(many=True, required=False, max_length=40)
+    rule_association_edits = EventRuleEdit(many=True, required=False, max_length=40)
     op = serializers.ChoiceField(choices=("edit_event",))
     event_id = WikiRef()
     tick = ExactClock(allow_null=True, required=False)
@@ -615,14 +907,182 @@ class OrganizeEvent(StrictSerializer):
 
 class RecordLearnedAbility(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_learned_ability",))
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
     character_id = WikiRef()
     ability_id = WikiRef()
     learned_at = ExactClock()
     source = TextField(max_length=500, allow_blank=True, default="")
 
 
+class ProposedMeasurement(StrictSerializer):
+    assertion_id = WikiRef()
+    value = TextField(max_length=100)
+
+
+class OperationalRepairPreviewInput(StrictSerializer):
+    expected_edit = ExactClock()
+    edits = ProposedMeasurement(many=True, max_length=8, required=False, default=list)
+    variable = WikiRef(required=False)
+
+
+class ApplyOperationalRepair(StrictSerializer):
+    op = serializers.ChoiceField(choices=("apply_operational_repair",))
+    policy = serializers.ChoiceField(choices=("strict",), default="strict")
+    base_evaluation = WikiRef()
+    source_id = WikiRef()
+    plan = serializers.RegexField(r"\A[0-9a-f]{64}\Z", max_length=64)
+    measurements = ProposedMeasurement(many=True, allow_empty=False, max_length=8)
+    acknowledge_observation_findings = serializers.BooleanField(default=False)
+
+
+class RecordRuleEvaluation(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_rule_evaluation",))
+    revision_id = WikiRef()
+    subject_id = WikiRef()
+    tick = ExactClock(required=False, allow_null=True)
+    occurrence_id = WikiRef(required=False, allow_null=True)
+    bindings = serializers.DictField(child=serializers.JSONField(), required=False)
+    policy = serializers.ChoiceField(choices=("strict", "flag"), default="strict")
+
+    def validate(self, attrs):
+        if (attrs.get("tick") is None) == (attrs.get("occurrence_id") is None):
+            raise serializers.ValidationError("Choose exactly one tick or occurrence context.")
+        if "bindings" in attrs:
+            from .wiki_rule_wire import rule_validator
+            if len(attrs["bindings"]) > 128 or any(not rule_validator("Ref").is_valid(ref) for ref in attrs["bindings"].values()):
+                raise serializers.ValidationError("Use explicitly typed reference bindings.")
+        return attrs
+
+
+class SetRulePolicy(StrictSerializer):
+    op = serializers.ChoiceField(choices=("set_rule_policy",))
+    policy = serializers.ChoiceField(choices=("strict", "flag"))
+
+
+class ReviewRuleCandidate(StrictSerializer):
+    op = serializers.ChoiceField(choices=("review_rule_candidate",))
+    independent = serializers.BooleanField(required=False)
+    candidate_id = WikiRef()
+    decision = serializers.ChoiceField(choices=("accept", "reject"))
+    rationale = TextField(max_length=1000, allow_blank=True, default="")
+
+
+class ContinueRuleDiscovery(StrictSerializer):
+    op = serializers.ChoiceField(choices=("continue_rule_discovery",))
+    run_id = WikiRef()
+
+
+class RestartRuleDiscovery(StrictSerializer):
+    op = serializers.ChoiceField(choices=("restart_rule_discovery",))
+    event_id = WikiRef()
+
+
+class RebuildAnalysisIndexes(StrictSerializer):
+    op = serializers.ChoiceField(choices=("rebuild_analysis_indexes",))
+    work_id = WikiRef(allow_null=True, default=None)
+    lease_generation = serializers.IntegerField(min_value=0, allow_null=True, default=None)
+
+
+class DiscoveryPageQuery(StrictSerializer):
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+    review_offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class RecordPropertyValue(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_property_value",))
+    subject_id = WikiRef()
+    property_id = WikiRef()
+    value = serializers.JSONField()
+    from_tick = ExactClock()
+    until_tick = ExactClock(allow_null=True, default=None)
+    source_id = WikiRef()
+    author_only = serializers.BooleanField(default=False)
+    supersedes = WikiRef(allow_null=True, default=None)
+
+
+class ModifierSupport(StrictSerializer):
+    item = WikiRef(required=False)
+    relationship = serializers.ChoiceField(choices=("equipped_by", "worn_by", "carried_by"), required=False)
+    status = WikiRef(required=False)
+    combination = serializers.ChoiceField(choices=("independent", "any_active"))
+
+
+class RecordPropertyModifier(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_property_modifier",))
+    subject_id = WikiRef()
+    property_id = WikiRef()
+    operation = serializers.ChoiceField(choices=("add", "multiply", "replace"))
+    support = ModifierSupport(required=False)
+    operand = serializers.JSONField()
+    position = serializers.IntegerField(min_value=0, max_value=1_000_000)
+    from_tick = ExactClock()
+    until_tick = ExactClock(allow_null=True, default=None)
+    source_id = WikiRef()
+    author_only = serializers.BooleanField(default=False)
+    supersedes = WikiRef(allow_null=True, default=None)
+
+
+class SaveUnitConversion(StrictSerializer):
+    op = serializers.ChoiceField(choices=("save_unit_conversion",))
+    from_unit_id = WikiRef()
+    to_unit_id = WikiRef()
+    source_id = WikiRef()
+    from_time = TemporalPosition()
+    until_time = TemporalPosition(required=False)
+    context_ids = serializers.ListField(child=WikiRef(), max_length=8, default=list)
+    numerator = serializers.RegexField(r"^[1-9][0-9]{0,49}$")
+    denominator = serializers.RegexField(r"^[1-9][0-9]{0,49}$")
+    supersedes = WikiRef(required=False)
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
+
+    def validate(self, attrs):
+        if len(set(attrs["context_ids"])) != len(attrs["context_ids"]):
+            raise serializers.ValidationError("Choose each conversion context once.")
+        return attrs
+
+
+class ResponsePreviewInput(StrictSerializer):
+    emission_revision = WikiRef()
+    targets = serializers.ListField(child=WikiRef(), max_length=128, default=list)
+    tick = ExactClock()
+    expected_edit = ExactClock()
+    invocation_id = WikiRef()
+
+
+class ActorReasonQuery(StrictSerializer):
+    request_key = serializers.UUIDField()
+    page = serializers.IntegerField(min_value=2, max_value=2147483647)
+
+
+class PreviewResultQuery(StrictSerializer):
+    historical = serializers.BooleanField(default=False)
+
+
+class RecordResponseEvidence(ResponsePreviewInput):
+    op = serializers.ChoiceField(choices=("record_response_evidence",))
+
+
+class RecordQuestAward(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_quest_award",))
+    ability_id = WikiRef()
+    holder_id = WikiRef()
+    issuer_id = WikiRef()
+    source_id = WikiRef()
+    from_tick = ExactClock()
+    until_tick = ExactClock(required=False, allow_null=True)
+
+
+class RecordAbilityAssignment(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_ability_assignment",))
+    grant_id = WikiRef()
+    name = serializers.CharField(max_length=120)
+    tick = ExactClock()
+    required = serializers.BooleanField(default=False)
+
+
 class CorrectLearnedAbility(StrictSerializer):
     op = serializers.ChoiceField(choices=("correct_learned_ability",))
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
     learned_ability_id = WikiRef()
     learned_at = ExactClock()
     source = TextField(max_length=500, allow_blank=True, required=False)
@@ -636,6 +1096,7 @@ class CorrectEvent(StrictSerializer):
 
 class RecordClaim(StateValue):
     op = serializers.ChoiceField(choices=("record_claim",))
+    anchor_event_id = WikiRef(allow_null=True, required=False)
     speaker_id = WikiRef(allow_null=True, required=False)
     citation_id = WikiRef(allow_null=True, required=False)
     additional_citation_ids = serializers.ListField(child=WikiRef(), max_length=40, required=False)
@@ -649,6 +1110,7 @@ class RecordClaim(StateValue):
 class CorrectClaim(StrictSerializer):
     op = serializers.ChoiceField(choices=("correct_claim",))
     claim_id = WikiRef()
+    anchor_event_id = WikiRef(allow_null=True, required=False)
     value = serializers.JSONField()
     citation_id = WikiRef(allow_null=True, required=False)
     additional_citation_ids = serializers.ListField(child=WikiRef(), max_length=40, required=False)
@@ -661,8 +1123,182 @@ class CorrectClaim(StrictSerializer):
     bind_unit = serializers.BooleanField(required=False)
 
 
+class ArtifactKnowledgeQuery(StrictSerializer):
+    at = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, allow_null=True, required=False, default=None)
+    view_as = WikiRef(required=False)
+    offset = serializers.IntegerField(min_value=0, max_value=9007199254740991, default=0)
+    occurrences = serializers.BooleanField(default=False)
+
+
+class GrantDisclosureQuery(StrictSerializer):
+    holder = WikiRef()
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class AuthorityDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("authority_definition",))
+    revision = WikiRef()
+
+
+class GrantDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("grant_assessment",))
+    grant = WikiRef()
+    tick = ExactClock()
+
+
+class PropertyDisclosureQuery(StrictSerializer):
+    subject = WikiRef()
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class PropertyDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("property_reading",))
+    property_value = WikiRef()
+    tick = ExactClock()
+
+
+class EffectivePropertyDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("effective_property_assessment",))
+    subject_id = WikiRef()
+    property_id = WikiRef()
+    tick = ExactClock()
+    expected_edit = ExactClock()
+
+
+class TemporalDisclosureQuery(StrictSerializer):
+    temporal_subject = WikiRef()
+    offset = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK, default=0)
+
+
+class TemporalDisclosureInput(StrictSerializer):
+    kind = serializers.ChoiceField(choices=("temporal_assessment",))
+    evaluation = WikiRef()
+    snapshot = WikiRef()
+    question = serializers.RegexField(r"^[0-9a-f]{64}$")
+    order_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+    coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+
+
+class PositionLessonDisclosureInput(StrictSerializer):
+    work_id = WikiRef()
+    position_question = serializers.IntegerField(min_value=0, max_value=7)
+    order_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+    coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, default=list)
+
+
+class ActorPositionLessonQuery(StrictSerializer):
+    learned_by = serializers.IntegerField(min_value=0, max_value=MAX_CLOCK)
+
+
+class RecordArtifactObservation(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_artifact_observation",))
+    observer_id = WikiRef()
+    source_kind = serializers.ChoiceField(choices=("definition_revision", "authority_definition", "quest_award", "grant_assessment",
+        "property_value", "temporal_assessment", "effective_property_assessment", "unit_conversion_revision", "named_position_assessment"))
+    source_id = WikiRef()
+    learned_at = ExactClock()
+    learning_source_id = WikiRef(required=False, allow_null=True)
+    learning_note = TextField(max_length=500, allow_blank=True, default="")
+    author_only = serializers.BooleanField(default=False)
+
+    assessment_tick = ExactClock(required=False)
+    about_tick = ExactClock(required=False)
+    property_subject_id = WikiRef(required=False)
+    disclosure_digest = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+    supersedes = WikiRef(required=False, allow_null=True)
+    temporal_snapshot_id = WikiRef(required=False)
+    temporal_question_id = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+    unit_position_lesson_id = WikiRef(required=False)
+    disclosed_order_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
+    disclosed_coverage_ids = serializers.ListField(child=WikiRef(), max_length=32, required=False)
+    position_question = serializers.IntegerField(min_value=0, max_value=7, required=False)
+
+    def validate(self, attrs):
+        temporal_fields = ("temporal_snapshot_id", "temporal_question_id", "disclosed_order_ids", "disclosed_coverage_ids")
+        if "unit_position_lesson_id" in attrs:
+            if (attrs["source_kind"] != "unit_conversion_revision" or "disclosure_digest" not in attrs
+                    or any(key in attrs for key in (*temporal_fields, "position_question", "property_subject_id", "about_tick", "assessment_tick", "supersedes"))):
+                raise serializers.ValidationError("Review the exact conversion and selected taught position together.")
+            return attrs
+        if attrs["source_kind"] == "named_position_assessment":
+            if any(key not in attrs for key in ("position_question", "disclosure_digest")) or any(
+                    key in attrs for key in ("temporal_snapshot_id", "temporal_question_id", "assessment_tick",
+                                             "about_tick", "property_subject_id")):
+                raise serializers.ValidationError("Review the exact captured named position before teaching it.")
+            attrs.setdefault("disclosed_order_ids", [])
+            attrs.setdefault("disclosed_coverage_ids", [])
+            return attrs
+        if "position_question" in attrs:
+            raise serializers.ValidationError("A named position question applies only to a named-position lesson.")
+        if attrs["source_kind"] == "effective_property_assessment":
+            if (any(key not in attrs for key in ("property_subject_id", "about_tick", "disclosure_digest"))
+                    or any(key in attrs for key in (*temporal_fields, "assessment_tick", "supersedes"))):
+                raise serializers.ValidationError("Review the effective property assessment before disclosing it.")
+            if attrs["about_tick"] > attrs["learned_at"]:
+                raise serializers.ValidationError("An assessment cannot be learned before the time it describes.")
+            return attrs
+        if "property_subject_id" in attrs:
+            raise serializers.ValidationError("A property subject applies only to an effective property assessment.")
+        if attrs["source_kind"] == "authority_definition":
+            if "disclosure_digest" not in attrs or any(key in attrs for key in (*temporal_fields, "about_tick", "assessment_tick", "supersedes")):
+                raise serializers.ValidationError("Review the exact authority definition and disclosed lineage before teaching it.")
+            return attrs
+        if attrs["source_kind"] == "temporal_assessment":
+            if any(key not in attrs for key in ("temporal_snapshot_id", "temporal_question_id", "disclosure_digest")):
+                raise serializers.ValidationError("Review the exact saved temporal question and disclosed support before teaching it.")
+            if "about_tick" in attrs or "assessment_tick" in attrs:
+                raise serializers.ValidationError("The saved occurrence question and learning time stay separate; do not invent an assessment tick.")
+            attrs.setdefault("disclosed_order_ids", [])
+            attrs.setdefault("disclosed_coverage_ids", [])
+            return attrs
+        if any(key in attrs for key in temporal_fields):
+            raise serializers.ValidationError("Temporal review fields apply only to temporal-assessment lessons.")
+        if attrs["source_kind"] == "property_value":
+            if "about_tick" not in attrs or "disclosure_digest" not in attrs:
+                raise serializers.ValidationError("Review the exact dated property reading before teaching it.")
+            if attrs["about_tick"] > attrs["learned_at"]:
+                raise serializers.ValidationError("A reading cannot be learned before its observation time.")
+            if "assessment_tick" in attrs or "supersedes" in attrs:
+                raise serializers.ValidationError("Grant assessment fields do not apply to a property reading.")
+            return attrs
+        if "about_tick" in attrs:
+            raise serializers.ValidationError("A point reading time applies only to property-value lessons.")
+        if attrs["source_kind"] == "grant_assessment":
+            if "assessment_tick" not in attrs or "disclosure_digest" not in attrs:
+                raise serializers.ValidationError("Review the dated grant assessment before disclosing it.")
+            if attrs["assessment_tick"] > attrs["learned_at"]:
+                raise serializers.ValidationError("The grant assessment cannot be learned before its assessment time.")
+        elif any(key in attrs for key in ("assessment_tick", "disclosure_digest", "supersedes")):
+            raise serializers.ValidationError("Assessment review fields apply only to grant-assessment lessons.")
+        return attrs
+
+
+class CaptureSignal(StrictSerializer):
+    op = serializers.ChoiceField(choices=("capture_signal",))
+    sensor_id = WikiRef()
+    about_tick = ExactClock()
+    source_kind = serializers.ChoiceField(choices=("assertion", "claim", "sample"))
+    source_id = WikiRef()
+    sample = StateValue(required=False)
+
+    def validate(self, data):
+        if ("sample" in data) != (data["source_kind"] == "sample"):
+            raise serializers.ValidationError("Supply a value only for an attributed sample.")
+        return data
+
+
+class DeliverSignal(StrictSerializer):
+    op = serializers.ChoiceField(choices=("deliver_signal",))
+    capture_id = WikiRef()
+    link_id = WikiRef()
+    observer_id = WikiRef()
+    learned_at = ExactClock()
+    transport = serializers.ChoiceField(choices=("at_dispatch", "through_receipt"))
+
+
 class RecordObservation(StrictSerializer):
     op = serializers.ChoiceField(choices=("record_observation",))
+    learning_source_id = WikiRef(required=False, allow_null=True)
     observer_id = WikiRef()
     source_kind = serializers.ChoiceField(choices=("assertion", "claim"))
     source_id = WikiRef()
@@ -714,6 +1350,13 @@ class CorrectProposition(RecordProposition):
     proposition_id = WikiRef()
 
 
+class ChangeBelief(RecordProposition):
+    op = serializers.ChoiceField(choices=("change_belief",))
+    previous_belief_id = WikiRef()
+    until_tick = ExactClock(allow_null=True, required=False)
+    author_only = serializers.BooleanField(required=False)
+
+
 class CausalTermInput(StrictSerializer):
     phase = serializers.ChoiceField(choices=WikiCausalTerm.Phase.values)
     belief_id = WikiRef()
@@ -762,6 +1405,16 @@ class SaveWaypoint(StrictSerializer):
     y_cm = ExactInteger(min_value=-MAX_CLOCK, max_value=MAX_CLOCK)
 
 
+class RecordPosition(StrictSerializer):
+    op = serializers.ChoiceField(choices=("record_position",))
+    subject_id = WikiRef()
+    place_id = WikiRef()
+    point_id = WikiRef()
+    tick = ExactClock()
+    source_id = WikiRef()
+    occurrence_id = WikiRef(required=False)
+
+
 class SaveConnection(StrictSerializer):
     op = serializers.ChoiceField(choices=("save_connection",))
     connection_id = WikiRef(required=False)
@@ -783,6 +1436,7 @@ class CreateImageMap(StrictSerializer):
     name = TextField(max_length=100)
     author_only = serializers.BooleanField(default=False)
     upload_id = WikiRef()
+    policy = serializers.ChoiceField(choices=("strict", "flag"), required=False)
 
 
 class AttachMapImage(StrictSerializer):
@@ -816,7 +1470,45 @@ class RemoveMapPin(StrictSerializer):
     pin_id = WikiRef()
 
 
+class ApplyRetentionRepair(StrictSerializer):
+    op = serializers.ChoiceField(choices=("apply_retention_repair",))
+    version = serializers.JSONField()
+    base_evaluation = WikiRef()
+    edits = serializers.JSONField()
+    replacement_checks = serializers.JSONField(required=False)
+    source = serializers.JSONField(required=False)
+    policy = serializers.ChoiceField(choices=("strict", "flag"))
+    goal = serializers.ChoiceField(choices=("continuing_eligibility", "access_dependents"), default="continuing_eligibility")
+    branch = WikiRef(required=False)
+
+    def validate(self, value):
+        from .wiki_rule_wire import retention_repair_validator, rule_validator, within_rule_shape_limits
+        shape = {"expected_edit": 0, "command": value}
+        version = value["version"]
+        if version == 3:
+            # Version 3 adds dated checks to the exact v2 edit vocabulary.
+            if not within_rule_shape_limits(shape) or not rule_validator("ReplacementChecks").is_valid(value.get("replacement_checks")):
+                raise serializers.ValidationError("Choose the replacement checks for this assignment.")
+            shape["command"] = {key: item for key, item in value.items() if key != "replacement_checks"}
+            shape["command"]["version"] = version = 2
+        message = "RetentionRepairSaveV2" if version == 2 else "RetentionRepairSave"
+        if version not in (1, 2) or not within_rule_shape_limits(shape) or not retention_repair_validator(message, version).is_valid(shape):
+            raise serializers.ValidationError("Provide a supported versioned continuing-eligibility repair with typed edits.")
+        return value
+
+
 COMMANDS = {
+    "apply_operational_repair": ApplyOperationalRepair,
+    "apply_retention_repair": ApplyRetentionRepair,
+    "record_canonical_history": RecordCanonicalHistory,
+    "record_event_step": RecordEventStep,
+    "record_event_order": RecordEventOrder,
+    "record_history_coverage": RecordHistoryCoverage,
+    "correct_event_boundary": CorrectEventBoundary,
+    "rebuild_analysis_indexes": RebuildAnalysisIndexes,
+    "restart_rule_discovery": RestartRuleDiscovery,
+    "review_rule_candidate": ReviewRuleCandidate,
+    "continue_rule_discovery": ContinueRuleDiscovery,
     "create_entry": CreateEntry,
     "rename_entry": RenameEntry,
     "set_variant_origin": SetVariantOrigin,
@@ -835,21 +1527,34 @@ COMMANDS = {
     "record_claim": RecordClaim,
     "correct_claim": CorrectClaim,
     "record_observation": RecordObservation,
+    "capture_signal": CaptureSignal,
+    "deliver_signal": DeliverSignal,
+    "record_artifact_observation": RecordArtifactObservation,
     "record_event_report": RecordEventReport,
     "correct_event_report": CorrectEventReport,
     "record_proposition": RecordProposition,
     "correct_proposition": CorrectProposition,
+    "change_belief": ChangeBelief,
     "record_causal_account": RecordCausalAccount,
     "correct_causal_account": CorrectCausalAccount,
     "set_calendar": SetCalendar,
     "save_layout": SaveLayout,
     "save_waypoint": SaveWaypoint,
+    "record_position": RecordPosition,
     "save_connection": SaveConnection,
     "create_image_map": CreateImageMap,
     "attach_map_image": AttachMapImage,
     "save_map_pin": SaveMapPin,
     "remove_map_pin": RemoveMapPin,
     "record_learned_ability": RecordLearnedAbility,
+    "record_quest_award": RecordQuestAward,
+    "record_rule_evaluation": RecordRuleEvaluation,
+    "set_rule_policy": SetRulePolicy,
+    "record_property_value": RecordPropertyValue,
+    "record_property_modifier": RecordPropertyModifier,
+    "save_unit_conversion": SaveUnitConversion,
+    "record_response_evidence": RecordResponseEvidence,
+    "record_ability_assignment": RecordAbilityAssignment,
     "correct_learned_ability": CorrectLearnedAbility,
 }
 
@@ -864,6 +1569,17 @@ class WikiWriteInput(StrictSerializer):
     def validate_command(self, value):
         if not isinstance(value, dict) or not isinstance(value.get("op"), str):
             raise serializers.ValidationError("Choose a Wiki operation.")
+        if value["op"] in ("save_definition_revision", "apply_repair", "review_association"):
+            from .wiki_rule_wire import rule_validator, within_rule_shape_limits
+
+            envelope = {"expected_edit": self.initial_data.get("expected_edit"), "command": value}
+            if not within_rule_shape_limits(envelope) or not rule_validator("Save").is_valid(envelope):
+                raise serializers.ValidationError("Provide a valid version 1 rule definition change.")
+            if value["op"] == "review_association":
+                return {"op": "review_rule_candidate", "candidate_id": value["proposal"], "decision": value["decision"],
+                    "rationale": value["reason"], "review_version": value["version"], "review_bindings": value["bindings"],
+                    **({"review_branch": value["branch"]} if "branch" in value else {})}
+            return value
         serializer = COMMANDS.get(value["op"])
         if serializer is None:
             raise serializers.ValidationError("Choose a supported Wiki operation.")

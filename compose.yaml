@@ -3,13 +3,23 @@ x-backend: &backend
   build:
     context: .
     dockerfile: backend/Dockerfile
-  environment:
+  environment: &backend-environment
     CGS_SECRET_KEY: ${CGS_SECRET_KEY:?Copy .env.example to .env}
     CGS_DEBUG: "1"
     CGS_DB_HOST: db
     CGS_DB_NAME: ${CGS_DB_NAME:?Set CGS_DB_NAME}
-    CGS_DB_USER: ${CGS_DB_USER:?Set CGS_DB_USER}
-    CGS_DB_PASSWORD: ${CGS_DB_PASSWORD:?Set CGS_DB_PASSWORD}
+    CGS_DB_USER: ${CGS_RUNTIME_DB_USER:-${CGS_DB_USER:?Set CGS_DB_USER}}
+    CGS_DB_PASSWORD: ${CGS_RUNTIME_DB_PASSWORD:-${CGS_DB_PASSWORD:?Set CGS_DB_PASSWORD}}
+    CGS_SYMBOLIC_HISTORY_WRITES: ${CGS_SYMBOLIC_HISTORY_WRITES:-0}
+    CGS_COMPATIBLE_RUNTIME_ROLE: ${CGS_COMPATIBLE_RUNTIME_ROLE:-}
+    CGS_RETIRED_RUNTIME_ROLES: ${CGS_RETIRED_RUNTIME_ROLES:-}
+    CGS_RULE_WORK_MEMORY_BYTES: ${CGS_RULE_WORK_MEMORY_BYTES:-536870912}
+    CGS_RULE_WORK_PROCESS_SECONDS: ${CGS_RULE_WORK_PROCESS_SECONDS:-45}
+    CGS_RULE_WORK_LEASE_SECONDS: ${CGS_RULE_WORK_LEASE_SECONDS:-60}
+    CGS_RULE_WORK_CONCURRENCY: ${CGS_RULE_WORK_CONCURRENCY:-2}
+    CGS_PERFORMANCE_LOG: ${CGS_PERFORMANCE_LOG:-0}
+    CGS_PERFORMANCE_BUILD: ${CGS_PERFORMANCE_BUILD:-local}
+    CGS_PERFORMANCE_ENVIRONMENT: ${CGS_PERFORMANCE_ENVIRONMENT:-local}
 
 services:
   db:
@@ -27,15 +37,31 @@ services:
       - postgres-data:/var/lib/postgresql/data
   migrate:
     <<: *backend
+    environment:
+      <<: *backend-environment
+      CGS_DB_USER: ${CGS_MIGRATION_DB_USER:-${CGS_DB_USER:?Set CGS_DB_USER}}
+      CGS_DB_PASSWORD: ${CGS_MIGRATION_DB_PASSWORD:-${CGS_DB_PASSWORD:?Set CGS_DB_PASSWORD}}
+      CGS_SYMBOLIC_HISTORY_WRITES: "0"
     command: ["python", "manage.py", "migrate", "--noinput"]
     depends_on:
       db:
         condition: service_healthy
   api:
     <<: *backend
+    init: true
     command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - wiki-media:/workspace/backend/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  rule-worker:
+    <<: *backend
+    command: ["python", "manage.py", "process_rule_work", "--queue", "--watch"]
+    init: true
+    restart: unless-stopped
     volumes:
       - wiki-media:/workspace/backend/media
     depends_on:

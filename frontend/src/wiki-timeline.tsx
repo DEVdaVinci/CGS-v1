@@ -1,5 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { canPerformEvent, type WikiEntry, type WikiEvent, type WikiEventReport, type WikiField, type WikiValue } from './wiki-api'
+import {
+  assertionIntervalText, canPerformEvent, eventSignificances, type EventSignificance, type WikiEntry, type WikiEvent,
+  type WikiEventReport, type WikiField, type WikiValue,
+  type WikiRuleCandidate,
+} from './wiki-api'
+import { EventRuleDiscovery } from './wiki-rule-discovery'
 import { formatFieldValue, type ArticleEdit } from './wiki-forms'
 import { WorkspaceLink } from './home-masthead'
 
@@ -9,6 +14,7 @@ export type TimelineEdit =
   | { kind: 'organize'; event: WikiEvent }
 
 type TimelineProps = {
+  worldId: string
   events: WikiEvent[]; entries: WikiEntry[]; fields: WikiField[]; currentEvent?: string
   enclosing?: WikiEvent[]
   reports?: WikiEventReport[]
@@ -19,6 +25,8 @@ type TimelineProps = {
   onFocus: (id: string) => void
   onEdit?: (edit: ArticleEdit | TimelineEdit) => void
   onCorrectDate?: (event: WikiEvent) => void
+  onRuleReview?: (event: WikiEvent, candidate?: WikiRuleCandidate) => void
+  historyPanel?: (event: WikiEvent) => ReactNode
 }
 
 const linkLabels = {
@@ -59,7 +67,7 @@ function EventReportList({ reports, linked, onCorrect }: {
   onCorrect?: (report: WikiEventReport) => void
 }) {
   return <ul className="wiki-records">{reports.map((report) => (
-    <li className="wiki-record" key={report.id}>
+    <li className="wiki-record" key={report.id} id={'wiki-record-' + report.id}>
       <article aria-label={report.title}>
         <header className="wiki-card-heading">
           <div>
@@ -100,7 +108,7 @@ export function CharacterEventReports({ reports, entries, at, entryHref, onOpen 
 }
 
 export function WikiTimeline({
-  events, enclosing, entries, fields, currentEvent, eventTime = '', reports = [], onEventTimeChange, onOpen, entryHref, onFocus, onEdit, onCorrectDate,
+  worldId, events, enclosing, entries, fields, currentEvent, eventTime = '', reports = [], onEventTimeChange, onOpen, entryHref, onFocus, onEdit, onCorrectDate, onRuleReview, historyPanel,
 }: TimelineProps) {
   const title = enclosing ? 'Dated events' : 'World timeline'
   const allEvents = enclosing ? [...events, ...enclosing] : events
@@ -110,6 +118,7 @@ export function WikiTimeline({
   const [person, setPerson] = useState('')
   const [place, setPlace] = useState('')
   const [era, setEra] = useState('')
+  const [significance, setSignificance] = useState<EventSignificance | ''>('')
   const displayMode = mode ?? (allEvents.some((event) => event.node_kind === 'group') ? 'outline' : 'chronology')
   const index = new Map(allEvents.map((event) => [event.id, event]))
   const directory = new Map(entries.map((entry) => [entry.id, entry]))
@@ -123,13 +132,14 @@ export function WikiTimeline({
   }
   const selected = currentEvent ? index.get(currentEvent) : undefined
   const activePath = selected ? new Set(ancestors(selected, index).map((group) => group.id)) : new Set<string>()
-  const filtered = Boolean(person || place || era || eventTime !== '')
+  const filtered = Boolean(person || place || era || significance || eventTime !== '')
   const matches = events.filter((event) => {
     if (person && event.ability_use?.actor_id !== person && !event.links.some(
       (link) => (link.role === 'participant' || link.role === 'performer' || link.role === 'target') && link.entry_id === person,
     )) return false
     if (place && !event.links.some((link) => link.role === 'place' && link.entry_id === place)) return false
     if (era && !event.links.some((link) => link.role === 'era' && link.entry_id === era)) return false
+    if (significance && event.significance !== significance) return false
     return eventTime === '' || (event.display_start !== null && event.display_end !== null
       && event.display_start <= Number(eventTime) && event.display_end >= Number(eventTime))
   })
@@ -171,6 +181,7 @@ export function WikiTimeline({
   const approximate = matches.filter((event) => event.date_precision === 'bounded')
     .sort((a, b) => a.start_tick! - b.start_tick! || a.end_tick! - b.end_tick! || a.id.localeCompare(b.id))
   const undated = matches.filter((event) => event.date_precision === 'unknown')
+  const classifiedGroups = significance ? matches.filter((event) => event.node_kind === 'group') : []
 
   useEffect(() => {
     if (currentEvent) document.getElementById('wiki-event-' + currentEvent)?.scrollIntoView({ block: 'nearest' })
@@ -195,6 +206,7 @@ export function WikiTimeline({
     setPerson('')
     setPlace('')
     setEra('')
+    setSignificance('')
     onEventTimeChange?.('')
     if (index.get(id)?.node_kind === 'group') setMode('outline')
     onFocus(id)
@@ -225,8 +237,11 @@ export function WikiTimeline({
             <h4>{enclosing ? event.name : (
               <button className="wiki-reference" type="button" onClick={() => focus(event.id)}>{event.name}</button>
             )}</h4>
-            {(displayMode === 'outline' || event.date_precision !== 'exact' || event.display_start !== event.display_end)
-              && <small className="muted">{dateLabel(event)} · {group ? 'Event group' : event.node_kind === 'action' ? 'Recorded action' : 'Occurrence'}</small>}
+            {(event.significance || displayMode === 'outline' || event.date_precision !== 'exact' || event.display_start !== event.display_end)
+              && <small className="muted">
+                {event.significance && eventSignificances[event.significance] + ' · '}
+                {dateLabel(event)} · {group ? 'Event group' : event.node_kind === 'action' ? 'Recorded action' : 'Occurrence'}
+              </small>}
             {context.has(event.id) && <p className="muted">Enclosing event</p>}
           </div>
           <div className="form-actions">
@@ -262,10 +277,9 @@ export function WikiTimeline({
                 <button type="button" className="wiki-reference" onClick={() => focus(id)}>{index.get(id)?.name ?? 'Cause event'}</button>
               </li>)}
               {event.cause_state.map((fact) => <li key={fact.id}>
-                {linked(fact.entry_id, fact.from_tick)} · {definitions.get(fact.field)?.label ?? fact.field}
-                {fact.qualifier_id && <> · {linked(fact.qualifier_id, fact.from_tick)}</>}
-                {' · '}{displayValue(fact.field, fact.value, fact.from_tick, fact.unit)} · From time {fact.from_tick}
-                {fact.until_tick !== null && ' until time ' + fact.until_tick}
+                {linked(fact.entry_id, fact.declared_interval.from_tick)} · {definitions.get(fact.field)?.label ?? fact.field}
+                {fact.qualifier_id && <> · {linked(fact.qualifier_id, fact.declared_interval.from_tick)}</>}
+                {' · '}{displayValue(fact.field, fact.value, fact.declared_interval.from_tick, fact.unit)} · {assertionIntervalText(fact)}
               </li>)}
             </ul>
           </section>
@@ -293,11 +307,15 @@ export function WikiTimeline({
               {change.qualifier_id && <> · {linked(change.qualifier_id, time)}</>}
               {' · '}{displayValue(change.field, change.previous_value, time, change.previous_unit)}
               {' → '}{displayValue(change.field, change.value, time, change.unit)}
+              {change.intent === 'canonical_history' && <small> · Canonical history declaration</small>}
             </li>
           ))}</ul>
         </section>}
+        <EventRuleDiscovery key={event.rule_discovery?.run ? `${event.rule_discovery.run.id}:${event.rule_discovery.run.checked}:${event.rule_discovery.run.complete}` : event.id} worldId={worldId} event={event} entries={entries}
+          onReview={onRuleReview && (candidate => onRuleReview(event, candidate))} />
         {event.citation_id && <p className="wiki-event-source">Source article {linked(event.citation_id, null)}</p>}
         {event.source && <p className="muted wiki-event-source">Source: {event.source}</p>}
+        {!group && event.id === currentEvent && historyPanel?.(event)}
         {eventReports && <section className="wiki-event-effects" aria-label="Character reports">
           <h5>Character reports</h5>
           <EventReportList reports={eventReports} linked={(id) => linked(id, null)}
@@ -318,7 +336,7 @@ export function WikiTimeline({
       </div>
       {!enclosing && events.length > 0 && <div className="wiki-timeline-filters">
         <label className="field">Filter by involvement<select value={person} onChange={(event) => setPerson(event.target.value)}>
-          <option value="">All performers and participants</option>{entries.filter(canPerformEvent).map((entry) => (
+          <option value="">Any involvement</option>{entries.filter(canPerformEvent).map((entry) => (
             <option key={entry.id} value={entry.id}>{entry.name}</option>
           ))}
         </select></label>
@@ -334,6 +352,12 @@ export function WikiTimeline({
             ))}
           </select></label>
         )}
+        {events.some((event) => event.significance) && <label className="field">Filter by significance
+          <select value={significance} onChange={(event) => setSignificance(event.target.value as EventSignificance | '')}>
+            <option value="">All events</option>
+            {Object.entries(eventSignificances).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>}
         {onEventTimeChange && <label className="field">Filter events by time
           <input type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1}
             value={eventTime} onChange={(event) => onEventTimeChange(event.target.value)} />
@@ -341,6 +365,9 @@ export function WikiTimeline({
       </div>}
       {events.length === 0 && <p className="muted">No events recorded in this view.</p>}
       {displayMode === 'outline' ? visibleRows.map(({ event, depth }) => card(event, depth)) : <>
+        {classifiedGroups.length > 0 && <section className="wiki-time-group" aria-label="Event groups">
+          <h3>Event groups</h3>{classifiedGroups.map((event) => card(event))}
+        </section>}
         {[...byTime].map(([time, group]) => (
         <section key={time} className="wiki-time-group" aria-label={'Time ' + time}>
           <h3>Time {time}</h3>
@@ -354,7 +381,8 @@ export function WikiTimeline({
           <h3>Unknown dates</h3>{undated.map((event) => card(event))}
         </section>}
       </>}
-      {events.length > 0 && (displayMode === 'chronology' ? !byTime.size && !approximate.length && !undated.length : !visibleRows.length)
+      {events.length > 0 && (displayMode === 'chronology'
+        ? !byTime.size && !approximate.length && !undated.length && !classifiedGroups.length : !visibleRows.length)
         && <p className="muted">No events match this view.</p>}
     </section>
   )

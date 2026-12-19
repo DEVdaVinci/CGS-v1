@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { type ActorStart, type Audience, type Draft, type DraftSource, type Edit, type InitialObservation, type StartState, type WorkspaceRecovery, ranks } from './draft-api'
+import { type ActorStart, type Audience, type Draft, type Edit, type InitialObservation, type StartState, type WorkspaceRecovery, ranks } from './draft-api'
 import { type Choice, Choices, NumberField, Pick, RecordRows, ScenarioIssues, WorkspaceActions, entryChoices, factChoices, ruleChoices, sameValue, textValue, titleChoices, values } from './scenario-fields'
 
 const stats = [
@@ -57,26 +57,26 @@ function actorFromForm(data: FormData): ActorStart {
 export function DraftStart({ draft, recovery, editable, disabled, onBusy, onSave }: {
   draft: Draft; editable: boolean; disabled: boolean; onBusy: (busy: boolean) => void
   recovery?: WorkspaceRecovery
-  onSave: (edits: Edit[], baseline: DraftSource) => void
+  onSave: (edits: Edit[], base: Draft) => void
 }) {
-  const [base, setBase] = useState(recovery?.base ?? draft.source)
-  const [start, setStart] = useState((recovery?.source ?? base).start)
+  const [base, setBase] = useState(recovery?.base ?? draft)
+  const [start, setStart] = useState((recovery?.source ?? base.source).start)
   const [panel, setPanel] = useState<Panel | null>(null)
   const activePanel = useRef<HTMLElement>(null)
-  const edits: Edit[] = sameValue(base.start, start) ? [] : [{ op: 'set', pointer: '/start', value: start }]
+  const edits: Edit[] = sameValue(base.source.start, start) ? [] : [{ op: 'set', pointer: '/start', value: start }]
   const busy = Boolean(panel) || edits.length > 0
   useEffect(() => { onBusy(busy) }, [busy, onBusy])
   useEffect(() => { if (panel) activePanel.current?.focus() }, [panel])
 
-  const points = titleChoices(Object.values(draft.source.layout?.points ?? {}).map(({ id, label }) => ({ value: id, label })))
-  const actors = entryChoices(draft.source, 'actor')
+  const points = titleChoices(Object.values(base.source.layout?.points ?? {}).map(({ id, label }) => ({ value: id, label })))
+  const actors = entryChoices(base.source, 'actor')
   const positioned = actors.filter(({ value }) => start?.actors[value])
   const availableActors = actors.filter(({ value }) => !start?.actors[value])
   const audiences = [{ value: 'party', label: 'Party' }, ...positioned.map(({ value, label }) => ({ value: 'actor:' + value, label }))]
-  const items = entryChoices(draft.source, 'item')
-  const knownFacts = factChoices(draft.source.facts)
-  const progressRules = ruleChoices(draft.source.rules, 'progress')
-  const rules = ruleChoices(draft.source.rules).filter(({ value }) => draft.source.rules[value].template !== 'progress')
+  const items = entryChoices(base.source, 'item')
+  const knownFacts = factChoices(base.source.facts)
+  const progressRules = ruleChoices(base.source.rules, 'progress')
+  const rules = ruleChoices(base.source.rules).filter(({ value }) => base.source.rules[value].template !== 'progress')
   const labelOf = (options: Choice[], id: string) => options.find(({ value }) => value === id)?.label ?? 'Unavailable'
   const ready = Boolean(start?.controlled_player_id && start?.sentry_id && start?.progress_rule_id)
   const locked = disabled || !editable
@@ -115,7 +115,7 @@ export function DraftStart({ draft, recovery, editable, disabled, onBusy, onSave
   return (
     <div className="scenario-workspace">
       {editable && start && <WorkspaceActions caption="Save starting state" edits={edits} disabled={disabled || Boolean(panel)} ready={ready}
-        onSave={() => onSave(edits, base)} onDiscard={() => { setBase(draft.source); setStart(draft.source.start) }} />}
+        onSave={() => onSave(edits, base)} onDiscard={() => { setBase(draft); setStart(draft.source.start) }} />}
       <div className="scenario-columns">
         <div className="scenario-stack">
           <section className="draft-sheet" aria-label="Encounter setup">

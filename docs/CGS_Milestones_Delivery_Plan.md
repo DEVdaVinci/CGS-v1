@@ -2,9 +2,13 @@
 
 [Read the quick reference](CGS_Milestones_Quick_Reference.md)
 
-**Current position** — The working foundation and W1 workspace include saved article sections and maps, character variants, dated relationship and physical records, goal plans, scoped causal accounts, lifecycle precision and observed history. W1 remains open for the other authored data, time, space, evidence and field-level checks in the inventory. The complete Wiki, the event engine, and the first playable tabletop release have their own finish lines. [Verified and remaining work](CGS_Wiki_Current_Coverage.md)
+**Current position** — W1 Core worldbuilding is complete. The workspace includes saved maps and articles, dated fields and relationships, structured goals and actor knowledge, and findings linked to named evidence. W2 Actions, powers and rule checking is next. [Final W1 acceptance](CGS_W1_Core_Worldbuilding.md#w1-final-acceptance-result) · [Verified and remaining work](CGS_Wiki_Current_Coverage.md)
 
-Before the next Wiki sprint, apply the [UI-first direction](CGS_Wiki_Reference_Design.md#design-authority) to the visible deliverable and reconcile it with the open W1 checks. The [approval rules](../AGENTS.md#user-instructions-and-approval) govern any proposed change to the owner's requested sequence, scope or design.
+Before the next Wiki sprint, apply the [UI-first direction](CGS_Wiki_Reference_Design.md#design-authority) to the visible deliverable and tie it to the W2 checks. The [approval rules](../AGENTS.md#user-instructions-and-approval) govern any proposed change to the owner's requested sequence, scope or design.
+
+At W2 design, review the [Solo Leveling structural audit](CGS_Wiki_Series_Benchmark.md#structural-audit-and-revision-plan). It identifies open cases for known facts and effects with incomplete dates, and gives concrete reader and author checks for W3 and W5.
+
+The [bounded light novel check](CGS_Wiki_Series_Benchmark.md#light-novel-storage-and-media-readiness-check) adds verified gaps for event-relative state and learning, typed objectives and progress, and work-specific provenance and depiction. Use the findings in the existing W2 rule input, W3 authoring, W4 extraction, and W5 downstream read checkpoints. The anime sample has a separate evidence scope.
 
 Use the [full-stack delivery table](CGS_Wiki_Reference_Design.md#delivery-order-and-proof) for the UI, Django and PostgreSQL work in each Wiki pass. Keep the [source trace and decisions](CGS_Wiki_Reference_Design.md#source-trace-and-design-decisions) current for each delivered or deferred type, field, relationship and reference behavior.
 
@@ -46,7 +50,7 @@ Author-facing revision browsing, branching, and restoration are scheduled after 
 
 The [W1 implementation plan](CGS_W1_Core_Worldbuilding.md) contains the record and browser contracts, build order, and verification cases for this milestone. The [Lucidchart field trace](CGS_Wiki_Field_Trace.md) records each named source field, its prior coverage, and the reason for the representation or schedule.
 
-**Status and finish line** — Partial. The core follow-up verified saved unit meaning, ordered plans, declarations, dated waypoints and statement corrections. The remaining acceptance checks include field-level character, relationship, cognition, and evidence coverage against the general-purpose world model. [Verified follow-up](CGS_W1_Core_Worldbuilding.md#verification-of-the-core-follow-up) · [Current audit](CGS_Wiki_Current_Coverage.md#current-assessment)
+**Status and finish line** — Complete. The final acceptance covers source-backed W1 authoring, spatial and temporal relationships, evidence and actor knowledge, the workspace and image map starter, and fresh and migrated data. [Evidence by check](CGS_W1_Core_Worldbuilding.md#w1-acceptance-evidence-by-check) · [Final run](CGS_W1_Core_Worldbuilding.md#w1-final-acceptance-result)
 
 **What you will see in the browser**
 
@@ -60,7 +64,7 @@ The [W1 implementation plan](CGS_W1_Core_Worldbuilding.md) contains the record a
 
 **Design commitments** — Subjects keep stable IDs. Use typed quantities where rules or consumers need values and searchable references where they need identities. Keep explanatory prose alongside those records. Shared relationship definitions specify endpoint types, direction, cardinality, time, and visibility. Physical whereabouts, place containment, connectivity, residence, and a witness's last sighting answer different questions. A correction revises the current authored account. A dated transition preserves the prior in-world state. Effective intervals include their start and exclude their end. Canon, claims, observations, and beliefs have distinct records so that an inaccurate report remains usable evidence without replacing canon.
 
-The original implementation passes established character records, places and timeline integration. The date and map pass delivered the first persisted image map. The [workspace revision](CGS_W1_Core_Worldbuilding.md#w1-workspace-revision-evidence) redesigned the world home, catalog and article pages and corrected the new-record date defaults and pin interaction identified in the earlier audit. Use the [revision batches](CGS_W1_Core_Worldbuilding.md#revision-batches-after-the-coverage-audit), W1 checks below and [workflow acceptance checklist](CGS_Wiki_Acceptance_Checklist.md) to verify the remaining core authoring and correctness across all three layers.
+The original implementation passes established character records, places and timeline integration. The date and map pass delivered the first persisted image map. The [workspace revision](CGS_W1_Core_Worldbuilding.md#w1-workspace-revision-evidence) redesigned the world home, catalog and article pages and corrected the new-record date defaults and pin interaction identified in the earlier audit. Use the [remaining W1 delivery plan](CGS_W1_Core_Worldbuilding.md#remaining-w1-delivery-plan), W1 checks below and [workflow acceptance checklist](CGS_Wiki_Acceptance_Checklist.md) to verify the remaining core authoring and correctness across all three layers.
 
 **Completion checks**
 
@@ -76,7 +80,9 @@ The original implementation passes established character records, places and tim
 
 ## W2 Actions, powers, and rule checking
 
-**Status and finish line** — Planned after W1. Completion is browser authoring and explainable validation of the Phase 1 action and rule catalog. P2 executes supported effects in play. Rich physical simulation and unconstrained automation remain later extensions.
+**28 November 2026 · ED-01 design review.** The owner selected independent rule discovery at event creation and Option C for reusable, authorable responses shared by abilities. The earlier W2 recommendations for opt-in association and a single power's target-specific response are superseded as design limits. The W2 release allocation is pending owner review. All five checks remain open. [ED-01 source decisions, review gates and proposed W2 proof](CGS_ED_01_Engineering_Design.md)
+
+**Status and finish line** — Ready for design after W1 acceptance. Completion is browser authoring and explainable validation of the Phase 1 action and rule catalog. P2 executes supported effects in play. Rich physical simulation and unconstrained automation remain later extensions.
 
 **First deliver the design, then implement it.** Specify action, ability, power, and related skill definitions, actors and targets, requirements, acquisition and progression, costs, activation, effects, exceptions, effective dates, and evidence. A learned ability, a recorded use, and the reusable definition stay independently traceable. Separate acquisition, retention, and use rules. Describe how authors compose typed predicates and effect operations in the browser. For the first supported toolbox include conditional eligibility, resource costs and quantities, bounded formulas, typed value or condition changes, changes to relationships or possessions, and movement between defined places. Specify units, target applicability, ordering, and expected errors. Record capabilities that need finer spatial or simulation semantics, with an example of what the initial toolbox can and cannot express.
 
@@ -133,6 +139,7 @@ The original implementation passes established character records, places and tim
 - **W5-03 · Installation and durability.** Start a fresh Compose app and complete a save and reload. Upgrade a copied existing database and compare representative record IDs, facts, links, and dates. Restore from backup and repeat an author workflow against restored data. Capture database and browser test results and the build identity.
 - **W5-04 · Downstream read.** Run a consumer check that reads a named event, its actors, place, linked before-and-after facts and evidence at the requested time. Match the Wiki view's IDs and values. Repeat as a restricted audience and compare what it can see. Show that a downstream consumer can use the authoritative records without recreating them in its own content store.
 - **W5-05 · Workload evidence.** Run the same article, search, and affected-rule edit checks on the reference worlds and a larger generated history. Record dataset size, timings, and any queue or failure behavior. All checks must return correct scoped results without lost writes or indefinitely pending work. Establish any release latency target against the intended environment before using it to judge the release. Report actual measurements with their conditions.
+- **W5-06 · Bounded series comparison.** Build and review the scoped encyclopedia in the [series benchmark](CGS_Wiki_Series_Benchmark.md). Check every inventoried in-scope fact and link against the underlying sources, and compare the completed CGS pages and navigation with the corresponding spoiler-filtered Fandom pages. Verify the cutoff across entry points. Use this case alongside the existing non-adventure walkthrough and preserve the original W1–W5 sequence.
 
 ## P2 Shared event and decision engine
 

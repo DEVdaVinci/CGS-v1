@@ -32,6 +32,12 @@ Use **Previous revision** to review an earlier snapshot. Use [Django admin](http
 
 The Compose setup is for local development. It builds the browser app, starts PostgreSQL, and applies migrations before starting Django. Run `docker compose ps -a` to check startup. Expect `api` to be running, `db` to be healthy, and `migrate` to have exited with code 0. Run `docker compose down` to stop the services and retain the database and uploaded-map volumes.
 
+### Starting an upgraded W2 installation
+
+Use the same Compose command from this directory. Keep the machine-local `compose.override.yaml`, its referenced credential files and the original `.env` with the installation. The override selects separate logins for migrations and the API. The worker shares the API's restricted role. A previous binary using the retired login cannot write newer Wiki history. Keep these files private and include them in protected recovery backups.
+
+After restarting, check that `rule-worker` is running and run `docker compose exec api python manage.py verify_history_runtime`. Expect the compatible role and zero retired sessions. If the override or credentials are missing, recover them before starting services. Using only the base Compose file would select the retired login. Existing worlds keep conservative checking until an author rebuilds their indexes from **Build → Definitions → Rule checking**.
+
 ## Alternative setup with native PostgreSQL 17
 
 Use these steps to run CGS directly on Windows. Install Python 3.14 and Node.js 24, then create a dedicated CGS database and a PostgreSQL login that owns it. To run Django's tests, give the development login permission to create databases. The database login belongs to PostgreSQL. You sign in to CGS with a Django account created in that database.
@@ -62,6 +68,8 @@ Run `createsuperuser` once for each fresh database. Open the same local CGS URL 
 Run the backend tests with `docker compose exec api python manage.py test`. Django uses a separate test database for this command.
 
 For the browser tests, use a disposable CGS instance with two ordinary Django test accounts named `e2e-owner` and `e2e-other` and a shared test password. With Chrome installed, run `npm.cmd --prefix frontend ci`, set `CGS_E2E_URL` to the instance URL and `CGS_E2E_PASSWORD` to the test password, then run `npm.cmd --prefix frontend run test:e2e`.
+
+Use the published Docker port for `CGS_E2E_URL` when it is reachable. For a fixture that needs a relay, set `CGS_E2E_URL` to its explicit loopback address (for example, `http://127.0.0.1:8076`) and `CGS_E2E_RELAY_SCRIPT` to the absolute path of the fixture's CommonJS relay script. The script must print `RELAY_PORT=<port>` once it starts listening and keep any helper processes tied to its stdio. Run the same test command to let Playwright own and stop the relay. Clear `CGS_E2E_RELAY_SCRIPT` when switching back to a published port.
 
 ## Exercise the API
 

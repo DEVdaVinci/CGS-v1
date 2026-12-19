@@ -33,6 +33,8 @@ An unchanged design delivered in a later pass has a named milestone, prerequisit
 | Brainstorm p. 2 beliefs, Wiki pp. 1–2 sources and the recovered Roadmap's scoped knowledge | Keep supporting Source links on claims, knowledge acquisition notes and privacy on observations, and optional confidence and additional observation links on beliefs. Preserve the stored primary citation and evidence on existing rows. | Authors can capture why they wrote a claim and how a character acquired a conflicting belief. The character can read their permitted observations after learning and follow the grounds of the belief. | Later consumers can distinguish editorial provenance, reported fact, author truth and uncertain actor belief. Scope protects private identities and evidence. Verify CORE-13 through CORE-16 and items 38 and 65–68. |
 | Brainstorm p. 2 roles, work and status, Wiki p. 2 titles and affiliations, and World Anvil role and source authoring | Add optional role categories, dated parent and issuer links, and a declared Status duration. Keep actor role, job, title, membership and status assignments independent. Sources gain date, creator and custody fields without changing their authoring dates. | Use specific Definitions and Sources creation controls. The author can follow definitions, date and take note of status duration while recording actual assignments, and reopen where a Source came from separately from what it describes. | The later rule system has explicit declarations and assignment intervals for general use. W3 retains full occupational and condition profiles and media workflows. Verify CORE-03/05/13 and items 26, 27 and 65. |
 | Wiki p. 1 Major and Minor events, Brainstorm p. 2 event context, and the owner's nested Timeline decisions | Record optional significance on any existing event kind in W1, separately from its parent association and source date. Preserve canonical effects and the existing event IDs. | Authors can choose and filter significance, see nested context or chronology, and reopen the same event from a dated article. | Later editorial and simulation consumers can interpret importance and chronology independently. Verify CORE-09 through CORE-14 and items 57–64. |
+| Wiki pp. 1–2 Place, Territory and Map, Brainstorm p. 2 physical description and World Anvil Geography and Settlement | Reuse `located_in` for the dated Place path, retain duplicate or competing assertions for author review, and expose ancestor territories as attributed geography. Add editable physical description and purpose. Fit measured plans at their exact ratio and show unknown route length explicitly. | History can open each enclosing place at the chosen date, link to separately authored territory and authority records, and read a scaled layout and its active connections. | Future geographic boundaries, simulation and media can consume the canonical Place and Territory independently. Verify CORE-05/07/08 and inventory items 11, 46, 49 and 51–52. |
+| Brainstorm p. 2 health or damage, part and functionality, Wiki p. 2 people and organisms, and World Anvil Condition articles | Preserve independent dated measures and existing descriptions. Link a particular actor's health record to its optional Body part and capture its own course, severity and evidence. Use the established dated write path. | Authors can follow two separately sourced, simultaneous conditions on one actor or part and see which changed at an event. | The same records supply measured inputs and precise effect history. W3 CAT-02 adds reusable condition profiles and W2/P2 provide rules and execution. Verify inventory item 15 and CORE-05/16. |
 | Brainstorm p. 2, Character Instance Version and owner clarification | Create a variant as a separate actor and store an optional, same-world source actor association on the identity, W1. | The author can follow the link from the variant or source article without selecting a date. Corrections keep the same links from events and evidence. | A chronology or work can select the precise actor. Stable source association and dated state have separate reads. Prove the independent IDs, protected knowledge view and saved event lookup in CORE-01 and CORE-14. |
 | Lucidchart major and minor events, owner feedback on arbitrary levels | Use repeatable event grouping with typed leaf occurrences or actions, W1, with chronology and filters in W3. | An author can organize a short errand or a complex event without choosing fixed depth labels. The editor and validator must handle reparenting and cycles. | One hierarchy can serve history and editorial reuse with independent dates. Verify overlap, depth, performer roles and venue in CORE-10, CORE-11 and TIME-01. |
 | Lucidchart vehicle subtype and World Anvil Vehicle template | In W1 use the existing Item identity with an explicit Vehicle classification and named form. In W3 attach a typed vehicle profile to that identity and expand authored components, crew, cargo and capacity. | Makes saved vehicles discoverable early and preserves their prior IDs and classifications. The early form has only its supported fields. | A ferry can share item and transport capabilities and link navigable parts. Upgrade unambiguous rows, retain ambiguous dated assertions for review, and verify stable links and full fields in NAV-04 and CAT-05. W2 checks limits and P2 applies supported behavior. |
@@ -117,6 +119,59 @@ These families summarize the proposed release scope. The [acceptance checklist](
 - **Storage and development.** Start in the existing repository and local Docker Compose setup. Store uploaded binary assets on a persistent volume with metadata and identity in PostgreSQL. Keep storage behind a common interface for future hosting when needed. Browser workflow tests, API tests, and non-destructive migration rehearsals are required for product increments. Model-assisted authoring arrives through an optional local or hosted provider adapter in W4. Manual authoring and validation use the same API.
 
 ## Delivery order and proof
+
+### December W2 authoring integrity design
+
+The author enters from either world home or follows an existing article or
+Timeline link. Use the current CGS sidebar, typography, colors, and
+Read/Build modes. Retain the selected world, date, and origin on a return
+from editing. The design authority is the owner's Wiki pages 1 and 2 for
+Overview, Timeline, Places and Maps, CGS page 2 for Who, Where, and the
+event's effects, and Brainstorm page 2 for the relationship between
+Timeline occurrences and rules. The saved participant role, event venue,
+rule evaluation, and editorial prose remain distinct. [Wiki](https://lucid.app/lucidchart/ad4d3ae5-aac3-48a5-b37e-797dac43c216/edit) · [CGS event design](https://lucid.app/lucidchart/ae7b3ae5-2b64-4cf0-b357-1eb155efddbf/edit) · [CGS 2.0 Brainstorm](https://lucid.app/lucidchart/25b21ff5-3b0f-4b84-9502-3824401bdc43/edit)
+
+| Browser start | Visible behavior to verify | Service and stored evidence |
+| --- | --- | --- |
+| Timeline → saved event → Edit details, or participant article → related event | The audited narrow editor displayed a roster and one subject control per association. The corrected editor shows each saved binding as a distinct row with every role, bound article, rule revision and explicit removal or edit. Keep alternatives and formerly reviewed choices accessible in History. An edit to unrelated prose leaves all bindings intact. | Update explicit associations through the authorized event change service. Preserve the same association ID for an edit, its historical review revisions, and both rosters when two separately valid applications match. Reopen Timeline, participant, rule and source independently. E01, CORE-11, W2-07. |
+| Definitions or owning article → Edit declaration | Show every date bound as an editable term with its inclusivity, identity and source. Show the actual difference before confirming structural edits. Keyboard access follows display order. A no-op neither drops terms nor replaces hidden values with the first control's value. | Persist the complete typed definition in the same revision family. Keep the predecessor unchanged. Compare term arrays, units, source IDs and dependent results before, at and after each boundary. E02, RULE-02 through RULE-04. |
+| Maps or global New entry → create blank map or upload image | Both create the same Map article kind. Rejected strict creation explains its finding and leaves the staged image available for a deliberate retry. A saved map begins with its map and linked places, then reading and authoring tools. In the audited reopened map, several empty rule panels appeared before the map. Preserve the existing pin list and keyboard path. | Both commands pass through the same scoped discovery and policy admission before publishing Map and image linkage. A failed write publishes neither a Map entry nor an image attachment. Reopen exact bytes, map, pins, linked Place, and results. E03, MAP-01 and MAP-04. |
+| Rule, article, Timeline or catalog → search or History | A current modifier remains visible as its history grows. A missing record gets the ordinary unavailable page even in a blank world. A name that cannot be read gets an inline correction prompt with focus retained. Existing ambiguous names stay individually reachable by stable ID. | Separate current projections from historical paging and keep the world and authorization scope in every cursor. Validate visible names while preserving meaningful language-specific joiners and existing IDs. Verify first and later pages, count, and untouched history. E11, E15, F01a. |
+
+Use World Anvil's direct creation and focused templates for the authoring
+entry points and Fandom's linked hierarchy and concise article summary
+for the reader. Use CGS's explicit save and recoverable drafts. At phone
+width, keep the origin and heading above the editor, stack binding or
+term controls in their existing CGS card treatment, and return keyboard
+focus to the initiating link after cancellation. Qualification needs
+the exact saved tuples and terms, the actual screens at phone and
+desktop widths, and Django, PostgreSQL and media readback. Expanded map
+layers, reusable public layouts, and editorial revision comparison
+continue under their existing allocations. [World Anvil creation](https://www.worldanvil.com/learn/article-guides/create-article) · [World Anvil templates](https://www.worldanvil.com/learn/article-guides/article-templates) · [Fandom navigation](https://community.fandom.com/wiki/Help:Navigation) · [Fandom infoboxes](https://community.fandom.com/wiki/Help:Infoboxes)
+
+The [direct-access pass](CGS_W1_Core_Worldbuilding.md#direct-access-from-home-catalogs-and-articles) restores clear entry points for functionality already available within W1. World tools and authorized creation links start from either home. Article navigation opens the matching history section and requests a date only when that read requires one. Catalog type filters use the records already authorized for that view. This adds browser access to the existing save, permission, and history contracts. It gives later catalog and evidence features a consistent entry point without changing any source field, date, or relationship. Verify NAV-01/02/03/06/07/08/09 and the applicable CORE-07/08 flows.
+
+For R01, the Worlds library and Wiki search compare canonical Unicode and
+spacing while retaining the authored display text. Equivalent world titles
+show each authorized world's role and stable ID. The Worlds library keeps
+the last query and returns focus to the selected world when it is available.
+A Wiki result opens the article with the selected date and provides a direct
+return to the query. Empty results explain which terms are supported. A
+recorded citation appears alongside the compact fact value and its time
+scope. The author can follow the source through the existing article path.
+Check both home entry points, keyboard search and return, narrow layout and
+scoped result readback. The existing CGS treatment follows the article and
+navigation references cited above.
+
+For E18, an acquisition finding opens Review repairs. The author can set an
+explicit value, protect an existing rating and select additional compliance
+goals. Each option shows the proposed edits, relevant conditions, linked
+historical evidence and any incomplete search. A recursive path that returns
+to a selected issue stops at that issue. The save rechecks the acquisition
+and the affected mandatory feasibility conditions against current facts.
+After an explicitly flagged save the article retains links to the original
+and successor findings.
+
 
 ### W1 workspace revision
 

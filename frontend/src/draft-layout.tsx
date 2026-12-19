@@ -175,24 +175,24 @@ const boundFields = [
 export function DraftLayout({ draft, recovery, editable, disabled, onBusy, onSave }: {
   draft: Draft; editable: boolean; disabled: boolean; onBusy: (busy: boolean) => void
   recovery?: WorkspaceRecovery
-  onSave: (edits: Edit[], baseline: DraftSource) => void
+  onSave: (edits: Edit[], base: Draft) => void
 }) {
-  const [base, setBase] = useState(recovery?.base ?? draft.source)
-  const startingSource = recovery?.source ?? base
+  const [base, setBase] = useState(recovery?.base ?? draft)
+  const startingSource = recovery?.source ?? base.source
   const [layout, setLayout] = useState(startingSource.layout)
   const [rooms, setRooms] = useState(() => roomBounds(startingSource))
   const [facts, setFacts] = useState(startingSource.facts)
   const [panel, setPanel] = useState<Panel | null>(null)
   const activePanel = useRef<HTMLElement>(null)
-  const edits = recordEdits('/facts', base.facts, facts)
+  const edits = recordEdits('/facts', base.source.facts, facts)
   for (const [id, bounds] of Object.entries(rooms)) {
-    const prior = base.entities[id]?.bounds
+    const prior = base.source.entities[id]?.bounds
     if (!sameValue(prior, bounds)) {
       const pointer = '/entities/' + id + '/bounds'
       edits.push(bounds ? { op: prior ? 'set' : 'add', pointer, value: bounds } : { op: 'remove', pointer })
     }
   }
-  if (!sameValue(base.layout, layout)) edits.push({ op: 'set', pointer: '/layout', value: layout })
+  if (!sameValue(base.source.layout, layout)) edits.push({ op: 'set', pointer: '/layout', value: layout })
   const busy = Boolean(panel) || edits.length > 0
   useEffect(() => {
     onBusy(busy)
@@ -200,20 +200,20 @@ export function DraftLayout({ draft, recovery, editable, disabled, onBusy, onSav
   useEffect(() => { if (panel) activePanel.current?.focus() }, [panel])
 
   const points = layout?.points ?? {}, edges = layout?.edges ?? {}
-  const places = entryChoices(draft.source, 'place')
+  const places = entryChoices(base.source, 'place')
   const pointOptions = titleChoices(Object.values(points).map((point) => ({ value: point.id, label: point.label })))
   const edgeName = (edge: LayoutEdge) => (points[edge.from_point_id]?.label ?? 'Missing point') + ' ↔ ' + (points[edge.to_point_id]?.label ?? 'Missing point')
   const knownFacts = factChoices(facts)
-  const entryOptions = entryChoices(draft.source)
+  const entryOptions = entryChoices(base.source)
   const references = titleChoices([
     ...entryOptions, ...pointOptions.map((point) => ({ ...point, label: 'Point · ' + point.label })),
     ...Object.values(edges).map((edge) => ({ value: edge.id, label: 'Path · ' + edgeName(edge) })),
-    ...Object.values(draft.source.links).map(({ id, kind, from_id, to_id }) => ({
+    ...Object.values(base.source.links).map(({ id, kind, from_id, to_id }) => ({
       value: id,
-      label: 'Link · ' + (draft.source.entities[from_id]?.name ?? 'Entry') + ' ' + kind.replaceAll('_', ' ') +
-        ' ' + (draft.source.entities[to_id]?.name ?? 'Entry'),
+      label: 'Link · ' + (base.source.entities[from_id]?.name ?? 'Entry') + ' ' + kind.replaceAll('_', ' ') +
+        ' ' + (base.source.entities[to_id]?.name ?? 'Entry'),
     })),
-    ...ruleChoices(draft.source.rules).map((rule) => ({ ...rule, label: 'Rule · ' + rule.label })),
+    ...ruleChoices(base.source.rules).map((rule) => ({ ...rule, label: 'Rule · ' + rule.label })),
     ...knownFacts,
   ])
   const annotation = (choices: Choice[], id: string) => choices.find((choice) => choice.value === id)?.label ?? 'Unavailable'
@@ -277,7 +277,7 @@ export function DraftLayout({ draft, recovery, editable, disabled, onBusy, onSav
     <div className="scenario-workspace">
       {editable && <WorkspaceActions caption="Save layout and facts" edits={edits} disabled={disabled || Boolean(panel)}
         onSave={() => onSave(edits, base)} onDiscard={() => {
-          setBase(draft.source)
+          setBase(draft)
           setRooms(roomBounds(draft.source))
           setLayout(draft.source.layout)
           setFacts(draft.source.facts)
