@@ -66,9 +66,16 @@ from cgs.authoring.analysis import claim_run, process_run
 from cgs.authoring.models import AuthoringRun
 from cgs.authoring.test_workflow import AuthoringWorkflowTests
 with patch('cgs.authoring.analysis.provider.access_token',return_value='synthetic'), patch('cgs.authoring.analysis.provider.infer',side_effect=AuthoringWorkflowTests.synthetic_model):
-    for i in range(4):
-        process_run(*claim_run())
-event = AuthoringRun.objects.get(session__title='${sessionName}').proposals.get(kind='event')
+    for i in range(20):
+        run = AuthoringRun.objects.get(session__title='${sessionName}')
+        if run.state != 'queued':
+            break
+        claimed = claim_run()
+        assert claimed, 'The synthetic run could not be claimed.'
+        process_run(*claimed)
+run = AuthoringRun.objects.get(session__title='${sessionName}')
+assert run.state == 'complete', f'Synthetic analysis ended in {run.state}, {run.error_code}.'
+event = run.proposals.get(kind='event')
 event.payload['attributes'] = [{'field':'Visit occurs','value_kind':'boolean','value':False,'unit':'','polarity':'denied','commitment':'asserted','holder':'','qualifier':'','time':event.payload['time']}]
 event.save(update_fields=['payload'])
 `)
@@ -162,9 +169,26 @@ for i in range(1, 25):
     proposal(f'Marker {i:02d}', 'person', f'Marker {i:02d} is present.', polarity=i == 2)
 proposal('Visit scene', 'scene', 'A scene depicts the visit.', group='visit', links=[{'relation':'depicts','target':str(event.record_id),'role':'','qualifier':''}], dependencies=[str(event.record_id)])
 run.regions.update(completed_at=timezone.now())
+first_extract = run.regions.filter(stage='extract').order_by('ordinal').first()
+window_end = len(source_text) // 3
+first_extract.end = window_end
+first_extract.usage = {'total_tokens':450, 'input_tokens':350, 'output_tokens':100, 'provider_attempts':4, 'cached_input_tokens':120, 'cached_input_tokens_reported':1}
+first_extract.save(update_fields=['end','usage'])
+next_ordinal = run.regions.order_by('-ordinal').first().ordinal + 1
+second_extract = run.regions.create(stage='extract', ordinal=next_ordinal, source=source, start=window_end, end=window_end * 2, completed_at=timezone.now())
+third_extract = run.regions.create(stage='extract', ordinal=next_ordinal + 1, source=source, start=window_end * 2, end=len(source_text), completed_at=timezone.now())
 run.state = 'complete'
 run.report['coverage_status'] = 'reported_checked'
 run.report['unresolved'] = ['The visit duration is unspecified.']
+run.report['audit_scope'] = [
+    {'extract_ordinal':first_extract.ordinal, 'audit':'selected', 'reasons':['partial_coverage']},
+    {'extract_ordinal':second_extract.ordinal, 'audit':'reused', 'reasons':['distributed_source_sample']},
+    {'extract_ordinal':third_extract.ordinal, 'audit':'not_selected', 'reasons':[]},
+]
+run.report['scope_history'] = [
+    {'mode':'full', 'reason':'initial_or_broader_mapping', 'selected':28, 'total':28, 'affected_targets':0},
+    {'mode':'incremental', 'reason':'localized_new_or_challenged_evidence', 'selected':4, 'total':28, 'affected_targets':2},
+]
 def feedback(trigger, resolution, action=None, question=''):
     entry = {'route':'P3→P1', 'trigger':trigger, 'resolution':resolution, 'requires_recheck':action == 'source_reread'}
     if action:
@@ -179,6 +203,8 @@ run.report['feedback'] = [
     feedback('Legacy reference', 'Matched the prior spelling.'),
 ]
 run.report['feedback_requested'] = [feedback('Original wording', 'Inspect first passage.', 'source_reread', 'Does the first passage name Jo?')]
+run.report['previous_candidate_feedback'] = [feedback('Prior placement', 'The earlier interpretation retained a separate placement.', 'context_review')]
+run.report['remaining_context_requests'] = [{'reading_ids':['prior-reading-one','prior-reading-two'], 'reason':'The earlier relationship needs additional grounded context.'}]
 run.save(update_fields=['state','report'])
 `)
   await page.goto('/authoring/')
@@ -192,8 +218,20 @@ run.save(update_fields=['state','report'])
   const navigation = page.getByRole('navigation', { name: 'Proposal pages (top)' })
   const status = page.locator('#authoring-review-results')
   await expect(status).toHaveText('Showing 1–12 of 26 matching proposals')
+  await expect(page.getByText('450 recorded tokens · 4 recorded provider calls · 120 reported cached input tokens')).toBeVisible()
+  await expect(page.getByText(/reported reasoning tokens/)).toHaveCount(0)
+  await expect(page.getByText('Independent audit scope · 1 selected · 1 reused · 1 not selected.', { exact: false })).toBeVisible()
   await expect(page.getByText('Source extent reviewed; unresolved questions or source limitations remain.')).toBeVisible()
   await page.getByText('Coverage and interpretation checks', { exact: true }).click()
+  await expect(page.getByText('Full mapping · 28 of 28 readings selected', { exact: false })).toBeVisible()
+  await expect(page.getByText('Incremental mapping · 4 of 28 readings selected · 2 earlier candidates affected', { exact: false })).toBeVisible()
+  await page.getByText('Independent audit windows', { exact: true }).click()
+  await expect(page.getByText('selected · partial coverage', { exact: false })).toBeVisible()
+  await expect(page.getByText('reused · distributed source sample', { exact: false })).toBeVisible()
+  await expect(page.getByText('The earlier relationship needs additional grounded context. · 2 referenced readings')).toBeVisible()
+  await expect(page.getByText('prior-reading-one', { exact: false })).toHaveCount(0)
+  await page.getByText('Prior candidate feedback', { exact: true }).click()
+  await expect(page.getByText('Prior placement — The earlier interpretation retained a separate placement. · Context review', { exact: false })).toBeVisible()
   await expect(page.getByText('The visit duration is unspecified.')).toBeVisible()
   await expect(page.getByText('Visit reference — Linked to the event. · Resolved during interpretation', { exact: false })).toBeVisible()
   await expect(page.getByText('Rendition comparison — Compare the two mentions. · Context review', { exact: false })).toBeVisible()

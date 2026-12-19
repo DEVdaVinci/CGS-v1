@@ -107,8 +107,23 @@ INTERMEDIATE = obj({
 })
 SYNTHESIS_V4 = obj({**SYNTHESIS["properties"], "feedback": array(FEEDBACK_V4, 1500)})
 PARTITION_SYNTHESIS_V4 = obj({**PARTITION_SYNTHESIS["properties"], "feedback": array(FEEDBACK_V4, 1500)})
+REVISION = obj({"target": string(80), "kind": {"enum": KINDS}, "reading_ids": SYNTH_FIELDS["reading_ids"],
+                "evidence_ids": SYNTH_FIELDS["evidence_ids"], "reason": string(1200),
+                "changes": obj({**{key: value for key, value in CONTENT.items() if key != "kind"},
+                                "requires": SYNTH_FIELDS["requires"]}, required=[])},
+               required=["target", "kind", "reading_ids", "reason", "changes"])
+CONTEXT_REQUEST = obj({"reading_ids": array(string(80), 40), "origin_reading_ids": array(string(80), 40),
+                       "workspace_ids": array(string(80), 40), "reason": string(1200)},
+                      required=["reading_ids", "reason"])
+PARTITION_SYNTHESIS_V5 = obj({**PARTITION_SYNTHESIS_V4["properties"], "revisions": array(REVISION, 1000),
+                              "context_requests": array(CONTEXT_REQUEST, 40)},
+                             required=[*PARTITION_SYNTHESIS_V4["required"], "revisions"])
 RECONCILIATION_V4 = obj({**RECONCILIATION_FIELDS, "feedback": array(FEEDBACK_V4, 300)},
                         required=RECONCILIATION["required"])
+RECONCILIATION_V5 = obj({**RECONCILIATION_V4["properties"], "resynthesis_required": {"type": "boolean"},
+                         "resynthesis_reason": string(1500, empty=True),
+                         "context_requests": array(CONTEXT_REQUEST, 100)},
+                        required=[*RECONCILIATION_V4["required"], "resynthesis_required", "resynthesis_reason"])
 INTERMEDIATE_V4 = obj({**INTERMEDIATE["properties"], "feedback": array(FEEDBACK_V4, 300)})
 RECORD_CONTENT = obj({k: v for k, v in CONTENT.items() if k != "kind"},
                      required=[k for k in CONTENT if k not in ("kind", "basis", "confidence", "attributes")])
@@ -295,7 +310,7 @@ def grounded_region(region, output, *, recover_invalid_quotes=False):
         notices = []
         count = rejected.get(reading["key"], 0)
         if count:
-            notices.append(f"Source recheck omitted {count} unverified quotation(s). Only the retained locators are verified; "
+            notices.append(f"Source reading omitted {count} unverified quotation(s). Only the retained locators are verified; "
                            "details dependent on omitted evidence remain unresolved.")
             if reading["confidence"] == "strong":
                 reading["confidence"] = "mixed"
@@ -304,7 +319,7 @@ def grounded_region(region, output, *, recover_invalid_quotes=False):
         if missing_links:
             removed_links += missing_links
             reading["links"] = links
-            notices.append(f"Source recheck omitted {missing_links} link(s) to readings that had no verified locator. "
+            notices.append(f"Source reading omitted {missing_links} link(s) to readings that had no verified locator. "
                            "Those relationships remain unresolved.")
         if notices:
             reading["qualifiers"] = recovery_notice(reading["qualifiers"], " ".join(notices), CONTENT["qualifiers"])
@@ -314,13 +329,13 @@ def grounded_region(region, output, *, recover_invalid_quotes=False):
     result["quote_recovery"] = recovery
     result["coverage"] = "partial"
     result["limits"] = recovery_notice(result["limits"],
-        f"Source recheck could not verify {recovery['rejected_quotes']} requested quotation(s) across "
+        f"Source reading could not verify {recovery['rejected_quotes']} requested quotation(s) across "
         f"{recovery['affected_readings']} reading(s). {recovery['omitted_readings']} reading(s) and "
         f"{removed_links} link(s) to omitted readings were excluded. All retained evidence has verified original locators.",
         EXTRACT["properties"]["limits"])
     result["unresolved"] = recovery_notice(result["unresolved"],
         "The omitted quotations and details or relationships dependent on them remain unresolved. "
-        "Only individually verified evidence was retained in this partial recheck.", EXTRACT["properties"]["unresolved"])
+        "Only individually verified evidence was retained in this partial reading.", EXTRACT["properties"]["unresolved"])
     return result
 
 
@@ -550,27 +565,34 @@ def grounded_synthesis(run, output, readings, existing, catalog=()):
 
 
 def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, previous=(), existing=(), catalog=(),
-                        allow_augmentations=False):
+                        allow_augmentations=False, allow_revisions=False):
     """Namespace proposal identities while keeping earlier globally exposed keys."""
-    validate(PARTITION_SYNTHESIS if allow_augmentations else SYNTHESIS, value)
+    validate(PARTITION_SYNTHESIS_V5 if allow_revisions else PARTITION_SYNTHESIS if allow_augmentations else SYNTHESIS, value)
     def scoped_key(key):
         combined = f"{ordinal}:{key}"
-        return combined if len(combined) <= 80 else f"{ordinal}:{sha256(key.encode()).hexdigest()}"
+        return combined if len(combined) <= 80 else f"{ordinal}:{sha256(key.encode()).hexdigest()[:79-len(str(ordinal))]}"
 
     key_map = {record["key"]: scoped_key(record["key"]) for record in value["records"]}
     if len(key_map) != len(value["records"]) or len(set(key_map.values())) != len(key_map):
         raise ContractError("invalid_partition_identity")
     prior_keys = {r["key"] for part in previous for r in part["records"]}
     augmentations = value.get("augmentations", [])
+    revisions = value.get("revisions", [])
+    if len({r["target"] for r in revisions}) != len(revisions) or {r["target"] for r in revisions} & {a["target"] for a in augmentations}:
+        raise ContractError("invalid_partition_revision_target")
     if allow_augmentations and set(key_map) & prior_keys:
         raise ContractError("invalid_partition_identity")
-    if augmentations and readings is None:
+    if (augmentations or revisions) and readings is None:
         raise ContractError("invalid_partition_reading")
     if readings is not None:
         reading_map = {r["key"]: {e["id"] for e in r["evidence"]} for r in readings}
         allowed_feedback = set(all_reading_ids) if all_reading_ids is not None else reading_map.keys()
         if any(set(item["reading_ids"]) - allowed_feedback for item in value["feedback"]):
             raise ContractError("invalid_feedback_reference")
+        if any((not item["reading_ids"] and not item.get("workspace_ids")) or
+               set(item["reading_ids"]) - allowed_feedback or set(item.get("origin_reading_ids", [])) - reading_map.keys()
+               for item in value.get("context_requests", [])):
+            raise ContractError("invalid_context_request")
         saved = {r["id"]: r for r in existing}
         wiki = {r["id"]: r for r in catalog}
         if allow_augmentations and set(key_map) & saved.keys():
@@ -606,6 +628,17 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
                 raise ContractError("invalid_partition_reference")
             if target in dependencies or dependencies - (key_map.keys() | prior_keys):
                 raise ContractError("invalid_partition_dependency")
+        for revision in revisions:
+            revision["evidence_ids"] = record_evidence_ids(revision, reading_map, "invalid_partition_evidence")
+            target = revision["target"]
+            if target not in prior_keys or not revision["changes"]:
+                raise ContractError("invalid_partition_revision_target")
+            links = {link["target"] for link in revision["changes"].get("links", [])}
+            dependencies = set(revision["changes"].get("requires", []))
+            if target in links or links - (key_map.keys() | prior_keys | saved.keys()):
+                raise ContractError("invalid_partition_reference")
+            if target in dependencies or dependencies - (key_map.keys() | prior_keys):
+                raise ContractError("invalid_partition_dependency")
     result = []
     for record in value["records"]:
         result.append({**record, "key": key_map[record["key"]],
@@ -619,6 +652,16 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
                                                 for link in augmentation.get("links", [])],
                                       "requires": [key_map.get(key, key) for key in augmentation.get("requires", [])]}
                                      for augmentation in augmentations]
+        if allow_revisions:
+            normalized = []
+            for revision in revisions:
+                changes = dict(revision["changes"])
+                if "links" in changes:
+                    changes["links"] = [{**link, "target": key_map.get(link["target"], link["target"])} for link in changes["links"]]
+                if "requires" in changes:
+                    changes["requires"] = [key_map.get(key, key) for key in changes["requires"]]
+                normalized.append({**revision, "changes": changes})
+            partition["revisions"] = normalized
         # Check the complete prospective fold before accepting this checkpoint.
         # Earlier checkpoints stay immutable and a failed addition is never partial.
         fold_partition_records([*previous, partition])
@@ -660,6 +703,20 @@ def fold_partition_records(parts):
                 validate(SYNTH_RECORD, candidate)
             except ContractError:
                 raise ContractError("partition_augmentation_limit") from None
+            content_from(candidate)
+            records[target] = candidate
+        for revision in part.get("revisions", []):
+            validate(REVISION, revision)
+            target = revision["target"]
+            if target not in prior_keys or records[target]["kind"] != revision["kind"] or not revision["changes"]:
+                raise ContractError("invalid_partition_revision_target")
+            prior = records[target]
+            if not revision["reading_ids"] or not revision.get("evidence_ids"):
+                raise ContractError("invalid_partition_evidence")
+            candidate = {**prior, **revision["changes"]}
+            for field in ("reading_ids", "evidence_ids"):
+                candidate[field] = list(dict.fromkeys([*prior[field], *revision[field]]))
+            validate(SYNTH_RECORD, candidate)
             content_from(candidate)
             records[target] = candidate
     return list(records.values())

@@ -25,6 +25,7 @@ services:
       CGS_DB_PASSWORD: ${CGS_RUNTIME_DB_PASSWORD:-${CGS_DB_PASSWORD:?Set CGS_DB_PASSWORD}}
       CGS_DEBUG: "0"
       CGS_AUTHORING_CREDENTIAL_ROOT: /private/authoring-credentials
+      CGS_AUTHORING_SOURCE_WORKERS: "${CGS_AUTHORING_SOURCE_WORKERS:-1}"
     volumes:
       - authoring-credentials:/private/authoring-credentials
     networks:

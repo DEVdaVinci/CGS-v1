@@ -31,11 +31,15 @@ type Proposal = {
   decision_history?: { revision: number; decision: string; reason: string; group: string | null; explicit_dependencies: string[] | null }[]
 }
 type ReviewStructure = { group: string; explicit_dependencies: string[] }
+type RunUsage = {
+  input_tokens: number; output_tokens: number; total_tokens: number
+  provider_attempts?: number; cached_input_tokens?: number; reasoning_tokens?: number
+}
 type Run = {
   id: string; state: string; model: string; method: string; error_code: string; report: RecordReport
   created_at: string; source_ids: string[]
   regions: { ordinal: number; source_id: string | null; stage: string; start: number; end: number; completed_at: string | null }[]
-  proposals?: Proposal[]; usage: { input_tokens: number; output_tokens: number; total_tokens: number }
+  proposals?: Proposal[]; usage: RunUsage
 }
 type InterpretationFeedback = {
   route: string; trigger: string; resolution: string; requires_recheck?: boolean
@@ -46,8 +50,13 @@ type InterpretationFeedback = {
 type RecordReport = {
   feedback?: InterpretationFeedback[]
   feedback_requested?: InterpretationFeedback[]
+  previous_candidate_feedback?: InterpretationFeedback[]
+  remaining_context_requests?: { reading_ids: string[]; reason: string }[]
   unresolved?: string[]; limitations?: string[]; unmapped_readings?: string[]
   coverage_status?: string
+  audit_scope?: { extract_ordinal: number; audit: 'selected' | 'reused' | 'not_selected'; reasons: string[] }[]
+  scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number }[]
+  broader_mapping_reason?: string
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
 type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
@@ -64,6 +73,30 @@ function FeedbackEntry({ feedback }: { feedback: InterpretationFeedback }) {
     {actionLabel && ` · ${actionLabel}`}
     {feedback.action === 'source_reread' && feedback.reread_question && <> · Reread question — {feedback.reread_question}</>}
   </p>
+}
+
+function RunUsageSummary({ usage }: { usage: RunUsage }) {
+  const labels = [`${usage.total_tokens.toLocaleString()} recorded tokens`]
+  if (typeof usage.provider_attempts === 'number') labels.push(`${usage.provider_attempts.toLocaleString()} recorded provider calls`)
+  if (typeof usage.cached_input_tokens === 'number') labels.push(`${usage.cached_input_tokens.toLocaleString()} reported cached input tokens`)
+  if (typeof usage.reasoning_tokens === 'number') labels.push(`${usage.reasoning_tokens.toLocaleString()} reported reasoning tokens`)
+  return <span className="muted">{labels.join(' · ')}</span>
+}
+
+function AuditSummary({ scope }: { scope: NonNullable<RecordReport['audit_scope']> }) {
+  const selected = scope.filter(row => row.audit === 'selected').length
+  const reused = scope.filter(row => row.audit === 'reused').length
+  const omitted = scope.filter(row => row.audit === 'not_selected').length
+  return <p className="muted"><strong>Independent audit scope</strong> · {selected} selected · {reused} reused · {omitted} not selected.
+    {' '}Windows without a selected or reused independent audit retain their extraction-reported coverage.</p>
+}
+
+function MappingHistory({ history }: { history: NonNullable<RecordReport['scope_history']> }) {
+  return <div><h4>Mapping scope by pass</h4><ol>{history.map((pass, index) => <li key={index}>
+    {pass.mode === 'incremental' ? 'Incremental mapping' : 'Full mapping'} · {pass.selected.toLocaleString()} of {pass.total.toLocaleString()} readings selected
+    {pass.affected_targets > 0 && ` · ${pass.affected_targets.toLocaleString()} earlier candidates affected`}
+    {pass.reason && ` · ${pass.reason.replaceAll('_', ' ')}`}
+  </li>)}</ol></div>
 }
 
 const reviewPageSize = 12
@@ -727,7 +760,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option></select></label>
             <label className="authoring-check"><input type="checkbox" checked={includeWorkspace} onChange={e => { setIncludeWorkspace(e.target.checked); setAllow(false) }} />Include current saved authoring records and their reviewed field changes as comparison context</label>
             <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { setIncludeWiki(e.target.checked); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
-            {detail.runs.length > 0 && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions with the same model and method, including reported limits</label>}
+            {detail.runs.length > 0 && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
             <label className="authoring-check"><input type="checkbox" checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
             <button className="button primary" disabled={busy || !allow || !model || !selectedSources.length} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
@@ -739,8 +772,11 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <label className="field">Analysis<select value={runId} onChange={e => setRunId(e.target.value)}><option value="">Choose analysis</option>
               {detail.runs.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.model} · {r.method} · {r.id === run?.id ? run.state : r.state} · {r.source_ids.map(id => detail.sources.find(source => source.id === id)?.label || 'source').join(', ')}</option>)}</select></label>
             {run && <><div className="authoring-heading"><strong role="status">{run.state} · {run.regions.filter(r => r.completed_at).length}/{run.regions.length} regions</strong>
-              <span className="muted">{run.usage.total_tokens.toLocaleString()} recorded tokens</span></div>
+              <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
+              {run.report.audit_scope && <AuditSummary scope={run.report.audit_scope} />}
+              {run.state !== 'complete' && run.report.scope_history && run.report.scope_history.length > 0 &&
+                <details><summary>Mapping scope history</summary><MappingHistory history={run.report.scope_history} /></details>}
               {run.error_code && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
               <div className="authoring-actions">{run.state === 'paused' && <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
                 await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'resume' }); await reloadRun(sessionId, runId)
@@ -752,11 +788,27 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
                 {['reported_checked', 'checked'].includes(run.report.coverage_status || '') &&
                   Boolean(run.report.unresolved?.length || run.report.limitations?.length || run.report.unmapped_readings?.length ||
+                    run.report.remaining_context_requests?.length ||
                     run.report.regions?.some(region => region.unresolved.length || region.limits.length)) &&
                   <p className="muted">Source extent reviewed; unresolved questions or source limitations remain.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
+                  {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
+                  {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
+                  {run.report.audit_scope && run.report.audit_scope.length > 0 && <details><summary>Independent audit windows</summary><ul>
+                    {run.report.audit_scope.map(window => {
+                      const region = run.regions.find(r => r.ordinal === window.extract_ordinal)
+                      const source = region && detail.sources.find(s => s.id === region.source_id)
+                      return <li key={window.extract_ordinal}>{source && region ? `${source.label} · Characters ${region.start}–${region.end}` : `Extraction ${window.extract_ordinal + 1}`} · {window.audit.replaceAll('_', ' ')}
+                        {window.reasons.length > 0 && ` · ${window.reasons.map(reason => reason.replaceAll('_', ' ')).join(' · ')}`}</li>
+                    })}</ul></details>}
                   {[...(run.report.limitations || []), ...(run.report.unresolved || [])].map((s, i) => <p key={i}>{s}</p>)}
                   {(run.report.feedback || []).map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
+                  {run.report.previous_candidate_feedback && run.report.previous_candidate_feedback.length > 0 && <details><summary>Prior candidate feedback</summary>
+                    {run.report.previous_candidate_feedback.map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
+                  </details>}
+                  {run.report.remaining_context_requests && run.report.remaining_context_requests.length > 0 && <div><h4>Remaining context requests</h4><ul>
+                    {run.report.remaining_context_requests.map((item, i) => <li key={i}>{item.reason} · {item.reading_ids.length} referenced readings</li>)}
+                  </ul></div>}
                   {run.report.feedback_requested?.some(f => f.action === 'source_reread') && <details><summary>Source reread requests during analysis</summary>
                     {run.report.feedback_requested.filter(f => f.action === 'source_reread').map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
                   </details>}

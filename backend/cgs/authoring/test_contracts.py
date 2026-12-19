@@ -1,4 +1,5 @@
 from io import BytesIO
+from copy import deepcopy
 from types import SimpleNamespace
 from uuid import uuid4
 import json
@@ -11,9 +12,10 @@ from .contracts import (
     fold_partition_records, validate, validate_feedback_actions,
     SYNTHESIS, PARTITION_SYNTHESIS, RECONCILIATION, INTERMEDIATE,
     SYNTHESIS_V4, PARTITION_SYNTHESIS_V4, RECONCILIATION_V4, INTERMEDIATE_V4,
+    PARTITION_SYNTHESIS_V5, RECONCILIATION_V5,
 )
 from .provider import ProviderError, completed_output
-from .analysis import partition_context_index
+from .analysis import partition_context_index, defer_out_of_scope_mutations
 
 
 def content(title, *, kind="person"):
@@ -37,6 +39,20 @@ def feedback_action(action, **changes):
             "reread_question": "Does the adjoining sentence identify the speaker?" if reread else "",
             "reread_reason": "unexamined_extent" if reread else "none", **changes}
 
+
+
+class IncrementalBoundaryTests(SimpleTestCase):
+    def test_distant_revision_is_deferred_with_both_ends_and_other_changes_preserved(self):
+        baseline = {"records": [{"key": "prior:a", "reading_ids": ["r1"]},
+                                 {"key": "prior:b", "reading_ids": ["r2"]}]}
+        outside = {"target": "prior:b", "reading_ids": ["r6"], "changes": {"title": "new"}}
+        inside = {"target": "prior:a", "reading_ids": ["r5"], "changes": {"title": "current"}}
+        partition = {"records": [], "revisions": [outside, inside], "augmentations": []}
+        result = defer_out_of_scope_mutations(partition, baseline, {"prior:a"})
+        self.assertEqual(result["revisions"], [inside])
+        self.assertEqual(result["context_requests"][0]["reading_ids"], ["r2"])
+        self.assertEqual(result["context_requests"][0]["origin_reading_ids"], ["r6"])
+        self.assertEqual(partition["revisions"], [outside, inside])
 
 class InterpretationContractTests(SimpleTestCase):
     def test_v4_feedback_fields_are_required_without_invalidating_legacy_output(self):
@@ -434,6 +450,84 @@ class InterpretationContractTests(SimpleTestCase):
         self.assertEqual(partition_synthesis(empty, 5), empty)
         with self.assertRaisesRegex(ContractError, "invalid_structured_output"):
             partition_synthesis({**empty, "augmentations": []}, 5)
+
+    def test_v5_revision_preserves_identity_provenance_and_unchanged_fields(self):
+        old = {"key": "r1", "evidence": [{"id": "e1"}]}
+        new = {"key": "r2", "evidence": [{"id": "e2"}]}
+        base = {"key": "visit", **content("Tentative visit", kind="event"), "operation": "create",
+                "target": "", "group": "joint", "requires": [], "reading_ids": ["r1"],
+                "holder": "Original witness", "commitment": "tentative",
+                "qualifiers": ["A later source may clarify the event."]}
+        untouched = {"key": "unrelated", **content("Other event", kind="event"), "operation": "create",
+                     "target": "", "group": "", "requires": [], "reading_ids": ["r1"]}
+        empty = {"records": [], "augmentations": [], "revisions": [], "feedback": [],
+                 "unresolved": [], "limitations": []}
+        prior = partition_synthesis({**empty, "records": [base, untouched]}, "first-0", readings=[old],
+                                    allow_augmentations=True, allow_revisions=True)
+        frozen = deepcopy(prior)
+        key = prior["records"][0]["key"]
+        other = prior["records"][1]["key"]
+        correction = {"target": key, "kind": "event", "reading_ids": ["r2"], "reason": "Clarified in later source",
+                      "changes": {"title": "Confirmed visit", "commitment": "asserted", "qualifiers": [],
+                                  "links": [{"relation": "before", "target": other, "role": "", "qualifier": "Chronology"}]}}
+        current = partition_synthesis({**empty, "revisions": [correction]}, "second-0", readings=[new],
+                                      previous=[prior], allow_augmentations=True, allow_revisions=True)
+        changed, unchanged = fold_partition_records([prior, current])
+        self.assertEqual(prior, frozen)
+        self.assertEqual(unchanged, frozen["records"][1])
+        self.assertEqual(changed["key"], key)
+        self.assertEqual(changed["operation"], "create")
+        self.assertEqual(changed["group"], frozen["records"][0]["group"])
+        self.assertEqual(changed["holder"], "Original witness")
+        self.assertEqual(changed["title"], "Confirmed visit")
+        self.assertEqual(changed["commitment"], "asserted")
+        self.assertEqual(changed["qualifiers"], [])
+        self.assertEqual(changed["reading_ids"], ["r1", "r2"])
+        self.assertEqual(set(changed["evidence_ids"]), {"e1", "e2"})
+        self.assertEqual(changed["links"][0]["target"], other)
+        resolution = {"identity_merges": [], "additional_links": [], "joint_groups": [], "feedback": [],
+                      "unresolved": [], "limitations": [], "resynthesis_required": False, "resynthesis_reason": ""}
+        validate(RECONCILIATION_V5, resolution)
+        result = reconcile_partitions([prior, current], {k: v for k, v in resolution.items() if not k.startswith("resynthesis_")})
+        self.assertEqual(result["records"], [changed, unchanged])
+
+    def test_v5_revision_rejects_out_of_scope_or_invalid_meaning_edits(self):
+        read = {"key": "r1", "evidence": [{"id": "e1"}]}
+        later = {"key": "r2", "evidence": [{"id": "e2"}]}
+        base = {"key": "event", **content("Event", kind="event"), "operation": "create",
+                "target": "", "group": "", "requires": [], "reading_ids": ["r1"]}
+        empty = {"records": [], "augmentations": [], "revisions": [], "feedback": [],
+                 "unresolved": [], "limitations": []}
+        prior = partition_synthesis({**empty, "records": [base]}, "first-1", readings=[read],
+                                    allow_augmentations=True, allow_revisions=True)
+        frozen = deepcopy(prior)
+        key = prior["records"][0]["key"]
+        revision = {"target": key, "kind": "event", "reading_ids": ["r2"], "reason": "Later clarification",
+                    "changes": {"commitment": "tentative"}}
+        for changes, error in (
+            ({"target": "missing"}, "invalid_partition_revision_target"),
+            ({"kind": "person"}, "invalid_partition_revision_target"),
+            ({"reading_ids": ["r1"]}, "invalid_partition_evidence"),
+            ({"evidence_ids": ["e1"]}, "invalid_partition_evidence"),
+            ({"changes": {}}, "invalid_partition_revision_target"),
+            ({"changes": {"group": "different"}}, "invalid_structured_output"),
+            ({"changes": {"operation": "update"}}, "invalid_structured_output"),
+            ({"changes": {"links": [{"relation": "before", "target": "missing",
+                                     "role": "", "qualifier": ""}]}}, "invalid_partition_reference"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ContractError, error):
+                partition_synthesis({**empty, "revisions": [{**revision, **changes}]}, "second-1",
+                                    readings=[later], previous=[prior],
+                                    allow_augmentations=True, allow_revisions=True)
+        with self.assertRaisesRegex(ContractError, "invalid_partition_revision_target"):
+            partition_synthesis({**empty, "augmentations": [{"target": key, "kind": "event",
+                                "reading_ids": ["r2"], "reason": "Same evidence"}], "revisions": [revision]},
+                                "second-1", readings=[later], previous=[prior],
+                                allow_augmentations=True, allow_revisions=True)
+        self.assertEqual(prior, frozen)
+        validate(PARTITION_SYNTHESIS_V5, empty)
+        with self.assertRaisesRegex(ContractError, "invalid_structured_output"):
+            validate(PARTITION_SYNTHESIS_V4, empty)
 
 
 class StreamContractTests(SimpleTestCase):

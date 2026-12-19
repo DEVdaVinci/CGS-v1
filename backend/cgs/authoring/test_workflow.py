@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from cgs.worlds.models import WikiEntry, WikiEvent, WorldAccess
 from cgs.worlds.services import create_world
 from .analysis import claim_run, legacy_source_read_basis, process_run, source_read_basis
+from .compact_output import compact_reading, compact_record
 from .models import AuthoringConnection, AuthoringRun, AuthoringRecord, AuthoringReceipt
 from .test_contracts import content
 
@@ -50,8 +51,25 @@ class AuthoringWorkflowTests(TestCase):
         return response.data["run_id"]
 
     @staticmethod
+    def evidence_handles(readings, submitted):
+        handles = list(dict.fromkeys(anchor if isinstance(anchor, str) else anchor["id"]
+                                     for reading in readings for anchor in reading["evidence"]))
+        if "evidence_table" in submitted:
+            assert all(handle in submitted["evidence_table"] for handle in handles)
+        return handles
+
+    @staticmethod
+    def earlier_rows(submitted):
+        earlier = submitted.get("earlier_proposals", [])
+        if isinstance(earlier, dict):
+            index = earlier["index"]
+            return [dict(zip(index["columns"], row)) for row in index["rows"]]
+        return earlier
+
+    @staticmethod
     def synthetic_model(token, model, instructions, data, *, heartbeat=None):
         data = json.loads(data)
+        compact = "For each reading or proposed record" in instructions
         if "original" in data:
             response = {"readings": [
                 {"key": "visit", **content("Visit", kind="event"), "description": "Ada visits Jo.",
@@ -60,29 +78,60 @@ class AuthoringWorkflowTests(TestCase):
                  "links": [{"relation": "depicts", "target": "visit", "role": "", "qualifier": ""}],
                  "evidence": [{"quote": "A scene depicts the visit.", "relation": "supports"}]},
             ], "coverage": "checked", "unresolved": [], "limits": []}
+            if compact:
+                response["readings"] = [compact_reading(row) for row in response["readings"]]
+        elif "proposals" in data:
+            response = {"identity_merges": [], "additional_links": [], "joint_groups": [],
+                        "feedback": [], "unresolved": [], "limitations": []}
+            if "resynthesis_required" in instructions:
+                response.update(resynthesis_required=False, resynthesis_reason="")
+        elif instructions.startswith("Derive ideas and context"):
+            response = {"connections": [], "feedback": [], "unresolved": [], "limitations": []}
         else:
             readings = data["readings"]
             response = {"records": [], "feedback": [], "unresolved": [], "limitations": []}
+            earlier = {row["title"]: row for row in AuthoringWorkflowTests.earlier_rows(data)}
+            partition = "earlier_proposals" in data
+            if partition:
+                response["augmentations"] = []
+                if compact:
+                    response["revisions"] = []
             for kind, key in (("event", "visit"), ("scene", "scene")):
                 relevant = [r for r in readings if r["kind"] == kind]
+                if not relevant:
+                    continue
                 reading = relevant[0]
+                support = {"reading_ids": [r["key"] for r in relevant],
+                           "evidence_ids": AuthoringWorkflowTests.evidence_handles(relevant, data)}
+                if reading["title"] in earlier:
+                    response["augmentations"].append({"target": earlier[reading["title"]]["key"], "kind": kind,
+                                                       "reason": "Same supported identity", **support})
+                    continue
                 record = {"key": key, **content(reading["title"], kind=kind),
-                          "description": reading["description"], "reading_ids": [r["key"] for r in relevant],
-                          "evidence_ids": list(dict.fromkeys(e["id"] for r in relevant for e in r["evidence"])),
+                          "description": reading["description"], **support,
                           "operation": "create", "target": "", "group": "visit", "requires": []}
                 if kind == "scene":
-                    record["links"] = [{"relation": "depicts", "target": "visit", "role": "", "qualifier": ""}]
-                response["records"].append(record)
+                    record["links"] = [{"relation": "depicts", "target": earlier.get("Visit", {}).get("key", "visit"),
+                                        "role": "", "qualifier": ""}]
+                response["records"].append(compact_record(record) if compact else record)
         return json.dumps(response), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+    def drain(self, run_id):
+        # The optimized planner can append audits, targeted rereads, partitions
+        # and reconciliation dynamically. Work the ordinary claim path to terminal.
+        for _ in range(160):
+            run = AuthoringRun.objects.get(pk=run_id)
+            if run.state in ("complete", "paused", "failed", "superseded", "cancelled"):
+                return run
+            claim = claim_run()
+            self.assertIsNotNone(claim, run.state)
+            process_run(*claim)
+        self.fail("Worker did not reach a terminal state within the fixture bound.")
 
     def complete(self, run_id, model=None):
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model or self.synthetic_model):
-            for _ in range(4):
-                claim = claim_run()
-                self.assertIsNotNone(claim)
-                process_run(*claim)
-        run = AuthoringRun.objects.get(pk=run_id)
+            run = self.drain(run_id)
         self.assertEqual(run.state, "complete", run.error_code)
         return run
 
@@ -223,7 +272,7 @@ class AuthoringWorkflowTests(TestCase):
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model), \
-                patch("cgs.authoring.analysis.monotonic", side_effect=[0, 60, 61]):
+                patch("cgs.authoring.analysis.monotonic", side_effect=[0, 0, 0, 60, 60]):
             process_run(*claim)
         run = AuthoringRun.objects.get(pk=run_id)
         self.assertEqual(run.state, "queued")
@@ -290,12 +339,7 @@ class AuthoringWorkflowTests(TestCase):
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model):
-            for _ in range(10):
-                claim = claim_run()
-                if not claim:
-                    break
-                process_run(*claim)
-        run = AuthoringRun.objects.get(pk=run_id)
+            run = self.drain(run_id)
         self.assertEqual(run.state, "complete", run.error_code)
         self.assertTrue(run.regions.filter(stage="recheck", source_id=source, completed_at__isnull=False).exists())
         self.assertEqual(run.report["feedback_requested"][0]["route"], "P4→P2")
@@ -325,9 +369,7 @@ class AuthoringWorkflowTests(TestCase):
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model):
-            for _ in range(4):
-                process_run(*claim_run())
-        run = AuthoringRun.objects.get(pk=run_id)
+            run = self.drain(run_id)
         self.assertEqual(run.state, "complete", run.error_code)
         self.assertFalse(run.regions.filter(stage="recheck").exists())
         self.assertEqual(run.report["feedback"][0]["route"], "P5→P3")
@@ -357,25 +399,20 @@ class AuthoringWorkflowTests(TestCase):
                 if not challenged:
                     challenged = True
                     first = parsed["readings"][0]["key"]
-                    other = next(r["key"] for r in parsed["readings"] if r["source_region"] == 2)
+                    other = next(r["key"] for r in parsed["readings"] if r["source_region"] == 1)
                     result["feedback"] = [{"route": "P4→P2", "trigger": "Check the first wording against the companion",
                                            "reading_ids": [first, other], "resolution": "The first wording needs exact verification",
                                            "requires_recheck": True, "action": "source_reread", "reread_reason": "new_context",
                                            "reread_reading_ids": [first], "reread_question": "Verify the verb in the first transcript."}]
                 else:
                     self.assertTrue(any(r["prior_recheck"] is not None for r in parsed["readings"] if r["source_region"] == 0))
-                    self.assertTrue(all(r["prior_recheck"] is None for r in parsed["readings"] if r["source_region"] == 2))
+                    self.assertTrue(all(r["prior_recheck"] is None for r in parsed["readings"] if r["source_region"] == 1))
                 response = json.dumps(result)
             return response, usage
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model):
-            for _ in range(12):
-                claim = claim_run()
-                if not claim:
-                    break
-                process_run(*claim)
-        run = AuthoringRun.objects.get(pk=submitted.data["run_id"])
+            run = self.drain(submitted.data["run_id"])
         self.assertEqual(run.state, "complete", run.error_code)
         self.assertEqual([str(value) for value in run.regions.filter(stage="recheck").values_list("source_id", flat=True)], [source])
         reread = run.regions.get(stage="recheck")
@@ -384,6 +421,34 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(run.report["recovered_quote_regions"], [reread.ordinal])
         self.assertEqual(run.report["feedback_requested"][0]["action"], "source_reread")
 
+    def test_v5_first_extraction_retains_independently_verified_reading(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+
+        def partly_unlocated(token, name, instructions, data, *, heartbeat=None):
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            value = json.loads(response)
+            value["readings"][0]["evidence"][0]["quote"] = "Unlocated quotation"
+            return json.dumps(value), usage
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=partly_unlocated):
+            process_run(*claim_run())
+        run = AuthoringRun.objects.get(pk=run_id)
+        extract = run.regions.get(stage="extract")
+        self.assertEqual(run.state, "queued")
+        self.assertEqual(extract.attempts, 1)
+        self.assertIsNotNone(extract.completed_at)
+        self.assertEqual(extract.result["coverage"], "partial")
+        self.assertEqual(extract.result["quote_recovery"]["omitted_readings"], 1)
+        self.assertEqual(extract.result["readings"][0]["evidence"][0]["quote"], "A scene depicts the visit.")
+        self.assertEqual(extract.result["readings"][0]["links"], [])
+        self.complete(run_id)
+        run.refresh_from_db()
+        self.assertTrue(run.regions.filter(stage="audit", completed_at__isnull=False).exists())
+        self.assertTrue(run.regions.filter(stage="recheck", completed_at__isnull=False).exists())
+        self.assertEqual(run.report["coverage_status"], "partial")
+
     def test_manual_resume_retries_source_with_verbatim_quote_guidance(self):
         session, source = self.session(self.world_id)
         run_id = self.start(session, source)
@@ -391,7 +456,8 @@ class AuthoringWorkflowTests(TestCase):
         def invalid_quote(token, name, instructions, data, *, heartbeat=None):
             response, usage = self.synthetic_model(token, name, instructions, data)
             result = json.loads(response)
-            result["readings"][0]["evidence"][0]["quote"] = "An absent quotation"
+            for reading in result["readings"]:
+                reading["evidence"][0]["quote"] = "An absent quotation"
             return json.dumps(result), usage
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
@@ -464,7 +530,7 @@ class AuthoringWorkflowTests(TestCase):
             if "original" in submitted:
                 self.assertIn("Use checked when the entire supplied extent was examined", instructions)
                 self.assertNotIn("Mark partial coverage if anything could not be interpreted.", instructions)
-            else:
+            elif "readings" in submitted:
                 self.assertTrue(any(reading["legacy_polarity"] for reading in submitted["readings"]))
                 self.assertTrue(any(not reading["legacy_polarity"] for reading in submitted["readings"]))
                 self.assertIn("Polarity affirms or denies the proposition", instructions)
@@ -473,6 +539,198 @@ class AuthoringWorkflowTests(TestCase):
         second = self.complete(second.id, current_model)
         self.assertEqual(sum(bool(row["reused_from"]) for row in second.report["regions"]), 2)
         self.assertEqual(second.proposals.count(), 2)
+
+    def test_unchanged_candidate_inventory_reuses_mapping_and_original_support(self):
+        session, source = self.session(self.world_id)
+        first = self.complete(self.start(session, source))
+        response = self.post(f"/sessions/{session}/runs", {"connection_id": str(self.connection.pk), "model": "test-model",
+                             "method": "selective", "source_ids": [source], "allow_provider": True, "include_workspace": True,
+                             "include_wiki": True, "reuse_completed_reads": True})
+        self.assertEqual(response.status_code, 202, response.data)
+        second_id = response.data["run_id"]
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=self.synthetic_model) as infer:
+            second = self.drain(second_id)
+        self.assertEqual(second.state, "complete", second.error_code)
+        self.assertEqual(infer.call_count, 1)
+        self.assertIn("proposals", json.loads(infer.call_args.args[3]))
+        self.assertFalse(second.regions.filter(stage="partition").exists())
+        self.assertEqual(second.report["scope_history"][-1]["mode"], "incremental")
+        self.assertEqual(second.report["scope_history"][-1]["selected"], 0)
+        previous = first.regions.filter(stage="synthesize").get().result["candidate_checkpoint"]
+        current = second.regions.filter(stage="reconcile").get().result["candidate_checkpoint"]
+        self.assertEqual(current["records"], previous["records"])
+        for kind in ("scene", "event"):
+            old, new = first.proposals.get(kind=kind), second.proposals.get(kind=kind)
+            self.assertEqual(old.evidence, new.evidence)
+            if kind == "scene":
+                self.assertEqual(new.payload["links"][0]["target"], str(second.proposals.get(kind="event").record_id))
+                self.assertEqual(new.dependencies, [str(second.proposals.get(kind="event").record_id)])
+            else:
+                self.assertEqual(old.payload, new.payload)
+
+    def test_compatible_candidate_prefers_its_exact_readings_over_newer_incompatible_run(self):
+        session, source = self.session(self.world_id)
+        first = self.complete(self.start(session, source))
+        workspace = first.session.workspace
+        payload = content("Neighboring manual note", kind="note")
+        payload.pop("kind")
+        created = self.post(f"/workspaces/{workspace.pk}/records", {"kind": "note", "payload": payload,
+                            "expected_revision": workspace.revision})
+        self.assertEqual(created.status_code, 201, created.data)
+        second = self.complete(self.start(session, source))
+        self.assertNotEqual(first.context, second.context)
+        response = self.post(f"/sessions/{session}/runs", {"connection_id": str(self.connection.pk), "model": "test-model",
+                             "method": "selective", "source_ids": [source], "allow_provider": True, "include_workspace": False,
+                             "include_wiki": True, "reuse_completed_reads": True})
+        self.assertEqual(response.status_code, 202, response.data)
+        third = AuthoringRun.objects.get(pk=response.data["run_id"])
+        self.assertEqual(third.report["incremental_base"]["run_id"], str(first.pk))
+        self.assertTrue(all(region.result["reused_from"]["run_id"] == str(first.pk)
+                            for region in third.regions.filter(completed_at__isnull=False)))
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=self.synthetic_model) as infer:
+            third = self.drain(third.pk)
+        self.assertEqual(third.state, "complete", third.error_code)
+        self.assertEqual(infer.call_count, 1)
+        self.assertEqual(third.report["scope_history"][-1]["selected"], 0)
+
+    def localized_candidate_fixture(self, *, broaden=False, context_request=False):
+        session, _ = self.session(self.world_id)
+        observations = {"Dock bell": "The Dock bell sounded.", "Golden lamp": "The Golden lamp burned.",
+                        "Cedar gate": "The Cedar gate opened.", "River boat": "The River boat arrived.",
+                        "Iron bridge": "The Iron bridge shook.", "Marble hall": "The Marble hall emptied.",
+                        "Blue tower": "The Blue tower closed.", "Silver clock": "The Silver clock stopped."}
+        correction = "The Dock bell sounded twice."
+        base_source = self.post(f"/sessions/{session}/sources", {"label": "Independent observations",
+            "kind": "transcript", "text": " ".join(observations.values())})
+        self.assertEqual(base_source.status_code, 201, base_source.data)
+        source = base_source.data["id"]
+        context_asked = False
+
+        def model(token, name, instructions, data, *, heartbeat=None):
+            nonlocal context_asked
+            request = json.loads(data)
+            if "original" in request:
+                observations_in_region = {title: text for title, text in observations.items() if text in request["original"]}
+                if correction in request["original"]:
+                    observations_in_region["Dock bell"] = correction
+                result = {"readings": [compact_reading({"key": str(index), **content(title, kind="event"),
+                           "description": text, "evidence": [{"quote": text, "relation": "supports"}]})
+                           for index, (title, text) in enumerate(observations_in_region.items())],
+                          "coverage": "checked", "unresolved": [], "limits": []}
+            elif "proposals" in request:
+                broad = broaden and request["incremental_scope"]["active"]
+                result = {"identity_merges": [], "additional_links": [], "joint_groups": [],
+                          "feedback": [], "unresolved": [], "limitations": [],
+                          "resynthesis_required": broad,
+                          "resynthesis_reason": "Verify unrelated material in the complete candidate inventory." if broad else ""}
+                if context_request and request["incremental_scope"]["active"] and not context_asked:
+                    context_asked = True
+                    index = request["reading_index"]
+                    tower = next(dict(zip(index["columns"], row))["key"] for row in index["rows"]
+                                 if dict(zip(index["columns"], row))["title"] == "Blue tower")
+                    result["context_requests"] = [{"reading_ids": [tower],
+                                                   "reason": "Review the full already-grounded tower context."}]
+            else:
+                grouped = {}
+                for reading in request["readings"]:
+                    grouped.setdefault(reading["title"], []).append(reading)
+                earlier = {row["title"]: row for row in self.earlier_rows(request)}
+                result = {"records": [], "feedback": [], "unresolved": [], "limitations": []}
+                if "earlier_proposals" in request:
+                    result.update(augmentations=[], revisions=[])
+                for index, (title, rows) in enumerate(grouped.items()):
+                    latest = correction if any(row["description"] == correction for row in rows) else rows[0]["description"]
+                    support = {"reading_ids": [row["key"] for row in rows],
+                               "evidence_ids": self.evidence_handles(rows, request)}
+                    if title in earlier:
+                        if title == "Blue tower" and context_request:
+                            self.assertTrue(request["prior_open_questions"])
+                            self.assertIn("Review the full already-grounded tower", request["prior_open_questions"][0]["reason"])
+                            result["augmentations"].append({"target": earlier[title]["key"], "kind": "event", **support,
+                                                            "reason": "The grounded tower context is already supported."})
+                        else:
+                            self.assertEqual(title, "Dock bell")
+                            result["revisions"].append({"target": earlier[title]["key"], "kind": "event", **support,
+                                                        "reason": "Clarification specifies the occurrence count.",
+                                                        "changes": {"description": latest}})
+                    else:
+                        result["records"].append(compact_record({"key": f"candidate-{index}", **content(title, kind="event"),
+                            "description": latest, "operation": "create", **support}))
+            return json.dumps(result), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        first = self.complete(self.start(session, source), model)
+        before = first.regions.get(stage="synthesize").result["candidate_checkpoint"]
+        self.assertEqual(first.proposals.count(), len(observations))
+        new_source = self.post(f"/sessions/{session}/sources", {"label": "New clarification", "kind": "clarification",
+                               "text": correction})
+        self.assertEqual(new_source.status_code, 201, new_source.data)
+        response = self.post(f"/sessions/{session}/runs", {"connection_id": str(self.connection.pk), "model": "test-model",
+                             "method": "selective", "source_ids": [source, new_source.data["id"]], "allow_provider": True,
+                             "include_workspace": True, "include_wiki": True, "reuse_completed_reads": True})
+        self.assertEqual(response.status_code, 202, response.data)
+        second = self.complete(response.data["run_id"], model)
+        self.assertEqual(second.proposals.count(), len(observations))
+        self.assertEqual(second.report["unmapped_readings"], [])
+        self.assertFalse(second.regions.filter(stage="recheck").exists())
+        self.assertEqual(first.regions.get(stage="synthesize").result["candidate_checkpoint"], before)
+        updated = second.proposals.get(payload__title="Dock bell")
+        self.assertEqual(updated.payload["description"], correction)
+        self.assertEqual({anchor["source_id"] for anchor in updated.evidence}, {source, new_source.data["id"]})
+        old_titles = {row["title"]: row for row in before["records"]}
+        final = second.regions.filter(stage__in=("synthesize", "reconcile")).order_by("-ordinal").first()
+        new_titles = {row["title"]: row for row in final.result["candidate_checkpoint"]["records"]}
+        self.assertEqual(set(old_titles), set(new_titles))
+        if not broaden:
+            for title in observations.keys() - {"Dock bell"}:
+                self.assertEqual(new_titles[title], old_titles[title])
+            self.assertEqual(new_titles["Dock bell"]["key"], old_titles["Dock bell"]["key"])
+            self.assertTrue(set(old_titles["Dock bell"]["evidence_ids"]) <= set(new_titles["Dock bell"]["evidence_ids"]))
+        return second
+
+    def test_localized_source_followup_revises_the_candidate_and_keeps_unaffected_rows(self):
+        run = self.localized_candidate_fixture()
+        scope = run.report["scope_history"][-1]
+        self.assertEqual(scope["mode"], "incremental")
+        self.assertGreater(scope["selected"], 0)
+        self.assertLess(scope["selected"], scope["total"])
+        self.assertEqual(len(run.report["candidate_revisions"]), 1)
+        self.assertEqual(run.report["candidate_revisions"][0]["fields"], ["description"])
+
+    def test_global_reconciliation_can_request_a_bounded_full_mapping_after_incremental(self):
+        run = self.localized_candidate_fixture(broaden=True)
+        self.assertEqual([item["mode"] for item in run.report["scope_history"]], ["incremental", "full"])
+        self.assertEqual(run.report["scope_history"][-1]["selected"], run.report["scope_history"][-1]["total"])
+        self.assertTrue(run.report["broader_mapping_reason"])
+        self.assertTrue(run.regions.filter(stage="reconcile", completed_at__isnull=False).exists())
+        self.assertTrue(run.regions.filter(stage="synthesize", completed_at__isnull=False).exists())
+
+    def test_context_request_adds_one_targeted_mapping_without_source_reread(self):
+        run = self.localized_candidate_fixture(context_request=True)
+        self.assertEqual([item["mode"] for item in run.report["scope_history"]], ["incremental", "incremental"])
+        self.assertTrue(all(item["selected"] < item["total"] for item in run.report["scope_history"]))
+        self.assertEqual(run.regions.filter(stage="partition", completed_at__isnull=False).count(), 2)
+        self.assertEqual(run.regions.filter(stage="reconcile", completed_at__isnull=False).count(), 2)
+        self.assertEqual(len(run.report["context_requests"]), 1)
+        self.assertFalse(run.report.get("remaining_context_requests"))
+        self.assertFalse(run.regions.filter(stage="recheck").exists())
+
+    def test_method_entry_points_include_expected_audit_and_interpretation_stages(self):
+        for method in ("direct", "staged", "selective"):
+            with self.subTest(method=method):
+                session, source = self.session(self.world_id)
+                response = self.post(f"/sessions/{session}/runs", {"connection_id": str(self.connection.pk),
+                    "model": "test-model", "method": method, "source_ids": [source], "allow_provider": True})
+                self.assertEqual(response.status_code, 202, response.data)
+                run = self.complete(response.data["run_id"])
+                self.assertEqual(run.regions.filter(stage="extract", completed_at__isnull=False).count(), 1)
+                self.assertEqual(run.regions.filter(stage="audit", completed_at__isnull=False).count(), 1)
+                self.assertEqual(run.regions.filter(stage="plan_audit", completed_at__isnull=False).exists(), method == "selective")
+                self.assertEqual(run.regions.filter(stage="interpret", completed_at__isnull=False).exists(), method == "staged")
+                self.assertEqual(run.proposals.count(), 2)
+                if method == "selective":
+                    self.assertEqual(run.report["audit_scope"][0]["audit"], "selected")
 
     def test_partial_source_readings_reuse_completed_source_only_recheck(self):
         session, source = self.session()
@@ -485,18 +743,13 @@ class AuthoringWorkflowTests(TestCase):
                 result = json.loads(response)
                 result.update(coverage="partial", limits=["Some words are missing from the transcript."])
                 response = json.dumps(result)
-            else:
+            elif "readings" in submitted:
                 self.assertTrue(any(limit["coverage"] == "partial" for limit in submitted["source_read_limits"]))
             return response, usage
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=partial_model):
-            for _ in range(12):
-                claim = claim_run()
-                if not claim:
-                    break
-                process_run(*claim)
-        first = AuthoringRun.objects.get(pk=first_id)
+            first = self.drain(first_id)
         self.assertEqual(first.state, "complete", first.error_code)
         self.assertEqual(first.regions.filter(stage="recheck", completed_at__isnull=False).count(), 1)
 
@@ -508,12 +761,7 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(second.regions.filter(completed_at__isnull=False).count(), 3)
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=partial_model) as infer:
-            for _ in range(4):
-                claim = claim_run()
-                if not claim:
-                    break
-                process_run(*claim)
-        second.refresh_from_db()
+            second = self.drain(second.pk)
         self.assertEqual(second.state, "complete", second.error_code)
         self.assertEqual(infer.call_count, 1)
         self.assertEqual(second.report["coverage_status"], "partial")
@@ -537,11 +785,11 @@ class AuthoringWorkflowTests(TestCase):
                 groups = {}
                 for reading in submitted["readings"]:
                     groups.setdefault(reading["title"], []).append(reading)
-                earlier = {row["title"]: row for row in submitted["earlier_proposals"]}
-                result = {"records": [], "augmentations": [], "feedback": [], "unresolved": [], "limitations": []}
+                earlier = {row["title"]: row for row in self.earlier_rows(submitted)}
+                result = {"records": [], "augmentations": [], "revisions": [], "feedback": [], "unresolved": [], "limitations": []}
                 for index, (title, related) in enumerate(groups.items()):
                     support = {"reading_ids": [r["key"] for r in related],
-                               "evidence_ids": list(dict.fromkeys(e["id"] for r in related for e in r["evidence"]))}
+                               "evidence_ids": self.evidence_handles(related, submitted)}
                     if title in earlier:
                         result["augmentations"].append({"target": earlier[title]["key"], "kind": "event",
                                                         "reason": "Same exact occurrence", **support})
@@ -556,17 +804,13 @@ class AuthoringWorkflowTests(TestCase):
                     else:
                         first[proposed["title"]] = proposed["key"]
                 result = {"identity_merges": merges, "additional_links": [], "joint_groups": [],
-                          "feedback": [], "unresolved": [], "limitations": []}
+                          "feedback": [], "unresolved": [], "limitations": [],
+                          "resynthesis_required": False, "resynthesis_reason": ""}
             return json.dumps(result), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
 
         with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model):
-            for _ in range(120):
-                claim = claim_run()
-                if not claim:
-                    break
-                process_run(*claim)
-        run = AuthoringRun.objects.get(pk=run_id)
+            run = self.drain(run_id)
         self.assertEqual(run.state, "complete", run.error_code)
         self.assertGreater(run.regions.filter(stage="partition", completed_at__isnull=False).count(), 1)
         self.assertTrue(run.regions.filter(stage="reconcile", completed_at__isnull=False).exists())

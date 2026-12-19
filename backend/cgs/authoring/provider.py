@@ -23,6 +23,9 @@ SCOPES = "openid profile email offline_access resource.invoke " + DIRECT_SCOPE
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
+PLAN_LIMIT_ERRORS = frozenset({"usage_limit", "subscription_sharing_usage_limit_exceeded"})
+
+
 class ProviderError(Exception):
     def __init__(self, code):
         self.code = code
@@ -294,9 +297,20 @@ def completed_output(response, heartbeat=None):
                             text.append(part["text"])
             if not text:
                 raise ProviderError("empty_provider_response")
-            usage = result.get("usage") or {}
+            usage = result.get("usage")
+            if not isinstance(usage, dict):
+                usage = {}
             safe_usage = {k: usage[k] for k in ("input_tokens", "output_tokens", "total_tokens")
                           if type(usage.get(k)) is int and usage[k] >= 0}
+            for detail_key, token_key, metric_key in (
+                ("input_tokens_details", "cached_tokens", "cached_input_tokens"),
+                ("output_tokens_details", "reasoning_tokens", "reasoning_tokens"),
+            ):
+                details = usage.get(detail_key)
+                if isinstance(details, dict):
+                    count = details.get(token_key)
+                    if type(count) is int and count >= 0:
+                        safe_usage[metric_key] = count
             return "".join(text), safe_usage
     raise ProviderError("interrupted_provider_stream")
 

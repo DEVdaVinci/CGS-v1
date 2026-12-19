@@ -104,7 +104,8 @@ def proposal_public(proposal):
 
 def run_public(run, include_proposals=False):
     regions = list(run.regions.values("ordinal", "source_id", "start", "end", "stage", "completed_at", "usage", "attempts"))
-    usage = {key: sum(r["usage"].get(key, 0) for r in regions) for key in ("input_tokens", "output_tokens", "total_tokens")}
+    usage_keys = {"input_tokens", "output_tokens", "total_tokens"} | {key for region in regions for key in region["usage"]}
+    usage = {key: sum(r["usage"].get(key, 0) for r in regions) for key in sorted(usage_keys)}
     result = {"id": str(run.id), "state": run.state, "model": run.model, "method": run.method,
               "error_code": run.error_code, "report": run.report, "usage": usage,
               "source_ids": run.source_ids,
@@ -329,62 +330,90 @@ def start_run(owner, session_id, key, data):
             id=uuid_value(data.get("connection_id")), owner=owner, enabled=True, plan_enabled=True, spending_confirmed=True).first()
         if not connection:
             raise CgsError(409, "PLAN_NOT_READY", "Connect your plan and confirm credit use settings first.")
+        from .provider import PLAN_LIMIT_ERRORS
+        if AuthoringRun.objects.filter(connection=connection, state="paused", error_code__in=PLAN_LIMIT_ERRORS).exists():
+            raise CgsError(409, "PLAN_USAGE_LIMIT", "An analysis reached the plan limit. Check usage settings and resume or cancel that analysis before starting a new one.")
         model = text_value(data.get("model"), 150)
         if model not in {m["id"] for m in connection.catalog}:
             raise invalid("Select a model from your connected account.")
         context = permitted_context(workspace, data.get("include_wiki") is True, data.get("include_workspace") is True)
-        from .analysis import legacy_source_read_basis, source_read_basis
-        read_basis = source_read_basis()
-        reusable = {}
-        selected_source_ids = {str(source.pk) for source in sources}
-        if reuse:
-            previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
-                run__report__read_basis__in=(read_basis, legacy_source_read_basis()), source_id__in=[s.pk for s in sources],
-                stage__in=["extract", "audit", "recheck"], completed_at__isnull=False).select_related("run").order_by("-completed_at")
-            for region in previous:
-                if not region.result or region.result.get("coverage") not in ("checked", "partial"):
-                    continue
-                if region.stage == "recheck":
-                    # Challenges may have depended on all previously selected sources or project context.
-                    # Carry the rereading only from a completed source-only run with no excluded sources.
-                    context_used = region.run.context
-                    if (region.run.state != "complete" or not set(region.run.source_ids) <= selected_source_ids or
-                            any(context_used.get(key) for key in ("records", "wiki_catalog", "rejected", "browsing_context"))):
-                        continue
-                reusable.setdefault((region.source_id, region.start, region.end, region.stage), region)
         if data.get("include_wiki") is True and session.focus:
             candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
             if candidate:
                 context["browsing_context"] = {**candidate, "meaning": "Selected record is context only, not a new fact or asserted date."}
+        from .analysis import expanded_source_read_basis, legacy_source_read_basis, source_read_basis
+        read_basis = source_read_basis()
+        reusable = {}
+        selected_source_ids = {str(source.pk) for source in sources}
+        report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5}
+        preferred_run = None
+        if reuse:
+            candidates = AuthoringRun.objects.filter(session=session, model=model, method=method,
+                state="complete", report__synthesis_contract=5, report__read_basis=read_basis).order_by("-created_at")
+            for prior_run in candidates:
+                if not set(prior_run.source_ids) <= selected_source_ids or prior_run.context != context:
+                    continue
+                prior_final = prior_run.regions.filter(stage__in=["synthesize", "reconcile"],
+                    completed_at__isnull=False).order_by("-ordinal").first()
+                if prior_final and prior_final.result.get("candidate_checkpoint"):
+                    preferred_run = prior_run
+                    report["incremental_base"] = {"run_id": str(prior_run.id), "ordinal": prior_final.ordinal}
+                    break
+            previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
+                run__report__read_basis__in=(read_basis, expanded_source_read_basis(), legacy_source_read_basis()), source_id__in=[s.pk for s in sources],
+                stage__in=["extract", "audit", "recheck"], completed_at__isnull=False).select_related("run")
+            from itertools import chain
+            preferred = previous.filter(run=preferred_run).order_by("ordinal") if preferred_run else ()
+            other = previous.exclude(run=preferred_run) if preferred_run else previous
+            for region in chain(preferred, other.order_by("-completed_at")):
+                if not region.result or region.result.get("coverage") not in ("checked", "partial"):
+                    continue
+                if region.stage == "recheck":
+                    # Reread challenges can depend on previously selected context. Reuse
+                    # only compatible context, with all prior selected sources retained.
+                    context_used = region.run.context
+                    if (region.run.state != "complete" or not set(region.run.source_ids) <= selected_source_ids or
+                            (context_used != context and any(context_used.get(key) for key in ("records", "wiki_catalog", "rejected", "browsing_context")))):
+                        continue
+                span = (region.source_id, region.start, region.end, region.stage)
+                if span not in reusable:
+                    reusable[span] = [region]
+                elif region.stage == "recheck" and preferred_run and region.run_id == preferred_run.pk:
+                    # Keep every independently verified reread used by the compatible
+                    # checkpoint, including a distinct second challenge of one window.
+                    reusable[span].append(region)
         # Pin context, sources, and authority to the submitted run.
         run = AuthoringRun.objects.create(
             session=session, connection=connection, connection_generation=connection.generation, model=model,
             method=method, source_revision=session.revision, workspace_revision=workspace.revision,
             wiki_revision=wiki_revision(workspace.world_id),
             authority=authority(owner.pk, workspace.world_id, capability={"delegate_draft", "read_source"}),
-            source_ids=[str(s.id) for s in sources], context=context,
-            report={"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 4})
+            source_ids=[str(s.id) for s in sources], context=context, report=report)
         ordinal = 0
         regions = []
-        for source in sources:
-            for start, end in region_spans(source.text):
-                for stage in ("extract", "audit", "recheck"):
-                    prior = reusable.get((source.pk, start, end, stage))
-                    if stage == "recheck" and not prior:
+        for stage in ("extract", "audit", "recheck"):
+            for source in sources:
+                for start, end in region_spans(source.text):
+                    priors = reusable.get((source.pk, start, end, stage), [])
+                    if not priors and (stage == "recheck" or (stage == "audit" and method == "selective")):
                         continue
-                    reused = {}
-                    if prior:
-                        from django.utils import timezone
-                        origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
-                        reused = {"result": {**prior.result, "reused_from": origin,
-                                             "read_basis": prior.result.get("read_basis", prior.run.report.get("read_basis"))},
-                                  "completed_at": timezone.now()}
-                    regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
-                    ordinal += 1
-        if method == "staged":
-            regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="interpret"))
-            ordinal += 1
-        regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_synthesis"))
+                    for prior in priors or [None]:
+                        reused = {}
+                        if prior:
+                            from django.utils import timezone
+                            origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
+                            reused = {"result": {**prior.result, "reused_from": origin,
+                                                 "read_basis": prior.result.get("read_basis", prior.run.report.get("read_basis"))},
+                                      "completed_at": timezone.now()}
+                        regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
+                        ordinal += 1
+        if method == "selective":
+            regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_audit"))
+        else:
+            if method == "staged":
+                regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="interpret"))
+                ordinal += 1
+            regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_synthesis"))
         AuthoringRegion.objects.bulk_create(regions)
         result = {"run_id": str(run.id)}
         AuthoringReceipt.objects.create(workspace=workspace, key=key, operation="start_run", digest=digest, result=result)
