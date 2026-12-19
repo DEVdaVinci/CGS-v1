@@ -661,7 +661,7 @@ def plan_synthesis(run, region):
     if optimized:
         scoped = {row["key"] for row in synthesis_readings(run, raw)}
         selected = [aliased for row, aliased in zip(raw, readings) if row["key"] in scoped]
-        ranges = plan_compact_batches(selected, source_manifest(run))
+        ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3)
         if not run.report.get("incremental_active") and len(ranges) <= 1:
             AuthoringRegion.objects.create(run=run, ordinal=ordinal, stage="synthesize")
         else:

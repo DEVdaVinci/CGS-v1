@@ -156,6 +156,14 @@ class CompactInputTests(unittest.TestCase):
         self.assertEqual(result["previous_feedback"]["details"], [{"index": index, **row} for index, row in enumerate(feedback)])
         self.assertEqual(result["previous_feedback"]["omitted_detail_count"], 0)
 
+    def test_small_tail_can_share_previous_batch_with_explicit_slack(self):
+        rows = [reading(f"R{i}", f"Reading {i}", [anchor(f"E{i}", "original", f"S{i}")]) for i in range(31)]
+        self.assertEqual(plan_compact_batches(rows, SOURCES), [(0, 30), (30, 31)])
+        self.assertEqual(plan_compact_batches(rows, SOURCES, tail_slack=3), [(0, 31)])
+        large_tail = [*rows[:-1], reading("R30", "Long detail", [anchor("E30", "original", "S30")],
+                                        description="x"*60000)]
+        self.assertEqual(plan_compact_batches(large_tail, SOURCES, tail_slack=3), [(0, 30), (30, 31)])
+
     def test_batches_are_stable_and_cover_every_reading_even_with_oversized_single_item(self):
         self.assertEqual(plan_compact_batches(self.readings, SOURCES, max_readings=3, max_chars=1),
                          [(0, 1), (1, 2), (2, 3), (3, 4)])

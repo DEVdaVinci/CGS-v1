@@ -103,9 +103,9 @@ def compact_readings_index(readings, *, excerpt_chars=100, source_ids=None):
     return index
 
 
-def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_chars=60000):
-    """Bound generation by the actual compact detail size and reading count."""
-    if max_readings < 1 or max_chars < 1:
+def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_chars=60000, tail_slack=0):
+    """Bound generation by actual compact detail size and a normal reading limit."""
+    if max_readings < 1 or max_chars < 1 or tail_slack < 0 or tail_slack > 5:
         raise ValueError("invalid_compact_batch_limits")
     ranges = []
     start = 0
@@ -117,6 +117,15 @@ def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_char
             end += 1
         ranges.append((start, end))
         start = end
+    # A tiny extra partition can repeat the whole global index and candidate
+    # context for only one or two readings. Keep the hard detail size bound
+    # and permit a small explicit adjustment to the ordinary reading limit.
+    if tail_slack and len(ranges) > 1:
+        previous_start, tail_start = ranges[-2]
+        _, tail_end = ranges[-1]
+        if (tail_end - tail_start <= tail_slack and tail_end - previous_start <= max_readings + tail_slack and
+                _size(compact_reading_batch(readings[previous_start:tail_end], source_manifest)) <= max_chars):
+            ranges[-2:] = [(previous_start, tail_end)]
     return ranges
 
 
