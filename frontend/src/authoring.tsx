@@ -34,7 +34,7 @@ type Run = {
   proposals?: Proposal[]; usage: { input_tokens: number; output_tokens: number; total_tokens: number }
 }
 type RecordReport = {
-  feedback?: { route: string; trigger: string; resolution: string }[]
+  feedback?: { route: string; trigger: string; resolution: string; requires_recheck?: boolean }[]
   unresolved?: string[]; limitations?: string[]; unmapped_readings?: string[]
   coverage_status?: string
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
@@ -638,7 +638,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
                   {[...(run.report.limitations || []), ...(run.report.unresolved || [])].map((s, i) => <p key={i}>{s}</p>)}
-                  {(run.report.feedback || []).map((f, i) => <p key={i}><strong>{f.route}</strong> {f.trigger} — {f.resolution}</p>)}
+                  {(run.report.feedback || []).map((f, i) => <p key={i}><strong>{f.route}</strong> {f.trigger} — {f.resolution}{f.requires_recheck === false && ' · Resolved during interpretation'}</p>)}
                   {(run.report.regions || []).map((r, i) =>
                     <p key={i}>{detail.sources.find(s => s.id === r.source_id)?.label || r.source_id} · Characters {r.start}–{r.end} · {r.stage} · {r.coverage} · {r.reading_count ?? 'unrecorded'} readings {r.reused_from && ' · Reused verified reading'} {r.limits.length || r.unresolved.length ? ' · ' + [...r.limits, ...r.unresolved].join(' · ') : ''}</p>)}
                   {(run.report.unmapped_readings || []).length > 0 && <p>{run.report.unmapped_readings?.length} unresolved destination assignments retained for review.</p>}

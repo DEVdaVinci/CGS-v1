@@ -175,7 +175,7 @@ class AuthoringWorkflowTests(TestCase):
                 challenged = True
                 result = json.loads(response)
                 result["feedback"] = [{"route": "P4→P2", "trigger": "Check the visit's occurrence",
-                                       "reading_ids": [submitted["readings"][0]["key"]], "resolution": "Requires source reread"}]
+                                       "reading_ids": [reading["key"] for reading in submitted["readings"]], "resolution": "Requires source reread"}]
                 response = json.dumps(result)
             return response, usage
 
@@ -190,7 +190,33 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(run.state, "complete", run.error_code)
         self.assertTrue(run.regions.filter(stage="recheck", source_id=source, completed_at__isnull=False).exists())
         self.assertEqual(run.report["feedback_requested"][0]["route"], "P4→P2")
+        self.assertEqual(list(map(len, run.report["rechecks"].values())), [1])
         self.assertEqual(run.proposals.count(), 2)
+
+    def test_resolved_feedback_stays_visible_without_repeating_provider_read(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+
+        def model(token, name, instructions, data):
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            submitted = json.loads(data)
+            if "readings" in submitted:
+                result = json.loads(response)
+                result["feedback"] = [{"route": "P5→P3", "trigger": "Resolve linked identity",
+                                       "reading_ids": [submitted["readings"][0]["key"]],
+                                       "resolution": "Established by the grounded reading", "requires_recheck": False}]
+                response = json.dumps(result)
+            return response, usage
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model):
+            for _ in range(4):
+                process_run(*claim_run())
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual(run.state, "complete", run.error_code)
+        self.assertFalse(run.regions.filter(stage="recheck").exists())
+        self.assertEqual(run.report["feedback"][0]["route"], "P5→P3")
+        self.assertFalse(run.report["feedback"][0]["requires_recheck"])
 
     def test_prior_rejection_of_linked_material_survives_new_run_ids(self):
         session, source = self.session(self.world_id)

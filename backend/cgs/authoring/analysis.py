@@ -77,6 +77,11 @@ P5→P3: reopen identity/context when destination mapping exposes conflicts.
 P6→P4: revisit synthesis when an implication lacks independent support.
 Record actual triggered feedback and resolution, or state limitations. Preserve
 independent support. A later statement supersedes only its supported scope.
+Set requires_recheck=true when an unresolved material ambiguity or contradiction
+needs another reading of the original passage. Set it false when the earlier
+capability has been reconsidered and the supplied grounded readings already
+resolve the issue. Record both kinds of feedback; don't repeat a source read
+solely to reconfirm an already resolved interpretation.
 Reading and evidence handles in the supplied data are exact local references.
 For every proposal, select only the grounded reading handles that support it.
 CGS automatically inherits all exact source anchors of those readings when
@@ -273,15 +278,18 @@ def region_request(region, run):
         # Supply the record meaning and links for a global reconciliation. Raw
         # source data and evidence remain in the persisted reading inventory.
         compact = [{**r, "description": r["description"][:800], "reason": r["reason"][:300],
+                    "description_abbreviated": len(r["description"]) > 800, "reason_abbreviated": len(r["reason"]) > 300,
                     "reading_ids": [reading_keys.get(key, key) for key in r["reading_ids"]],
                     "evidence_ids": [evidence_ids.get(key, key) for key in r["evidence_ids"][:20]],
                     "support_origins": sorted({support_ids.get(support.get(e, e), e) for e in r["evidence_ids"]})[:30]} for r in index]
         return ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
                 "missing links, conflicting context, missed qualifications and implications. "
                 "Only merge provably identical supported identities. Do not merge merely similar occurrences. "
+                "The proposal index can abbreviate descriptions; full grounded readings remain stored. "
+                "Do not trigger a source reread solely because an indexed description is abbreviated. "
                 "Additional links must have existing endpoints and an evidence-supported qualifier. "
                 "Use exact proposal keys. Identify cross-partition joint commit groups when the effects must stay together. "
-                "Report ambiguity and actual feedback triggers with reading IDs. "
+                "Report ambiguity and actual feedback triggers with reading handles. Set requires_recheck only when original text must be reread to resolve a material issue. "
                 "Return only JSON satisfying:\n" + canonical(RECONCILIATION),
                 canonical({"proposals": compact, "reading_index": compact_readings(readings), **common}))
     data = canonical({"readings": readings, **common})
@@ -327,9 +335,11 @@ def schedule_rechecks(run, region, report):
     by_key = {r["key"]: r for r in run_readings(run)}
     triggers = {}
     for item in requested:
-        for key in item["reading_ids"]:
-            if key in by_key:
-                triggers.setdefault(by_key[key]["source_region"], []).append(item)
+        if item.get("requires_recheck") is False:
+            continue
+        regions = {by_key[key]["source_region"] for key in item["reading_ids"] if key in by_key}
+        for ordinal in sorted(regions):
+            triggers.setdefault(ordinal, []).append(item)
     if run.method == "selective":
         for read in run.regions.filter(stage__in=("extract", "audit"), completed_at__isnull=False):
             if read.result["coverage"] == "partial" or read.result["limits"]:
@@ -346,8 +356,9 @@ def schedule_rechecks(run, region, report):
         visited.add(span)
         AuthoringRegion.objects.create(run=run, ordinal=ordinal, stage="recheck",
                                        source=old.source, start=old.start, end=old.end)
-        rechecks[str(ordinal)] = [item for r in run.regions.filter(source=old.source, start=old.start, end=old.end)
-                                  for item in triggers.get(r.ordinal, [])]
+        challenges = [item for r in run.regions.filter(source=old.source, start=old.start, end=old.end)
+                      for item in triggers.get(r.ordinal, [])]
+        rechecks[str(ordinal)] = list({canonical(item): item for item in challenges}.values())
         ordinal += 1
     run.report["feedback_requested"] = requested
     run.report["rechecks"] = rechecks

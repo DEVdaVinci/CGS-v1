@@ -67,7 +67,8 @@ EXTRACT = obj({"readings": array(READING, 250), "unresolved": array(string(2000)
                "coverage": {"enum": ["checked", "partial"]}, "limits": array(string(1500), 20)})
 FEEDBACK = obj({"route": {"enum": ["P3→P1", "P4→P2", "P5→P3", "P6→P4"]},
                 "trigger": string(1200), "reading_ids": array(string(80), 40),
-                "resolution": string(2000)})
+                "resolution": string(2000), "requires_recheck": {"type": "boolean"}},
+               required=["route", "trigger", "reading_ids", "resolution"])
 SYNTH_FIELDS = {"key": string(80), **CONTENT, "evidence_ids": array(string(80), 5000),
                     "reading_ids": array(string(80), 100),
                     "operation": {"enum": ["create", "update"]}, "target": string(80, empty=True),
