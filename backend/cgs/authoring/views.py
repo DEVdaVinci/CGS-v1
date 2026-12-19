@@ -221,6 +221,21 @@ class ProposalView(CgsView):
         return Response(review(request.user, session_id, run_id, proposal_id, data))
 
 
+class GraphRepairView(CgsView):
+    def get(self, request, session_id, run_id):
+        from .repair_review import graph_review
+        if request.query_params:
+            raise invalid()
+        return Response(graph_review(request.user, session_id, run_id))
+
+
+class RepairProposalView(CgsView):
+    def post(self, request, session_id, run_id):
+        from .repair_proposal import create_repair_proposal
+        data = require_object(request.data, {"snapshot_token", "kind", "payload", "support"})
+        return Response(create_repair_proposal(request.user, session_id, run_id, key(request), data), status=201)
+
+
 class SaveView(CgsView):
     def post(self, request, session_id, run_id):
         data = require_object(request.data, {"selection"})

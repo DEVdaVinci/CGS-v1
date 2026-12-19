@@ -3,6 +3,7 @@ import { ApiError, listWorlds, request, type SignedInSession, type World } from 
 import { clearAuthoringRequest, pendingAuthoringRequests, recoverAuthoringRequest, trackedAuthoringPost,
   type AuthoringReceipt, type PendingAuthoringRequest } from './authoring-recovery'
 import { ContextScopePanel, restrictContextScope, type ContextScope } from './authoring-context'
+import { GraphRepairPanel, type GraphReview, type SupportSelection } from './authoring-graph-repair'
 import { LegacyImportPanel } from './authoring-legacy'
 
 type Connection = {
@@ -509,11 +510,13 @@ type RecoveryCheck = { state: 'checking' | 'unresolved' | 'unavailable' | 'found
 function pendingRequestLabel(path: string, operation?: string) {
   const labels: { [operation: string]: string } = { create_session: 'Session creation', add_source: 'Source intake', start_run: 'Analysis start',
     save_selection: 'Draft save', create_manual: 'Manual record creation', edit_record: 'Saved correction', assign_session: 'Session assignment',
-    reuse_personal: 'Draft reuse', publish: 'Wiki publication', promote_note: 'Note promotion', legacy_import: 'Legacy import' }
+    reuse_personal: 'Draft reuse', publish: 'Wiki publication', promote_note: 'Note promotion', legacy_import: 'Legacy import',
+    create_repair_proposal: 'Supporting proposal creation' }
   if (operation && labels[operation]) return labels[operation]
   if (path === '/sessions') return 'Session creation'
   if (path.endsWith('/sources')) return 'Source intake'
   if (path.endsWith('/runs')) return 'Analysis start'
+  if (path.endsWith('/repair-proposals')) return 'Supporting proposal creation'
   if (path.endsWith('/save')) return 'Draft save'
   if (path.endsWith('/publication')) return 'Wiki publication'
   if (path.endsWith('/reuse')) return 'Draft reuse'
@@ -751,6 +754,34 @@ function ManualRecord({ names, busy, create }: { names: Map<string, string>; bus
   </details>
 }
 
+function SupportingProposalForm({ names, busy, stale, support, create, cancel }: {
+  names: Map<string, string>; busy: boolean; stale: boolean; support: SupportSelection[]
+  create: (kind: string, value: Content) => Promise<boolean>; cancel: () => void
+}) {
+  const [kind, setKind] = useState('placement')
+  const [value, setValue] = useState<Content>(() => ({ ...blankContent(), time: { ...unknownTime(), domain: 'presentation' } }))
+  const count = new Set(support.flatMap(item => item.evidence_ids)).size
+  useEffect(() => {
+    const section = document.getElementById('supporting-repair-proposal')
+    section?.focus({ preventScroll: true }); section?.scrollIntoView({ block: 'start' })
+  }, [])
+  return <section className="authoring-proposal" aria-label="Supporting proposal" id="supporting-repair-proposal" tabIndex={-1}>
+    <h3>Supporting proposal</h3>
+    <p className="muted">Create pending author-authored material using {count} selected source {count === 1 ? 'excerpt' : 'excerpts'}. Review the new proposal and its links before saving anything to your draft.</p>
+    {stale && <p role="status" className="notice">The relationship review has changed. Select evidence from the current check before creating a supporting proposal.</p>}
+    <form onSubmit={event => {
+      event.preventDefault()
+      if (busy || stale) return
+      void create(kind, { ...value, qualifiers: value.qualifiers.filter(Boolean), classifications: value.classifications.filter(Boolean), alternatives: value.alternatives.filter(Boolean) })
+    }}>
+      <label className="field">Material kind<select value={kind} onChange={event => setKind(event.target.value)}>{manualKinds.map(k => <option key={k}>{k}</option>)}</select></label>
+      <ContentFields value={value} setValue={setValue} names={names} />
+      <div className="authoring-actions"><button className="button primary" disabled={busy || stale || !value.title.trim() || !value.description.trim()}>Create supporting proposal</button>
+        <button type="button" className="button secondary" disabled={busy} onClick={cancel}>Cancel supporting proposal</button></div>
+    </form>
+  </section>
+}
+
 function ProposalCard({ proposal, sources, names, candidateNames, decide, working, focused }: {
   proposal: Proposal; sources: Source[]; names: Map<string, string>; candidateNames: Map<string, string>; working: boolean; focused?: boolean
   decide: (proposal: Proposal, decision: string, content?: Content, structure?: ReviewStructure, confirmPolarity?: boolean) => Promise<boolean>
@@ -764,8 +795,9 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
   function resetEdit() { setContent(proposal.payload); setGroup(proposal.group); setRequires(proposal.explicit_dependencies); setNextRequirement(''); setConfirmPolarity(false) }
   useEffect(resetEdit, [proposal.review_revision])
   const chosen = proposal.decision === 'saved'
+  const authorCreated = proposal.decision_history?.some(decision => decision.reason === 'author_supporting_proposal')
   return <article className="authoring-proposal" id={'proposal-' + proposal.id} tabIndex={focused ? -1 : undefined}>
-    <div className="authoring-heading"><div><span className="muted">{proposal.kind.replaceAll('_', ' ')} · {proposal.operation}</span>
+    <div className="authoring-heading"><div><span className="muted">{proposal.kind.replaceAll('_', ' ')} · {proposal.operation}{authorCreated && ' · Author-created supporting proposal'}</span>
       <h3>{proposal.payload.title}</h3></div><span className={'authoring-status status-' + proposal.decision}>{proposal.decision}</span></div>
     <p className="authoring-prose">{proposal.payload.description}</p>
     <p className="muted">{proposal.payload.commitment}{proposal.payload.holder && ' · ' + proposal.payload.holder}
@@ -785,7 +817,7 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
       {proposal.group && <>Joint group {proposal.group}. </>}{proposal.dependencies.length > 0 && <>Requires {proposal.dependencies.map(id => names.get(id) || id).join(', ')}.</>}</p>}
     <EvidenceList evidence={proposal.evidence} sources={sources} expanded={focused} hideRawSourceId={focused} />
     {JSON.stringify(proposal.original) !== JSON.stringify(proposal.payload) && <details><summary>Original proposal</summary>
-      <h4>Original model values</h4><PublicationValues value={proposal.original} names={names} />
+      <h4>{authorCreated ? 'Original author values' : 'Original model values'}</h4><PublicationValues value={proposal.original} names={names} />
       <h4>Current reviewed values</h4><PublicationValues value={proposal.payload} names={names} /></details>}
     {!!proposal.decision_history?.length && <details open={focused || undefined}><summary>Review history</summary><ul>{proposal.decision_history.map(d => <li key={d.revision}>Revision {d.revision} · {d.decision} · {d.reason.replaceAll('_', ' ')}
       {d.group && ' · Joint group ' + d.group}{!!d.explicit_dependencies?.length && ' · Prerequisites ' + d.explicit_dependencies.map(id => names.get(id) || id).join(', ')}</li>)}</ul></details>}
@@ -1120,6 +1152,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [reviewKind, setReviewKind] = useState('all')
   const [reviewRisk, setReviewRisk] = useState('all')
   const [reviewPage, setReviewPage] = useState(1)
+  const [repairSupport, setRepairSupport] = useState<{ snapshotToken: string; revisionKey: string; support: SupportSelection[] }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -1347,6 +1380,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   }, [publicationWorkspace, sessionId, account.account_id, publicationRefresh, receiptsFor, rememberPublication, reloadSession, onAuthError])
   useEffect(() => {
     setExcluded([])
+    setRepairSupport(undefined)
     setReviewFilter(''); setReviewDecision('all'); setReviewKind('all'); setReviewRisk('all'); setReviewPage(1)
   }, [sessionId, runId])
   useEffect(() => {
@@ -1379,6 +1413,12 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     setFocusedProposalId('')
     const url = new URL(window.location.href)
     url.searchParams.delete('proposal')
+    window.history.replaceState(null, '', url)
+  }
+  function focusRepairProposal(proposalId: string) {
+    setFocusedProposalId(proposalId); setReviewPage(1); setTab('review')
+    const url = new URL(window.location.href)
+    url.searchParams.set('session', sessionId); url.searchParams.set('run', runId); url.searchParams.set('proposal', proposalId)
     window.history.replaceState(null, '', url)
   }
   async function act(operation: () => Promise<void>) {
@@ -1447,11 +1487,17 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
           setError('The recovered source reference is unavailable.'); return
         }
         params.set('source', receipt.references.source_id)
-      } else if (receipt.operation === 'start_run') {
+      } else if (receipt.operation === 'start_run' || receipt.operation === 'create_repair_proposal') {
         if (!receipt.references.run_id || !validAuthoringId.test(receipt.references.run_id)) {
           setError('The recovered analysis reference is unavailable.'); return
         }
         params.set('run', receipt.references.run_id)
+        if (receipt.operation === 'create_repair_proposal') {
+          if (!receipt.references.proposal_id || !validAuthoringId.test(receipt.references.proposal_id)) {
+            setError('The recovered supporting proposal reference is unavailable.'); return
+          }
+          params.set('proposal', receipt.references.proposal_id)
+        }
       } else if (['create_manual', 'edit_record', 'promote_note'].includes(receipt.operation)) {
         if (!receipt.references.record_id || !validAuthoringId.test(receipt.references.record_id)) {
           setError('The recovered saved record reference is unavailable.'); return
@@ -1498,6 +1544,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     ...(tab === 'review' ? run?.proposals || [] : []).map(p => [p.record_id, p.payload.title] as const)])
   const proposals = run?.proposals || []
   const candidateNames = new Map(proposals.map(row => [row.record_id, row.payload.title]))
+  const repairRevisionKey = `${detail?.session.revision ?? ''}:${detail?.workspace.revision ?? ''}:${proposals.map(p => `${p.id}:${p.review_revision}:${p.decision}`).join('|')}`
+  const repairNames = new Map([...(detail?.records || []).map(r => [r.id, r.payload.title] as const),
+    ...proposals.filter(p => p.decision !== 'reject').map(p => [p.record_id, p.payload.title] as const)])
   const accepted = proposals.filter(p => ['accept', 'open'].includes(p.decision))
   const routine = proposals.filter(p => p.routine_eligible)
   const excludedIds = new Set(excluded)
@@ -1734,6 +1783,20 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                     <p key={i}>{detail.sources.find(s => s.id === r.source_id)?.label || r.source_id} · Characters {r.start}–{r.end} · {r.stage} · {r.coverage} · {r.reading_count ?? 'unrecorded'} readings {r.reused_from && ' · Reused verified reading'} {r.limits.length || r.unresolved.length ? ' · ' + [...r.limits, ...r.unresolved].join(' · ') : ''}</p>)}
                   {(run.report.unmapped_readings || []).length > 0 && <p>{run.report.unmapped_readings?.length} unresolved destination assignments retained for review.</p>}
                 </details>
+                <GraphRepairPanel key={run.id} revisionKey={repairRevisionKey} busy={busy} report={report}
+                  load={signal => request<GraphReview>(ROOT + '/sessions/' + sessionId + '/runs/' + runId + '/graph-repair', { signal })}
+                  focusProposal={focusRepairProposal} beginSupport={(snapshotToken, support) => {
+                    setRepairSupport({ snapshotToken, revisionKey: repairRevisionKey, support }); clearProposalFocus()
+                  }} />
+                {repairSupport && <SupportingProposalForm names={repairNames} busy={busy} support={repairSupport.support}
+                  stale={repairSupport.revisionKey !== repairRevisionKey} cancel={() => setRepairSupport(undefined)}
+                  create={(kind, payload) => act(async () => {
+                    if (repairSupport.revisionKey !== repairRevisionKey) throw new ApiError(409, 'AUTHORING_CHANGED')
+                    const result = await post<{ proposal_id: string }>('/sessions/' + sessionId + '/runs/' + runId + '/repair-proposals', account,
+                      { snapshot_token: repairSupport.snapshotToken, kind, payload, support: repairSupport.support }, crypto.randomUUID())
+                    await reloadRun(sessionId, runId); setRepairSupport(undefined); focusRepairProposal(result.proposal_id)
+                    setNotice('Supporting proposal created for review.')
+                  })} />}
                 {focusedProposalId && <div className="authoring-actions">
                   {focusedProposal ? <p className="notice">Linked proposal decision — {focusedProposal.payload.title}</p> : <p role="alert">The linked proposal is unavailable.</p>}
                   <button className="button secondary" onClick={clearProposalFocus}>Show all proposals</button>

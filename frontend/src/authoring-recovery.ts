@@ -11,7 +11,7 @@ export type AuthoringReceipt = {
   workspace_id: string
   operation: string
   state: string
-  references: { session_id?: string; source_id?: string; run_id?: string; record_id?: string; effect_count?: number; workspace_revision?: number }
+  references: { session_id?: string; source_id?: string; run_id?: string; proposal_id?: string; record_id?: string; effect_count?: number; workspace_revision?: number }
 }
 
 const memory = new Map<string, PendingAuthoringRequest[]>()
