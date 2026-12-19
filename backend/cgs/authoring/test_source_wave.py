@@ -6,6 +6,7 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from . import provider
 from .access import authority
@@ -120,6 +121,36 @@ class SourceWaveTests(TransactionTestCase):
         self.assertEqual((failure["ordinal"], failure["attempt"], failure["code"], failure["state"]),
                          (0, 1, "subscription_sharing_usage_limit_exceeded", "paused"))
         self.assertEqual(failure["usage"], {"provider_attempts": 1, "input_bytes": 50})
+
+    def test_author_pause_lets_admitted_wave_siblings_settle_without_admitting_another_wave(self):
+        pair = Barrier(2, timeout=10)
+
+        def infer(run, region, generation, token):
+            pair.wait()
+            if region.ordinal == 0:
+                client = APIClient()
+                client.force_authenticate(self.owner)
+                response = client.post(f"/api/v1/authoring/sessions/{self.run.session_id}/runs/{self.run.pk}",
+                                       {"operation": "pause"}, format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["state"], "running")
+                self.assertTrue(response.data["report"]["pause_requested"])
+                self.assertTrue(process_source_wave(run.pk, generation, max_workers=2, lock_current=lock_current,
+                    perform_region_inference=lambda *args: self.fail("duplicate provider request"), ground_source=self.ground))
+                self.assertEqual(AuthoringRun.objects.get(pk=run.pk).state, "running")
+            pair.wait()
+            return f"reading-{region.ordinal}", {"provider_attempts": 1, "input_tokens": 11}
+
+        self.assertEqual(self.wave(infer), (True, 2))
+        self.readback()
+        self.assertEqual((self.run.state, self.run.error_code), ("paused", "paused_by_author"))
+        self.assertNotIn("pause_requested", self.run.report)
+        self.assertIsNone(claim_run())
+        for region in self.regions[:2]:
+            self.assertEqual(region.result, {"region": region.ordinal, "reading": f"reading-{region.ordinal}"})
+            self.assertEqual(region.attempts, 1)
+            self.assertEqual(region.usage["completed_provider_attempts"], 1)
+        self.assertTrue(all(region.completed_at is None and region.attempts == 0 for region in self.regions[2:]))
 
     def test_expired_connection_is_disabled_after_admitted_sibling_settles(self):
         pair = Barrier(2, timeout=10)

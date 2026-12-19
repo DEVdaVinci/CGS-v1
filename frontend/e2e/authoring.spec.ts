@@ -643,7 +643,7 @@ print(json.dumps({'session':str(session['id'])}))
   await expect(person.locator('p.authoring-prose')).toContainText('The local narrative develops independently.')
 })
 
-test('selects exact workspace and Wiki context with read-only references before analysis', async ({ page }) => {
+test('selects exact workspace and Wiki context with read-only references before analysis', async ({ page }, info) => {
   test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
   test.setTimeout(120_000)
   page.setDefaultTimeout(20_000)
@@ -727,6 +727,88 @@ from cgs.authoring.models import AuthoringRun
 run = AuthoringRun.objects.get(pk='${runId}')
 print(json.dumps({'records':[(row['id'],row.get('write_reserved')) for row in run.context['records']], 'wiki':[(row['id'],row.get('write_reserved')) for row in run.context['wiki_catalog']]}))`)
   expect(JSON.parse(durable.trim().split(/\r?\n/).at(-1)!)).toEqual({ records: [[identity.workspace_record, true]], wiki: [[identity.wiki_record, true]] })
+  const runStatus = (state: string) => page.getByRole('status').filter({ hasText: new RegExp('^' + state + ' ·') })
+  const pause = page.getByRole('button', { name: 'Pause after current work', exact: true })
+  const resume = page.getByRole('button', { name: 'Resume', exact: true })
+  const authorPaused = page.getByText('Analysis paused. Completed work is retained and can be resumed.', { exact: true })
+  const pausePending = page.getByText('Pause requested. Current analysis work can finish before the analysis pauses.', { exact: true })
+  await expect(runStatus('queued')).toBeVisible()
+  await pause.click()
+  await expect(runStatus('paused')).toBeVisible()
+  await expect(authorPaused).toBeVisible()
+  await page.reload()
+  await expect(authorPaused).toBeVisible()
+  await resume.click()
+  await expect(runStatus('queued')).toBeVisible()
+
+  const admitted = syntheticFixture(`import json
+from datetime import timedelta
+from django.utils import timezone
+from cgs.authoring.models import AuthoringRun
+run = AuthoringRun.objects.get(pk='${runId}')
+assert run.state == 'queued'
+run.state = 'running'
+run.lease_until = timezone.now() + timedelta(minutes=10)
+run.save(update_fields=['state','lease_until'])
+print(json.dumps({'generation':str(run.generation),'lease':run.lease_until.isoformat()}))`)
+  const admittedFence = JSON.parse(admitted.trim().split(/\r?\n/).at(-1)!)
+  await expect(runStatus('running')).toBeVisible()
+  await pause.click()
+  await expect(pausePending).toBeVisible()
+  await expect(pause).toBeDisabled()
+  await expect(resume).toHaveCount(0)
+  await page.reload()
+  await expect(pausePending).toBeVisible()
+  await expect(runStatus('running')).toBeVisible()
+  const pending = syntheticFixture(`import json
+from cgs.authoring.models import AuthoringRun
+run = AuthoringRun.objects.get(pk='${runId}')
+print(json.dumps({'generation':str(run.generation),'lease':run.lease_until.isoformat(), 'pending':run.report.get('pause_requested'), 'attempts':sum(region.attempts for region in run.regions.all())}))`)
+  expect(JSON.parse(pending.trim().split(/\r?\n/).at(-1)!)).toEqual({ ...admittedFence, pending: true, attempts: 0 })
+  syntheticFixture(`from django.db import transaction
+from cgs.authoring.models import AuthoringRun
+from cgs.authoring.pause_control import settle_pause_request
+with transaction.atomic():
+    run = AuthoringRun.objects.select_for_update().get(pk='${runId}')
+    run.state = 'queued'
+    run.lease_until = None
+    assert settle_pause_request(run)
+    run.save(update_fields=['state','lease_until','error_code','report'])
+`)
+  await expect(runStatus('paused')).toBeVisible()
+  await expect(authorPaused).toBeVisible()
+  await expect(pausePending).toHaveCount(0)
+  await resume.click()
+  await expect(runStatus('queued')).toBeVisible()
+  const heldPlan = syntheticFixture(`import json
+from cgs.authoring.models import AuthoringRun
+run = AuthoringRun.objects.get(pk='${runId}')
+run.state = 'paused'
+run.error_code = 'broader_mapping_review_required'
+run.report['broader_mapping_hold'] = {'status':'pending', 'reason':'A wider mapping was requested to check linked events.',
+    'planned_mapping_regions':27, 'selected_readings':806, 'total_readings':806, 'affected_candidates':120,
+    'estimated_tokens':145000, 'estimate_basis':'Recent completed mapping usage'}
+run.save(update_fields=['state','error_code','report'])
+print(json.dumps({'hold':run.report['broader_mapping_hold'],'regions':list(run.regions.values_list('ordinal','stage','start','end'))}))`)
+  const heldPlanReadback = JSON.parse(heldPlan.trim().split(/\r?\n/).at(-1)!)
+  const mappingHold = page.getByRole('region', { name: 'Broader mapping review' })
+  await expect(mappingHold.getByRole('heading', { name: 'Broader mapping review required' })).toBeVisible()
+  await expect(mappingHold.getByText('A wider mapping was requested to check linked events.')).toBeVisible()
+  await expect(mappingHold.getByText('27 planned mapping regions · 806 of 806 readings selected · 120 earlier candidates affected')).toBeVisible()
+  await expect(mappingHold.getByText('145,000 estimated tokens · Recent completed mapping usage')).toBeVisible()
+  await expect(mappingHold.getByText('Completed work is retained. Resume to run the exact mapping plan shown here.')).toBeVisible()
+  await mappingHold.screenshot({ path: info.outputPath('broader-mapping-hold.png') })
+  await page.reload()
+  await expect(mappingHold).toBeVisible()
+  await resume.click()
+  await expect(runStatus('queued')).toBeVisible()
+  await expect(page.getByText('Broader mapping hold released', { exact: true })).toBeVisible()
+  const releasedPlan = syntheticFixture(`import json
+from cgs.authoring.models import AuthoringRun
+run = AuthoringRun.objects.get(pk='${runId}')
+print(json.dumps({'hold':run.report['broader_mapping_hold'],'regions':list(run.regions.values_list('ordinal','stage','start','end'))}))`)
+  const releasedReadback = JSON.parse(releasedPlan.trim().split(/\r?\n/).at(-1)!)
+  expect(releasedReadback).toEqual({ hold: { ...heldPlanReadback.hold, status: 'released', released_at: expect.any(String) }, regions: heldPlanReadback.regions })
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: /cancelled/ })).toBeVisible()
 })
@@ -818,6 +900,57 @@ run.report['feedback'] = [
 run.report['feedback_requested'] = [feedback('Original wording', 'Inspect first passage.', 'source_reread', 'Does the first passage name Jo?')]
 run.report['previous_candidate_feedback'] = [feedback('Prior placement', 'The earlier interpretation retained a separate placement.', 'context_review')]
 run.report['remaining_context_requests'] = [{'reading_ids':['prior-reading-one','prior-reading-two'], 'reason':'The earlier relationship needs additional grounded context.'}]
+def context_question(label, reason, workspace=False):
+    return {'reading_ids':['internal-context-' + label], 'origin_reading_ids':['internal-context-origin-' + label],
+            'workspace_ids':[saved_identity['id']] if workspace else [], 'reason':reason}
+scheduled_question = context_question('scheduled', 'Compare ' + saved_identity['id'] + ' with internal-context-scheduled.', workspace=True)
+supplied_question = context_question('supplied', 'The relationship remains uncertain after receiving both passages.')
+repeated_question = context_question('repeated', 'A previous comparison did not settle the location.')
+full_question = context_question('full', 'A wider mapping was requested for linked events.')
+exhausted_question = context_question('exhausted', 'The wider mapping did not settle the chronology.')
+historic_question = context_question('historic', 'The earlier analysis reached its targeted allowance.')
+recovery_source_id = str(uuid4())
+recovery_ordinal = 25
+recovery_unselected = context_question('unselected', 'The independent arrival comparison remains outside this bounded recovery.')
+recovery_held = [{'status':'recovery_unselected', 'request':recovery_unselected}]
+historical_pending = context_question('historical-pending', 'The earlier duration comparison using internal-context-historical-pending still requires review.')
+run.report['checkpoint_recovery'] = {'source_run_id':recovery_source_id, 'ordinal':recovery_ordinal,
+    'checkpoint_digest':'a'*64, 'selected_reading_count':4, 'total_readings':28,
+    'pending_request_digests':['b'*64,'c'*64], 'selected_request_digests':['b'*64], 'held_requests':recovery_held,
+    'historical_context_requests':[{'status':'historical_review_required','request_digest':'d'*64,'request':historical_pending}],
+    'bounded_context_only':True, 'additional_global_mapping_allowed':False, 'additional_source_reread_allowed':False}
+run.report['recovery_global_mapping_requested'] = 'A global comparison was requested for ' + saved_identity['id'] + '.'
+recovery_reread = feedback('Original internal-recovery-reread', 'The selected context did not address a distinct passage.', 'source_reread', 'Does that passage mention the arrival?')
+recovery_reread['reread_reading_ids'] = ['internal-recovery-reread']
+run.report['recovery_reread_held'] = [recovery_reread]
+run.report['recovery_reconciliation_held'] = [
+    {'status':'held', 'code':'checkpoint_merge_outside_scope', 'operation':'identity_merge',
+     'request':{'from':'internal-held-merge-a','to':'internal-held-merge-b','reason':'Compare internal-held-merge-a with internal-held-merge-b.'},
+     'frozen_keys':['internal-held-merge-a'],'reference_titles':{'internal-held-merge-a':'Marker 02','internal-held-merge-b':'Marker 03'}},
+    {'status':'held','code':'checkpoint_link_outside_scope','operation':'additional_link',
+     'request':{'from':'internal-held-link-a','link':{'target':'internal-held-link-unknown','relation':'related_to','role':'','qualifier':'Consider internal-held-link-unknown.'}},
+     'frozen_keys':['internal-held-link-a'],'reference_titles':{'internal-held-link-a':'Marker 01'}},
+    {'status':'held','code':'checkpoint_identity_collision','operation':'candidate',
+     'request':{'key':'internal-held-collision','title':'Potential alternate identity','target':saved_identity['id'],'reason':'A competing update requires a separate decision.'},
+     'reference_titles':{saved_identity['id']:'Existing saved identity'}},
+    {'status':'held','code':'checkpoint_confirmation_outside_scope','operation':'confirmation',
+     'request':{'target':saved_identity['id'],'kind':'person','reading_ids':['internal-held-confirmation-reading'],
+                'reason':'The confirmation relies on internal-held-confirmation-reading.'},'reference_titles':{saved_identity['id']:'Existing saved identity'}},
+]
+run.report['context_followup_rounds'] = 2
+run.report['context_followup_trace'] = [
+    {'run_id':str(uuid4()), 'ordinal':42, 'decision':'held', 'metrics':{}, 'scheduled':[],
+     'held':[{'status':'budget_exhausted', 'request':historic_question}]},
+    {'run_id':recovery_source_id, 'ordinal':first_extract.ordinal, 'decision':'targeted', 'metrics':{'context_followup_duplicate_requests':1},
+     'scheduled':[scheduled_question], 'held':[{'status':'already_supplied', 'request':supplied_question}]},
+    {'run_id':recovery_source_id, 'ordinal':second_extract.ordinal, 'decision':'full', 'metrics':{},
+     'scheduled':[full_question], 'held':[{'status':'repeated_request', 'request':repeated_question}]},
+    {'run_id':recovery_source_id, 'ordinal':third_extract.ordinal, 'decision':'held', 'metrics':{}, 'scheduled':[],
+     'held':[{'status':'full_mapping_exhausted', 'request':exhausted_question}]},
+    {'run_id':str(run.pk), 'ordinal':recovery_ordinal + 1, 'decision':'recovery_selected', 'metrics':{},
+     'scheduled':[scheduled_question], 'held':recovery_held},
+]
+run.report['remaining_context_requests'] += [supplied_question, repeated_question, exhausted_question, recovery_unselected]
 run.report['saved_identity_consolidations'] = [
     {'from':'internal-combined-first', 'to':'internal-combined-second', 'target':saved_identity['id'], 'reason':'The details in internal-combined-first are compatible.', 'consolidated':True},
     {'from':'internal-held-first', 'to':'internal-held-second', 'target':saved_identity['id'], 'reason':'The incompatible alternatives require author review.', 'consolidated':False},
@@ -864,9 +997,60 @@ run.save(update_fields=['state','report'])
   await expect(page.getByText(/reported reasoning tokens/)).toHaveCount(0)
   await expect(page.getByText('Independent audit scope · 1 selected · 1 reused · 1 not selected.', { exact: false })).toBeVisible()
   await expect(page.getByText('Source extent reviewed; unresolved questions or source limitations remain.')).toBeVisible()
+  const recoveredCheckpoint = page.getByRole('region', { name: 'Recovered mapping checkpoint' })
+  await expect(recoveredCheckpoint.getByRole('heading', { name: 'Recovered mapping checkpoint' })).toBeVisible()
+  await expect(recoveredCheckpoint.getByText('Earlier analysis · Mapping checkpoint region 26')).toBeVisible()
+  await expect(recoveredCheckpoint.getByText('Bounded context-only recovery · 4 of 28 readings selected')).toBeVisible()
+  await expect(recoveredCheckpoint.getByText('1 of 2 pending context questions selected · 1 held outside this recovery')).toBeVisible()
+  await recoveredCheckpoint.getByText('Earlier context questions requiring review (1)', { exact: true }).click()
+  await expect(recoveredCheckpoint.getByText('These questions remain part of the earlier analysis record and require author review.')).toBeVisible()
+  await expect(recoveredCheckpoint.getByText('The earlier duration comparison using referenced reading still requires review. · 1 referenced reading · 1 originating reading')).toBeVisible()
+  await expect(recoveredCheckpoint.getByText('Additional full mapping request held for review')).toBeVisible()
+  await expect(recoveredCheckpoint.getByText('A global comparison was requested for Existing saved identity.')).toBeVisible()
+  await recoveredCheckpoint.getByText('Additional source reread requests held for review (1)', { exact: true }).click()
+  await expect(recoveredCheckpoint.getByText('Reread question — Does that passage mention the arrival?', { exact: false })).toBeVisible()
+  const heldReconciliation = recoveredCheckpoint.getByText('Reconciliation actions held for review (4)', { exact: true })
+  await heldReconciliation.click()
+  const reconciliation = heldReconciliation.locator('..')
+  await expect(reconciliation.getByText('Identity merge · Merge extends beyond the selected recovery scope')).toBeVisible()
+  await expect(reconciliation.getByText('Marker 02 · Marker 03', { exact: true })).toBeVisible()
+  await expect(reconciliation.getByText('Compare Marker 02 with Marker 03.', { exact: true })).toBeVisible()
+  await expect(reconciliation.getByText('Relationship · related to · Consider referenced identity.')).toBeVisible()
+  await expect(reconciliation.getByText('Competing saved or Wiki identity', { exact: false })).toBeVisible()
+  await expect(reconciliation.getByText('Potential alternate identity · Existing saved identity', { exact: true })).toBeVisible()
+  await expect(reconciliation.getByText('Existing record reference · Supporting reading is outside the selected recovery scope')).toBeVisible()
+  await expect(reconciliation.getByText('The confirmation relies on referenced reading.')).toBeVisible()
+  await expect(recoveredCheckpoint.getByText(/internal-(recovery-reread|context-historical|held-)|[0-9a-f]{64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)).toHaveCount(0)
+  await expect(recoveredCheckpoint.getByRole('button')).toHaveCount(0)
+  await recoveredCheckpoint.screenshot({ path: info.outputPath('checkpoint-recovery-review.png') })
   await page.getByText('Coverage and interpretation checks', { exact: true }).click()
   await expect(page.getByText('Full mapping · 28 of 28 readings selected', { exact: false })).toBeVisible()
   await expect(page.getByText('Incremental mapping · 4 of 28 readings selected · 2 earlier candidates affected', { exact: false })).toBeVisible()
+  const contextFollowup = page.getByText('Context follow-up · Recovered checkpoint · 1 held unresolved', { exact: true })
+  await contextFollowup.click()
+  const followup = contextFollowup.locator('..')
+  await expect(followup.getByText('Supplying exact context or requesting it again does not establish a resolution.', { exact: false })).toBeVisible()
+  const recoveryDecision = followup.getByText('Region 27 · Selected for bounded recovery · 1 scheduled · 1 held', { exact: true })
+  await recoveryDecision.click()
+  const selectedRecovery = recoveryDecision.locator('..')
+  await expect(selectedRecovery.getByText('Outside the selected recovery scope', { exact: true })).toBeVisible()
+  await expect(selectedRecovery.getByText('The independent arrival comparison remains outside this bounded recovery.', { exact: false })).toBeVisible()
+  await expect(selectedRecovery.getByText('Compare Existing saved identity with referenced reading. · 1 referenced reading · 1 originating reading · 1 permitted workspace reference', { exact: true })).toBeVisible()
+  const oldFollowup = followup.getByText('Earlier analysis context follow-up (4)', { exact: true })
+  await oldFollowup.click()
+  const historyFollowup = oldFollowup.locator('..')
+  await historyFollowup.getByText(/Region \d+ · Targeted comparison scheduled · 1 scheduled · 1 held/).click()
+  await expect(historyFollowup.getByText('Exact context was already supplied', { exact: true })).toBeVisible()
+  await expect(historyFollowup.getByText('The relationship remains uncertain after receiving both passages.', { exact: false })).toBeVisible()
+  await expect(historyFollowup.getByText('Repeated identical requests in this decision · 1')).toBeVisible()
+  await historyFollowup.getByText(/Region \d+ · Full mapping requested · 1 scheduled · 1 held/).click()
+  await expect(historyFollowup.getByText('Context was previously requested', { exact: true })).toBeVisible()
+  await historyFollowup.locator(':scope > details > summary').filter({ hasText: /Region \d+ · Kept unresolved for review · 0 scheduled · 1 held/, hasNotText: 'Region 43' }).click()
+  await expect(historyFollowup.getByText('Full mapping allowance reached', { exact: true })).toBeVisible()
+  await historyFollowup.getByText('Region 43 · Kept unresolved for review · 0 scheduled · 1 held', { exact: true }).click()
+  await expect(historyFollowup.getByText('Targeted follow-up allowance reached', { exact: true })).toBeVisible()
+  await expect(followup.getByRole('button')).toHaveCount(0)
+  await expect(followup.getByText(/internal-context-|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)).toHaveCount(0)
   await page.getByText('Failed analysis attempts (1)', { exact: true }).click()
   await expect(page.getByText('extract · Region 1 · Attempt 1 · interrupted provider stream · paused', { exact: false })).toBeVisible()
   await page.getByText('Saved identity updates · 1 combined · 1 held separately', { exact: true }).click()

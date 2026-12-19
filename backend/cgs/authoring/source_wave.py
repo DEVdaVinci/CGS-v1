@@ -14,6 +14,7 @@ from .attempt_history import record_failure
 from .contracts import ContractError
 from .metrics import elapsed_ms
 from .models import AuthoringConnection, AuthoringRun
+from .pause_control import settle_pause_request
 from .scheduler import DEFAULT_WORKERS, INDEPENDENT_STAGES, ready_regions, run_wave, validate_worker_count
 
 
@@ -64,6 +65,7 @@ def finish_wave(run_id, generation, claim, state, code, connection_id, connectio
         if code and not failures:
             record_failure(active, None, code, state)
         active.state, active.error_code, active.lease_until = state, code, None
+        settle_pause_request(active)
         active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
     if code in provider.PLAN_LIMIT_ERRORS:
         AuthoringConnection.objects.select_for_update().get(pk=connection_id)
@@ -90,6 +92,11 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
             return False
         if run.report.get(CLAIM_KEY) == claim:
             return True
+        if run.report.get("pause_requested"):
+            run.state, run.lease_until = "queued", None
+            settle_pause_request(run)
+            run.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
+            return True
         pending = list(run.regions.filter(completed_at__isnull=True).order_by("ordinal")[:max_workers])
         selected = ready_regions(pending, max_workers)
         if len(selected) < 2 or any(region.stage not in INDEPENDENT_STAGES for region in selected):
@@ -115,7 +122,7 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
         try:
             with transaction.atomic():
                 current = lock_current(run_id, generation)
-                if stopped.is_set():
+                if stopped.is_set() or current.report.get("pause_requested"):
                     return
                 if current.report.get(CLAIM_KEY) != claim:
                     raise provider.ProviderError("attempt_superseded")

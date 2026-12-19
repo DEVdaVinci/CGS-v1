@@ -420,7 +420,8 @@ def start_run(owner, session_id, key, data):
         read_basis = source_read_basis()
         reusable = {}
         selected_source_ids = {str(source.pk) for source in sources}
-        report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5}
+        report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
+                  "context_followup_policy": 2}
         transport = os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard")
         if transport not in ("standard", "schema", "packed"):
             raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
@@ -438,6 +439,7 @@ def start_run(owner, session_id, key, data):
                 if prior_final and prior_final.result.get("candidate_checkpoint"):
                     preferred_run = prior_run
                     report["incremental_base"] = {"run_id": str(prior_run.id), "ordinal": prior_final.ordinal}
+                    report["previous_candidate_basis"] = report["incremental_base"].copy()
                     break
             previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
                 run__report__read_basis__in=(read_basis, expanded_source_read_basis(), legacy_source_read_basis()), source_id__in=[s.pk for s in sources],

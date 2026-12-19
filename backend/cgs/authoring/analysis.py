@@ -19,6 +19,10 @@ from .contracts import (
 from .models import AuthoringConnection, AuthoringProposal, AuthoringRegion, AuthoringRun
 from .services import current_run_basis, rejection_signature, rejection_targets, context_signature
 from .context_recovery import recover_context_requests
+from .context_followup import capture_mapping_delivery, route_context_followup
+from .pause_control import settle_pause_request
+from .broader_mapping import broader_mapping_hold
+from .checkpoint_reconciliation import reconcile_checkpoint
 from .revision_recovery import recover_partition_revisions
 from .access import authority
 from .compact import (compact_reading_batch, compact_readings_index, plan_compact_batches,
@@ -226,6 +230,7 @@ def claim_run():
             record_failure(interrupted, None, "attempt_interrupted", "paused")
             interrupted.state, interrupted.error_code = "paused", "attempt_interrupted"
             interrupted.generation, interrupted.lease_until = uuid4(), None
+            settle_pause_request(interrupted)
             interrupted.save(update_fields=["report", "state", "error_code", "generation", "lease_until", "updated_at"])
         blocked = AuthoringRun.objects.filter(state="paused", error_code__in=provider.PLAN_LIMIT_ERRORS).values("connection_id")
         running = AuthoringRun.objects.filter(state="running").values("connection_id")
@@ -266,6 +271,11 @@ def lock_current(run_id, generation):
 def next_region(run_id, generation):
     with transaction.atomic():
         run = lock_current(run_id, generation)
+        if run.report.get("pause_requested"):
+            run.state, run.lease_until = "queued", None
+            settle_pause_request(run)
+            run.save(update_fields=["state", "error_code", "lease_until", "report", "updated_at"])
+            return None, None
         region = run.regions.filter(completed_at__isnull=True).order_by("ordinal").first()
         if not region:
             raise provider.ProviderError("missing_analysis_region")
@@ -334,6 +344,40 @@ def include_recovery_report(report, checkpoint, field, review_metrics):
         *(value for row in entries for value in row["limitations"])]))
     if any(metrics.get(key) for key in review_metrics):
         report["mapping_coverage_status"] = "requires_review"
+
+
+def bounded_context_schedule(run, region, requests, resynthesis_reason):
+    """Keep exact local questions local unless global reconsideration is substantiated."""
+    previous = run.report.get("routed_context_requests", [])
+    deliveries = [part.result["context_delivery"] for part in run.regions.filter(
+        stage__in=("partition", "synthesize"), completed_at__isnull=False).order_by("ordinal")
+        if part.result.get("context_delivery")]
+    rounds = run.report.get("context_followup_rounds", 0)
+    global_exhausted = run.report.get("context_global_exhausted", False)
+    routing = route_context_followup(requests, previous_routed_requests=previous, successful_deliveries=deliveries,
+        targeted_pass_count=rounds, global_exhausted=global_exhausted)
+    broader = bool(resynthesis_reason and run.report.get("incremental_active") and not global_exhausted)
+    followup = bool(routing.eligible_requests and not broader)
+    scheduled = requests if broader else routing.eligible_requests
+    history = run.report.get("context_requests", [])
+    if requests:
+        run.report["context_requests"] = list({canonical(item): item for item in [*history, *requests]}.values())
+    if requests or broader:
+        run.report.setdefault("context_followup_trace", []).append({"run_id": str(run.pk), "ordinal": region.ordinal,
+            "decision": "full" if broader else "targeted" if followup else "held", "metrics": routing.metrics,
+            "held": routing.held_diagnostics, "scheduled": scheduled})
+    if scheduled:
+        run.report["upcoming_context_requests"] = scheduled
+        run.report["context_pending"] = True
+        run.report["routed_context_requests"] = list({canonical(item): item for item in [*previous, *scheduled]}.values())
+    if followup:
+        run.report["broaden_context"] = True
+        run.report["context_followup_rounds"] = rounds + 1
+    if broader:
+        run.report["force_full_synthesis"] = True
+        run.report["context_global_exhausted"] = True
+        run.report["broader_mapping_reason"] = resynthesis_reason
+    return broader, followup
 
 
 def synthesis_readings(run, readings):
@@ -464,7 +508,7 @@ def translate_reading_result(result, reading_keys, evidence_ids):
     return translated
 
 
-def region_request(region, run):
+def region_request(region, run, *, context_delivery=None):
     optimized = run.report.get("synthesis_contract") == 5
     if region.stage in READ_STAGES:
         instructions = EXTRACT_INSTRUCTIONS
@@ -548,6 +592,8 @@ def region_request(region, run):
         context["incremental_scope"] = {"active": run.report.get("incremental_active", False),
             "context_only": run.report.get("context_only_mapping", False),
             "affected_targets": run.report.get("affected_targets", [])}
+        if context_delivery is not None:
+            context_delivery.update(capture_mapping_delivery(context, reading_keys=reading_keys))
         instructions = ("Map the detailed readings and preserve existing supported candidates. "
                         "Cite only detailed reading handles. Preserve distinct meanings and all new evidence. "
                         "When context_only is true, compare the requested already-grounded material and keep other meaning intact. "
@@ -560,7 +606,10 @@ def region_request(region, run):
                         + COMPACT_PARTITION_INSTRUCTIONS + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS
                         + " If omitted detailed context prevents a consequential mapping, request its exact reading handles and reason in context_requests. "
                           "Supply the exact affected detailed origin_reading_ids and any needed permitted workspace_ids. "
-                          "Use this only to obtain necessary already-grounded context; it will get one broader, targeted pass. "
+                          + ("Use this only to obtain necessary already-grounded context; CGS can process bounded targeted comparisons. "
+                             if run.report.get("context_followup_policy") == 2 else
+                             "Use this only to obtain necessary already-grounded context; it will get one broader, targeted pass. ")
+                          +
                           "Do not request context that is already present. ")
         mode = run.report.get("synthesis_transport", "standard")
         if mode == "packed":
@@ -632,8 +681,16 @@ def region_request(region, run):
                 "Set resynthesis_required true only when a concrete material meaning or dependency requires broader detailed mapping; "
                 "provide the reason. If the mapping is comprehensive, leave false and retain any genuine unresolved matters. "
                 "Use context_requests for a specific omitted detail that can be resolved from already-grounded readings; name the exact "
-                "reading handles, affected origin_reading_ids, optional permitted workspace_ids and reason. The system allows one targeted broader-context pass. "
+                "reading handles, affected origin_reading_ids, optional permitted workspace_ids and reason. "
+                + ("The system allows bounded targeted broader-context comparisons. " if run.report.get("context_followup_policy") == 2 else
+                   "The system allows one targeted broader-context pass. ")
                 + EXISTING_IDENTITY_INSTRUCTIONS + COMPACT_WORKSPACE_INSTRUCTIONS)
+            if run.report.get("checkpoint_recovery", {}).get("bounded_context_only"):
+                common["incremental_scope"]["bounded_checkpoint_recovery"] = True
+                relationship_guidance += ("This checkpoint recovery is restricted to the selected grounded context and affected targets, "
+                    "including new independently grounded candidates in those partitions. Preserve unrelated earlier candidate payloads, "
+                    "links, requirements, groups and evidence exactly. Report any broader dependency change or further source reread as "
+                    "an unresolved review question; do not rewrite unaffected candidates to implement it. ")
         instructions = ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
                 "missing links, conflicting context, missed qualifications and implications. "
                 "Only merge provably identical supported identities. Do not merge merely similar occurrences. "
@@ -661,6 +718,8 @@ def region_request(region, run):
             common["prior_open_questions"] = translate_reading_result(
                 {"context_requests": run.report["active_context_requests"]}, reading_keys, evidence_ids)["context_requests"]
         context = {**compact_reading_batch(readings, common["source_manifest"]), **common}
+        if context_delivery is not None:
+            context_delivery.update(capture_mapping_delivery(context, reading_keys=reading_keys))
         instructions, data = mapping_request(SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
             + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS + EXISTING_IDENTITY_INSTRUCTIONS
             + "Request omitted necessary workspace details in context_requests with exact workspace_ids and affected reading handles. ",
@@ -699,7 +758,7 @@ def plan_synthesis(run, region):
     raw = run_readings(run)
     optimized = run.report.get("synthesis_contract") == 5
     if optimized:
-        run.report["active_context_requests"] = (run.report.get("context_requests", [])
+        run.report["active_context_requests"] = (run.report.pop("upcoming_context_requests", run.report.get("context_requests", []))
                                                   if run.report.pop("context_pending", False) else [])
         base = candidate_base(run)
         scope = {"mode": "full", "reason": "initial_or_broader_mapping", "reading_ids": [row["key"] for row in raw], "affected_targets": []}
@@ -715,7 +774,15 @@ def plan_synthesis(run, region):
                     broad_regions.extend(run.regions.filter(source=reread.source, start=reread.start, end=reread.end).values_list("ordinal", flat=True))
             scope = followup_scope(raw, base, challenged_ids=requested_ids, broad_region_ids=broad_regions,
                                    context_only=bool(run.report.get("active_context_requests")) and not recent)
+        recovery = run.report.get("checkpoint_recovery", {})
+        if recovery.get("bounded_context_only") and (scope["mode"] != "incremental" or
+                scope["reason"] != "targeted_existing_context" or scope["reading_ids"] != recovery["selected_reading_ids"] or
+                scope["affected_targets"] != recovery["affected_targets"] or
+                len(raw) != recovery["total_readings"]):
+            raise provider.ProviderError("checkpoint_recovery_scope_changed")
         run.report["incremental_active"] = scope["mode"] == "incremental"
+        if run.report.get("context_followup_policy") == 2 and scope["mode"] == "full" and run.report.get("active_context_requests"):
+            run.report["context_global_exhausted"] = True
         run.report["context_only_mapping"] = scope["reason"] == "targeted_existing_context"
         run.report["synthesis_scope_ids"] = scope["reading_ids"]
         run.report["affected_targets"] = scope["affected_targets"]
@@ -728,6 +795,33 @@ def plan_synthesis(run, region):
         selected = [aliased for row, aliased in zip(raw, readings) if row["key"] in scoped]
         ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
                                       packed=run.report.get("synthesis_transport") == "packed")
+        reconcile_count = 0 if not run.report.get("incremental_active") and len(ranges) <= 1 else 1
+        mapping_count = len(ranges) if reconcile_count else 1
+        hold = None
+        if run.report.get("context_followup_policy") == 2 and base and scope["mode"] == "full":
+            previous = list(run.regions.filter(stage__in=("partition", "synthesize", "reconcile"), completed_at__isnull=False))
+            retained_usage = []
+            reference = run.report.get("previous_candidate_basis", run.report.get("incremental_base", {}))
+            seen = {str(run.pk)}
+            while reference.get("run_id") and reference["run_id"] not in seen:
+                prior = AuthoringRun.objects.filter(pk=reference["run_id"], session_id=run.session_id, state="complete").first()
+                if not prior:
+                    break
+                seen.add(str(prior.pk))
+                parts = list(prior.regions.filter(stage__in=("partition", "synthesize", "reconcile"), completed_at__isnull=False))
+                retained_usage.append(("a retained earlier analysis", [part.usage.get("total_tokens") for part in parts if part.stage != "reconcile"],
+                                       [part.usage.get("total_tokens") for part in parts if part.stage == "reconcile"]))
+                reference = prior.report.get("previous_candidate_basis", {})
+            hold = broader_mapping_hold(scope, base=base, total_readings=len(raw), planned_mapping_regions=mapping_count,
+                planned_reconciliations=reconcile_count,
+                observed_mapping_tokens=[part.usage.get("total_tokens") for part in previous if part.stage != "reconcile"],
+                observed_reconciliation_tokens=[part.usage.get("total_tokens") for part in previous if part.stage == "reconcile"],
+                retained_observations=retained_usage,
+                explicit_reason=run.report.get("broader_mapping_reason", ""))
+            if hold:
+                if run.report.get("broader_mapping_hold"):
+                    run.report.setdefault("broader_mapping_hold_history", []).append(run.report["broader_mapping_hold"])
+                run.report["broader_mapping_hold"] = {**hold, "plan_ordinal": region.ordinal}
         if not run.report.get("incremental_active") and len(ranges) <= 1:
             AuthoringRegion.objects.create(run=run, ordinal=ordinal, stage="synthesize")
         else:
@@ -736,7 +830,10 @@ def plan_synthesis(run, region):
                 AuthoringRegion.objects.create(run=run, ordinal=ordinal, stage="partition", start=start, end=end)
                 ordinal += 1
             AuthoringRegion.objects.create(run=run, ordinal=ordinal, stage="reconcile")
-        return {"reading_count": len(raw), "selected_reading_count": len(selected), "planned_regions": ordinal - region.ordinal}
+        result = {"reading_count": len(raw), "selected_reading_count": len(selected), "planned_regions": ordinal - region.ordinal}
+        if hold:
+            result["broader_mapping_hold"] = hold
+        return result
     # Limit each generation by both count and size. The final reconciliation
     # operates on the compact index and does not have to regenerate all records.
     if len(readings) <= 40 and len(canonical(readings)) <= 50000:
@@ -834,10 +931,10 @@ def schedule_rechecks(run, region, report):
     return True
 
 
-def perform_region_inference(run, region, generation, token):
+def perform_region_inference(run, region, generation, token, *, context_delivery=None):
     run_id = run.id
     prepared = monotonic()
-    instructions, data = region_request(region, run)
+    instructions, data = region_request(region, run, context_delivery=context_delivery)
     if region.attempts:
         instructions += "\nA preceding attempt did not yield usable output. Check the complete schema, exact evidence and references before returning JSON."
         if region.stage == "partition":
@@ -899,6 +996,8 @@ def process_run(run_id, generation):
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
             return
         region, token = next_region(run_id, generation)
+        if region is None:
+            return
         run = AuthoringRun.objects.get(pk=run_id)
         if region.stage in ("plan_synthesis", "plan_audit"):
             with transaction.atomic():
@@ -908,15 +1007,22 @@ def process_run(run_id, generation):
                 region.completed_at = timezone.now()
                 region.save(update_fields=["result", "completed_at"])
                 run.state, run.lease_until = "queued", None
-                run.save(update_fields=["state", "lease_until", "report", "updated_at"])
+                if result.get("broader_mapping_hold"):
+                    run.state, run.error_code = "paused", "broader_mapping_review_required"
+                settle_pause_request(run)
+                run.save(update_fields=["state", "error_code", "lease_until", "report", "updated_at"])
             return
-        output, usage = perform_region_inference(run, region, generation, token)
+        bounded_context = run.report.get("context_followup_policy") == 2
+        context_delivery = {} if bounded_context and region.stage in ("partition", "synthesize") else None
+        output, usage = perform_region_inference(run, region, generation, token, context_delivery=context_delivery)
         final = region.stage in ("synthesize", "reconcile")
         optimized = run.report.get("synthesis_contract") == 5
+        bounded_recovery = run.report.get("checkpoint_recovery", {}).get("bounded_context_only") is True
         resynthesis_reason = ""
         context_requests = []
         context_recovery = None
         revision_recovery = None
+        recovery_reconciliation_held = []
         confirmations = []
         update_merge_log = []
         if region.stage in READ_STAGES:
@@ -1020,18 +1126,48 @@ def process_run(run_id, generation):
                     if required:
                         resynthesis_reason = reason
                 support = {e["id"]: e["support_id"] for reading in readings for e in reading["evidence"]}
-                result = reconcile_partitions(current_parts(run), result, evidence_support=support,
-                    existing=run.context["records"] if optimized else (), update_merge_log=update_merge_log if optimized else None)
+                parts = current_parts(run)
+                if bounded_recovery:
+                    recovered = reconcile_checkpoint(parts, result, base=candidate_base(run),
+                        affected_targets=run.report["affected_targets"], evidence_support=support, existing=run.context["records"])
+                    result, update_merge_log = recovered.result, recovered.update_merge_log
+                    candidate_names = {row["key"]: row["title"] for row in fold_partition_records(parts)}
+                    candidate_names.update({row["id"]: row["payload"]["title"] for row in run.context["records"]})
+                    for item in recovered.diagnostics:
+                        action = item["request"]
+                        references = set(item.get("frozen_keys", [])) | set(action.get("members", [])) | {
+                            action.get(field) for field in ("key", "from", "to", "target")} | {
+                            action.get("link", {}).get("target")}
+                        references.update(link["target"] for link in action.get("links", []))
+                        references.update(action.get("requires", []))
+                        recovery_reconciliation_held.append({**item,
+                            "reference_titles": {key: candidate_names[key] for key in references if key in candidate_names}})
+                else:
+                    result = reconcile_partitions(parts, result, evidence_support=support,
+                        existing=run.context["records"] if optimized else (), update_merge_log=update_merge_log if optimized else None)
             if optimized:
                 base = candidate_base(run)
-                if resynthesis_reason and not run.report.get("incremental_active"):
+                if resynthesis_reason and (not run.report.get("incremental_active") or
+                        (bounded_context and run.report.get("context_global_exhausted"))):
                     result["limitations"].append("Global reconciliation identified a remaining mapping limit: " + resynthesis_reason[:1200])
-                if context_requests and run.report.get("broaden_context"):
+                if context_requests and run.report.get("broaden_context") and not bounded_context:
                     result["limitations"].append("Some grounded-context requests remained after the permitted broader-context pass.")
                 reading_map = {row["key"]: {e["id"] for e in row["evidence"]} for row in readings}
                 for record in result["records"]:
                     record["evidence_ids"] = record_evidence_ids(record, reading_map, "unverified_synthesis_support")
                 confirmations = validate_confirmations(confirmations, reading_map, run.context["records"])
+                if bounded_recovery:
+                    inherited = {canonical(item) for item in (base or {}).get("confirmations", [])}
+                    selected = set(run.report["synthesis_scope_ids"])
+                    retained_confirmations = []
+                    for item in confirmations:
+                        if canonical(item) in inherited or set(item["reading_ids"]) <= selected:
+                            retained_confirmations.append(item)
+                        else:
+                            names = {row["id"]: row["payload"]["title"] for row in run.context["records"] if row["id"] == item["target"]}
+                            recovery_reconciliation_held.append({"status": "held", "code": "checkpoint_confirmation_outside_scope",
+                                "operation": "confirmation", "request": item, "reference_titles": names})
+                    confirmations = retained_confirmations
                 checkpoint = {**result, "reading_ids": [row["key"] for row in readings], "confirmations": confirmations}
                 if base:
                     checkpoint["feedback"] = list({canonical(item): item for item in [*base["feedback"], *result["feedback"]]}.values())
@@ -1042,6 +1178,8 @@ def process_run(run_id, generation):
             result["context_request_recovery"] = {"diagnostics": context_recovery.diagnostics,
                                                   "limitations": context_recovery.limitations,
                                                   "metrics": context_recovery.metrics}
+        if context_delivery is not None:
+            result["context_delivery"] = context_delivery
         if final and optimized:
             for field in ("context_request_recovery", "revision_recovery"):
                 entries = retained_recovery(run, region, result, base, field)
@@ -1058,19 +1196,27 @@ def process_run(run_id, generation):
             region.completed_at = timezone.now()
             region.save(update_fields=["result", "usage", "completed_at"])
             run.lease_until = None
-            rechecks_scheduled = final and schedule_rechecks(run, region, report)
-            broader = final and optimized and run.report.get("incremental_active") and (
-                resynthesis_reason or (run.report.get("broaden_context") and context_requests))
-            if broader and not resynthesis_reason:
-                resynthesis_reason = "Necessary details remain unresolved after the targeted context pass."
-            context_followup = final and optimized and bool(context_requests) and not run.report.get("broaden_context")
-            if context_followup:
-                run.report["broaden_context"] = True
-                run.report["context_requests"] = context_requests
-                run.report["context_pending"] = True
+            rechecks_scheduled = final and not bounded_recovery and schedule_rechecks(run, region, report)
+            broader = False
+            context_followup = False
+            if final and optimized:
+                if bounded_context:
+                    broader, context_followup = bounded_context_schedule(run, region, context_requests, resynthesis_reason)
+                else:
+                    broader = bool(run.report.get("incremental_active") and (
+                        resynthesis_reason or (run.report.get("broaden_context") and context_requests)))
+                    if broader and not resynthesis_reason:
+                        resynthesis_reason = "Necessary details remain unresolved after the targeted context pass."
+                    context_followup = bool(context_requests) and not run.report.get("broaden_context")
+                    if context_followup:
+                        run.report["broaden_context"] = True
+                        run.report["context_requests"] = context_requests
+                        run.report["context_pending"] = True
             if final and optimized and (rechecks_scheduled or broader or context_followup):
                 run.report["incremental_base"] = {"run_id": str(run.id), "ordinal": region.ordinal}
-                if broader:
+                if bounded_context and rechecks_scheduled and not broader:
+                    run.report.pop("force_full_synthesis", None)
+                if broader and not bounded_context:
                     run.report["force_full_synthesis"] = True
                     run.report["broader_mapping_reason"] = resynthesis_reason
                     if context_requests:
@@ -1123,6 +1269,53 @@ def process_run(run_id, generation):
                             report[key] = run.report[key]
                     if context_requests:
                         report["remaining_context_requests"] = context_requests
+                    if bounded_context:
+                        report["context_followup_policy"] = 2
+                        for field in ("broader_mapping_hold", "broader_mapping_hold_history", "previous_candidate_basis"):
+                            if field in run.report:
+                                report[field] = run.report[field]
+                        report["context_followup_rounds"] = run.report.get("context_followup_rounds", 0)
+                        current_trace = run.report.get("context_followup_trace", [])
+                        trace = list({(entry["run_id"], entry["ordinal"]): entry for entry in
+                                      [*((base or {}).get("context_followup_trace", [])), *current_trace]}.values())
+                        report["context_followup_trace"] = trace
+                        report["context_followup_metrics"] = {key: sum(entry["metrics"].get(key, 0) for entry in current_trace)
+                            for key in current_trace[0]["metrics"]} if current_trace else {}
+                        held = [item["request"] for entry in current_trace for item in entry["held"]]
+                        inherited_questions = (base or {}).get("remaining_context_requests", [])
+                        remaining = list({canonical(item): item for item in [*inherited_questions, *held, *context_requests]}.values())
+                        if remaining:
+                            report["remaining_context_requests"] = remaining
+                            report["mapping_coverage_status"] = "requires_review"
+                            report["limitations"] = list(dict.fromkeys([*report["limitations"],
+                                "Some grounded-context questions require review after exact detail delivery, repetition, or the bounded mapping allowance. No resolution is assumed."]))
+                        checkpoint["context_followup_trace"] = trace
+                        checkpoint["remaining_context_requests"] = remaining
+                    if bounded_recovery:
+                        report["checkpoint_recovery"] = run.report["checkpoint_recovery"]
+                        if recovery_reconciliation_held:
+                            report["recovery_reconciliation_held"] = recovery_reconciliation_held
+                            report["limitations"].append("Reconciliation actions outside the reviewed checkpoint scope remain held; unrelated candidates retain their exact earlier meaning and support.")
+                            report["mapping_coverage_status"] = "requires_review"
+                        if run.report["checkpoint_recovery"].get("historical_context_requests"):
+                            report["limitations"].append("Earlier context questions are retained as historical review information without assuming their resolution.")
+                            report["mapping_coverage_status"] = "requires_review"
+                        held_rereads = [item for item in report["feedback"] if item.get("action") == "source_reread" and
+                                        item.get("requires_recheck") is not False]
+                        if held_rereads:
+                            report["recovery_reread_held"] = held_rereads
+                            report["limitations"].append("Source rereads requested in the bounded checkpoint recovery remain held for review.")
+                            report["mapping_coverage_status"] = "requires_review"
+                        if resynthesis_reason:
+                            report["recovery_global_mapping_requested"] = resynthesis_reason
+                            report["mapping_coverage_status"] = "requires_review"
+                        checkpoint["checkpoint_recovery"] = report["checkpoint_recovery"]
+                        for field in ("recovery_reconciliation_held", "recovery_reread_held", "recovery_global_mapping_requested"):
+                            if field in report:
+                                checkpoint[field] = report[field]
+                    if bounded_context:
+                        region.result = {**result, "candidate_checkpoint": checkpoint}
+                        region.save(update_fields=["result"])
                     remaining_rereads = [item for item in report.get("feedback", []) if item.get("action") == "source_reread"]
                     if remaining_rereads:
                         report["remaining_source_reread_requests"] = remaining_rereads
@@ -1144,6 +1337,7 @@ def process_run(run_id, generation):
             else:
                 run.state = "queued"
             run.error_code = ""
+            settle_pause_request(run)
             run.save(update_fields=["state", "report", "error_code", "lease_until", "updated_at"])
     except (provider.ProviderError, ContractError, CgsError) as error:
         usage = getattr(error, "usage", usage)
@@ -1170,6 +1364,7 @@ def process_run(run_id, generation):
                 from .attempt_history import record_failure
                 record_failure(active, stored, code, state, usage)
                 active.state, active.error_code, active.lease_until = state, code, None
+                settle_pause_request(active)
                 active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
                 if code in provider.PLAN_LIMIT_ERRORS:
                     from .source_wave import pause_queued_on_plan_limit
@@ -1192,4 +1387,5 @@ def process_run(run_id, generation):
                 from .attempt_history import record_failure
                 record_failure(active, stored, "analysis_worker_failed", "paused", usage)
                 active.state, active.error_code, active.lease_until = "paused", "analysis_worker_failed", None
+                settle_pause_request(active)
                 active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])

@@ -143,6 +143,84 @@ class AuthoringWorkflowTests(TestCase):
         proposal.refresh_from_db()
         return {"id": str(proposal.id), "revision": proposal.review_revision}
 
+    def test_pause_queued_and_running_before_reservation_without_provider_work(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+        path = f"/sessions/{session}/runs/{run_id}"
+        run = AuthoringRun.objects.get(pk=run_id)
+        previous = run.generation
+        paused = self.post(path, {"operation": "pause"})
+        self.assertEqual(paused.status_code, 200, paused.data)
+        run.refresh_from_db()
+        self.assertEqual((run.state, run.error_code), ("paused", "paused_by_author"))
+        self.assertNotEqual(run.generation, previous)
+        generation = run.generation
+        self.assertEqual(self.post(path, {"operation": "pause"}).status_code, 200)
+        run.refresh_from_db()
+        self.assertEqual(run.generation, generation)
+        self.assertIsNone(claim_run())
+        self.assertEqual(self.post(path, {"operation": "resume"}).status_code, 200)
+        claim = claim_run()
+        self.assertEqual(self.post(path, {"operation": "pause"}).status_code, 200)
+        run.refresh_from_db()
+        self.assertEqual((run.state, run.generation), ("running", claim[1]))
+        self.assertTrue(run.report["pause_requested"])
+        with patch("cgs.authoring.analysis.provider.access_token") as token, \
+                patch("cgs.authoring.analysis.provider.infer") as infer:
+            process_run(*claim)
+        token.assert_not_called()
+        infer.assert_not_called()
+        run.refresh_from_db()
+        self.assertEqual((run.state, run.error_code), ("paused", "paused_by_author"))
+        self.assertNotIn("pause_requested", run.report)
+        self.assertFalse(run.regions.filter(attempts__gt=0).exists())
+        self.assertEqual(self.post(path, {"operation": "resume"}).status_code, 200)
+        self.complete(run_id)
+
+    def test_pause_during_serial_inference_retains_exact_completed_region_and_resumes(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+        path = f"/sessions/{session}/runs/{run_id}"
+        claim = claim_run()
+
+        def model(*args, **kwargs):
+            response = self.post(path, {"operation": "pause"})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["state"], "running")
+            self.assertTrue(response.data["report"]["pause_requested"])
+            return self.synthetic_model(*args, **kwargs)
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model) as infer:
+            process_run(*claim)
+        self.assertEqual(infer.call_count, 1)
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual((run.state, run.error_code), ("paused", "paused_by_author"))
+        self.assertIsNone(claim_run())
+        self.assertNotIn("pause_requested", run.report)
+        first = run.regions.get(ordinal=0)
+        self.assertIsNotNone(first.completed_at)
+        self.assertEqual(first.attempts, 1)
+        self.assertEqual(first.usage["total_tokens"], 21)
+        result, usage, completed = first.result, first.usage, first.completed_at
+        self.assertEqual(self.post(path, {"operation": "resume"}).status_code, 200)
+        self.complete(run_id)
+        first.refresh_from_db()
+        self.assertEqual((first.result, first.usage, first.completed_at, first.attempts), (result, usage, completed, 1))
+
+    def test_run_controls_cannot_disclose_source_report_after_source_permission_revoked(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+        grant = WorldAccess.objects.get(world_id=self.world_id, account=self.owner)
+        WorldAccess.objects.filter(pk=grant.pk).update(role="editor", capabilities=["edit_world"])
+        path = f"/sessions/{session}/runs/{run_id}"
+        self.assertEqual(self.client.get("/api/v1/authoring" + path).status_code, 403)
+        for operation in ("pause", "cancel", "resume"):
+            response = self.post(path, {"operation": operation})
+            self.assertEqual(response.status_code, 403, response.data)
+            self.assertNotIn("report", response.data)
+        self.assertEqual(AuthoringRun.objects.get(pk=run_id).state, "queued")
+
     def test_failed_attempt_origin_survives_resolved_run_and_saved_revision(self):
         session, source = self.session(self.world_id)
         attempts = 0
@@ -716,7 +794,7 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(infer.call_count, 1)
         self.assertEqual(third.report["scope_history"][-1]["selected"], 0)
 
-    def localized_candidate_fixture(self, *, broaden=False, context_request=False):
+    def localized_candidate_fixture(self, *, broaden=False, context_request=False, context_chain=False, material_hold=False):
         session, _ = self.session(self.world_id)
         observations = {"Dock bell": "The Dock bell sounded.", "Golden lamp": "The Golden lamp burned.",
                         "Cedar gate": "The Cedar gate opened.", "River boat": "The River boat arrived.",
@@ -727,10 +805,10 @@ class AuthoringWorkflowTests(TestCase):
             "kind": "transcript", "text": " ".join(observations.values())})
         self.assertEqual(base_source.status_code, 201, base_source.data)
         source = base_source.data["id"]
-        context_asked = False
+        context_questions = 0
 
         def model(token, name, instructions, data, *, heartbeat=None):
-            nonlocal context_asked
+            nonlocal context_questions
             request = json.loads(data)
             if "original" in request:
                 observations_in_region = {title: text for title, text in observations.items() if text in request["original"]}
@@ -746,13 +824,14 @@ class AuthoringWorkflowTests(TestCase):
                           "feedback": [], "unresolved": [], "limitations": [],
                           "resynthesis_required": broad,
                           "resynthesis_reason": "Verify unrelated material in the complete candidate inventory." if broad else ""}
-                if context_request and request["incremental_scope"]["active"] and not context_asked:
-                    context_asked = True
+                if context_request and request["incremental_scope"]["active"] and context_questions < (3 if context_chain else 1):
                     index = request["reading_index"]
-                    tower = next(dict(zip(index["columns"], row))["key"] for row in index["rows"]
-                                 if dict(zip(index["columns"], row))["title"] == "Blue tower")
-                    result["context_requests"] = [{"reading_ids": [tower],
-                                                   "reason": "Review the full already-grounded tower context."}]
+                    readings_by_title = {dict(zip(index["columns"], row))["title"]:
+                                         dict(zip(index["columns"], row))["key"] for row in index["rows"]}
+                    topics = (["Blue tower"], ["Silver clock"], ["Blue tower", "Iron bridge"])[context_questions]
+                    result["context_requests"] = [{"reading_ids": [readings_by_title[title]],
+                        "reason": f"Review the full already-grounded {title.split()[-1]} context."} for title in topics]
+                    context_questions += 1
             else:
                 grouped = {}
                 for reading in request["readings"]:
@@ -766,11 +845,11 @@ class AuthoringWorkflowTests(TestCase):
                     support = {"reading_ids": [row["key"] for row in rows],
                                "evidence_ids": self.evidence_handles(rows, request)}
                     if title in earlier:
-                        if title == "Blue tower" and context_request:
+                        if title in ("Blue tower", "Silver clock") and context_request:
                             self.assertTrue(request["prior_open_questions"])
-                            self.assertIn("Review the full already-grounded tower", request["prior_open_questions"][0]["reason"])
+                            self.assertIn(f"Review the full already-grounded {title.split()[-1]}", request["prior_open_questions"][0]["reason"])
                             result["augmentations"].append({"target": earlier[title]["key"], "kind": "event", **support,
-                                                            "reason": "The grounded tower context is already supported."})
+                                                            "reason": "The grounded context is already supported."})
                         else:
                             self.assertEqual(title, "Dock bell")
                             result["revisions"].append({"target": earlier[title]["key"], "kind": "event", **support,
@@ -791,7 +870,35 @@ class AuthoringWorkflowTests(TestCase):
                              "method": "selective", "source_ids": [source, new_source.data["id"]], "allow_provider": True,
                              "include_workspace": True, "include_wiki": True, "reuse_completed_reads": True})
         self.assertEqual(response.status_code, 202, response.data)
-        second = self.complete(response.data["run_id"], model)
+        second_id = response.data["run_id"]
+        if material_hold:
+            with patch("cgs.authoring.broader_mapping.MIN_MATERIAL_PARTITIONS", 1), \
+                    patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                    patch("cgs.authoring.analysis.provider.infer", side_effect=model) as infer:
+                second = self.drain(second_id)
+                self.assertEqual((second.state, second.error_code), ("paused", "broader_mapping_review_required"))
+                hold = second.report["broader_mapping_hold"]
+                self.assertEqual(hold["status"], "pending")
+                self.assertGreater(hold["selected_readings"], 0)
+                self.assertEqual(hold["selected_readings"], hold["total_readings"])
+                self.assertEqual(hold["planned_mapping_regions"], 1)
+                self.assertTrue(second.regions.filter(stage="reconcile", completed_at__isnull=False).exists())
+                pending = list(second.regions.filter(completed_at__isnull=True).values_list("pk", "attempts"))
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(pending[0][1], 0)
+                calls = infer.call_count
+                self.assertIsNone(claim_run())
+                self.assertEqual(infer.call_count, calls)
+                resumed = self.post(f"/sessions/{session}/runs/{second_id}", {"operation": "resume"})
+                self.assertEqual(resumed.status_code, 200, resumed.data)
+                self.assertEqual(resumed.data["report"]["broader_mapping_hold"]["status"], "released")
+                self.assertEqual(list(second.regions.filter(completed_at__isnull=True).values_list("pk", "attempts")), pending)
+                second = self.drain(second_id)
+                self.assertEqual(second.state, "complete", second.error_code)
+                self.assertEqual(infer.call_count, calls + 1)
+                self.assertEqual(second.report["broader_mapping_hold"]["status"], "released")
+        else:
+            second = self.complete(second_id, model)
         self.assertEqual(second.proposals.count(), len(observations))
         self.assertEqual(second.report["unmapped_readings"], [])
         self.assertFalse(second.regions.filter(stage="recheck").exists())
@@ -827,6 +934,11 @@ class AuthoringWorkflowTests(TestCase):
         self.assertTrue(run.regions.filter(stage="reconcile", completed_at__isnull=False).exists())
         self.assertTrue(run.regions.filter(stage="synthesize", completed_at__isnull=False).exists())
 
+    def test_material_global_followup_holds_exact_plan_before_provider_dispatch_and_resumes(self):
+        run = self.localized_candidate_fixture(broaden=True, material_hold=True)
+        self.assertEqual([item["mode"] for item in run.report["scope_history"]], ["incremental", "full"])
+        self.assertEqual(run.report["broader_mapping_hold"]["status"], "released")
+
     def test_context_request_adds_one_targeted_mapping_without_source_reread(self):
         run = self.localized_candidate_fixture(context_request=True)
         self.assertEqual([item["mode"] for item in run.report["scope_history"]], ["incremental", "incremental"])
@@ -836,6 +948,34 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(len(run.report["context_requests"]), 1)
         self.assertFalse(run.report.get("remaining_context_requests"))
         self.assertFalse(run.regions.filter(stage="recheck").exists())
+
+    def test_novel_context_adds_second_local_mapping_then_holds_exhausted_requests(self):
+        run = self.localized_candidate_fixture(context_request=True, context_chain=True)
+        self.assertEqual([item["mode"] for item in run.report["scope_history"]], ["incremental"] * 3)
+        self.assertTrue(all(item["selected"] < item["total"] for item in run.report["scope_history"]))
+        self.assertEqual(run.report["context_followup_rounds"], 2)
+        self.assertEqual([entry["decision"] for entry in run.report["context_followup_trace"]], ["targeted", "targeted", "held"])
+        held = run.report["context_followup_trace"][-1]["held"]
+        self.assertEqual({item["status"] for item in held}, {"already_supplied", "budget_exhausted"})
+        self.assertEqual(len(run.report["remaining_context_requests"]), 2)
+        self.assertEqual(run.report["mapping_coverage_status"], "requires_review")
+        self.assertFalse(run.regions.filter(stage="recheck").exists())
+        self.assertTrue(all(region.result.get("context_delivery") for region in run.regions.filter(stage="partition")))
+
+    def test_held_context_questions_survive_unchanged_candidate_reuse_without_claiming_resolution(self):
+        prior = self.localized_candidate_fixture(context_request=True, context_chain=True)
+        questions = prior.report["remaining_context_requests"]
+        self.assertEqual(len(questions), 2)
+        response = self.post(f"/sessions/{prior.session_id}/runs", {"connection_id": str(self.connection.pk),
+            "model": "test-model", "method": "selective", "source_ids": prior.source_ids, "allow_provider": True,
+            "include_workspace": True, "include_wiki": True, "reuse_completed_reads": True})
+        self.assertEqual(response.status_code, 202, response.data)
+        run = self.complete(response.data["run_id"])
+        self.assertEqual(run.report["remaining_context_requests"], questions)
+        self.assertEqual(run.report["mapping_coverage_status"], "requires_review")
+        self.assertEqual(run.report["context_followup_rounds"], 0)
+        self.assertEqual(run.report["context_followup_trace"], prior.report["context_followup_trace"])
+        self.assertEqual(run.report["scope_history"][-1]["reason"], "unchanged_grounded_inventory")
 
     def test_method_entry_points_include_expected_audit_and_interpretation_stages(self):
         for method in ("direct", "staged", "selective"):

@@ -5,6 +5,7 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.conf import settings
 from django.views.decorators.http import require_GET
+from django.utils import timezone
 from django.utils.http import content_disposition_header
 from rest_framework.response import Response
 
@@ -14,6 +15,7 @@ from .connections import require_object
 from .models import AuthoringInstallation, AuthoringRun, AuthoringWorkspace
 from .publication import preview_publication, publish
 from .publication_queue import cancel_publication, pending_publications, publication_status
+from .pause_control import PAUSE_FLAG, request_pause
 from .provenance import authoring_origins
 from .receipts import recovered_receipt
 from .services import (
@@ -120,6 +122,21 @@ class RunsView(CgsView):
         return Response(start_run(request.user, session_id, key(request), data), status=202)
 
 
+class CheckpointRecoveryView(CgsView):
+    def post(self, request, session_id):
+        from .checkpoint_recovery import recover_mapping_checkpoint
+        data = require_object(request.data, {"source_run_id", "ordinal", "expected_checkpoint_digest",
+            "pending_request_digests", "selected_request_digests", "cancelled_generation", "allow_provider"})
+        if data.get("allow_provider") is not True:
+            raise invalid("Confirm the exact recovered context may be processed by the connected model.")
+        return Response(recover_mapping_checkpoint(request.user, session_id, key(request),
+            source_run_id=data.get("source_run_id"), ordinal=data.get("ordinal"),
+            expected_checkpoint_digest=data.get("expected_checkpoint_digest"),
+            pending_request_digests=data.get("pending_request_digests"),
+            selected_request_digests=data.get("selected_request_digests"),
+            cancelled_generation=data.get("cancelled_generation")), status=202)
+
+
 class ContextOptionsView(CgsView):
     def get(self, request, session_id):
         if request.query_params:
@@ -139,11 +156,16 @@ class RunView(CgsView):
     def post(self, request, session_id, run_id):
         data = require_object(request.data, {"operation"})
         with transaction.atomic():
-            session = session_for(request.user, session_id, lock=True)
+            session = session_for(request.user, session_id, capability={"read_source"}, lock=True)
             run = session.runs.select_for_update().filter(pk=run_id).first()
             if not run:
                 raise resource_unavailable()
             operation = data.get("operation")
+            if operation == "pause":
+                changed = request_pause(run)
+                if changed:
+                    run.save(update_fields=sorted(changed | {"updated_at"}))
+                return Response(run_public(run))
             if operation == "cancel" and run.state in ("queued", "running", "paused"):
                 run.state = "cancelled"
             elif operation == "resume" and run.state == "paused":
@@ -157,12 +179,16 @@ class RunView(CgsView):
                     run.report["connection_renewals"] = [*run.report.get("connection_renewals", []),
                                                          str(run.connection_generation)]
                     run.connection_generation = connection.generation
+                hold = run.report.get("broader_mapping_hold")
+                if isinstance(hold, dict) and hold.get("status") == "pending":
+                    run.report["broader_mapping_hold"] = {**hold, "status": "released", "released_at": timezone.now().isoformat()}
                 run.state = "queued"
             else:
                 raise invalid("This action is unavailable for the current analysis state.")
             run.generation = uuid4()
             run.lease_until = None
             run.error_code = ""
+            run.report.pop(PAUSE_FLAG, None)
             run.save(update_fields=["state", "generation", "lease_until", "error_code", "updated_at",
                                     "report", "connection_generation"])
             return Response(run_public(run))

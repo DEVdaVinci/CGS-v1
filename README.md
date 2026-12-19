@@ -72,6 +72,10 @@ Saved notes can be developed into typed draft records while preserving their ori
 
 The provider worker processes one independently grounded source operation at a time by default. The optional private local configuration setting `CGS_AUTHORING_SOURCE_WORKERS` accepts 1–4 independent source operations per run, subject to account capability and allowance. Only change this setting when no analysis is queued or running, then reopen the dedicated installation. A plan-limit response pauses additional queued work on that connection. Check account usage settings before resuming; no paid fallback is selected automatically.
 
+Use **Pause after current work** to finish admitted operations and retain their completed checkpoints before stopping further dispatch. Resume when ready to continue. Analysis may also pause before a substantial full remapping of previously interpreted material. Review the exact planned scope, reason and estimated usage, then resume the retained plan if further reconsideration is warranted. Unresolved context questions remain available in the coverage report.
+
+For a paused analysis with a compatible completed mapping checkpoint, the authenticated checkpoint recovery endpoint supports an explicitly reviewed local follow-up. It requires the exact checkpoint fingerprint and selected outstanding context request fingerprints, retains the original analysis and its history, and creates a separate bounded analysis with independent usage and review records. Any newly requested full mapping or source reread remains visible for further review.
+
 Reopen the same installation with `& .\tools\start_authoring_local.ps1 -Restart`. For a custom project, port or image, pass the same options used when creating it. To stop the default local installation while retaining its project data, run:
 
 ```powershell

@@ -48,6 +48,7 @@ type Run = {
 }
 type InterpretationFeedback = {
   route: string; trigger: string; resolution: string; requires_recheck?: boolean
+  reading_ids?: string[]
   action?: 'resolved' | 'context_review' | 'author_clarification' | 'outside_source' | 'source_reread'
   reread_reading_ids?: string[]; reread_question?: string
   reread_reason?: 'none' | 'unexamined_extent' | 'recoverable_evidence' | 'new_context'
@@ -59,17 +60,52 @@ type RevisionDiagnostic = {
   evidence: Evidence[]; reference_titles: { [key: string]: string }
   origin_reading_ids?: string[]; evidence_ids?: string[]
 }
+type ContextFollowupRequest = { reading_ids: string[]; origin_reading_ids?: string[]; workspace_ids?: string[]; reason: string }
+type HeldContextRequest = {
+  status: 'already_supplied' | 'repeated_request' | 'budget_exhausted' | 'full_mapping_exhausted' | 'recovery_unselected'
+  request: ContextFollowupRequest
+}
+type ContextFollowupEntry = {
+  run_id: string; ordinal: number; decision: 'full' | 'targeted' | 'held' | 'recovery_selected'; metrics: { [key: string]: number }
+  held: HeldContextRequest[]
+  scheduled: ContextFollowupRequest[]
+}
+type CheckpointRecovery = {
+  source_run_id: string; ordinal: number; selected_reading_count: number; total_readings: number
+  pending_request_digests: string[]; selected_request_digests: string[]; held_requests: HeldContextRequest[]
+  historical_context_requests?: { status: 'historical_review_required'; request_digest: string; request: ContextFollowupRequest }[]
+  bounded_context_only: boolean; additional_global_mapping_allowed: boolean; additional_source_reread_allowed: boolean
+}
+type RecoveryReconciliationAction = {
+  status: 'held'; code: string; operation: string; frozen_keys?: string[]; reference_titles?: { [key: string]: string }
+  request: { key?: string; title?: string; from?: string; to?: string; target?: string; canonical_ref?: string; members?: string[]
+    reason?: string; reading_ids?: string[]; evidence_ids?: string[]; link?: { target: string; relation: string; role?: string; qualifier?: string }
+    links?: Content['links']; requires?: string[] }
+}
+type BroaderMappingHold = {
+  status: 'pending' | 'released'; reason: string; planned_mapping_regions: number
+  selected_readings: number; total_readings: number; affected_candidates: number
+  estimated_tokens: number | null; estimate_basis: string; released_at?: string
+}
 type RecordReport = {
   synthesis_transport?: 'schema' | 'packed'
+  pause_requested?: boolean
+  broader_mapping_hold?: BroaderMappingHold
   feedback?: InterpretationFeedback[]
   feedback_requested?: InterpretationFeedback[]
   previous_candidate_feedback?: InterpretationFeedback[]
-  remaining_context_requests?: { reading_ids: string[]; reason: string }[]
+  remaining_context_requests?: ContextFollowupRequest[]
   unresolved?: string[]; limitations?: string[]; unmapped_readings?: string[]
   coverage_status?: string
   mapping_coverage_status?: string
   context_request_recovery_metrics?: { context_requests_recovered?: number; context_requests_unroutable?: number;
     context_request_invalid_reading_handles?: number; context_request_invalid_workspace_handles?: number }
+  context_followup_rounds?: number
+  context_followup_trace?: ContextFollowupEntry[]
+  checkpoint_recovery?: CheckpointRecovery
+  recovery_reread_held?: InterpretationFeedback[]
+  recovery_global_mapping_requested?: string
+  recovery_reconciliation_held?: RecoveryReconciliationAction[]
   audit_scope?: { extract_ordinal: number; audit: 'selected' | 'reused' | 'not_selected'; reasons: string[] }[]
   scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number }[]
   broader_mapping_reason?: string
@@ -121,6 +157,22 @@ function MappingHistory({ history }: { history: NonNullable<RecordReport['scope_
   </li>)}</ol></div>
 }
 
+function BroaderMappingReview({ hold, state }: { hold: BroaderMappingHold; state: string }) {
+  const scope = <>
+    <p>{hold.reason}</p>
+    <p>{hold.planned_mapping_regions.toLocaleString()} planned mapping regions · {hold.selected_readings.toLocaleString()} of {hold.total_readings.toLocaleString()} readings selected · {hold.affected_candidates.toLocaleString()} earlier candidates affected</p>
+    <p>{typeof hold.estimated_tokens === 'number' ? `${hold.estimated_tokens.toLocaleString()} estimated tokens` : 'Token estimate unavailable'}
+      {hold.estimate_basis && ` · ${hold.estimate_basis.replaceAll('_', ' ')}`}</p>
+  </>
+  if (hold.status === 'pending' && state === 'paused') return <section className="notice" aria-label="Broader mapping review">
+    <h3>Broader mapping review required</h3>{scope}
+    <p>Completed work is retained. Resume to run the exact mapping plan shown here.</p>
+  </section>
+  return <details><summary>{hold.status === 'released' ? 'Broader mapping hold released' : 'Broader mapping hold'}</summary>
+    {scope}{hold.status === 'released' && hold.released_at && <p className="muted">Released by the author · {new Date(hold.released_at).toLocaleString()}</p>}
+  </details>
+}
+
 function reportReason(reason: string, labels: [string, string][]) {
   return labels.sort(([left], [right]) => right.length - left.length)
     .reduce((text, [id, label]) => {
@@ -128,6 +180,129 @@ function reportReason(reason: string, labels: [string, string][]) {
       const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       return text.replace(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, 'g'), () => label)
     }, reason)
+}
+
+function contextReferenceReason(reason: string, labels: [string, string][]) {
+  return reportReason(reason, labels).replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, 'referenced identity')
+    .replace(/\b[0-9a-f]{64}\b/gi, 'recorded reference')
+}
+
+function contextQuestionText(request: ContextFollowupRequest, names: Map<string, string>) {
+  const originIds = request.origin_reading_ids || [], workspaceIds = request.workspace_ids || []
+  const labels: [string, string][] = [
+    ...originIds.map(id => [id, 'originating reading'] as [string, string]),
+    ...request.reading_ids.map(id => [id, 'referenced reading'] as [string, string]),
+    ...workspaceIds.map(id => [id, names.get(id) || 'permitted workspace reference'] as [string, string]),
+  ]
+  const reason = contextReferenceReason(request.reason, labels)
+  const counts = [`${request.reading_ids.length} referenced reading${request.reading_ids.length === 1 ? '' : 's'}`]
+  if (originIds.length) counts.push(`${originIds.length} originating reading${originIds.length === 1 ? '' : 's'}`)
+  if (workspaceIds.length) counts.push(`${workspaceIds.length} permitted workspace reference${workspaceIds.length === 1 ? '' : 's'}`)
+  return [reason, ...counts].join(' · ')
+}
+
+function ContextFollowupDetails({ report, runId, names }: { report: RecordReport; runId: string; names: Map<string, string> }) {
+  const trace = report.context_followup_trace || []
+  if (report.context_followup_rounds === undefined && !trace.length) return null
+  const recovery = report.checkpoint_recovery
+  const belongsToCurrent = (entry: ContextFollowupEntry) => entry.run_id === runId
+  const current = trace.filter(belongsToCurrent), previous = trace.filter(entry => !belongsToCurrent(entry))
+  const rounds = report.context_followup_rounds ?? current.filter(entry => entry.decision === 'targeted').length
+  const heldCount = current.reduce((count, entry) => count + entry.held.length, 0)
+  const statusLabels: { [status in ContextFollowupEntry['held'][number]['status']]: string } = {
+    already_supplied: 'Exact context was already supplied', repeated_request: 'Context was previously requested',
+    budget_exhausted: 'Targeted follow-up allowance reached', full_mapping_exhausted: 'Full mapping allowance reached',
+    recovery_unselected: 'Outside the selected recovery scope',
+  }
+  const decisionLabels = { full: 'Full mapping requested', targeted: 'Targeted comparison scheduled', held: 'Kept unresolved for review',
+    recovery_selected: 'Selected for bounded recovery' }
+  function entries(items: ContextFollowupEntry[]) {
+    return items.map((entry, index) => <details key={index}><summary>Region {entry.ordinal + 1} · {decisionLabels[entry.decision]}
+      {' · '}{entry.scheduled.length} scheduled · {entry.held.length} held</summary>
+      {entry.scheduled.length > 0 && <><h4>Context scheduled for comparison</h4><ul>{entry.scheduled.map((question, i) =>
+        <li key={i}>{contextQuestionText(question, names)}</li>)}</ul></>}
+      {entry.held.length > 0 && <><h4>Questions held unresolved</h4><ul>{entry.held.map((item, i) =>
+        <li key={i}><strong>{statusLabels[item.status]}</strong> — {contextQuestionText(item.request, names)}</li>)}</ul></>}
+      {!!entry.metrics.context_followup_duplicate_requests && <p className="muted">Repeated identical requests in this decision · {entry.metrics.context_followup_duplicate_requests}</p>}
+    </details>)
+  }
+  return <details><summary>Context follow-up · {recovery ? 'Recovered checkpoint' : `${rounds} targeted ${rounds === 1 ? 'pass' : 'passes'}`} · {heldCount} held unresolved</summary>
+    <p>Supplying exact context or requesting it again does not establish a resolution. Held questions remain available for review.</p>
+    {current.length ? entries(current) : <p className="muted">No additional routing decisions recorded for this analysis.</p>}
+    {previous.length > 0 && <details><summary>Earlier analysis context follow-up ({previous.length})</summary>{entries(previous)}</details>}
+  </details>
+}
+
+function RecoveryReconciliationDetails({ actions, names }: { actions: RecoveryReconciliationAction[]; names: Map<string, string> }) {
+  const operations: { [operation: string]: string } = {
+    identity_merge: 'Identity merge', additional_link: 'Additional relationship', joint_group: 'Joint group',
+    candidate: 'Candidate change', confirmation: 'Existing record reference',
+  }
+  const reasons: { [code: string]: string } = {
+    checkpoint_merge_outside_scope: 'Merge extends beyond the selected recovery scope',
+    checkpoint_link_outside_scope: 'Relationship extends beyond the selected recovery scope',
+    checkpoint_group_outside_scope: 'Joint group extends beyond the selected recovery scope',
+    checkpoint_frozen_partition_change: 'Change concerns a preserved candidate',
+    checkpoint_identity_collision: 'Competing saved or Wiki identity',
+    checkpoint_candidate_or_dependency_held: 'Candidate or dependency requires further review',
+    checkpoint_reconciliation_fallback: 'Dependent reconciliation changes require further review',
+    checkpoint_frozen_normalization_held: 'Preserved candidate structure requires further review',
+    checkpoint_confirmation_outside_scope: 'Supporting reading is outside the selected recovery scope',
+  }
+  return <details><summary>Reconciliation actions held for review ({actions.length})</summary>
+    <p>These additional actions remain subject to author review outside the bounded recovery.</p>
+    <ul>{actions.map((action, index) => {
+      const request = action.request
+      const known = new Map([...names, ...Object.entries(action.reference_titles || {})])
+      const ids = [request.key, request.from, request.to, request.target, request.canonical_ref, request.link?.target,
+        ...(request.members || []), ...(action.frozen_keys || [])].filter((id): id is string => Boolean(id))
+      const referencedIds = [...new Set([...ids, ...(request.links || []).map(link => link.target), ...(request.requires || []),
+        ...Object.keys(action.reference_titles || {})])]
+      const labels: [string, string][] = [
+        ...referencedIds.map(id => [id, known.get(id) || 'referenced identity'] as [string, string]),
+        ...(request.reading_ids || []).map(id => [id, 'referenced reading'] as [string, string]),
+        ...(request.evidence_ids || []).map(id => [id, 'verified evidence'] as [string, string]),
+      ]
+      const titles = [...new Set([request.title, ...ids.map(id => known.get(id))].filter((title): title is string => Boolean(title)))]
+      return <li key={index}><strong>{operations[action.operation] || action.operation.replaceAll('_', ' ')}</strong> · {reasons[action.code] || action.code.replaceAll('_', ' ')}
+        {titles.length > 0 && <p>{titles.map(title => contextReferenceReason(title, [...labels])).join(' · ')}</p>}
+        {request.link?.relation && <p>Relationship · {request.link.relation.replaceAll('_', ' ')}{request.link.role && ` · ${contextReferenceReason(request.link.role, [...labels])}`}
+          {request.link.qualifier && ` · ${contextReferenceReason(request.link.qualifier, [...labels])}`}</p>}
+        {request.reason && <p>{contextReferenceReason(request.reason, [...labels])}</p>}
+      </li>
+    })}</ul>
+  </details>
+}
+
+function CheckpointRecoveryDetails({ report, runs, names }: { report: RecordReport; runs: Run[]; names: Map<string, string> }) {
+  const recovery = report.checkpoint_recovery
+  if (!recovery) return null
+  const sourceRun = runs.find(item => item.id === recovery.source_run_id)
+  const sourceLabel = sourceRun ? `Earlier analysis from ${new Date(sourceRun.created_at).toLocaleString()} · ${sourceRun.model}` : 'Earlier analysis'
+  const heldRereads = report.recovery_reread_held || []
+  const historical = recovery.historical_context_requests || []
+  return <section className="notice" aria-label="Recovered mapping checkpoint">
+    <h3>Recovered mapping checkpoint</h3>
+    <p>{sourceLabel} · Mapping checkpoint region {recovery.ordinal + 1}</p>
+    <p>{recovery.bounded_context_only && 'Bounded context-only recovery · '}{recovery.selected_reading_count.toLocaleString()} of {recovery.total_readings.toLocaleString()} readings selected</p>
+    <p>{recovery.selected_request_digests.length} of {recovery.pending_request_digests.length} pending context questions selected · {recovery.held_requests.length} held outside this recovery</p>
+    {!recovery.additional_global_mapping_allowed && !recovery.additional_source_reread_allowed &&
+      <p>The recovery is limited to the selected grounded context. Additional full mapping or source reread requests remain for author review.</p>}
+    {historical.length > 0 && <details><summary>Earlier context questions requiring review ({historical.length})</summary>
+      <p>These questions remain part of the earlier analysis record and require author review.</p>
+      <ul>{historical.map((item, index) => <li key={index}>{contextQuestionText(item.request, names)}</li>)}</ul>
+    </details>}
+    {report.recovery_global_mapping_requested && <div><strong>Additional full mapping request held for review</strong>
+      <p>{contextReferenceReason(report.recovery_global_mapping_requested, [...names])}</p></div>}
+    {heldRereads.length > 0 && <details><summary>Additional source reread requests held for review ({heldRereads.length})</summary>
+      {heldRereads.map((entry, index) => {
+        const labels: [string, string][] = [...(entry.reading_ids || []), ...(entry.reread_reading_ids || [])].map(id => [id, 'referenced reading'])
+        return <FeedbackEntry key={index} feedback={{ ...entry, trigger: contextReferenceReason(entry.trigger, [...labels]),
+          resolution: contextReferenceReason(entry.resolution, [...labels]), reread_question: entry.reread_question && contextReferenceReason(entry.reread_question, [...labels]) }} />
+      })}</details>}
+    {report.recovery_reconciliation_held && report.recovery_reconciliation_held.length > 0 &&
+      <RecoveryReconciliationDetails actions={report.recovery_reconciliation_held} names={names} />}
+  </section>
 }
 
 function CandidateChanges({ report, records, candidates }: { report: RecordReport; records: Record[]; candidates: Map<string, string> }) {
@@ -1414,12 +1589,20 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
               {run.report.audit_scope && <AuditSummary scope={run.report.audit_scope} />}
+              <CheckpointRecoveryDetails report={run.report} runs={detail.runs} names={names} />
               {run.state !== 'complete' && run.report.scope_history && run.report.scope_history.length > 0 &&
                 <details><summary>Mapping scope history</summary><MappingHistory history={run.report.scope_history} /></details>}
-              {run.error_code && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
+              {run.state !== 'complete' && <ContextFollowupDetails report={run.report} runId={run.id} names={names} />}
+              {run.state === 'paused' && run.error_code === 'paused_by_author' && <p className="notice" role="status">Analysis paused. Completed work is retained and can be resumed.</p>}
+              {run.report.broader_mapping_hold && <BroaderMappingReview hold={run.report.broader_mapping_hold} state={run.state} />}
+              {run.error_code && run.error_code !== 'paused_by_author' && run.error_code !== 'broader_mapping_review_required' && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
+              {run.state === 'running' && run.report.pause_requested && <p className="muted" role="status">Pause requested. Current analysis work can finish before the analysis pauses.</p>}
               <div className="authoring-actions">{run.state === 'paused' && <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
                 await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'resume' }); await reloadRun(sessionId, runId)
               })}>Resume</button>}
+              {['queued', 'running'].includes(run.state) && <button className="button secondary" disabled={busy || run.report.pause_requested} onClick={() => void act(async () => {
+                await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'pause' }); await reloadRun(sessionId, runId)
+              })}>Pause after current work</button>}
               {['queued', 'running', 'paused'].includes(run.state) && <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
                 await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'cancel' }); await reloadRun(sessionId, runId)
               })}>Cancel</button>}</div>
@@ -1436,6 +1619,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
                   {run.report.context_request_recovery_metrics && <p>Context request recovery · {run.report.context_request_recovery_metrics.context_requests_recovered || 0} repaired · {run.report.context_request_recovery_metrics.context_requests_unroutable || 0} held unresolved. See the interpretation limitations for the original questions.</p>}
+                  <ContextFollowupDetails report={run.report} runId={run.id} names={names} />
                   {run.report.failed_attempts ? (run.report.failed_attempts.length ? <details><summary>Failed analysis attempts ({run.report.failed_attempts.length})</summary>
                     <ul>{run.report.failed_attempts.map((attempt, i) => <li key={i}>
                       {attempt.stage ? attempt.stage.replaceAll('_', ' ') : 'Analysis'}{attempt.ordinal !== undefined && ` · Region ${attempt.ordinal + 1}`}
@@ -1459,7 +1643,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                     {run.report.previous_candidate_feedback.map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
                   </details>}
                   {run.report.remaining_context_requests && run.report.remaining_context_requests.length > 0 && <div><h4>Remaining context requests</h4><ul>
-                    {run.report.remaining_context_requests.map((item, i) => <li key={i}>{item.reason} · {item.reading_ids.length} referenced readings</li>)}
+                    {run.report.remaining_context_requests.map((item, i) => <li key={i}>{contextQuestionText(item, names)}</li>)}
                   </ul></div>}
                   {run.report.feedback_requested?.some(f => f.action === 'source_reread') && <details><summary>Source reread requests during analysis</summary>
                     {run.report.feedback_requested.filter(f => f.action === 'source_reread').map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
