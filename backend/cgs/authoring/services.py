@@ -5,13 +5,14 @@ from binascii import Error as Base64Error
 from uuid import UUID, uuid4
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Prefetch
 
 from cgs.api import CgsError, resource_unavailable
 from cgs.worlds.models import WikiEntry, WikiEvent
 from cgs.worlds.services import digest_json
 from .access import authority, session_for, wiki_revision, workspace_for
 from .contracts import KINDS, ContractError, ambiguous_attribute_polarity, validate_content, validate_graph, region_spans
+from .review_context import reviewed_field_changes
 from .models import (
     AuthoringConnection, AuthoringDecision, AuthoringProposal, AuthoringReceipt, AuthoringRecord, AuthoringRegion,
     AuthoringRevision, AuthoringRun, AuthoringSession, AuthoringSource, AuthoringWorkspace,
@@ -255,13 +256,27 @@ def rejection_signature(proposal, targets):
 
 
 def context_signature(context):
-    return digest_json({key: value for key, value in context.items() if key != "rejected"})
+    comparable = {key: value for key, value in context.items() if key != "rejected"}
+    # Review metadata is derived from the current record's immutable revision;
+    # retain rejection compatibility with earlier contexts for that same revision.
+    if "records" in comparable:
+        comparable["records"] = [{key: value for key, value in record.items() if key != "reviewed_changes"}
+                                 for record in comparable["records"]]
+    return digest_json(comparable)
 
 
 def permitted_context(workspace, include_wiki, include_workspace):
-    records = [{"id": str(r.pk), "kind": r.kind, "payload": r.payload, "revision": r.revision,
-                "canonical_id": str(r.canonical_id) if r.canonical_id else None, "canonical_kind": r.canonical_kind}
-               for r in workspace.records.filter(active=True).order_by("id")] if include_workspace else []
+    records = []
+    if include_workspace:
+        histories = AuthoringRevision.objects.select_related("proposal", "receipt").order_by("revision")
+        selected = workspace.records.filter(active=True).order_by("id").prefetch_related(Prefetch("history", queryset=histories))
+        for record in selected:
+            item = {"id": str(record.pk), "kind": record.kind, "payload": record.payload, "revision": record.revision,
+                    "canonical_id": str(record.canonical_id) if record.canonical_id else None, "canonical_kind": record.canonical_kind}
+            changes = reviewed_field_changes(record.history.all())
+            if changes:
+                item["reviewed_changes"] = changes
+            records.append(item)
     # No author-only Wiki content, private sources, user details or unrelated records
     # are retrieved. Only the explicitly selected world catalog is included.
     wiki = []

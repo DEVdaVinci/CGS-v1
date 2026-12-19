@@ -230,6 +230,28 @@ class AuthoringWorkflowTests(TestCase):
         self.assertIsNone(run.lease_until)
         self.assertTrue(run.regions.filter(stage="extract", completed_at__isnull=False).exists())
 
+    def test_comparison_context_retains_author_removed_field_without_prior_value(self):
+        session, source = self.session(self.world_id)
+        run = self.complete(self.start(session, source))
+        event = run.proposals.get(kind="event")
+        original = {**event.payload, "attributes": [{"field": "Order", "value_kind": "decimal", "value": "2", "unit": "",
+                    "polarity": "affirmed", "commitment": "tentative", "holder": "", "qualifier": "", "time": event.payload["time"]}]}
+        event.original = original
+        event.payload = original
+        event.save(update_fields=["original", "payload"])
+        correction = {**original, "attributes": []}
+        corrected = self.post(f"/sessions/{session}/runs/{run.pk}/proposals/{event.pk}",
+                              {"decision": "pending", "expected_revision": 0, "payload": correction})
+        self.assertEqual(corrected.status_code, 200, corrected.data)
+        choices = [self.approve(session, run, proposal) for proposal in run.proposals.all()]
+        self.assertEqual(self.post(f"/sessions/{session}/runs/{run.pk}/save", {"selection": choices}).status_code, 200)
+        later = AuthoringRun.objects.get(pk=self.start(session, source))
+        current = next(item for item in later.context["records"] if item["id"] == str(event.record_id))
+        self.assertEqual(current["payload"]["attributes"], [])
+        self.assertEqual(current["reviewed_changes"]["removed_attributes"], ["Order"])
+        self.assertNotIn("2", json.dumps(current["reviewed_changes"]))
+        self.assertFalse(next(item for item in later.context["records"] if item["kind"] == "scene").get("reviewed_changes"))
+
     def test_source_and_run_retry_after_inbox_assignment(self):
         session, _ = self.session()
         source_key, run_key = uuid4(), uuid4()
@@ -326,6 +348,10 @@ class AuthoringWorkflowTests(TestCase):
             nonlocal challenged
             response, usage = self.synthetic_model(token, name, instructions, data)
             parsed = json.loads(data)
+            if "challenges" in parsed:
+                result = json.loads(response)
+                result["readings"][0]["evidence"].append({"quote": "An absent reread quotation", "relation": "supports"})
+                response = json.dumps(result)
             if "readings" in parsed:
                 result = json.loads(response)
                 if not challenged:
@@ -352,6 +378,10 @@ class AuthoringWorkflowTests(TestCase):
         run = AuthoringRun.objects.get(pk=submitted.data["run_id"])
         self.assertEqual(run.state, "complete", run.error_code)
         self.assertEqual([str(value) for value in run.regions.filter(stage="recheck").values_list("source_id", flat=True)], [source])
+        reread = run.regions.get(stage="recheck")
+        self.assertEqual(reread.attempts, 1)
+        self.assertEqual(reread.result["quote_recovery"]["rejected_quotes"], 1)
+        self.assertEqual(run.report["recovered_quote_regions"], [reread.ordinal])
         self.assertEqual(run.report["feedback_requested"][0]["action"], "source_reread")
 
     def test_manual_resume_retries_source_with_verbatim_quote_guidance(self):

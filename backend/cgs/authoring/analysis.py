@@ -94,6 +94,18 @@ only for a specific missed/recoverable source proposition or new contextual cue 
 among reading_ids but only the source window requiring renewed attention in reread_reading_ids. Missing speech, genre assumptions or
 author choices cannot be recovered by rereading the same unchanged text. Do not mislabel incomplete factual knowledge as unread source.
 """
+CURRENT_MEANING_INSTRUCTIONS = """Represent independently revisable identities, occurrences, relationships, placements and alternatives
+as distinct typed proposals with explicit supported links. Preserve known participants, owners, holders and chronological relations
+even when the entity is unnamed; use qualified/open relationships for unresolved referents. Separate author direction and audience intent
+from a fictional person's own desire or belief. Where an author clarification or supplied current account changes earlier evidence,
+retain the earlier meaning as historical, tentative or superseded only in its affected scope, and link the supported correction to it.
+Do not preserve mutually incompatible qualifiers as simultaneously current in a single proposal. If an earlier proposal cannot be
+additively amended without changing its meaning, make the conflicting or superseding fact independently reviewable with an explicit link.
+An integrated context that repeats a transcript's information can clarify intent without becoming a second independent witness.
+Where permitted_context records include reviewed_changes, the author explicitly removed or revised those fields. Respect the current
+saved value or absence. Propose a new change to a protected field only with new supporting evidence or an explicit author clarification;
+do not restore a previously removed attribute merely because the same earlier source is reread. Make any such proposal reviewable.
+"""
 
 
 def legacy_source_read_basis():
@@ -352,7 +364,7 @@ def region_request(region, run):
     revised_synthesis = run.report.get("synthesis_contract") in (2, 3, 4)
     augment_enabled = run.report.get("synthesis_contract") in (3, 4)
     targeted_feedback = run.report.get("synthesis_contract") == 4
-    feedback_instructions = FEEDBACK_ACTION_INSTRUCTIONS if targeted_feedback else ""
+    feedback_instructions = (FEEDBACK_ACTION_INSTRUCTIONS + CURRENT_MEANING_INSTRUCTIONS) if targeted_feedback else ""
     polarity_instructions = ATTRIBUTE_POLARITY_INSTRUCTIONS + LEGACY_POLARITY_INSTRUCTIONS if revised_synthesis else ""
     common = {"source_manifest": source_manifest(run), "permitted_context": run.context}
     intermediate = run.regions.filter(stage="interpret", completed_at__isnull=False).first()
@@ -547,10 +559,11 @@ def process_run(run_id, generation):
         output, usage = provider.infer(token, run.model, instructions, data, heartbeat=heartbeat)
         final = region.stage in ("synthesize", "reconcile")
         if region.stage in READ_STAGES:
-            # After two unsuccessful verification attempts on a reread, an
-            # explicitly resumed region may retain only independently located
-            # anchors and expose any omitted material as incomplete coverage.
-            result = grounded_region(region, output, recover_invalid_quotes=region.stage == "recheck" and region.attempts >= 2)
+            # Source rereads already have independently grounded original readings.
+            # V4 retains exact located anchors and discloses any incomplete reread
+            # on the first response. Legacy runs retain the explicit retry threshold.
+            recover_quotes = region.stage == "recheck" and (run.report.get("synthesis_contract") == 4 or region.attempts >= 2)
+            result = grounded_region(region, output, recover_invalid_quotes=recover_quotes)
             result["read_basis"] = run.report.get("read_basis")
         else:
             readings = run_readings(run)
