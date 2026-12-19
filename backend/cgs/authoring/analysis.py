@@ -406,6 +406,11 @@ def process_run(run_id, generation):
         instructions, data = region_request(region, run)
         if region.attempts:
             instructions += "\nA preceding attempt did not yield usable output. Check the complete schema, exact evidence and references before returning JSON."
+            if region.stage in READ_STAGES:
+                instructions += (" To make quotation verification reliable, for each reading copy short, distinctive, contiguous "
+                                 "phrases directly from the original, preserving spelling, punctuation and capitalization. Use separate quotations "
+                                 "for noncontiguous evidence, and omit any quotation you cannot locate exactly. Retain an idea without a "
+                                 "verifiable quotation only as unresolved, never as a grounded reading.")
             if run.error_code in ("invalid_partition_support", "invalid_partition_reading", "invalid_partition_evidence", "unverified_synthesis_support"):
                 instructions += " The previous attempt had invalid support: select reading handles supplied in the detailed readings and leave evidence_ids empty so CGS inherits their exact anchors."
         with transaction.atomic():

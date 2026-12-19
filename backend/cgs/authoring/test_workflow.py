@@ -270,6 +270,34 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(run.report["feedback"][0]["route"], "P5→P3")
         self.assertFalse(run.report["feedback"][0]["requires_recheck"])
 
+    def test_manual_resume_retries_source_with_verbatim_quote_guidance(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+
+        def invalid_quote(token, name, instructions, data, *, heartbeat=None):
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            result = json.loads(response)
+            result["readings"][0]["evidence"][0]["quote"] = "An absent quotation"
+            return json.dumps(result), usage
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=invalid_quote):
+            process_run(*claim_run())
+            process_run(*claim_run())
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual(run.state, "paused")
+        self.assertEqual(run.error_code, "unverified_evidence_locator")
+        self.assertFalse(run.regions.filter(completed_at__isnull=False).exists())
+        resumed = self.post(f"/sessions/{session}/runs/{run_id}", {"operation": "resume"})
+        self.assertEqual(resumed.status_code, 200, resumed.data)
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=self.synthetic_model) as infer:
+            process_run(*claim_run())
+        self.assertIn("short, distinctive, contiguous", infer.call_args.args[2])
+        self.assertEqual(run.regions.get(ordinal=0).attempts, 3)
+        self.assertTrue(run.regions.filter(ordinal=0, completed_at__isnull=False).exists())
+
     def test_prior_rejection_of_linked_material_survives_new_run_ids(self):
         session, source = self.session(self.world_id)
         first = self.complete(self.start(session, source))
