@@ -23,6 +23,7 @@ from .compact import (compact_reading_batch, compact_readings_index, plan_compac
                       compact_partition_context, compact_workspace_context, COMPACT_INPUT_INSTRUCTIONS,
                       COMPACT_PARTITION_INSTRUCTIONS, COMPACT_WORKSPACE_INSTRUCTIONS)
 from .compact_output import compact_content_schema, expand_reading, expand_record, COMPACT_OUTPUT_INSTRUCTIONS
+from .compact_transport import mapping_request, transport_output_schema, unpack_output
 from .incremental import followup_scope
 from .audit_plan import plan_selective_audits
 from .metrics import request_metrics, elapsed_ms
@@ -535,7 +536,8 @@ def region_request(region, run):
                           "Supply the exact affected detailed origin_reading_ids and any needed permitted workspace_ids. "
                           "Use this only to obtain necessary already-grounded context; it will get one broader, targeted pass. "
                           "Do not request context that is already present. ")
-        return instructions + canonical(COMPACT_PARTITION_V5), canonical(context)
+        return mapping_request(instructions, COMPACT_PARTITION_V5, context,
+                               run.report.get("synthesis_transport", "standard"))
     if region.stage == "partition":
         previous = current_parts(run)
         prior_rows = fold_partition_records(previous) if augment_enabled else [r for part in previous for r in part["records"]]
@@ -603,7 +605,7 @@ def region_request(region, run):
                 "Use context_requests for a specific omitted detail that can be resolved from already-grounded readings; name the exact "
                 "reading handles, affected origin_reading_ids, optional permitted workspace_ids and reason. The system allows one targeted broader-context pass. "
                 + EXISTING_IDENTITY_INSTRUCTIONS + COMPACT_WORKSPACE_INSTRUCTIONS)
-        return ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
+        instructions = ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
                 "missing links, conflicting context, missed qualifications and implications. "
                 "Only merge provably identical supported identities. Do not merge merely similar occurrences. "
                 "The proposal index can abbreviate descriptions; full grounded readings remain stored. "
@@ -612,8 +614,12 @@ def region_request(region, run):
                 + relationship_guidance +
                 "Use exact proposal keys. Identify cross-partition joint commit groups when the effects must stay together. "
                 "Report ambiguity and actual feedback triggers with reading handles. Set requires_recheck only when original text must be reread to resolve a material issue. "
-                + feedback_instructions + "Return only JSON satisfying:\n" + canonical(RECONCILIATION_V5 if optimized else RECONCILIATION_V4 if targeted_feedback else RECONCILIATION),
-                canonical({"proposals": compact, "reading_index": compact_readings_index(readings) if optimized else compact_readings(readings), **common}))
+                + feedback_instructions + "Return only JSON satisfying:\n")
+        context = {"proposals": compact, "reading_index": compact_readings_index(readings) if optimized else compact_readings(readings), **common}
+        if optimized:
+            return mapping_request(instructions, RECONCILIATION_V5, context,
+                                   run.report.get("synthesis_transport", "standard"))
+        return instructions + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION), canonical(context)
     common["source_read_limits"] = reading_limits(run)
     if optimized:
         common["permitted_context"] = compact_workspace_context(run.context, readings,
@@ -622,13 +628,14 @@ def region_request(region, run):
         if run.report.get("active_context_requests"):
             common["prior_open_questions"] = translate_reading_result(
                 {"context_requests": run.report["active_context_requests"]}, reading_keys, evidence_ids)["context_requests"]
-        data = canonical({**compact_reading_batch(readings, common["source_manifest"]), **common})
+        context = {**compact_reading_batch(readings, common["source_manifest"]), **common}
+        instructions, data = mapping_request(SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
+            + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS + EXISTING_IDENTITY_INSTRUCTIONS
+            + "Request omitted necessary workspace details in context_requests with exact workspace_ids and affected reading handles. ",
+            SYNTHESIS_V5, context, run.report.get("synthesis_transport", "standard"))
         if len(data) > 1_000_000:
             raise provider.ProviderError("synthesis_scope_too_large")
-        return (SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
-                + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS + EXISTING_IDENTITY_INSTRUCTIONS
-                + "Request omitted necessary workspace details in context_requests with exact workspace_ids and affected reading handles. "
-                + canonical(SYNTHESIS_V5)), data
+        return instructions, data
     data = canonical({"readings": readings, **common})
     if len(data) > 1_000_000:
         raise provider.ProviderError("synthesis_scope_too_large")
@@ -687,7 +694,8 @@ def plan_synthesis(run, region):
     if optimized:
         scoped = {row["key"] for row in synthesis_readings(run, raw)}
         selected = [aliased for row, aliased in zip(raw, readings) if row["key"] in scoped]
-        ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3)
+        ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
+                                      packed=run.report.get("synthesis_transport") == "packed")
         if not run.report.get("incremental_active") and len(ranges) <= 1:
             AuthoringRegion.objects.create(run=run, ordinal=ordinal, stage="synthesize")
         else:
@@ -894,7 +902,15 @@ def process_run(run_id, generation):
             if optimized:
                 schema = {"interpret": INTERMEDIATE_V4, "reconcile": RECONCILIATION_V5,
                           "partition": COMPACT_PARTITION_V5, "synthesize": SYNTHESIS_V5}[region.stage]
-            result = decode(schema, output)
+            if optimized and region.stage != "interpret" and run.report.get("synthesis_transport") == "packed":
+                packed = decode(transport_output_schema(schema), output)
+                try:
+                    expanded = unpack_output(packed)
+                except ValueError:
+                    raise ContractError("invalid_transport_output") from None
+                result = decode(schema, canonical(expanded))
+            else:
+                result = decode(schema, output)
             if optimized and "records" in result:
                 result["records"] = [expand_record(row) for row in result["records"]]
             result = translate_reading_result(result, reverse_readings, reverse_evidence)
@@ -1040,6 +1056,8 @@ def process_run(run_id, generation):
                 report["retained_rejections"] = carried
                 report["read_basis"] = run.report.get("read_basis")
                 report["synthesis_contract"] = run.report.get("synthesis_contract")
+                if "synthesis_transport" in run.report:
+                    report["synthesis_transport"] = run.report["synthesis_transport"]
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
                 if optimized:
                     if base:

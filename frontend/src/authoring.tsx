@@ -53,6 +53,7 @@ type InterpretationFeedback = {
   reread_reason?: 'none' | 'unexamined_extent' | 'recoverable_evidence' | 'new_context'
 }
 type RecordReport = {
+  synthesis_transport?: 'schema' | 'packed'
   feedback?: InterpretationFeedback[]
   feedback_requested?: InterpretationFeedback[]
   previous_candidate_feedback?: InterpretationFeedback[]
@@ -671,7 +672,7 @@ function SavedCard({ account, record, workspace, sources, names, refresh, report
       await post(path, account, { operation, expected_revision: record.revision, ...(operation === 'edit' ?
         { payload: { ...content, qualifiers: content.qualifiers.filter(Boolean), classifications: content.classifications.filter(Boolean), alternatives: content.alternatives.filter(Boolean) } } :
         { target_revision: reverse }) }, crypto.randomUUID())
-      setEditing(false); setHistory(undefined); setReverse(undefined); await refresh()
+      setEditing(false); setHistory(undefined); setReverse(undefined); setComparison(undefined); await refresh()
     } catch (err) { report(err) } finally { setPending(false) }
   }
   async function promote() {
@@ -1377,6 +1378,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                     run.report.regions?.some(region => region.unresolved.length || region.limits.length)) &&
                   <p className="muted">Source extent reviewed; unresolved questions or source limitations remain.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
+                  {run.report.synthesis_transport && <p className="muted">{run.report.synthesis_transport === 'packed' ? 'Compact synthesis representation' : 'Compact response schema'} was used for the mapping stages.</p>}
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
                   {run.report.context_request_recovery_metrics && <p>Context request recovery · {run.report.context_request_recovery_metrics.context_requests_recovered || 0} repaired · {run.report.context_request_recovery_metrics.context_requests_unroutable || 0} held unresolved. See the interpretation limitations for the original questions.</p>}
@@ -1471,7 +1473,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 try {
                   await post('/workspaces/' + detail.workspace.id + '/records', account,
                     { kind, payload, expected_revision: detail.workspace.revision }, crypto.randomUUID())
-                  setNotice('Draft record created.'); await reloadSession(sessionId); return true
+                  setError(''); setNotice('Draft record created.'); await reloadSession(sessionId); return true
                 } catch (err) { report(err); return false }
               }} />
             {detail.workspace.world_id && <LegacyImportPanel key={'legacy:' + detail.workspace.id} account={account} workspaceId={detail.workspace.id}
@@ -1515,7 +1517,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   setPublication(undefined); setPublishSelected(old => e.target.checked ? [...old, r.id] : old.filter(id => id !== r.id))
                 }} />Include {r.payload.title} in Wiki publication</label>}
               <SavedCard account={account} record={r} workspace={detail.workspace} sources={detail.sources} sourceSessionId={detail.session.id} focused={r.id === focusedRecordId}
-                names={names} refresh={() => { setPublication(undefined); return reloadSession(sessionId) }} report={report}
+                names={names} refresh={() => { setError(''); setPublication(undefined); return reloadSession(sessionId) }} report={report}
                 developed={created => { if (focusedRecordId) clearRecordFocus(); setFilter(''); setFacet('all'); setNotice('Developed saved draft — ' + created.payload.title) }} /></div>)}
             {!detail.records.length && <p className="muted">Approved material will appear here.</p>}
           </section>}

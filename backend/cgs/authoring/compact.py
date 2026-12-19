@@ -103,16 +103,24 @@ def compact_readings_index(readings, *, excerpt_chars=100, source_ids=None):
     return index
 
 
-def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_chars=60000, tail_slack=0):
+def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_chars=60000, tail_slack=0, packed=False):
     """Bound generation by actual compact detail size and a normal reading limit."""
     if max_readings < 1 or max_chars < 1 or tail_slack < 0 or tail_slack > 5:
         raise ValueError("invalid_compact_batch_limits")
+
+    def detail_size(rows):
+        batch = compact_reading_batch(rows, source_manifest)
+        if packed:
+            from .compact_transport import pack_partition_context
+            batch = pack_partition_context(batch)
+        return _size(batch)
+
     ranges = []
     start = 0
     while start < len(readings):
         end = start + 1
         while end < len(readings) and end - start < max_readings:
-            if _size(compact_reading_batch(readings[start:end + 1], source_manifest)) > max_chars:
+            if detail_size(readings[start:end + 1]) > max_chars:
                 break
             end += 1
         ranges.append((start, end))
@@ -124,7 +132,7 @@ def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_char
         previous_start, tail_start = ranges[-2]
         _, tail_end = ranges[-1]
         if (tail_end - tail_start <= tail_slack and tail_end - previous_start <= max_readings + tail_slack and
-                _size(compact_reading_batch(readings[previous_start:tail_end], source_manifest)) <= max_chars):
+                detail_size(readings[previous_start:tail_end]) <= max_chars):
             ranges[-2:] = [(previous_start, tail_end)]
     return ranges
 

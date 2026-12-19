@@ -2,6 +2,7 @@
 from hashlib import sha256
 from base64 import b64decode
 from binascii import Error as Base64Error
+import os
 from uuid import UUID, uuid4
 
 from django.db import transaction
@@ -420,6 +421,11 @@ def start_run(owner, session_id, key, data):
         reusable = {}
         selected_source_ids = {str(source.pk) for source in sources}
         report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5}
+        transport = os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard")
+        if transport not in ("standard", "schema", "packed"):
+            raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
+        if transport != "standard":
+            report["synthesis_transport"] = transport
         preferred_run = None
         if reuse:
             candidates = AuthoringRun.objects.filter(session=session, model=model, method=method,

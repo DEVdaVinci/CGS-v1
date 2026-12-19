@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 const apiContainer = process.env.CGS_E2E_AUTHORING_API
 
@@ -10,6 +10,19 @@ function syntheticFixture(code: string) {
   return execFileSync('docker', ['exec', '-i', apiContainer, 'python', 'manage.py', 'shell'], {
     input: code, encoding: 'utf8', timeout: 60_000, windowsHide: true,
   })
+}
+
+async function dropFirstCommittedMutation(page: Page, pattern: string, status: number) {
+  const keys: string[] = []
+  await page.route(pattern, async route => {
+    if (route.request().method() !== 'POST') { await route.continue(); return }
+    keys.push((await route.request().allHeaders())['idempotency-key'])
+    const response = await route.fetch()
+    expect(response.status()).toBe(status)
+    if (keys.length === 1) await route.abort('failed')
+    else await route.fulfill({ response })
+  })
+  return keys
 }
 
 test('reviews linked interpretation, saves and reopens it, corrects a draft and publishes the world event', async ({ page }, info) => {
@@ -508,9 +521,16 @@ print(json.dumps({'session':str(session['id'])}))
   const promotion = note.getByRole('region', { name: 'Promote saved note' })
   await promotion.getByLabel('Develop as').selectOption('person')
   await promotion.getByLabel('Title', { exact: true }).fill(developed)
+  const promotionKeys = await dropFirstCommittedMutation(page, '**/api/v1/authoring/workspaces/*/records/*/promote', 201)
+  const interrupted = page.getByRole('alert').filter({ hasText: 'CGS could not complete this action.' })
+  await promotion.getByRole('button', { name: 'Save developed draft' }).click()
+  await expect(interrupted).toBeVisible()
   await promotion.getByRole('button', { name: 'Save developed draft' }).click()
   const person = card(developed)
   await expect(person).toContainText('Weight · 0 kg')
+  expect(promotionKeys).toHaveLength(2)
+  expect(promotionKeys[0]).toBe(promotionKeys[1])
+  await expect(interrupted).toHaveCount(0)
   await expect(note).toContainText('revision 1')
   await person.getByText('Evidence (2)', { exact: true }).click()
   await expect(person.locator('blockquote').getByText('The lantern bearer is recorded in the original note.', { exact: true })).toBeVisible()
@@ -521,10 +541,21 @@ print(json.dumps({'session':str(session['id'])}))
   const reusedSession = new URL(page.url()).searchParams.get('session')!
   expect(reusedSession).not.toBe(identity.session)
   await page.getByRole('tab', { name: 'Saved material' }).click()
+  await person.getByRole('button', { name: 'Compare reused material' }).click()
+  const comparison = person.getByRole('region', { name: 'Reuse comparison' })
+  await expect(comparison.getByText('Current local record · Revision 1 · Active', { exact: true })).toBeVisible()
   await person.getByRole('button', { name: 'Edit saved record' }).click()
   await person.getByRole('textbox', { name: 'Description', exact: true }).fill('The local narrative develops independently.')
+  const correctionKeys = await dropFirstCommittedMutation(page, '**/api/v1/authoring/workspaces/*/records/*', 200)
+  await person.getByRole('button', { name: 'Save correction' }).click()
+  await expect(interrupted).toBeVisible()
   await person.getByRole('button', { name: 'Save correction' }).click()
   await expect(person).toContainText('The local narrative develops independently.')
+  expect(correctionKeys).toHaveLength(2)
+  expect(correctionKeys[0]).toBe(correctionKeys[1])
+  await expect(interrupted).toHaveCount(0)
+  await expect(comparison).toHaveCount(0)
+  await page.unroute('**/api/v1/authoring/workspaces/*/records/*')
 
   await page.goto(`/authoring/?session=${identity.session}&tab=saved`)
   await person.getByRole('button', { name: 'Edit saved record' }).click()
@@ -533,7 +564,6 @@ print(json.dumps({'session':str(session['id'])}))
   await expect(person).toContainText('The personal origin was separately clarified.')
   await page.goto(`/authoring/?session=${reusedSession}&tab=saved`)
   await person.getByRole('button', { name: 'Compare reused material' }).click()
-  const comparison = person.getByRole('region', { name: 'Reuse comparison' })
   await expect(comparison.getByText('Personal origin changes — description', { exact: false })).toBeVisible()
   await expect(comparison.getByText('Local record changes — description', { exact: false })).toBeVisible()
   const pinned = comparison.getByText('Personal origin at reuse · Revision 1 · Active', { exact: true })
@@ -882,8 +912,15 @@ AuthoringConnection.objects.filter(subject='synthetic-e2e-fixture').update(enabl
   await form.getByRole('textbox', { name: 'Unit', exact: true }).fill('kg')
   await form.getByRole('combobox', { name: 'Polarity', exact: true }).selectOption('affirmed')
   await form.getByRole('combobox', { name: 'Attribute commitment', exact: true }).selectOption('asserted')
+  const manualKeys = await dropFirstCommittedMutation(page, '**/api/v1/authoring/workspaces/*/records', 201)
+  const interrupted = page.getByRole('alert').filter({ hasText: 'CGS could not complete this action.' })
+  await form.getByRole('button', { name: 'Create draft record' }).click()
+  await expect(interrupted).toBeVisible()
   await form.getByRole('button', { name: 'Create draft record' }).click()
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 30_000 })
+  expect(manualKeys).toHaveLength(2)
+  expect(manualKeys[0]).toBe(manualKeys[1])
+  await expect(interrupted).toHaveCount(0)
   await page.reload()
   await page.getByRole('tab', { name: 'Saved material' }).click()
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 30_000 })

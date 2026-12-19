@@ -1,0 +1,188 @@
+import json
+from unittest.mock import patch
+
+from django.test import TestCase, override_settings
+
+from . import analysis, test_workflow
+from .compact_transport import (
+    PROMPT_SCHEMA_INSTRUCTIONS, TRANSPORT_ROW_INSTRUCTIONS,
+    expand_prompt_schema, pack_output, transport_output_schema,
+    unpack_partition_context,
+)
+
+
+@override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
+@patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "1"})
+class TransportWorkflowTests(TestCase):
+    # Share the normal API fixture and mock model without inheriting its tests.
+    setUp = test_workflow.AuthoringWorkflowTests.setUp
+    post = test_workflow.AuthoringWorkflowTests.post
+    session = test_workflow.AuthoringWorkflowTests.session
+    start = test_workflow.AuthoringWorkflowTests.start
+    drain = test_workflow.AuthoringWorkflowTests.drain
+    synthetic_model = staticmethod(test_workflow.AuthoringWorkflowTests.synthetic_model)
+
+    @staticmethod
+    def split(readings, source_manifest, **kwargs):
+        middle = len(readings) // 2
+        return [(0, middle), (middle, len(readings))]
+
+    def run_with_transport(self, session, source, mode, *, invalid_record=None):
+        requests = []
+        mock_errors = []
+
+        def model_impl(token, name, instructions, data, **kwargs):
+            context = json.loads(data)
+            if "original" in context:
+                stage = "source"
+            elif instructions.startswith("Derive ideas and context"):
+                stage = "interpret"
+            elif "proposals" in context:
+                stage = "reconcile"
+            elif "earlier_proposals" in context:
+                stage = "partition"
+            else:
+                stage = "synthesize"
+            mapping = stage in ("synthesize", "partition", "reconcile")
+            alternative = mapping and mode != "standard"
+            packed = mapping and mode == "packed"
+            requests.append({"stage": stage, "instructions": instructions, "input": context})
+            if alternative:
+                schema = json.loads(instructions.split(PROMPT_SCHEMA_INSTRUCTIONS)[1].split(
+                    "\nA preceding attempt", 1)[0])
+                ordinary = {"synthesize": analysis.SYNTHESIS_V5, "partition": analysis.COMPACT_PARTITION_V5,
+                            "reconcile": analysis.RECONCILIATION_V5}[stage]
+                expected = transport_output_schema(ordinary) if packed else ordinary
+                self.assertEqual(expand_prompt_schema(schema), json.loads(json.dumps(expected)))
+                self.assertEqual(TRANSPORT_ROW_INSTRUCTIONS in instructions, packed)
+            else:
+                self.assertNotIn(PROMPT_SCHEMA_INSTRUCTIONS, instructions)
+                self.assertNotIn(TRANSPORT_ROW_INSTRUCTIONS, instructions)
+            if packed:
+                if context.get("readings"):
+                    self.assertIn("id", context["readings"][0])
+                    self.assertNotIn("key", context["readings"][0])
+                context = unpack_partition_context(context)
+            requests[-1]["decoded"] = context
+            response, usage = self.synthetic_model(token, name, instructions, json.dumps(context), **kwargs)
+            if packed:
+                output = json.loads(response)
+                if invalid_record and output.get("records"):
+                    invalid_record(output["records"][0])
+                response = json.dumps(pack_output(output))
+            return response, usage
+
+        def model(*args, **kwargs):
+            try:
+                return model_impl(*args, **kwargs)
+            except Exception as error:
+                mock_errors.append(error)
+                raise
+
+        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": mode}):
+            run_id = self.start(session, source)
+        # The worker environment has a different transport than the one used at
+        # submission. Source reading and mapping must use the pinned contract.
+        changed_mode = "packed" if mode != "packed" else "schema"
+        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": changed_mode}), \
+                patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model):
+            run = self.drain(run_id)
+        # Preserve the original diagnostic when a worker catches a mock error.
+        if mock_errors:
+            raise mock_errors[0]
+        self.assertNotEqual(run.error_code, "analysis_worker_failed", requests[-1]["stage"] if requests else "no request")
+        self.assertEqual(run.report.get("synthesis_transport", "standard"), mode)
+        if mode == "standard":
+            self.assertNotIn("synthesis_transport", run.report)
+        else:
+            self.assertEqual(run.report["synthesis_transport"], mode)
+        return run, requests
+
+    def normalized(self, run, value):
+        identities = {str(p.record_id): p.payload["title"] for p in run.proposals.all()}
+        identities.update({reading["key"]: f"reading:{reading['source_region']}:{reading['title']}"
+                           for reading in analysis.run_readings(run)})
+
+        def replace(item):
+            if isinstance(item, str):
+                return identities.get(item, item.replace(run.id.hex[:12] + "-", "partition-"))
+            if isinstance(item, dict):
+                return {key: replace(cell) for key, cell in item.items()}
+            if isinstance(item, list):
+                return [replace(cell) for cell in item]
+            return item
+
+        return replace(value)
+
+    def persisted_meaning(self, run):
+        proposals = list(run.proposals.order_by("kind").values(
+            "kind", "operation", "payload", "original", "evidence", "dependencies", "explicit_dependencies",
+            "group", "expected_revision", "before", "canonical_id", "canonical_kind", "decision"))
+        final = run.regions.filter(stage__in=("synthesize", "reconcile"), completed_at__isnull=False).get()
+        return self.normalized(run, {"readings": analysis.run_readings(run), "proposals": proposals,
+                                    "checkpoint": final.result["candidate_checkpoint"]})
+
+    def comparable_requests(self, run, requests):
+        return self.normalized(run, [{"stage": request["stage"], "input": request["decoded"],
+            **({"instructions": request["instructions"]} if request["stage"] in ("source", "interpret") else {})}
+            for request in requests])
+
+    def assert_equivalent_modes(self, *, partitioned):
+        session, source = self.session(self.world_id)
+        baseline = baseline_requests = None
+        for mode in ("standard", "schema", "packed"):
+            with self.subTest(mode=mode, partitioned=partitioned):
+                run, requests = self.run_with_transport(session, source, mode)
+                self.assertEqual(run.state, "complete", run.error_code)
+                self.assertFalse(run.report.get("unmapped_readings"))
+                self.assertFalse(run.report.get("failed_attempts"))
+                self.assertEqual(run.proposals.count(), 2)
+                self.assertTrue(all(p.evidence for p in run.proposals.all()))
+                event = run.proposals.get(kind="event")
+                scene = run.proposals.get(kind="scene")
+                self.assertEqual(scene.payload["links"], [{"relation": "depicts", "target": str(event.record_id),
+                                                           "role": "", "qualifier": ""}])
+                self.assertEqual(scene.dependencies, [str(event.record_id)])
+                self.assertEqual(run.regions.filter(stage="partition").count(), 2 if partitioned else 0)
+                self.assertEqual(run.regions.filter(stage="reconcile").count(), 1 if partitioned else 0)
+                self.assertEqual(run.regions.filter(stage="synthesize").count(), 0 if partitioned else 1)
+                meaning = self.persisted_meaning(run)
+                request_meaning = self.comparable_requests(run, requests)
+                if mode == "standard":
+                    baseline, baseline_requests = meaning, request_meaning
+                else:
+                    self.assertEqual(meaning, baseline)
+                    self.assertEqual(request_meaning, baseline_requests)
+
+    def test_direct_mapping_transports_preserve_meaning(self):
+        self.assert_equivalent_modes(partitioned=False)
+
+    def test_partition_and_reconciliation_transports_preserve_meaning(self):
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
+            self.assert_equivalent_modes(partitioned=True)
+
+    def assert_rejected_mapping(self, malformed, error_code):
+        session, source = self.session(self.world_id)
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
+            run, _ = self.run_with_transport(session, source, "packed", invalid_record=malformed)
+        self.assertEqual(run.state, "paused")
+        self.assertEqual(run.error_code, error_code)
+        self.assertEqual(run.proposals.count(), 0)
+        self.assertTrue(run.regions.filter(stage="extract", completed_at__isnull=False).exists())
+        first = run.regions.filter(stage="partition").order_by("ordinal").first()
+        self.assertIsNone(first.completed_at)
+        self.assertEqual(first.attempts, 2)
+        self.assertEqual([attempt["code"] for attempt in run.report["failed_attempts"]], [error_code, error_code])
+        self.assertFalse(run.regions.filter(stage="reconcile", completed_at__isnull=False).exists())
+
+    def test_packed_unknown_evidence_still_fails_source_grounding(self):
+        self.assert_rejected_mapping(lambda record: record.update(evidence_ids=["E999999"]), "invalid_partition_evidence")
+
+    def test_packed_invalid_typed_attribute_still_fails_content_validation(self):
+        def malformed(record):
+            record["attributes"] = [{"field": "visited", "value_kind": "boolean", "value": "not a boolean",
+                "unit": "", "polarity": "affirmed", "commitment": "asserted", "qualifier": "", "holder": "",
+                "time": {"domain": "unknown", "description": "", "lower": None, "upper": None, "exact": None}}]
+
+        self.assert_rejected_mapping(malformed, "invalid_typed_attribute_value")
