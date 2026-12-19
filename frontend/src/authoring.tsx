@@ -49,8 +49,9 @@ type Run = {
   id: string; state: string; model: string; method: string; error_code: string; report: RecordReport
   created_at: string; source_ids: string[]
   regions: { ordinal: number; source_id: string | null; stage: string; start: number; end: number; completed_at: string | null }[]
-  proposals?: Proposal[]; usage: RunUsage; budget?: RunBudget | null
+  proposals?: Proposal[]; usage: RunUsage; budget?: RunBudget | null; refresh_token?: string
 }
+type RunRefresh = Run | { unchanged: true; refresh_token: string }
 type InterpretationFeedback = {
   route: string; trigger: string; resolution: string; requires_recheck?: boolean
   reading_ids?: string[]
@@ -1175,6 +1176,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const focusedSourceAvailable = Boolean(detail?.sources.some(source => source.id === requestedSourceId))
   const publicationWorkspace = detail?.workspace.world_id ? detail.workspace.id : ''
   const currentSession = useRef(sessionId)
+  const currentRunId = useRef(runId)
+  const runRefresh = useRef<{ sequence: number; scope: string; token?: string; controller?: AbortController }>({ sequence: 0, scope: '' })
+  currentRunId.current = runId
   const currentPublicationWorkspace = useRef(publicationWorkspace)
   currentSession.current = sessionId
   currentPublicationWorkspace.current = publicationWorkspace
@@ -1246,10 +1250,41 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   useEffect(() => {
     pendingRequests.forEach(pending => { if (!autoCheckedRequests.current.has(pending.key)) void checkRecovery(pending) })
   }, [pendingRequests, checkRecovery])
-  const reloadRun = useCallback(async (sid: string, rid: string) => {
-    const value = await request<Run>(ROOT + '/sessions/' + sid + '/runs/' + rid)
-    setRun(current => current?.id && current.id !== rid ? current : value)
-    return value
+  const reloadRun = useCallback(async (sid: string, rid: string, conditional = false) => {
+    if (currentSession.current !== sid || currentRunId.current !== rid) return
+    const scope = sid + '/' + rid
+    const prior = runRefresh.current
+    if (conditional && prior.scope === scope && prior.controller) return
+    prior.controller?.abort()
+    const controller = new AbortController()
+    const sequence = prior.sequence + 1
+    const token = conditional && prior.scope === scope ? prior.token : undefined
+    runRefresh.current = { sequence, scope, token, controller }
+    const current = () => runRefresh.current.sequence === sequence && currentSession.current === sid && currentRunId.current === rid
+    try {
+      const value = await request<RunRefresh>(ROOT + '/sessions/' + sid + '/runs/' + rid, {
+        signal: controller.signal, cache: 'no-store',
+        headers: token ? { 'X-CGS-Run-Refresh': token } : {},
+      })
+      if (!current()) return
+      if ('unchanged' in value) {
+        // An unchanged receipt is meaningful only for the exact displayed snapshot.
+        if (!token || value.refresh_token !== token) runRefresh.current.token = undefined
+      } else {
+        runRefresh.current.token = value.state === 'complete' ? value.refresh_token : undefined
+        setRun(value)
+      }
+    } catch (err) {
+      if (!current() || controller.signal.aborted) return
+      runRefresh.current.token = undefined
+      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+        setRun(undefined)
+        setDetail(undefined)
+      }
+      throw err
+    } finally {
+      if (runRefresh.current.sequence === sequence) runRefresh.current.controller = undefined
+    }
   }, [])
   useEffect(() => {
     void Promise.all([reloadConnections(), reloadList(), listWorlds().then(p => setWorlds(p.items))]).catch(report)
@@ -1387,12 +1422,27 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     setRun(undefined)
     if (!sessionId || !runId) return
     let active = true
-    const tick = () => void request<Run>(ROOT + '/sessions/' + sessionId + '/runs/' + runId)
-      .then(value => { if (active) setRun(value) }, err => { if (active) report(err) })
-    tick()
-    const timer = window.setInterval(tick, 2500)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [sessionId, runId, report])
+    let timer: number | undefined
+    async function tick() {
+      try {
+        await reloadRun(sessionId, runId, true)
+      } catch (err) {
+        if (active) report(err)
+      } finally {
+        if (active) timer = window.setTimeout(() => void tick(), 2500)
+      }
+    }
+    void tick()
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      const prior = runRefresh.current
+      if (prior.scope === sessionId + '/' + runId) {
+        prior.controller?.abort()
+        runRefresh.current = { sequence: prior.sequence + 1, scope: '' }
+      }
+    }
+  }, [sessionId, runId, account.account_id, report, reloadRun])
 
   function choose(id: string) {
     setSessionId(id)

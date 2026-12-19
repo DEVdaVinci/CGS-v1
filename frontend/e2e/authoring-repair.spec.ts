@@ -196,3 +196,98 @@ print(json.dumps({'session':session['id'],'run':str(run.pk),'event':event['id'],
   await expect(placement.locator('blockquote').getByText(secondQuote, { exact: true })).toBeVisible()
   await placement.screenshot({ path: info.outputPath('graph-repair-saved-placement.png') })
 })
+
+test('refreshes unchanged completed reviews cheaply and rejects outdated responses after decisions or revocation', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for the disposable review fixture.')
+  test.setTimeout(120_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import quote_anchors
+from cgs.authoring.models import AuthoringConnection, AuthoringProposal, AuthoringRun, AuthoringSource
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-e2e-refresh', defaults=dict(client_id='synthetic-refresh', label='Offline test model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+_, world = create_world(owner.pk, uuid4(), 'Refresh world ${suffix}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected):
+    result = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert result.status_code == expected, result.status_code
+    return result.data
+session = post('/sessions', {'title':'Refresh ${suffix}', 'world_id':world['world']['id']}, 201)
+path = '/sessions/' + session['id']
+text = 'A separate bell rings.'
+source_id = post(path + '/sources', {'label':'Refresh source','kind':'transcript','text':text}, 201)['id']
+source = AuthoringSource.objects.get(pk=source_id)
+run_id = post(path + '/runs', {'connection_id':str(connection.pk),'model':'test-model','method':'direct','source_ids':[source_id],'allow_provider':True}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+payload = content('Separate bell', kind='event'); payload.pop('kind')
+proposal = AuthoringProposal.objects.create(run=run, kind='event', payload=payload, original=payload, evidence=quote_anchors(source,0,len(text),text,'supports'))
+run.state = 'complete'; run.save(update_fields=['state','updated_at'])
+print(json.dumps({'session':session['id'],'run':str(run.pk),'proposal':str(proposal.pk),'world':world['world']['id']}))
+`)
+  const ids = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; run: string; proposal: string; world: string }
+  const path = `/api/v1/authoring/sessions/${ids.session}/runs/${ids.run}`
+  await page.goto(`/authoring/?session=${ids.session}&run=${ids.run}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  const initial = page.waitForResponse(response => response.url().endsWith(path) && response.ok())
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const first = await (await initial).json()
+  expect(first.refresh_token).toBeTruthy()
+  const bell = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Separate bell', exact: true }) })
+  await expect(bell.locator('.authoring-status')).toHaveText('pending')
+  const idle = await page.waitForResponse(response => response.url().endsWith(path) && response.ok() &&
+    Boolean(response.request().headers()['x-cgs-run-refresh']))
+  expect(await idle.json()).toEqual({ unchanged: true, refresh_token: first.refresh_token })
+
+  let release!: () => void, arrived!: () => void, finished!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const ready = new Promise<void>(resolve => { arrived = resolve })
+  const delivered = new Promise<void>(resolve => { finished = resolve })
+  let pendingPolls = 0
+  await page.route('**' + path, async route => {
+    const conditional = route.request().headers()['x-cgs-run-refresh']
+    if (!conditional || pendingPolls) { if (conditional) pendingPolls++; await route.continue(); return }
+    pendingPolls++
+    // Force an old full snapshot to arrive late, as it can when another tab changes a run.
+    const old = await route.fetch({ headers: { ...route.request().headers(), 'x-cgs-run-refresh': '' } })
+    expect((await old.json()).proposals.find((proposal: { id: string }) => proposal.id === ids.proposal).decision).toBe('pending')
+    arrived()
+    await hold
+    try { await route.fulfill({ response: old }) } catch { /* The manual reload is allowed to abort this poll. */ }
+    finally { finished() }
+  })
+  await ready
+  try {
+    // Slow polling must not start a second request while the first is outstanding.
+    await page.waitForTimeout(2900)
+    expect(pendingPolls).toBe(1)
+    await bell.getByRole('button', { name: 'Defer', exact: true }).click()
+    await expect(bell.locator('.authoring-status')).toHaveText('defer')
+  } finally { release() }
+  await delivered
+  await page.unroute('**' + path)
+  await expect(bell.locator('.authoring-status')).toHaveText('defer')
+
+  // Independent author update on the same session is picked up by the normal poll.
+  syntheticFixture(`from django.contrib.auth import get_user_model
+from cgs.authoring.services import review
+owner = get_user_model().objects.get(username='cgs-author')
+review(owner, '${ids.session}', '${ids.run}', '${ids.proposal}', {'decision':'reject','expected_revision':1})`)
+  await expect(bell.locator('.authoring-status')).toHaveText('reject')
+  const fresh = await (await page.request.get(path)).json()
+  expect(fresh.proposals.find((proposal: { id: string }) => proposal.id === ids.proposal).decision).toBe('reject')
+  syntheticFixture(`from django.contrib.auth import get_user_model
+from cgs.worlds.models import WorldAccess
+owner = get_user_model().objects.get(username='cgs-author')
+WorldAccess.objects.filter(world_id='${ids.world}',account=owner).update(enabled=False)`)
+  await expect(bell).toHaveCount(0)
+  await expect(page.getByRole('alert')).toBeVisible()
+})

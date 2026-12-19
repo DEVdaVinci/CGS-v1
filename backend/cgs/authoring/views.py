@@ -149,10 +149,25 @@ class ContextOptionsView(CgsView):
 class RunView(CgsView):
     def get(self, request, session_id, run_id):
         session = session_for(request.user, session_id, capability={"read_source"})
-        run = session.runs.filter(pk=run_id).first()
+        from .review_refresh import completed_run_token
+        run = session.runs.only("id", "state", "budget_id").filter(pk=run_id).first()
         if not run:
             raise resource_unavailable()
-        return Response(run_public(run, include_proposals=True))
+        token = completed_run_token(run)
+        if token and token == request.headers.get("X-CGS-Run-Refresh"):
+            response = Response({"unchanged": True, "refresh_token": token})
+        else:
+            # Do not load the large report/payloads until a full response is needed.
+            run = session.runs.defer("context", "authority").filter(pk=run_id).first()
+            if not run:
+                raise resource_unavailable()
+            result = run_public(run, include_proposals=True)
+            # Never attach a cache hint to a response assembled across a detected write.
+            if token and token == completed_run_token(run):
+                result["refresh_token"] = token
+            response = Response(result)
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     def post(self, request, session_id, run_id):
         data = require_object(request.data, {"operation", "expected_limit_tokens", "limit_tokens", "expected_review_token"})
