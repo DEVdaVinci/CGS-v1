@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from cgs.api import CgsError
 from . import provider
+from .attempt_history import record_failure
 from .contracts import ContractError
 from .metrics import elapsed_ms
 from .models import AuthoringConnection, AuthoringRun
@@ -57,6 +58,11 @@ def finish_wave(run_id, generation, claim, state, code, connection_id, connectio
         combined = {key: previous.get(key, 0) + value for key, value in metrics.items() if key != peak}
         combined[peak] = max(previous.get(peak, 0), metrics[peak])
         active.report["source_wave_metrics"] = combined
+        for region_id, error in failures:
+            region = active.regions.filter(pk=region_id).first()
+            record_failure(active, region, error_code(error), state, getattr(error, "usage", None))
+        if code and not failures:
+            record_failure(active, None, code, state)
         active.state, active.error_code, active.lease_until = state, code, None
         active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
     if code in provider.PLAN_LIMIT_ERRORS:
@@ -164,6 +170,12 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
                 output_tokens = usage.get("output_tokens")
                 if type(output_tokens) is int and output_tokens >= 0:
                     usage["output_discarded_tokens"] = output_tokens
+            if inferred and not isinstance(error, (ContractError, provider.ProviderError, CgsError)):
+                usage = {**usage, "worker_failure_attempts": 1}
+                if type(usage.get("output_tokens")) is int:
+                    usage["output_discarded_tokens"] = usage["output_tokens"]
+            if usage:
+                error.usage = usage
             if reserved and usage:
                 with transaction.atomic():
                     active = AuthoringRun.objects.select_for_update().filter(pk=run_id, generation=generation, state="running").first()

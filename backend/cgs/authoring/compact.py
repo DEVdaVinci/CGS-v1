@@ -335,9 +335,9 @@ def compact_partition_context(readings, detailed, source_manifest, earlier_propo
 
 
 _WORKSPACE_FIELDS = {
-    "records": ("id", "kind", "payload", "revision", "canonical_id", "canonical_kind", "reviewed_changes"),
+    "records": ("id", "kind", "payload", "revision", "canonical_id", "canonical_kind", "reviewed_changes", "write_reserved"),
     "wiki_catalog": ("id", "kind", "title", "record_type", "overview", "description", "summary", "date_precision",
-                     "tick", "start_tick", "end_tick"),
+                     "tick", "start_tick", "end_tick", "write_reserved"),
     "rejected": ("id", "kind", "payload", "source_ids", "meaning_signature", "context_signature"),
 }
 
@@ -356,6 +356,8 @@ def _workspace_snapshot(context):
         allowed = next((row for row in selected["wiki_catalog"] if row["id"] == browsing.get("id")), None)
         if allowed:
             selected["browsing_context"] = {**allowed, **({"meaning": browsing["meaning"]} if "meaning" in browsing else {})}
+    if "context_scope" in context:
+        selected["context_scope"] = context["context_scope"]
     return selected
 
 
@@ -465,4 +467,6 @@ def compact_workspace_context(context, detailed, related_readings=(), *, broaden
     data["omitted_detail_counts"] = {section: len(authorized[section]) - len(data[section]) for section in _WORKSPACE_FIELDS}
     if "browsing_context" in authorized:
         data["browsing_context"] = authorized["browsing_context"]
+    if "context_scope" in authorized:
+        data["context_scope"] = authorized["context_scope"]
     return data

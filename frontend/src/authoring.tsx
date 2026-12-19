@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError, listWorlds, request, type SignedInSession, type World } from './api'
+import { clearAuthoringRequest, pendingAuthoringRequests, recoverAuthoringRequest, trackedAuthoringPost,
+  type AuthoringReceipt, type PendingAuthoringRequest } from './authoring-recovery'
+import { ContextScopePanel, restrictContextScope, type ContextScope } from './authoring-context'
+import { LegacyImportPanel } from './authoring-legacy'
 
 type Connection = {
   id: string; label: string; enabled: boolean; plan_enabled: boolean; spending_confirmed: boolean
@@ -20,8 +24,9 @@ type Content = {
   alternatives: string[]; reason: string
   basis?: string; confidence?: string
 }
-type Evidence = { source_id?: string; source_session_id?: string; source_label?: string; start?: number; end?: number; quote?: string; relation: string }
-type Record = { id: string; kind: string; revision: number; payload: Content; evidence: Evidence[]; canonical_id: string | null; canonical_kind: string }
+type Evidence = { source_id?: string; source_session_id?: string; source_label?: string; start?: number; end?: number; quote?: string; relation: string;
+  world_id?: string; draft_id?: string; revision?: number; digest?: string; collection?: string; record_id?: string; pointer?: string }
+type Record = { id: string; kind: string; revision: number; payload: Content; evidence: Evidence[]; canonical_id: string | null; canonical_kind: string; active?: boolean }
 type Proposal = {
   id: string; record_id: string; kind: string; operation: string; payload: Content; original: Content
   decision: string; review_revision: number; group: string; dependencies: string[]; explicit_dependencies: string[]; evidence: Evidence[]
@@ -54,12 +59,16 @@ type RecordReport = {
   remaining_context_requests?: { reading_ids: string[]; reason: string }[]
   unresolved?: string[]; limitations?: string[]; unmapped_readings?: string[]
   coverage_status?: string
+  mapping_coverage_status?: string
+  context_request_recovery_metrics?: { context_requests_recovered?: number; context_requests_unroutable?: number;
+    context_request_invalid_reading_handles?: number; context_request_invalid_workspace_handles?: number }
   audit_scope?: { extract_ordinal: number; audit: 'selected' | 'reused' | 'not_selected'; reasons: string[] }[]
   scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number }[]
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
   existing_confirmations?: { target: string; kind: string; reason: string; reading_ids: string[]; evidence: Evidence[] }[]
+  failed_attempts?: { at: string; code: string; state: string; ordinal?: number; stage?: string; attempt?: number; usage?: { [key: string]: number } }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
 type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
@@ -183,21 +192,74 @@ function reviewRiskMatches(proposal: Proposal, risk: string) {
 
 const ROOT = '/authoring'
 const usageUrl = 'https://chatgpt.com/settings/usage'
+const validAuthoringId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 function failure(error: unknown) {
   if (error instanceof ApiError) {
     if (error.code === 'AUTHORING_CHANGED') return 'The source, proposal, permissions or saved project changed. Reload and review the current version.'
     if (error.code === 'PLAN_NOT_READY') return 'Connect an eligible ChatGPT plan and confirm your usage settings.'
     if (error.code === 'KEY_REUSED') return 'This request already has a different result. Reload before retrying.'
+    if (error.code === 'AUTHORING_RETRY_STORAGE_UNAVAILABLE') return 'Browser session storage is unavailable. Enable it before retrying this authoring action.'
     return error.fieldErrors?.map(item => item.message).join(' ') || error.code.replaceAll('_', ' ').toLowerCase()
   }
   return 'CGS could not complete this action. Reopen the session and check its current state.'
 }
 
-function post<T>(path: string, account: SignedInSession, body: unknown, key?: string) {
+const authoringRequestsChanged = 'cgs-authoring-requests-changed'
+
+async function post<T>(path: string, account: SignedInSession, body: unknown, key?: string) {
+  if (key && /^\/(sessions|workspaces)(?:\/|$)/.test(path)) {
+    try { return await trackedAuthoringPost<T>(path, account, body, key) }
+    finally { window.dispatchEvent(new Event(authoringRequestsChanged)) }
+  }
   return request<T>(ROOT + path, { method: 'POST', headers: {
     'Content-Type': 'application/json', 'X-CSRFToken': account.csrf_token, ...(key ? { 'Idempotency-Key': key } : {}),
   }, body: JSON.stringify(body) })
+}
+
+type RecoveryCheck = { state: 'checking' | 'unresolved' | 'unavailable' | 'found'; receipt?: AuthoringReceipt }
+
+function pendingRequestLabel(path: string, operation?: string) {
+  const labels: { [operation: string]: string } = { create_session: 'Session creation', add_source: 'Source intake', start_run: 'Analysis start',
+    save_selection: 'Draft save', create_manual: 'Manual record creation', edit_record: 'Saved correction', assign_session: 'Session assignment',
+    reuse_personal: 'Draft reuse', publish: 'Wiki publication', promote_note: 'Note promotion', legacy_import: 'Legacy import' }
+  if (operation && labels[operation]) return labels[operation]
+  if (path === '/sessions') return 'Session creation'
+  if (path.endsWith('/sources')) return 'Source intake'
+  if (path.endsWith('/runs')) return 'Analysis start'
+  if (path.endsWith('/save')) return 'Draft save'
+  if (path.endsWith('/publication')) return 'Wiki publication'
+  if (path.endsWith('/reuse')) return 'Draft reuse'
+  if (path.endsWith('/promote')) return 'Note promotion'
+  if (path.endsWith('/legacy-import')) return 'Legacy import'
+  if (path.endsWith('/records')) return 'Manual record creation'
+  if (path.includes('/records/')) return 'Saved correction'
+  return 'Authoring request'
+}
+
+function RecoveryPanel({ requests, checks, check, reopen }: {
+  requests: PendingAuthoringRequest[]; checks: { [key: string]: RecoveryCheck }
+  check: (pending: PendingAuthoringRequest) => void; reopen: (pending: PendingAuthoringRequest, receipt: AuthoringReceipt) => void
+}) {
+  if (!requests.length) return null
+  return <section className="authoring-panel" aria-label="Interrupted authoring requests"><h2>Interrupted authoring requests</h2>
+    {requests.map(pending => {
+      const result = checks[pending.key]
+      return <div className="authoring-row" key={pending.key}><div>
+        <strong>{pendingRequestLabel(pending.path, result?.receipt?.operation)}</strong>
+        {result?.state === 'found' && result.receipt ? <p role="status">{result.receipt.operation === 'publish'
+          ? 'Publication request found. Open its validation and readback status.' : 'Saved receipt found. Reopen the confirmed authoring result.'}</p>
+          : result?.state === 'checking' ? <p role="status">Checking the saved receipt…</p>
+          : <p role="status">{result?.state === 'unavailable' ? 'Receipt lookup is temporarily unavailable.' : 'A saved receipt could not be verified.'}
+            {' '}Retry the exact unchanged form to reuse its request identity, or check again.</p>}
+      </div><div className="authoring-actions">
+        {result?.receipt && result.state === 'found' ? <button className="button secondary" onClick={() => reopen(pending, result.receipt!)}>
+          {result.receipt.operation === 'add_source' ? 'Open recovered source' : result.receipt.operation === 'start_run' ? 'Open recovered analysis' :
+            result.receipt.operation === 'publish' ? 'Open publication status' : 'Open recovered authoring material'}</button> :
+          <button className="button secondary" disabled={result?.state === 'checking'} onClick={() => check(pending)}>Check saved receipt</button>}
+      </div></div>
+    })}
+  </section>
 }
 
 function ConnectionPanel({ account, value, refreshed, report }: {
@@ -333,20 +395,44 @@ function ContentFields({ value, setValue, names }: { value: Content; setValue: (
   </div>
 }
 
-function EvidenceList({ evidence, sources, hideRawSourceId = false }: { evidence: Evidence[]; sources: Source[]; hideRawSourceId?: boolean }) {
-  return <details><summary>Evidence ({evidence.length})</summary>{evidence.map((item, i) =>
-    <blockquote key={i}><strong>{sources.find(s => s.id === item.source_id)?.label || item.source_label ||
+function originalPassageHref(item: Evidence, source: Source | undefined, sourceSessionId?: string) {
+  const session = item.source_session_id || (source && sourceSessionId)
+  const exact = item.start !== undefined && item.end !== undefined && Number.isSafeInteger(item.start) &&
+    Number.isSafeInteger(item.end) && item.start >= 0 && item.end > item.start
+  if (!session || !validAuthoringId.test(session) || !item.source_id || !validAuthoringId.test(item.source_id) || !exact) return undefined
+  return '/authoring/?' + new URLSearchParams({ session, source: item.source_id, start: String(item.start), end: String(item.end) }).toString()
+}
+
+function legacyDraftHref(item: Evidence) {
+  if (item.relation !== 'legacy_draft_import' || !item.world_id || !validAuthoringId.test(item.world_id) ||
+      !item.draft_id || !validAuthoringId.test(item.draft_id) || item.revision === undefined || !Number.isSafeInteger(item.revision) || item.revision < 0) return undefined
+  const query = new URLSearchParams({ draft: item.draft_id, revision: String(item.revision) })
+  if (item.collection === 'entities' && item.record_id && validAuthoringId.test(item.record_id)) query.set('entry', item.record_id)
+  return `/worlds/${item.world_id}/draft/?${query}`
+}
+
+function EvidenceList({ evidence, sources, hideRawSourceId = false, expanded, sourceSessionId }: {
+  evidence: Evidence[]; sources: Source[]; hideRawSourceId?: boolean; expanded?: boolean; sourceSessionId?: string
+}) {
+  return <details open={expanded || undefined}><summary>Evidence ({evidence.length})</summary>{evidence.map((item, i) => {
+    const source = sources.find(s => s.id === item.source_id)
+    const href = originalPassageHref(item, source, sourceSessionId)
+    const originalDraft = legacyDraftHref(item)
+    return <blockquote key={i}><strong>{originalDraft ? 'Original Draft' : source?.label || item.source_label ||
       (item.source_id ? (hideRawSourceId ? 'Source passage' : item.source_id) : 'Author action')}</strong>
       {' · ' + item.relation}{item.start !== undefined && <span className="muted"> · Characters {item.start}–{item.end}</span>}
-      {item.quote && <p>{item.quote}</p>}{item.source_session_id && item.source_id && <a href={'/authoring/?session=' + item.source_session_id + '&source=' + item.source_id + '&start=' + (item.start ?? '') + '&end=' + (item.end ?? '')}>Open original passage</a>}</blockquote>)}</details>
+      {item.quote && <p>{item.quote}</p>}{href && <a href={href}>Open original passage</a>}
+      {originalDraft && <a href={originalDraft}>Open original scenario revision {item.revision}</a>}</blockquote>
+  })}</details>
 }
 
 function SourcePassage({ source, focused, start, end }: { source: Source; focused: boolean; start: string | null; end: string | null }) {
-  if (!focused || !start || !end || !/^\d+$/.test(start) || !/^\d+$/.test(end)) return <p className="authoring-prose">{source.text}</p>
+  if (!focused || start === null && end === null) return <p className="authoring-prose">{source.text}</p>
+  if (!start || !end || !/^\d+$/.test(start) || !/^\d+$/.test(end)) return <p role="alert">The linked original passage is unavailable.</p>
   const characters = Array.from(source.text)
   const first = Number(start), last = Number(end)
-  if (first >= last || last > characters.length) return <p className="authoring-prose">{source.text}</p>
-  return <p className="authoring-prose">{characters.slice(0, first).join('')}<mark id="source-passage">{characters.slice(first, last).join('')}</mark>{characters.slice(last).join('')}</p>
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first >= last || last > characters.length) return <p role="alert">The linked original passage is unavailable.</p>
+  return <p className="authoring-prose">{characters.slice(0, first).join('')}<mark id="source-passage" tabIndex={-1}>{characters.slice(first, last).join('')}</mark>{characters.slice(last).join('')}</p>
 }
 
 const manualKinds = ['person','organism','species','group','organization','culture','institution','polity','place','territory',
@@ -378,8 +464,8 @@ function ManualRecord({ names, busy, create }: { names: Map<string, string>; bus
   </details>
 }
 
-function ProposalCard({ proposal, sources, names, candidateNames, decide, working }: {
-  proposal: Proposal; sources: Source[]; names: Map<string, string>; candidateNames: Map<string, string>; working: boolean
+function ProposalCard({ proposal, sources, names, candidateNames, decide, working, focused }: {
+  proposal: Proposal; sources: Source[]; names: Map<string, string>; candidateNames: Map<string, string>; working: boolean; focused?: boolean
   decide: (proposal: Proposal, decision: string, content?: Content, structure?: ReviewStructure, confirmPolarity?: boolean) => Promise<boolean>
 }) {
   const [editing, setEditing] = useState(false)
@@ -391,7 +477,7 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
   function resetEdit() { setContent(proposal.payload); setGroup(proposal.group); setRequires(proposal.explicit_dependencies); setNextRequirement(''); setConfirmPolarity(false) }
   useEffect(resetEdit, [proposal.review_revision])
   const chosen = proposal.decision === 'saved'
-  return <article className="authoring-proposal">
+  return <article className="authoring-proposal" id={'proposal-' + proposal.id} tabIndex={focused ? -1 : undefined}>
     <div className="authoring-heading"><div><span className="muted">{proposal.kind.replaceAll('_', ' ')} · {proposal.operation}</span>
       <h3>{proposal.payload.title}</h3></div><span className={'authoring-status status-' + proposal.decision}>{proposal.decision}</span></div>
     <p className="authoring-prose">{proposal.payload.description}</p>
@@ -399,8 +485,8 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
       {' · ' + (proposal.payload.basis || 'unknown basis') + ' · ' + (proposal.payload.confidence || 'unknown') + ' confidence'}
       {proposal.payload.time.description && ' · ' + proposal.payload.time.description}</p>
     {proposal.payload.reason && <p>{proposal.payload.reason}</p>}
-    {proposal.before && <details><summary>Existing saved values</summary><strong>{proposal.before.title}</strong><p>{proposal.before.description}</p>
-      <p>{proposal.before.commitment} · {proposal.before.time.description}</p></details>}
+    {proposal.before && <details><summary>Existing saved values</summary><h4>Before proposed update</h4>
+      <PublicationValues value={proposal.before} names={names} /><h4>Proposed values</h4><PublicationValues value={proposal.payload} names={names} /></details>}
     {proposal.payload.qualifiers.length > 0 && <ul>{proposal.payload.qualifiers.map((q, i) => <li key={i}>{q}</li>)}</ul>}
     {proposal.payload.classifications.length > 0 && <p className="muted">Classifications · {proposal.payload.classifications.join(' · ')}</p>}
     <AttributeValues attributes={proposal.payload.attributes} />
@@ -410,9 +496,11 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
     {proposal.payload.links.length > 0 && <ul>{proposal.payload.links.map((l, i) => <li key={i}>{l.relation.replaceAll('_', ' ')} → {names.get(l.target) || l.target}{l.role && ' · ' + l.role}{l.qualifier && ' · ' + l.qualifier}</li>)}</ul>}
     {(proposal.group || proposal.dependencies.length > 0) && <p className="muted">
       {proposal.group && <>Joint group {proposal.group}. </>}{proposal.dependencies.length > 0 && <>Requires {proposal.dependencies.map(id => names.get(id) || id).join(', ')}.</>}</p>}
-    <EvidenceList evidence={proposal.evidence} sources={sources} />
-    {JSON.stringify(proposal.original) !== JSON.stringify(proposal.payload) && <details><summary>Original proposal</summary><p>{proposal.original.title}</p><p>{proposal.original.description}</p></details>}
-    {!!proposal.decision_history?.length && <details><summary>Review history</summary><ul>{proposal.decision_history.map(d => <li key={d.revision}>Revision {d.revision} · {d.decision} · {d.reason.replaceAll('_', ' ')}
+    <EvidenceList evidence={proposal.evidence} sources={sources} expanded={focused} hideRawSourceId={focused} />
+    {JSON.stringify(proposal.original) !== JSON.stringify(proposal.payload) && <details><summary>Original proposal</summary>
+      <h4>Original model values</h4><PublicationValues value={proposal.original} names={names} />
+      <h4>Current reviewed values</h4><PublicationValues value={proposal.payload} names={names} /></details>}
+    {!!proposal.decision_history?.length && <details open={focused || undefined}><summary>Review history</summary><ul>{proposal.decision_history.map(d => <li key={d.revision}>Revision {d.revision} · {d.decision} · {d.reason.replaceAll('_', ' ')}
       {d.group && ' · Joint group ' + d.group}{!!d.explicit_dependencies?.length && ' · Prerequisites ' + d.explicit_dependencies.map(id => names.get(id) || id).join(', ')}</li>)}</ul></details>}
     {editing && <><ContentFields value={content} setValue={setContent} names={names} />
       <label className="field">Joint review group (leave blank for separate review)<input value={group} maxLength={100} onChange={e => setGroup(e.target.value)} /></label>
@@ -434,13 +522,95 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
   </article>
 }
 
+type RecordSnapshot = { revision: number; payload: Content; active?: boolean; evidence: Evidence[];
+  proposal_id?: string | null; proposal_run_id?: string | null; proposal_session_id?: string | null }
 type RecordHistory = {
-  record: Record; history: { revision: number; payload: Content; active: boolean; created_at: string; evidence: Evidence[] }[]
+  record: Record; history: (RecordSnapshot & { created_at: string })[]
   reversal?: { payload: Content; active: boolean; conflicts: string[] }
+}
+type ReuseComparison = {
+  origin: { workspace_id: string; id: string; kind: string; pinned: RecordSnapshot; current: Record }
+  local: { initial: RecordSnapshot; current: Record }
+  upstream_changed_fields: string[]; local_changed_fields: string[]
 }
 type PublicationPreview = { digest: string; wiki_revision: number; items: {
   id: string; revision: number; kind: string; prior: unknown; mapped: unknown; retained_in_draft: unknown
 }[] }
+type PublicationStatus = {
+  state?: 'queued' | 'pending' | 'running' | 'complete' | 'failed' | 'cancelled'
+  receipt_id: string; effects: { id: string }[]; readback: { id: string; status: string }[]
+  wiki_revision: number; workspace_revision: number; verified?: boolean
+  pending?: { state: string; processed: number; checks: number; validation_complete?: boolean }
+  error?: { code?: string; message?: string }
+}
+type PublicationStatuses = { workspace: string; rows: PublicationStatus[]; unavailable: boolean }
+
+function publicationActive(result: PublicationStatus) {
+  return result.state === 'queued' || result.state === 'pending' || result.state === 'running'
+}
+
+function completedPublication(result: PublicationStatus) {
+  return result.state === undefined || result.state === 'complete'
+}
+
+function hasPublicationReadback(result: PublicationStatus) {
+  return completedPublication(result) && Array.isArray(result.effects) && Array.isArray(result.readback) &&
+    result.effects.length > 0 && result.readback.length === result.effects.length &&
+    result.effects.every(effect => result.readback.filter(item => item.id === effect.id).length === 1)
+}
+
+function publicationNotice(result: PublicationStatus, names: Map<string, string>) {
+  if (!hasPublicationReadback(result)) return 'Independent Wiki publication readback is incomplete.'
+  const confirmed = result.readback.filter(effect => effect.status === 'current_confirmed').length
+  if (confirmed === result.effects.length && result.verified !== false) return `${confirmed} world records published and verified.`
+  const remaining = result.readback.filter(effect => effect.status !== 'current_confirmed')
+  return `${result.effects.length} publication effects recorded. ${confirmed} current records confirmed.` +
+    (remaining.length ? ` ${remaining.map(effect => (names.get(effect.id) || 'Saved record') + ' (' + effect.status.replaceAll('_', ' ') + ')').join(', ')}.` : '')
+}
+
+const publicationStorageKey = (accountId: string, workspaceId: string) => `cgs.authoring-publications.${accountId}.${workspaceId}`
+
+function readPublicationReceipts(accountId: string, workspaceId: string) {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(publicationStorageKey(accountId, workspaceId)) || '[]')
+    return new Set<string>(Array.isArray(value) ? value.filter(id => typeof id === 'string' && validAuthoringId.test(id)) : [])
+  } catch { return new Set<string>() }
+}
+
+function storePublicationReceipts(accountId: string, workspaceId: string, receipts: Set<string>) {
+  try {
+    const key = publicationStorageKey(accountId, workspaceId)
+    if (receipts.size) sessionStorage.setItem(key, JSON.stringify([...receipts]))
+    else sessionStorage.removeItem(key)
+  } catch { /* Active receipts can also be rediscovered from the server. */ }
+}
+
+function mergePublications(current: PublicationStatuses, workspace: string, rows: PublicationStatus[], unavailable = false, hidden: Set<string> = new Set()) {
+  const merged = new Map((current.workspace === workspace ? current.rows : []).filter(row => !hidden.has(row.receipt_id))
+    .map(row => [row.receipt_id, row] as const))
+  rows.forEach(row => merged.set(row.receipt_id, row))
+  return { workspace, rows: [...merged.values()], unavailable }
+}
+
+function PublicationReceiptPanel({ rows, unavailable, names, busy, cancel }: {
+  rows: PublicationStatus[]; unavailable: boolean; names: Map<string, string>; busy: boolean; cancel: (receiptId: string) => void
+}) {
+  if (!rows.length && !unavailable) return null
+  return <section className="authoring-proposal" aria-label="Wiki publication status"><h3>Wiki publication status</h3>
+    {unavailable && <p role="status" className="muted">Publication status is temporarily unavailable. Checking again.</p>}
+    {rows.map(row => <div className="authoring-row" key={row.receipt_id}><div>
+      {publicationActive(row) ? <>
+        <p role="status"><strong>{row.pending?.validation_complete ? 'Validation complete, awaiting publication' :
+          row.state === 'running' || row.pending?.state === 'running' ? 'Publication validation running' : 'Publication queued for validation'}</strong></p>
+        {row.pending && <p className="muted">{row.pending.processed.toLocaleString()} contexts processed · {row.pending.checks.toLocaleString()} checks</p>}
+        <p className="muted">The reviewed draft remains available while canonical validation runs.</p>
+      </> : row.state === 'cancelled' || row.state === 'failed' ? <>
+        <p role="status"><strong>{row.state === 'cancelled' ? 'Publication cancelled' : 'Publication failed'}</strong></p>
+        <p>{row.error?.message || 'The authoring draft remains saved for review.'}</p>
+      </> : <p role="status">{publicationNotice(row, names)}</p>}
+    </div>{publicationActive(row) && <button className="button secondary" disabled={busy} onClick={() => cancel(row.receipt_id)}>Cancel pending publication</button>}</div>)}
+  </section>
+}
 
 function PublicationValues({ value, names }: { value: unknown; names: Map<string, string> }) {
   if (value === null || value === undefined) return <span className="muted">Unknown</span>
@@ -455,15 +625,40 @@ function PublicationValues({ value, names }: { value: unknown; names: Map<string
   return <span>{typeof value === 'string' ? names.get(value) || value || 'None' : String(value)}</span>
 }
 
-function SavedCard({ account, record, workspace, sources, names, refresh, report }: {
+function ReuseComparisonPanel({ comparison, names, sources, sourceSessionId }: {
+  comparison: ReuseComparison; names: Map<string, string>; sources: Source[]; sourceSessionId?: string
+}) {
+  const snapshots = [
+    { label: 'Personal origin at reuse', value: comparison.origin.pinned },
+    { label: 'Current personal origin', value: comparison.origin.current },
+    { label: 'Initial local record', value: comparison.local.initial },
+    { label: 'Current local record', value: comparison.local.current },
+  ]
+  const changes = (fields: string[]) => fields.length ? fields.map(field => field.replaceAll('_', ' ')).join(', ') : 'None'
+  return <section aria-label="Reuse comparison"><h4>Reuse comparison</h4>
+    <p className="muted">Review the independent versions before making an explicit local correction.</p>
+    <p><strong>Personal origin changes</strong> — {changes(comparison.upstream_changed_fields)}</p>
+    <p><strong>Local record changes</strong> — {changes(comparison.local_changed_fields)}</p>
+    {snapshots.map(({ label, value }) => <details key={label}><summary>{label} · Revision {value.revision} · {value.active === false ? 'Retired' : 'Active'}</summary>
+      <PublicationValues value={value.payload} names={names} />
+      <EvidenceList evidence={value.evidence} sources={sources} sourceSessionId={sourceSessionId} hideRawSourceId />
+    </details>)}
+  </section>
+}
+
+function SavedCard({ account, record, workspace, sources, names, refresh, report, focused, sourceSessionId, developed }: {
   account: SignedInSession; record: Record; workspace: Workspace; sources: Source[]; names: Map<string, string>
   refresh: () => Promise<unknown>; report: (error: unknown) => void
+  focused?: boolean; sourceSessionId?: string; developed: (record: Record) => void
 }) {
   const [editing, setEditing] = useState(false)
   const [content, setContent] = useState(record.payload)
   const [history, setHistory] = useState<RecordHistory>()
   const [reverse, setReverse] = useState<number>()
   const [pending, setPending] = useState(false)
+  const [promotion, setPromotion] = useState<{ kind: string; payload: Content; revision: number; workspaceRevision: number }>()
+  const [comparison, setComparison] = useState<ReuseComparison>()
+  const reuseOrigin = record.evidence.findLast(item => ['author_reuse', 'author_promotion'].includes(item.relation))?.relation === 'author_reuse'
   const path = '/workspaces/' + workspace.id + '/records/' + record.id
   async function inspect(revision?: number) {
     setPending(true)
@@ -479,24 +674,62 @@ function SavedCard({ account, record, workspace, sources, names, refresh, report
       setEditing(false); setHistory(undefined); setReverse(undefined); await refresh()
     } catch (err) { report(err) } finally { setPending(false) }
   }
-  return <article className="authoring-proposal" id={'saved-' + record.id}>
+  async function promote() {
+    if (!promotion?.kind) return
+    setPending(true)
+    try {
+      const result = await post<{ record: Record }>(path + '/promote', account, {
+        expected_revision: promotion.revision, expected_workspace_revision: promotion.workspaceRevision,
+        kind: promotion.kind, payload: { ...promotion.payload, qualifiers: promotion.payload.qualifiers.filter(Boolean),
+          classifications: promotion.payload.classifications.filter(Boolean), alternatives: promotion.payload.alternatives.filter(Boolean) },
+      }, crypto.randomUUID())
+      setPromotion(undefined); await refresh(); developed(result.record)
+    } catch (err) { report(err) } finally { setPending(false) }
+  }
+  async function compare() {
+    setPending(true)
+    try { setComparison(await request<ReuseComparison>(ROOT + path + '/reuse-comparison')) }
+    catch (err) { report(err) } finally { setPending(false) }
+  }
+  return <article className="authoring-proposal" id={'saved-' + record.id} tabIndex={focused ? -1 : undefined}>
     <span className="muted">{record.kind} · revision {record.revision}</span><h3>{record.payload.title}</h3>
     <p className="authoring-prose">{record.payload.description}</p><p>{record.payload.commitment}</p>
     {record.payload.classifications.length > 0 && <p className="muted">Classifications · {record.payload.classifications.join(' · ')}</p>}
     {record.payload.qualifiers.length > 0 && <ul>{record.payload.qualifiers.map((q, i) => <li key={i}>{q}</li>)}</ul>}
     <AttributeValues attributes={record.payload.attributes} />
     {record.payload.links.length > 0 && <ul>{record.payload.links.map((l, i) => <li key={i}>{l.relation} → <a href={'#saved-' + l.target}>{names.get(l.target) || l.target}</a></li>)}</ul>}
-    <EvidenceList evidence={record.evidence} sources={sources} />
+    <EvidenceList evidence={record.evidence} sources={sources} sourceSessionId={sourceSessionId} expanded={focused} hideRawSourceId={focused} />
+    {focused && !record.evidence.some(item => originalPassageHref(item, sources.find(source => source.id === item.source_id), sourceSessionId)) &&
+      <p className="muted">An exact original passage is unavailable for this record.</p>}
     <div className="authoring-actions">
-      <button className="button secondary" disabled={pending} onClick={() => { setEditing(!editing); setContent(record.payload) }}>{editing ? 'Cancel edit' : 'Edit saved record'}</button>
+      <button className="button secondary" disabled={pending || Boolean(promotion)} onClick={() => { setEditing(!editing); setContent(record.payload) }}>{editing ? 'Cancel edit' : 'Edit saved record'}</button>
       <button className="button secondary" disabled={pending} onClick={() => history ? setHistory(undefined) : void inspect()}>History</button>
+      {record.kind === 'note' && <button className="button secondary" disabled={pending || editing} onClick={() => setPromotion(promotion ? undefined : {
+        kind: '', payload: record.payload, revision: record.revision, workspaceRevision: workspace.revision,
+      })}>{promotion ? 'Cancel promotion' : 'Promote note'}</button>}
+      {reuseOrigin && <button className="button secondary" disabled={pending} onClick={() =>
+        comparison ? setComparison(undefined) : void compare()}>{comparison ? 'Close reuse comparison' : 'Compare reused material'}</button>}
     </div>
     {editing && <><ContentFields value={content} setValue={setContent} names={names} /><button className="button primary" disabled={pending} onClick={() => void save('edit')}>Save correction</button></>}
+    {promotion && <section aria-label="Promote saved note" className="authoring-fields"><h4>Develop a typed draft</h4>
+      <p className="muted">The saved note remains available as the origin of the new typed record.</p>
+      <label className="field">Develop as<select value={promotion.kind} onChange={event => setPromotion({ ...promotion, kind: event.target.value })}>
+        <option value="">Choose record kind</option>{manualKinds.filter(kind => kind !== 'note').map(kind => <option key={kind}>{kind}</option>)}
+      </select></label>
+      <ContentFields value={promotion.payload} setValue={value => setPromotion({ ...promotion, payload: value })} names={names} />
+      <button className="button primary" disabled={pending || !promotion.kind || !promotion.payload.title.trim()} onClick={() => void promote()}>Save developed draft</button>
+    </section>}
+    {comparison && <ReuseComparisonPanel comparison={comparison} names={names} sources={sources} sourceSessionId={sourceSessionId} />}
     {history && <section><h4>Saved revisions</h4>{history.history.map(r => <div className="authoring-row" key={r.revision}><div>
-      <strong>Revision {r.revision}</strong><p>{r.payload.title} · {r.active ? 'Active' : 'Retired'}</p><p>{r.payload.description}</p></div>
+      <strong>Revision {r.revision}</strong><p>{r.payload.title} · {r.active ? 'Active' : 'Retired'}</p><p>{r.payload.description}</p>
+      {r.proposal_session_id && r.proposal_run_id && r.proposal_id &&
+        [r.proposal_session_id, r.proposal_run_id, r.proposal_id].every(id => validAuthoringId.test(id)) &&
+        <a href={'/authoring/?' + new URLSearchParams({ session: r.proposal_session_id, run: r.proposal_run_id, proposal: r.proposal_id }).toString()}>Open saved proposal decision</a>}
+      <details><summary>Structured values and evidence</summary><PublicationValues value={r.payload} names={names} />
+        <EvidenceList evidence={r.evidence} sources={sources} sourceSessionId={sourceSessionId} hideRawSourceId /></details></div>
       <button className="button secondary" disabled={pending} onClick={() => void inspect(r.revision)}>Preview reversal</button></div>)}
       {history.reversal && <div className="notice"><strong>Proposed reversal of revision {reverse}</strong><p>{history.reversal.payload.title} · {history.reversal.active ? 'Active' : 'Retired'}</p>
-        <p>{history.reversal.payload.description}</p>{history.reversal.conflicts.length > 0 && <p>Conflicts: {history.reversal.conflicts.join(', ')}</p>}
+        <PublicationValues value={history.reversal.payload} names={names} />{history.reversal.conflicts.length > 0 && <p>Conflicts — {history.reversal.conflicts.join(', ')}</p>}
         <button className="button primary" disabled={pending || history.reversal.conflicts.length > 0} onClick={() => void save('reverse')}>Apply this reversal</button></div>}
     </section>}
     {record.canonical_id && workspace.world_id && <a href={'/worlds/' + workspace.world_id + '/wiki/?' +
@@ -564,6 +797,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [worlds, setWorlds] = useState<World[]>([])
   const [sessionId, setSessionId] = useState(query.get('session') || '')
+  const [focusedRecordId, setFocusedRecordId] = useState(query.get('record') || '')
+  const [focusedProposalId, setFocusedProposalId] = useState(query.get('proposal') || '')
   const [worldId, setWorldId] = useState(query.get('world') || '')
   const [title, setTitle] = useState('')
   const [detail, setDetail] = useState<SessionDetail>()
@@ -583,6 +818,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [method, setMethod] = useState('selective')
   const [includeWorkspace, setIncludeWorkspace] = useState(true)
   const [includeWiki, setIncludeWiki] = useState(false)
+  const [contextScope, setContextScope] = useState<ContextScope>()
   const [reuseReads, setReuseReads] = useState(false)
   const [allow, setAllow] = useState(false)
   const [tab, setTab] = useState<'review' | 'source' | 'saved'>('source')
@@ -599,7 +835,24 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [publishSelected, setPublishSelected] = useState<string[]>([])
   const [reuseSelected, setReuseSelected] = useState<string[]>([])
   const [publication, setPublication] = useState<PublicationPreview>()
+  const [publicationStatuses, setPublicationStatuses] = useState<PublicationStatuses>({ workspace: '', rows: [], unavailable: false })
+  const [publicationRefresh, setPublicationRefresh] = useState(0)
+  const publicationReceipts = useRef(new Map<string, Set<string>>())
+  const publicationSubmission = useRef<{ workspace: string; digest: string; key: string } | undefined>(undefined)
+  const [pendingRequests, setPendingRequests] = useState(() => pendingAuthoringRequests(account.account_id))
+  const [recoveryChecks, setRecoveryChecks] = useState<{ [key: string]: RecoveryCheck }>({})
+  const autoCheckedRequests = useRef(new Set<string>())
+  const checkingRequests = useRef(new Set<string>())
   const [facet, setFacet] = useState<'all' | 'world' | 'story' | 'open'>('all')
+  const focusedRecord = detail?.records.find(record => record.id === focusedRecordId)
+  const focusedProposal = run?.proposals?.find(proposal => proposal.id === focusedProposalId)
+  const requestedSourceId = query.get('source') || ''
+  const focusedSourceAvailable = Boolean(detail?.sources.some(source => source.id === requestedSourceId))
+  const publicationWorkspace = detail?.workspace.world_id ? detail.workspace.id : ''
+  const currentSession = useRef(sessionId)
+  const currentPublicationWorkspace = useRef(publicationWorkspace)
+  currentSession.current = sessionId
+  currentPublicationWorkspace.current = publicationWorkspace
 
   const report = useCallback((err: unknown) => { if (!onAuthError(err)) setError(failure(err)) }, [onAuthError])
   const reloadConnections = useCallback(async () => {
@@ -608,12 +861,66 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const reloadList = useCallback(async () => {
     const value = await request<{ sessions: Session[]; workspaces: Workspace[] }>(ROOT + '/sessions')
     setSessions(value.sessions); setWorkspaces(value.workspaces)
+    return value
   }, [])
   const reloadSession = useCallback(async (id: string) => {
     const value = await request<SessionDetail>(ROOT + '/sessions/' + id)
-    setDetail(current => current?.session.id && current.session.id !== id ? current : value)
+    setDetail(current => currentSession.current === id ? value : current)
     return value
   }, [])
+  const receiptsFor = useCallback((workspace: string) => {
+    let receipts = publicationReceipts.current.get(workspace)
+    if (!receipts) {
+      receipts = readPublicationReceipts(account.account_id, workspace)
+      publicationReceipts.current.set(workspace, receipts)
+    }
+    return receipts
+  }, [account.account_id])
+  const rememberPublication = useCallback((workspace: string, result: PublicationStatus) => {
+    if (!validAuthoringId.test(result.receipt_id)) return
+    const receipts = receiptsFor(workspace)
+    if (result.state === 'failed' || result.state === 'cancelled' || hasPublicationReadback(result)) receipts.delete(result.receipt_id)
+    else receipts.add(result.receipt_id)
+    storePublicationReceipts(account.account_id, workspace, receipts)
+  }, [account.account_id, receiptsFor])
+  const showPublication = useCallback((workspace: string, result: PublicationStatus) => {
+    rememberPublication(workspace, result)
+    if (currentPublicationWorkspace.current === workspace) {
+      setPublicationStatuses(current => mergePublications(current, workspace, [result]))
+    }
+  }, [rememberPublication])
+  const checkRecovery = useCallback(async (pending: PendingAuthoringRequest) => {
+    if (checkingRequests.current.has(pending.key)) return
+    autoCheckedRequests.current.add(pending.key)
+    checkingRequests.current.add(pending.key)
+    setRecoveryChecks(current => ({ ...current, [pending.key]: { state: 'checking' } }))
+    try {
+      const receipt = await recoverAuthoringRequest(pending)
+      if (!receipt) {
+        setRecoveryChecks(current => ({ ...current, [pending.key]: { state: 'unresolved' } }))
+        return
+      }
+      setRecoveryChecks(current => ({ ...current, [pending.key]: { state: 'found', receipt } }))
+      void reloadList().catch(report)
+      if (receipt.operation === 'publish' && validAuthoringId.test(receipt.workspace_id) && validAuthoringId.test(receipt.receipt_id)) {
+        const receipts = receiptsFor(receipt.workspace_id)
+        receipts.add(receipt.receipt_id)
+        storePublicationReceipts(account.account_id, receipt.workspace_id, receipts)
+        setPublicationRefresh(value => value + 1)
+      }
+    } catch (err) {
+      if (!onAuthError(err)) setRecoveryChecks(current => ({ ...current, [pending.key]: { state: 'unavailable' } }))
+    } finally { checkingRequests.current.delete(pending.key) }
+  }, [account.account_id, onAuthError, receiptsFor, reloadList, report])
+  useEffect(() => {
+    const refresh = () => setPendingRequests(pendingAuthoringRequests(account.account_id))
+    window.addEventListener(authoringRequestsChanged, refresh)
+    refresh()
+    return () => window.removeEventListener(authoringRequestsChanged, refresh)
+  }, [account.account_id])
+  useEffect(() => {
+    pendingRequests.forEach(pending => { if (!autoCheckedRequests.current.has(pending.key)) void checkRecovery(pending) })
+  }, [pendingRequests, checkRecovery])
   const reloadRun = useCallback(async (sid: string, rid: string) => {
     const value = await request<Run>(ROOT + '/sessions/' + sid + '/runs/' + rid)
     setRun(current => current?.id && current.id !== rid ? current : value)
@@ -628,16 +935,123 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   }, [reloadConnections, report])
   useEffect(() => {
     setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false)
-    setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false)
-    if (!sessionId) return
+    setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false); setContextScope(undefined)
+    const params = new URLSearchParams(window.location.search)
+    if (!sessionId || !validAuthoringId.test(sessionId)) {
+      if (params.has('record') || params.has('source')) setError('The linked authoring material is unavailable.')
+      return
+    }
     let active = true
     void request<SessionDetail>(ROOT + '/sessions/' + sessionId).then(value => {
       if (!active) return
       setDetail(value); setSelectedSources(value.sources.map(s => s.id))
-      if (value.runs.length) { setRunId(value.runs[0].id); setTab(new URLSearchParams(window.location.search).has('source') ? 'source' : 'review') } else setTab('source')
-    }, report)
+      const currentParams = new URLSearchParams(window.location.search)
+      const linkedRun = currentParams.get('run')
+      setFocusedProposalId(linkedRun ? currentParams.get('proposal') || '' : '')
+      if (linkedRun) {
+        if (value.runs.some(item => item.id === linkedRun)) setRunId(linkedRun)
+        else setError('The linked analysis is unavailable.')
+      } else if (value.runs.length) setRunId(value.runs[0].id)
+      const linkedRecord = currentParams.has('source') ? '' : currentParams.get('record') || ''
+      setFocusedRecordId(linkedRecord)
+      if (linkedRecord) { setFilter(''); setFacet('all'); setTab('saved') }
+      else if (currentParams.get('tab') === 'saved') { setFilter(''); setFacet('all'); setTab('saved') }
+      else if (linkedRun) setTab('review')
+      else setTab(currentParams.has('source') || !value.runs.length ? 'source' : 'review')
+    }, err => {
+      if (!active) return
+      if ((params.has('record') || params.has('source')) && err instanceof ApiError && [403, 404].includes(err.status)) {
+        setError('The linked authoring material is unavailable.')
+      } else report(err)
+    })
     return () => { active = false }
   }, [sessionId, report])
+  useEffect(() => {
+    if (tab !== 'saved' || !focusedRecord?.id) return
+    const frame = window.requestAnimationFrame(() => {
+      const article = document.getElementById('saved-' + focusedRecord.id)
+      article?.focus({ preventScroll: true }); article?.scrollIntoView({ block: 'start' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [tab, focusedRecord?.id])
+  useEffect(() => {
+    if (tab !== 'review' || !focusedProposal?.id) return
+    const frame = window.requestAnimationFrame(() => {
+      const article = document.getElementById('proposal-' + focusedProposal.id)
+      article?.focus({ preventScroll: true }); article?.scrollIntoView({ block: 'start' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [tab, focusedProposal?.id])
+  useEffect(() => {
+    if (tab !== 'source' || !requestedSourceId || !focusedSourceAvailable) return
+    const frame = window.requestAnimationFrame(() => {
+      const mark = document.getElementById('source-passage')
+      mark?.focus({ preventScroll: true }); mark?.scrollIntoView({ block: 'center' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [tab, requestedSourceId, focusedSourceAvailable])
+  useEffect(() => {
+    if (!publicationWorkspace || !sessionId) return
+    const controller = new AbortController()
+    const workspace = publicationWorkspace, session = sessionId
+    const path = ROOT + '/workspaces/' + workspace + '/publication'
+    const receipts = receiptsFor(workspace)
+    let timer: number | undefined
+    let stopped = false
+    let discovered = false
+    let refreshDraft = false
+    setPublicationStatuses(current => current.workspace === workspace ? current : { workspace, rows: [], unavailable: false })
+    async function poll() {
+      try {
+        const listed = await request<{ publications: PublicationStatus[] }>(path, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        discovered = true
+        for (const row of listed.publications) {
+          if (validAuthoringId.test(row.receipt_id)) receipts.add(row.receipt_id)
+        }
+        storePublicationReceipts(account.account_id, workspace, receipts)
+        const ids = [...receipts]
+        const responses = await Promise.allSettled(ids.map(id => request<PublicationStatus>(path + '?receipt=' + id, { signal: controller.signal })))
+        if (controller.signal.aborted) return
+        const updates: PublicationStatus[] = []
+        const hidden = new Set<string>()
+        let unavailable = false
+        for (const [index, result] of responses.entries()) {
+          if (result.status === 'fulfilled' && result.value.receipt_id === ids[index]) {
+            updates.push(result.value)
+            rememberPublication(workspace, result.value)
+          } else if (result.status === 'rejected' && result.reason instanceof ApiError && [403, 404].includes(result.reason.status)) {
+            receipts.delete(ids[index]); hidden.add(ids[index])
+          } else {
+            unavailable = true
+            if (result.status === 'rejected' && onAuthError(result.reason)) stopped = true
+          }
+        }
+        storePublicationReceipts(account.account_id, workspace, receipts)
+        if (currentPublicationWorkspace.current !== workspace) return
+        setPublicationStatuses(current => mergePublications(current, workspace, updates, unavailable, hidden))
+        refreshDraft = refreshDraft || updates.some(hasPublicationReadback)
+        if (refreshDraft && currentSession.current === session) {
+          await reloadSession(session)
+          refreshDraft = false
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return
+        if (onAuthError(err)) stopped = true
+        else if (err instanceof ApiError && [403, 404].includes(err.status)) {
+          stopped = true
+          if (currentPublicationWorkspace.current === workspace) setPublicationStatuses({ workspace, rows: [], unavailable: false })
+        } else if (currentPublicationWorkspace.current === workspace) {
+          setPublicationStatuses(current => mergePublications(current, workspace, [], receipts.size > 0))
+        }
+      }
+      if (!controller.signal.aborted && !stopped && (!discovered || receipts.size > 0 || refreshDraft)) {
+        timer = window.setTimeout(() => void poll(), 2500)
+      }
+    }
+    void poll()
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [publicationWorkspace, sessionId, account.account_id, publicationRefresh, receiptsFor, rememberPublication, reloadSession, onAuthError])
   useEffect(() => {
     setExcluded([])
     setReviewFilter(''); setReviewDecision('all'); setReviewKind('all'); setReviewRisk('all'); setReviewPage(1)
@@ -655,14 +1069,116 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
 
   function choose(id: string) {
     setSessionId(id)
+    setFocusedRecordId('')
+    setFocusedProposalId('')
+    setError('')
     const url = new URL(window.location.href)
     url.search = id ? '?session=' + id : ''
+    window.history.replaceState(null, '', url)
+  }
+  function clearRecordFocus() {
+    setFocusedRecordId('')
+    const url = new URL(window.location.href)
+    url.searchParams.delete('record')
+    window.history.replaceState(null, '', url)
+  }
+  function clearProposalFocus() {
+    setFocusedProposalId('')
+    const url = new URL(window.location.href)
+    url.searchParams.delete('proposal')
     window.history.replaceState(null, '', url)
   }
   async function act(operation: () => Promise<void>) {
     if (busy) return false
     setBusy(true); setError(''); setNotice('')
     try { await operation(); return true } catch (err) { report(err); return false } finally { setBusy(false) }
+  }
+  function publishReviewed() {
+    if (!publication || !detail || !publicationWorkspace) return
+    const preview = publication, workspace = publicationWorkspace, session = sessionId
+    void act(async () => {
+      const previous = publicationSubmission.current
+      const key = previous?.workspace === workspace && previous.digest === preview.digest ? previous.key : crypto.randomUUID()
+      publicationSubmission.current = { workspace, digest: preview.digest, key }
+      const result = await post<PublicationStatus>('/workspaces/' + workspace + '/publication', account, {
+        operation: 'publish', selection: preview.items.map(item => ({ id: item.id, revision: item.revision })), reviewed_digest: preview.digest,
+      }, key)
+      publicationSubmission.current = undefined
+      if (result.state !== undefined || !hasPublicationReadback(result)) {
+        showPublication(workspace, result)
+        setPublicationRefresh(value => value + 1)
+      }
+      if (currentSession.current !== session) return
+      setPublication(undefined); setPublishSelected([])
+      if (hasPublicationReadback(result)) {
+        if (result.state === undefined) setNotice(publicationNotice(result, names))
+        await reloadSession(session)
+      }
+    })
+  }
+  function cancelPendingPublication(receiptId: string) {
+    if (!publicationWorkspace) return
+    const workspace = publicationWorkspace, session = sessionId
+    void act(async () => {
+      try {
+        const result = await post<PublicationStatus>('/workspaces/' + workspace + '/publication', account,
+          { operation: 'cancel', receipt_id: receiptId })
+        showPublication(workspace, result)
+        if (hasPublicationReadback(result) && currentSession.current === session) await reloadSession(session)
+      } finally { setPublicationRefresh(value => value + 1) }
+    })
+  }
+  function reopenRecovered(pending: PendingAuthoringRequest, receipt: AuthoringReceipt) {
+    void act(async () => {
+      const pathSession = pending.path.match(/^\/sessions\/([^/]+)(?:\/|$)/)?.[1]
+      if (['create_session', 'assign_session', 'reuse_personal'].includes(receipt.operation) &&
+          (!receipt.references.session_id || !validAuthoringId.test(receipt.references.session_id))) {
+        setError('The recovered authoring session is unavailable.'); return
+      }
+      if (['add_source', 'start_run'].includes(receipt.operation) && (!pathSession || !validAuthoringId.test(pathSession))) {
+        setError('The recovered authoring session is unavailable.'); return
+      }
+      let destination = receipt.references.session_id || pathSession ||
+        (detail?.workspace.id === receipt.workspace_id ? sessionId : sessions.find(item => item.workspace_id === receipt.workspace_id)?.id)
+      if (!destination || !validAuthoringId.test(destination)) {
+        const latest = await reloadList()
+        destination = latest.sessions.find(item => item.workspace_id === receipt.workspace_id)?.id
+      }
+      if (!destination || !validAuthoringId.test(destination)) {
+        setError('The recovered authoring session is unavailable.')
+        return
+      }
+      const params = new URLSearchParams({ session: destination })
+      if (receipt.operation === 'add_source') {
+        if (!receipt.references.source_id || !validAuthoringId.test(receipt.references.source_id)) {
+          setError('The recovered source reference is unavailable.'); return
+        }
+        params.set('source', receipt.references.source_id)
+      } else if (receipt.operation === 'start_run') {
+        if (!receipt.references.run_id || !validAuthoringId.test(receipt.references.run_id)) {
+          setError('The recovered analysis reference is unavailable.'); return
+        }
+        params.set('run', receipt.references.run_id)
+      } else if (['create_manual', 'edit_record', 'promote_note'].includes(receipt.operation)) {
+        if (!receipt.references.record_id || !validAuthoringId.test(receipt.references.record_id)) {
+          setError('The recovered saved record reference is unavailable.'); return
+        }
+        params.set('record', receipt.references.record_id)
+      } else if (['save_selection', 'reuse_personal', 'publish', 'legacy_import'].includes(receipt.operation)) {
+        params.set('tab', 'saved')
+      }
+      if (receipt.operation === 'publish') {
+        if (!validAuthoringId.test(receipt.receipt_id) || !validAuthoringId.test(receipt.workspace_id)) {
+          setError('The recovered publication receipt is unavailable.'); return
+        }
+        const receipts = receiptsFor(receipt.workspace_id)
+        receipts.add(receipt.receipt_id)
+        storePublicationReceipts(account.account_id, receipt.workspace_id, receipts)
+      }
+      clearAuthoringRequest(account.account_id, pending.key)
+      setPendingRequests(pendingAuthoringRequests(account.account_id))
+      window.location.assign('/authoring/?' + params.toString())
+    })
   }
   function create(event: FormEvent) {
     event.preventDefault()
@@ -701,7 +1217,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const reviewKindCounts = new Map<string, number>()
   for (const p of proposals) reviewKindCounts.set(p.kind, (reviewKindCounts.get(p.kind) || 0) + 1)
   const reviewKinds = [...reviewKindCounts.keys()].sort((a, b) => a.localeCompare(b))
-  const matchingProposals = proposals.filter(p =>
+  const matchingProposals = proposals.filter(p => focusedProposalId ? p.id === focusedProposalId :
     reviewDecisionMatches(p, reviewDecision, excludedIds) &&
     (reviewKind === 'all' || p.kind === reviewKind) &&
     reviewRiskMatches(p, reviewRisk) && matches(p, reviewFilter))
@@ -712,6 +1228,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   useEffect(() => setReviewPage(page => Math.min(page, pageCount)), [pageCount])
 
   function resetReviewFilters() {
+    if (focusedProposalId) clearProposalFocus()
     setReviewFilter(''); setReviewDecision('all'); setReviewKind('all'); setReviewRisk('all'); setReviewPage(1)
   }
 
@@ -757,16 +1274,19 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
           onClick={() => choose(s.id)}>{s.title}<small>{workspaces.find(w => w.id === s.workspace_id)?.world_name}</small></button></li>)}</ul>
       </aside>
       <section className="authoring-main">
+        <RecoveryPanel requests={pendingRequests} checks={recoveryChecks} check={checkRecovery} reopen={reopenRecovered} />
         {!detail && <div className="authoring-panel"><h2>Start a session</h2><p>Select a project or keep the material in your personal inbox.</p></div>}
         {detail && <>
           <div className="authoring-heading"><div><h2>{detail.session.title}</h2><p className="muted">{detail.workspace.world_name} · Revision {detail.workspace.revision}</p>
             {detail.session.focus?.id && <p className="muted">Browsing context · {detail.session.focus.label}</p>}</div></div>
+          {publicationWorkspace === publicationStatuses.workspace && <PublicationReceiptPanel rows={publicationStatuses.rows}
+            unavailable={publicationStatuses.unavailable} names={names} busy={busy} cancel={cancelPendingPublication} />}
           {!detail.workspace.world_id && <div className="authoring-actions"><label className="field">Assign to world<select value={worldId}
             onChange={e => setWorldId(e.target.value)}><option value="">Choose a world</option>{worlds.filter(w => w.role === 'owner' || w.role === 'editor' && w.capabilities.includes('edit_world')).map(w =>
               <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
             <button className="button secondary" disabled={busy || !worldId} onClick={() => void act(async () => {
               await post('/sessions/' + sessionId, account, { world_id: worldId }, crypto.randomUUID()); await reloadList(); await reloadSession(sessionId)
-              setRunId(''); setRun(undefined); setTab('source')
+              setRunId(''); setRun(undefined); setTab('source'); setContextScope(undefined); setAllow(false)
             })}>Assign session</button></div>}
           <div className="authoring-actions" role="tablist" aria-label="Authoring workspace">
             {(['source', 'review', 'saved'] as const).map(t => <button key={t} role="tab" aria-selected={tab === t}
@@ -796,11 +1316,12 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <label className="field">End (ms, optional)<input type="number" min={0} value={sourceEnd} onChange={e => setSourceEnd(e.target.value)} /></label></div>
               <p className="muted">{sourceText.length.toLocaleString()} characters</p><button className="button primary" disabled={busy || !sourceText.trim()}>Save source</button>
             </form>
-            <h3>Sources for this analysis</h3>{detail.sources.map(s => <details key={s.id} className="authoring-source" open={query.get('source') === s.id || undefined}><summary>{s.label} · {s.kind} · {s.characters} characters</summary>
+            <h3>Sources for this analysis</h3>{requestedSourceId && !focusedSourceAvailable && <p role="alert">The linked original source is unavailable.</p>}
+            {detail.sources.map(s => <details key={s.id} className="authoring-source" open={query.get('source') === s.id || undefined}><summary>{s.label} · {s.kind} · {s.characters} characters</summary>
               <SourcePassage source={s} focused={query.get('source') === s.id} start={query.get('start')} end={query.get('end')} />
               <a href={'/api/v1/authoring/sessions/' + sessionId + '/sources/' + s.id + '/original'}>Download original</a>
               {detail.records.filter(r => r.evidence.some(e => e.source_id === s.id)).length > 0 && <><h4>Saved material citing this source</h4><ul>
-                {detail.records.filter(r => r.evidence.some(e => e.source_id === s.id)).map(r => <li key={r.id}><button className="button secondary" onClick={() => { setFilter(r.payload.title); setTab('saved'); setFacet('all') }}>{r.payload.title}</button></li>)}
+                {detail.records.filter(r => r.evidence.some(e => e.source_id === s.id)).map(r => <li key={r.id}><button className="button secondary" onClick={() => { if (focusedRecordId) clearRecordFocus(); setFilter(r.payload.title); setTab('saved'); setFacet('all') }}>{r.payload.title}</button></li>)}
               </ul></>}
             </details>)}
             {detail.sources.map(s => <label key={s.id} className="authoring-check"><input type="checkbox" checked={selectedSources.includes(s.id)}
@@ -811,18 +1332,28 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {connected?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
             <label className="field">Interpretation method<select value={method} onChange={e => { setMethod(e.target.value); setAllow(false) }}>
               <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option></select></label>
-            <label className="authoring-check"><input type="checkbox" checked={includeWorkspace} onChange={e => { setIncludeWorkspace(e.target.checked); setAllow(false) }} />Include current saved authoring records and their reviewed field changes as comparison context</label>
-            <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { setIncludeWiki(e.target.checked); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
+            <label className="authoring-check"><input type="checkbox" checked={includeWorkspace} onChange={e => { const checked = e.target.checked; setIncludeWorkspace(checked); setContextScope(old => restrictContextScope(old, checked, includeWiki)); setAllow(false) }} />Include current saved authoring records and their reviewed field changes as comparison context</label>
+            <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { const checked = e.target.checked; setIncludeWiki(checked); setContextScope(old => restrictContextScope(old, includeWorkspace, checked)); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
+            <ContextScopePanel key={sessionId} sessionId={sessionId} includeWorkspace={includeWorkspace} includeWiki={includeWiki}
+              value={contextScope} onChange={value => { setContextScope(value); setAllow(false) }} report={report} />
             {detail.runs.length > 0 && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
             <label className="authoring-check"><input type="checkbox" checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
             <button className="button primary" disabled={busy || !allow || !model || !selectedSources.length} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
-                { connection_id: connectionId, model, method, source_ids: selectedSources, allow_provider: true, include_workspace: includeWorkspace, include_wiki: includeWiki, reuse_completed_reads: reuseReads }, crypto.randomUUID())
+                { connection_id: connectionId, model, method, source_ids: selectedSources, allow_provider: true, include_workspace: includeWorkspace, include_wiki: includeWiki, reuse_completed_reads: reuseReads,
+                  ...(contextScope !== undefined ? { context_scope: contextScope } : {}) }, crypto.randomUUID())
               setRunId(value.run_id); setAllow(false); setTab('review'); await reloadSession(sessionId)
             })}>Analyze selected sources</button>
           </section>}
           {tab === 'review' && <section className="authoring-panel">
-            <label className="field">Analysis<select value={runId} onChange={e => setRunId(e.target.value)}><option value="">Choose analysis</option>
+            <label className="field">Analysis<select value={runId} onChange={e => {
+              if (focusedProposalId) clearProposalFocus()
+              const id = e.target.value
+              setRunId(id)
+              const url = new URL(window.location.href)
+              if (id) url.searchParams.set('run', id); else url.searchParams.delete('run')
+              window.history.replaceState(null, '', url)
+            }}><option value="">Choose analysis</option>
               {detail.runs.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.model} · {r.method} · {r.id === run?.id ? run.state : r.state} · {r.source_ids.map(id => detail.sources.find(source => source.id === id)?.label || 'source').join(', ')}</option>)}</select></label>
             {run && <><div className="authoring-heading"><strong role="status">{run.state} · {run.regions.filter(r => r.completed_at).length}/{run.regions.length} regions</strong>
               <RunUsageSummary usage={run.usage} /></div>
@@ -839,6 +1370,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               })}>Cancel</button>}</div>
               {run.state === 'complete' && <>
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
+                {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions could not be fully routed to verified context. Review the recorded limitations before approving affected material.</p>}
                 {['reported_checked', 'checked'].includes(run.report.coverage_status || '') &&
                   Boolean(run.report.unresolved?.length || run.report.limitations?.length || run.report.unmapped_readings?.length ||
                     run.report.remaining_context_requests?.length ||
@@ -847,6 +1379,13 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <details><summary>Coverage and interpretation checks</summary>
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
+                  {run.report.context_request_recovery_metrics && <p>Context request recovery · {run.report.context_request_recovery_metrics.context_requests_recovered || 0} repaired · {run.report.context_request_recovery_metrics.context_requests_unroutable || 0} held unresolved. See the interpretation limitations for the original questions.</p>}
+                  {run.report.failed_attempts ? (run.report.failed_attempts.length ? <details><summary>Failed analysis attempts ({run.report.failed_attempts.length})</summary>
+                    <ul>{run.report.failed_attempts.map((attempt, i) => <li key={i}>
+                      {attempt.stage ? attempt.stage.replaceAll('_', ' ') : 'Analysis'}{attempt.ordinal !== undefined && ` · Region ${attempt.ordinal + 1}`}
+                      {attempt.attempt !== undefined && ` · Attempt ${attempt.attempt}`} · {attempt.code.replaceAll('_', ' ')} · {attempt.state.replaceAll('_', ' ')}
+                      {attempt.at && ` · ${new Date(attempt.at).toLocaleString()}`}</li>)}</ul></details> :
+                    <p className="muted">No failed attempts recorded.</p>) : <p className="muted">Failed-attempt detail is unavailable for this analysis.</p>}
                   <CandidateChanges report={run.report} records={detail.records} candidates={candidateNames} />
                   {run.report.existing_confirmations && run.report.existing_confirmations.length > 0 &&
                     <ExistingRecordReferences confirmations={run.report.existing_confirmations} records={detail.records} sources={detail.sources} />}
@@ -872,13 +1411,17 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                     <p key={i}>{detail.sources.find(s => s.id === r.source_id)?.label || r.source_id} · Characters {r.start}–{r.end} · {r.stage} · {r.coverage} · {r.reading_count ?? 'unrecorded'} readings {r.reused_from && ' · Reused verified reading'} {r.limits.length || r.unresolved.length ? ' · ' + [...r.limits, ...r.unresolved].join(' · ') : ''}</p>)}
                   {(run.report.unmapped_readings || []).length > 0 && <p>{run.report.unmapped_readings?.length} unresolved destination assignments retained for review.</p>}
                 </details>
+                {focusedProposalId && <div className="authoring-actions">
+                  {focusedProposal ? <p className="notice">Linked proposal decision — {focusedProposal.payload.title}</p> : <p role="alert">The linked proposal is unavailable.</p>}
+                  <button className="button secondary" onClick={clearProposalFocus}>Show all proposals</button>
+                </div>}
                 <div className="authoring-heading"><h3>{proposals.length} proposals · {selected.length} selected</h3>
-                  <button className="button primary" disabled={busy || selected.length === 0} onClick={() => void act(async () => {
+                  <button className="button primary" disabled={busy || selected.length === 0 || Boolean(focusedProposalId)} onClick={() => void act(async () => {
                     const result = await post<{ effects: unknown[] }>('/sessions/' + sessionId + '/runs/' + runId + '/save', account,
                       { selection: selected.map(p => ({ id: p.id, revision: p.review_revision })) }, crypto.randomUUID())
                     setNotice(result.effects.length + ' changes saved to the authoring draft.'); await reloadRun(sessionId, runId); await reloadSession(sessionId)
                   })}>Save approved changes</button></div>
-                {routine.length > 0 && <details><summary>Review {routine.length} routine proposals together</summary>
+                {!focusedProposalId && routine.length > 0 && <details><summary>Review {routine.length} routine proposals together</summary>
                   <p>New asserted records with source evidence and no identified alternative. Inspect the exact membership before accepting.</p>
                   <ul>{routine.map(p => <li key={p.id}><strong>{p.payload.title}</strong> · {p.kind} · {p.payload.description}</li>)}</ul>
                   <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
@@ -888,15 +1431,15 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   })}>Accept these {routine.length} proposals</button>
                 </details>}
                 <div className="authoring-review-filters" role="group" aria-label="Filter proposals">
-                  <label className="field">Find proposals<input value={reviewFilter} onChange={e => { setReviewFilter(e.target.value); setReviewPage(1) }} /></label>
-                  <label className="field">Decision<select value={reviewDecision} onChange={e => { setReviewDecision(e.target.value); setReviewPage(1) }}>
+                  <label className="field">Find proposals<input value={reviewFilter} onChange={e => { if (focusedProposalId) clearProposalFocus(); setReviewFilter(e.target.value); setReviewPage(1) }} /></label>
+                  <label className="field">Decision<select value={reviewDecision} onChange={e => { if (focusedProposalId) clearProposalFocus(); setReviewDecision(e.target.value); setReviewPage(1) }}>
                     {reviewDecisionOptions.map(([value, label]) => <option key={value} value={value}>{label} ({proposals.filter(p => reviewDecisionMatches(p, value, excludedIds)).length})</option>)}
                   </select></label>
-                  <label className="field">Proposal kind<select value={reviewKind} onChange={e => { setReviewKind(e.target.value); setReviewPage(1) }}>
+                  <label className="field">Proposal kind<select value={reviewKind} onChange={e => { if (focusedProposalId) clearProposalFocus(); setReviewKind(e.target.value); setReviewPage(1) }}>
                     <option value="all">All kinds ({proposals.length})</option>
                     {reviewKinds.map(kind => <option key={kind} value={kind}>{kind.replaceAll('_', ' ')} ({reviewKindCounts.get(kind)})</option>)}
                   </select></label>
-                  <label className="field">Review requirement<select value={reviewRisk} onChange={e => { setReviewRisk(e.target.value); setReviewPage(1) }}>
+                  <label className="field">Review requirement<select value={reviewRisk} onChange={e => { if (focusedProposalId) clearProposalFocus(); setReviewRisk(e.target.value); setReviewPage(1) }}>
                     {reviewRiskOptions.map(([value, label]) => <option key={value} value={value}>{label} ({proposals.filter(p => reviewRiskMatches(p, value)).length})</option>)}
                   </select></label>
                 </div>
@@ -911,14 +1454,19 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 {visibleProposals.map(p => <div key={p.id}>{['accept', 'open'].includes(p.decision) &&
                   <label className="authoring-check"><input type="checkbox" checked={!excludedIds.has(p.id)} onChange={e =>
                     setExcluded(old => e.target.checked ? old.filter(id => id !== p.id) : [...old, p.id])} />Include {p.payload.title} in this save</label>}
-                  <ProposalCard proposal={p} sources={detail.sources} names={names} candidateNames={candidateNames} decide={decide} working={busy} /></div>)}
+                  <ProposalCard proposal={p} sources={detail.sources} names={names} candidateNames={candidateNames} decide={decide} working={busy} focused={p.id === focusedProposalId} /></div>)}
                 {reviewNavigation('bottom')}
               </>}
             </>}
           </section>}
           {tab === 'saved' && <section className="authoring-panel">
-            <h3>Project material</h3><label className="field">Find saved material<input value={filter} onChange={e => setFilter(e.target.value)} /></label>
-            <ManualRecord key={detail.workspace.id} busy={busy} names={new Map(detail.records.map(r => [r.id, r.payload.title]))}
+            <h3>Project material</h3>
+            {focusedRecordId && <div className="authoring-actions">
+              {focusedRecord ? <p className="notice">Linked saved record — {focusedRecord.payload.title}</p> : <p role="alert">The linked saved record is unavailable.</p>}
+              <button className="button secondary" onClick={clearRecordFocus}>Show all material</button>
+            </div>}
+            <label className="field">Find saved material<input value={filter} onChange={e => { if (focusedRecordId) clearRecordFocus(); setFilter(e.target.value) }} /></label>
+            <ManualRecord key={'manual:' + detail.workspace.id} busy={busy} names={new Map(detail.records.map(r => [r.id, r.payload.title]))}
               create={async (kind, payload) => {
                 try {
                   await post('/workspaces/' + detail.workspace.id + '/records', account,
@@ -926,8 +1474,11 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   setNotice('Draft record created.'); await reloadSession(sessionId); return true
                 } catch (err) { report(err); return false }
               }} />
+            {detail.workspace.world_id && <LegacyImportPanel key={'legacy:' + detail.workspace.id} account={account} workspaceId={detail.workspace.id}
+              report={err => { setPendingRequests(pendingAuthoringRequests(account.account_id)); report(err) }}
+              refreshed={async () => { setPendingRequests(pendingAuthoringRequests(account.account_id)); await reloadSession(sessionId) }} />}
             <div className="authoring-actions">{(['all','world','story','open'] as const).map(f => <button key={f} className={'button ' + (facet === f ? 'primary' : 'secondary')}
-              aria-pressed={facet === f} onClick={() => setFacet(f)}>{f === 'story' ? 'Planning' : f === 'world' ? 'World draft' : f === 'open' ? 'Open ideas' : 'All material'}</button>)}</div>
+              aria-pressed={facet === f} onClick={() => { if (focusedRecordId) clearRecordFocus(); setFacet(f) }}>{f === 'story' ? 'Planning' : f === 'world' ? 'World draft' : f === 'open' ? 'Open ideas' : 'All material'}</button>)}</div>
             {facet === 'story' && <PlanningOutline records={detail.records} />}
             {facet === 'world' && <div><h4>World timeline</h4><ul>{detail.records.filter(r => r.kind === 'event' && r.payload.time.domain !== 'presentation')
               .sort((a,b) => (a.payload.time.exact ?? a.payload.time.lower ?? Infinity) - (b.payload.time.exact ?? b.payload.time.lower ?? Infinity))
@@ -942,8 +1493,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             </div>}
             {detail.workspace.world_id && <><p className="muted">Select asserted world records to review a separate Wiki publication. Story and unresolved material stay in the authoring draft.</p>
               <button className="button secondary" disabled={busy || !publishSelected.length} onClick={() => void act(async () => {
-                setPublication(await post<PublicationPreview>('/workspaces/' + detail.workspace.id + '/publication', account,
-                  { operation: 'preview', selection: detail.records.filter(r => publishSelected.includes(r.id)).map(r => ({ id: r.id, revision: r.revision })) }))
+                const preview = await post<PublicationPreview>('/workspaces/' + detail.workspace.id + '/publication', account,
+                  { operation: 'preview', selection: detail.records.filter(r => publishSelected.includes(r.id)).map(r => ({ id: r.id, revision: r.revision })) })
+                if (currentSession.current === sessionId) setPublication(preview)
               })}>Review Wiki publication</button></>}
             {publication && <section className="authoring-proposal"><h3>Review canonical publication</h3><p>Wiki revision {publication.wiki_revision}</p>
               {publication.items.map(item => <details key={item.id} open><summary>{names.get(item.id)} · {item.kind}</summary>
@@ -951,18 +1503,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <h4>Proposed canonical values</h4><PublicationValues value={item.mapped} names={names} />
                 <details><summary>Additional detail retained in authoring draft</summary><PublicationValues value={item.retained_in_draft} names={names} /></details>
               </details>)}
-              <div className="authoring-actions"><button className="button primary" disabled={busy} onClick={() => void act(async () => {
-                const result = await post<{ effects: { id: string }[]; readback: { id: string; status: string }[] }>('/workspaces/' + detail.workspace.id + '/publication', account,
-                  { operation: 'publish', selection: detail.records.filter(r => publishSelected.includes(r.id)).map(r => ({ id: r.id, revision: r.revision })),
-                    reviewed_digest: publication.digest }, crypto.randomUUID())
-                const confirmed = result.readback.filter(effect => effect.status === 'current_confirmed').length
-                const remaining = result.readback.filter(effect => effect.status !== 'current_confirmed')
-                setNotice(remaining.length ? `${result.effects.length} world records published. ${confirmed} confirmed; ${remaining.map(effect => (names.get(effect.id) || effect.id) + ' (' + effect.status.replaceAll('_', ' ') + ')').join(', ')}.`
-                  : `${result.effects.length} world records published and verified.`)
-                setPublication(undefined); setPublishSelected([]); await reloadSession(sessionId)
-              })}>Publish reviewed world changes</button><button className="button secondary" onClick={() => setPublication(undefined)}>Cancel publication</button></div>
+              <div className="authoring-actions"><button className="button primary" disabled={busy} onClick={publishReviewed}>Publish reviewed world changes</button><button className="button secondary" onClick={() => setPublication(undefined)}>Cancel publication</button></div>
             </section>}
-            {detail.records.filter(r => matches(r)).filter(r => facet === 'all' || (facet === 'story' && storyKinds.has(r.kind)) ||
+            {detail.records.filter(r => focusedRecordId ? r.id === focusedRecordId : matches(r)).filter(r => focusedRecordId || facet === 'all' || (facet === 'story' && storyKinds.has(r.kind)) ||
               (facet === 'world' && !storyKinds.has(r.kind) && !['question','alternative','note'].includes(r.kind)) ||
               (facet === 'open' && (['question','alternative','note'].includes(r.kind) || ['open','conditional','disputed','tentative','hypothetical'].includes(r.payload.commitment)))).map(r => <div key={r.id}>
               {!detail.workspace.world_id && <label className="authoring-check"><input type="checkbox" checked={reuseSelected.includes(r.id)} onChange={e =>
@@ -971,8 +1514,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 && <label className="authoring-check"><input type="checkbox" checked={publishSelected.includes(r.id)} onChange={e => {
                   setPublication(undefined); setPublishSelected(old => e.target.checked ? [...old, r.id] : old.filter(id => id !== r.id))
                 }} />Include {r.payload.title} in Wiki publication</label>}
-              <SavedCard account={account} record={r} workspace={detail.workspace} sources={detail.sources}
-                names={names} refresh={() => { setPublication(undefined); return reloadSession(sessionId) }} report={report} /></div>)}
+              <SavedCard account={account} record={r} workspace={detail.workspace} sources={detail.sources} sourceSessionId={detail.session.id} focused={r.id === focusedRecordId}
+                names={names} refresh={() => { setPublication(undefined); return reloadSession(sessionId) }} report={report}
+                developed={created => { if (focusedRecordId) clearRecordFocus(); setFilter(''); setFacet('all'); setNotice('Developed saved draft — ' + created.payload.title) }} /></div>)}
             {!detail.records.length && <p className="muted">Approved material will appear here.</p>}
           </section>}
         </>}

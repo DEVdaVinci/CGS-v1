@@ -8,13 +8,16 @@ from django.views.decorators.http import require_GET
 from django.utils.http import content_disposition_header
 from rest_framework.response import Response
 
-from cgs.api import CgsView, resource_unavailable
+from cgs.api import CgsView, parse_id, resource_unavailable
 from .access import authority, session_for, workspace_for
 from .connections import require_object
 from .models import AuthoringInstallation, AuthoringRun, AuthoringWorkspace
 from .publication import preview_publication, publish
+from .publication_queue import cancel_publication, pending_publications, publication_status
+from .provenance import authoring_origins
+from .receipts import recovered_receipt
 from .services import (
-    add_source, create_session, current_run_basis, record_public, review, run_public,
+    add_source, context_options, create_session, current_run_basis, record_public, review, run_public,
     save_selection, session_public, source_public, start_run, uuid_value, workspace_public, invalid,
     edit_saved, revision_public, propose_reversal,
     assign_session,
@@ -61,6 +64,23 @@ class SessionsView(CgsView):
         return Response(create_session(request.user, key(request), data.get("title"), data.get("world_id"), data.get("focus")), status=201)
 
 
+class OriginsView(CgsView):
+    def get(self, request):
+        params = request.query_params
+        if (set(params) != {"world", "kind", "id"} or any(len(params.getlist(field)) != 1 for field in params)
+                or params["kind"] not in ("entry", "event")):
+            raise invalid("Choose an exact Wiki entry or event in a world.")
+        return Response(authoring_origins(request.user, parse_id(params["world"], "world"), params["kind"],
+                                          parse_id(params["id"], "id")))
+
+
+class ReceiptRecoveryView(CgsView):
+    def get(self, request, request_key):
+        if request.query_params:
+            raise invalid()
+        return Response(recovered_receipt(request.user, request_key))
+
+
 class SessionDetailView(CgsView):
     def get(self, request, session_id):
         session = session_for(request.user, session_id, capability={"read_source"})
@@ -96,8 +116,16 @@ class SourceDownloadView(CgsView):
 class RunsView(CgsView):
     def post(self, request, session_id):
         data = require_object(request.data, {"connection_id", "model", "method", "source_ids",
-                                             "allow_provider", "include_workspace", "include_wiki", "reuse_completed_reads"})
+                                             "allow_provider", "include_workspace", "include_wiki", "reuse_completed_reads", "context_scope"})
         return Response(start_run(request.user, session_id, key(request), data), status=202)
+
+
+class ContextOptionsView(CgsView):
+    def get(self, request, session_id):
+        if request.query_params:
+            raise invalid()
+        session = session_for(request.user, session_id, capability={"read_source", "delegate_draft"})
+        return Response(context_options(session.workspace))
 
 
 class RunView(CgsView):
@@ -172,7 +200,8 @@ class SavedRecordView(CgsView):
         record = workspace.records.filter(pk=record_id).first()
         if not record:
             raise resource_unavailable()
-        result = {"record": record_public(record), "history": [revision_public(r) for r in record.history.all()]}
+        result = {"record": record_public(record), "history": [revision_public(r) for r in
+                   record.history.select_related("proposal__run")]}
         target = request.query_params.get("reverse")
         if target is not None:
             if not target.isdigit() or len(target) > 18:
@@ -183,6 +212,21 @@ class SavedRecordView(CgsView):
     def post(self, request, workspace_id, record_id):
         data = require_object(request.data, {"operation", "expected_revision", "payload", "target_revision"})
         return Response(edit_saved(request.user, workspace_id, record_id, key(request), data))
+
+
+class NotePromotionView(CgsView):
+    def post(self, request, workspace_id, record_id):
+        from .development import promote_note
+        data = require_object(request.data, {"expected_revision", "expected_workspace_revision", "kind", "payload"})
+        return Response(promote_note(request.user, workspace_id, record_id, key(request), data), status=201)
+
+
+class ReuseComparisonView(CgsView):
+    def get(self, request, workspace_id, record_id):
+        from .development import compare_reuse
+        if request.query_params:
+            raise invalid()
+        return Response(compare_reuse(request.user, workspace_id, record_id))
 
 
 class ManualRecordView(CgsView):
@@ -197,12 +241,41 @@ class ReusePersonalView(CgsView):
         return Response(reuse_personal_records(request.user, workspace_id, key(request), data), status=201)
 
 
-class PublicationView(CgsView):
+class LegacyImportView(CgsView):
+    def get(self, request, workspace_id):
+        from .legacy_import import preview_legacy_import
+        if request.query_params:
+            raise invalid()
+        return Response(preview_legacy_import(request.user, workspace_id))
+
     def post(self, request, workspace_id):
-        data = require_object(request.data, {"operation", "selection", "reviewed_digest"})
+        from .legacy_import import confirm_legacy_import
+        data = require_object(request.data, {"operation", "reviewed_digest", "groups"})
+        return Response(confirm_legacy_import(request.user, workspace_id, key(request), data), status=201)
+
+
+class PublicationView(CgsView):
+    def get(self, request, workspace_id):
+        params = request.query_params
+        if not params:
+            return Response({"publications": pending_publications(request.user, workspace_id)})
+        if set(params) != {"receipt"} or len(params.getlist("receipt")) != 1:
+            raise invalid("Choose an exact publication receipt.")
+        result = publication_status(request.user, workspace_id, parse_id(params["receipt"], "receipt"))
+        return Response(result)
+
+    def post(self, request, workspace_id):
+        data = require_object(request.data, {"operation", "selection", "reviewed_digest", "receipt_id"})
+        if data.get("operation") == "cancel":
+            if set(data) != {"operation", "receipt_id"}:
+                raise invalid("Choose an exact publication receipt to cancel.")
+            return Response(cancel_publication(request.user, workspace_id, parse_id(data["receipt_id"], "receipt_id")))
+        if "receipt_id" in data:
+            raise invalid()
         if data.get("operation") == "preview":
             workspace = workspace_for(request.user, workspace_id, capability={"publish_world", "read_source"})
             return Response(preview_publication(workspace, data.get("selection")))
         if data.get("operation") == "publish":
-            return Response(publish(request.user, workspace_id, key(request), data))
+            result = publish(request.user, workspace_id, key(request), data)
+            return Response(result, status=202 if result.get("state") == "queued" else 200)
         raise invalid()

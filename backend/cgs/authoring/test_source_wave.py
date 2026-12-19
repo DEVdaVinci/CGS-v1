@@ -116,6 +116,10 @@ class SourceWaveTests(TransactionTestCase):
         self.assertEqual(self.regions[0].usage, {"provider_attempts": 1, "input_bytes": 50})
         self.assertEqual(self.regions[1].result, {"region": 1, "reading": "valid audit"})
         self.assertEqual([region.attempts for region in self.regions], [1, 1, 0, 0])
+        failure = self.run.report["failed_attempts"][0]
+        self.assertEqual((failure["ordinal"], failure["attempt"], failure["code"], failure["state"]),
+                         (0, 1, "subscription_sharing_usage_limit_exceeded", "paused"))
+        self.assertEqual(failure["usage"], {"provider_attempts": 1, "input_bytes": 50})
 
     def test_expired_connection_is_disabled_after_admitted_sibling_settles(self):
         pair = Barrier(2, timeout=10)
@@ -155,6 +159,9 @@ class SourceWaveTests(TransactionTestCase):
                                                 "contract_failure_attempts": 1, "output_discarded_tokens": 8})
         self.assertIsNone(self.regions[0].completed_at)
         self.assertIsNotNone(self.regions[1].completed_at)
+        failure = self.run.report["failed_attempts"][0]
+        self.assertEqual((failure["ordinal"], failure["attempt"], failure["code"], failure["state"]),
+                         (0, 1, "unverified_source_evidence", "queued"))
 
     def test_unexpected_failure_pauses_and_preserves_successful_sibling(self):
         pair = Barrier(2, timeout=10)

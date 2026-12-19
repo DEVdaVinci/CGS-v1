@@ -110,7 +110,17 @@ event.save(update_fields=['payload'])
   await expect(scene).toContainText('depicts → Revised visit')
   await revised.getByRole('button', { name: 'History' }).click()
   await expect(revised).toContainText('Revision 1')
+  const initialRevision = revised.getByText('Revision 1', { exact: true }).locator('..').locator('..')
+  await initialRevision.getByText('Structured values and evidence', { exact: true }).click()
+  await expect(initialRevision.getByText('Visit occurs', { exact: true })).toBeVisible()
+  await initialRevision.getByText('Evidence (1)', { exact: true }).click()
+  await expect(initialRevision.locator('blockquote').getByText('Ada visits Jo.', { exact: true })).toBeVisible()
   await page.screenshot({ path: info.outputPath('saved-revision.png'), fullPage: true })
+  await initialRevision.getByRole('link', { name: 'Open saved proposal decision' }).click()
+  await expect(event).toBeFocused()
+  await expect(page.getByText('Linked proposal decision — Visit', { exact: true })).toBeVisible()
+  await expect(event.getByText('Review history', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: 'Saved material' }).click()
   await page.getByLabel('Include Revised visit in Wiki publication').check()
   await page.getByRole('button', { name: 'Review Wiki publication' }).click()
   await expect(page.getByRole('heading', { name: 'Review canonical publication' })).toBeVisible()
@@ -122,6 +132,509 @@ event.save(update_fields=['payload'])
   await expect(revised.getByRole('link', { name: 'Open Wiki record' })).toBeVisible()
   await revised.getByRole('link', { name: 'Open Wiki record' }).click()
   await expect(page.getByText('Revised visit', { exact: true }).first()).toBeVisible()
+  const eventOrigin = page.getByRole('link', { name: 'Open authoring draft — Revised visit', exact: true })
+  await expect(eventOrigin).toBeVisible()
+  const originHref = await eventOrigin.getAttribute('href')
+  await eventOrigin.click()
+  await expect(page.getByRole('tab', { name: 'Saved material' })).toHaveAttribute('aria-selected', 'true')
+  await expect(revised).toBeFocused()
+  await expect(page.locator('.authoring-main article')).toHaveCount(1)
+  await expect(revised.locator('blockquote').getByText('Ada visits Jo.', { exact: true })).toBeVisible()
+  const originalPassage = revised.getByRole('link', { name: 'Open original passage' })
+  const sourceHref = await originalPassage.getAttribute('href')
+  await originalPassage.click()
+  await expect(page.locator('mark#source-passage')).toHaveText('Ada visits Jo.')
+  const unavailableSource = new URL(sourceHref!, page.url())
+  unavailableSource.searchParams.set('source', crypto.randomUUID())
+  await page.goto(unavailableSource.pathname + unavailableSource.search)
+  await expect(page.getByText('The linked original source is unavailable.', { exact: true })).toBeVisible()
+  await expect(page.locator('mark#source-passage')).toHaveCount(0)
+  const unavailableRecord = new URL(originHref!, page.url())
+  unavailableRecord.searchParams.set('record', crypto.randomUUID())
+  await page.goto(unavailableRecord.pathname + unavailableRecord.search)
+  await expect(page.getByText('The linked saved record is unavailable.', { exact: true })).toBeVisible()
+  await expect(page.locator('.authoring-main article')).toHaveCount(0)
+})
+
+test('opens exact saved authoring provenance through a canonical article and search', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(120_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const worldName = 'Provenance article world ' + suffix
+  const entryTitle = 'Published subject ' + suffix
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import quote_anchors
+from cgs.authoring.models import AuthoringConnection, AuthoringRun, AuthoringProposal, AuthoringSource, AuthoringRecord
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-e2e-fixture', defaults=dict(client_id='synthetic', label='Offline test model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+_, world = create_world(owner.pk, uuid4(), '${worldName}')
+world_id = world['world']['id']
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected=200):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == expected, f'Provenance fixture returned HTTP {response.status_code}, expected {expected}'
+    return response.data
+session = post('/sessions', {'title':'Published article provenance', 'world_id':world_id}, 201)
+session_path = '/sessions/' + session['id']
+source_text = 'Aster carries the lantern.'
+source_id = post(session_path + '/sources', {'label':'Article provenance source', 'kind':'transcript', 'text':source_text}, 201)['id']
+source = AuthoringSource.objects.get(pk=source_id)
+run_id = post(session_path + '/runs', {'connection_id':str(connection.pk), 'model':'test-model', 'method':'direct', 'source_ids':[source_id], 'allow_provider':True, 'include_workspace':True, 'include_wiki':False}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+payload = content('${entryTitle}', kind='person')
+payload.pop('kind')
+payload['description'] = source_text
+proposal = AuthoringProposal.objects.create(run=run, kind='person', payload=payload, original=payload, evidence=quote_anchors(source, 0, len(source_text), source_text, 'supports'))
+run.regions.update(completed_at=timezone.now())
+run.state = 'complete'
+run.save(update_fields=['state'])
+run_path = session_path + '/runs/' + run_id
+post(run_path + '/proposals/' + str(proposal.pk), {'decision':'accept', 'expected_revision':0})
+proposal.refresh_from_db()
+post(run_path + '/save', {'selection':[{'id':str(proposal.pk), 'revision':proposal.review_revision}]})
+record = AuthoringRecord.objects.get(pk=proposal.record_id)
+path = '/workspaces/' + session['workspace_id'] + '/publication'
+selection = [{'id':str(record.pk), 'revision':record.revision}]
+preview = post(path, {'operation':'preview', 'selection':selection})
+post(path, {'operation':'publish', 'selection':selection, 'reviewed_digest':preview['digest']})
+print(json.dumps({'world_id':str(world_id), 'record_id':str(record.pk), 'session_id':str(session['id'])}))
+`)
+  const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { world_id: string; record_id: string; session_id: string }
+  await page.goto('/')
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible()
+  await page.goto(`/worlds/${identity.world_id}/wiki/`)
+  await page.getByPlaceholder('Search this world').fill(entryTitle)
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('region', { name: 'Search results', exact: true }).getByRole('link', { name: new RegExp(entryTitle) }).click()
+  await expect(page.getByRole('heading', { name: entryTitle, exact: true })).toBeVisible()
+  const origin = page.getByRole('link', { name: 'Open authoring draft — ' + entryTitle, exact: true })
+  await expect(origin).toHaveAttribute('href', `/authoring/?session=${identity.session_id}&record=${identity.record_id}`)
+  await page.getByRole('group', { name: 'Wiki mode' }).getByRole('button', { name: 'Read', exact: true }).click()
+  await expect(origin).toBeVisible()
+  await origin.click()
+  const saved = page.locator('article').filter({ has: page.getByRole('heading', { name: entryTitle, exact: true }) })
+  await expect(saved).toBeFocused()
+  await expect(saved.locator('blockquote').getByText('Aster carries the lantern.', { exact: true })).toBeVisible()
+  await expect(page.getByText(identity.record_id, { exact: true })).toHaveCount(0)
+  await saved.getByRole('link', { name: 'Open Wiki record' }).click()
+  await expect(origin).toBeVisible()
+  await origin.click()
+  await saved.getByRole('link', { name: 'Open original passage' }).click()
+  await expect(page.locator('mark#source-passage')).toHaveText('Aster carries the lantern.')
+})
+
+test('reopens queued Wiki publication receipts, waits for readback, and cancels pending validation', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(120_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+
+owner = get_user_model().objects.get(username='cgs-author')
+_, world = create_world(owner.pk, uuid4(), 'Queued publication UI fixture ' + str(uuid4())[:8])
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == 201, f'Queued UI fixture returned HTTP {response.status_code}'
+    return response.data
+session = post('/sessions', {'title':'Queued publication UI fixture', 'world_id':world['world']['id']})
+ids = []
+for revision, title in enumerate(('Queued subject one', 'Queued subject two')):
+    payload = content(title, kind='person')
+    payload.pop('kind')
+    result = post('/workspaces/' + session['workspace_id'] + '/records', {'kind':'person', 'payload':payload, 'expected_revision':revision})
+    ids.append(result['record']['id'])
+print(json.dumps({'session':str(session['id']), 'workspace':str(session['workspace_id']), 'records':ids}))
+`)
+  const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; workspace: string; records: string[] }
+  const receipts = new Map<string, { record: string; state: 'queued' | 'running' | 'complete' | 'cancelled'; readback: boolean }>()
+  const published: string[] = []
+  const cancelled: string[] = []
+  const exactReads: string[] = []
+  let hideActiveListing = false
+  const status = (id: string) => {
+    const receipt = receipts.get(id)!
+    const active = receipt.state === 'queued' || receipt.state === 'running'
+    return { receipt_id: id, state: active ? 'queued' : receipt.state, wiki_revision: 0, workspace_revision: 2,
+      effects: receipt.state === 'complete' ? [{ id: receipt.record }] : [],
+      readback: receipt.state === 'complete' && receipt.readback ? [{ id: receipt.record, status: 'current_confirmed' }] : [],
+      ...(active ? { pending: { id, work_id: id, state: receipt.state === 'running' ? 'running' : 'pending',
+        processed: receipt.state === 'running' ? 2 : 0, checks: receipt.state === 'running' ? 7 : 0, validation_complete: false } } : {}),
+      ...(receipt.state === 'cancelled' ? { error: { code: 'AUTHORING_PUBLICATION_CANCELLED', message: 'The authoring draft is intact.' } } : {}) }
+  }
+  // Intercept only the publication API to exercise progress and network/reload UI deterministically.
+  // The session and saved records above use ordinary backend routes.
+  await page.route(`**/api/v1/authoring/workspaces/${identity.workspace}/publication*`, async route => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      const id = new URL(request.url()).searchParams.get('receipt')
+      if (id) {
+        exactReads.push(id)
+        if (!receipts.has(id)) { await route.fulfill({ status: 404, json: { code: 'RESOURCE_UNAVAILABLE' } }); return }
+        await route.fulfill({ json: status(id) })
+      } else {
+        const active = [...receipts].filter(([, receipt]) => ['queued','running'].includes(receipt.state)).map(([id]) => status(id))
+        await route.fulfill({ json: { publications: hideActiveListing ? [] : active } })
+      }
+      return
+    }
+    const body = request.postDataJSON() as { operation: string; selection?: { id: string; revision: number }[]; reviewed_digest?: string; receipt_id?: string }
+    if (body.operation === 'preview') {
+      const record = body.selection![0]
+      const title = record.id === identity.records[0] ? 'Queued subject one' : 'Queued subject two'
+      await route.fulfill({ json: { digest: 'reviewed-' + record.id, wiki_revision: 0,
+        items: [{ id: record.id, revision: record.revision, kind: 'person', prior: null, mapped: { name: title }, retained_in_draft: {} }] } })
+    } else if (body.operation === 'publish') {
+      const record = body.selection![0]
+      if (body.reviewed_digest !== 'reviewed-' + record.id) { await route.fulfill({ status: 409, json: { code: 'AUTHORING_CHANGED' } }); return }
+      const id = crypto.randomUUID()
+      receipts.set(id, { record: record.id, state: 'queued', readback: false })
+      published.push(id)
+      await route.fulfill({ status: 202, json: status(id) })
+    } else if (body.operation === 'cancel' && body.receipt_id && receipts.has(body.receipt_id)) {
+      receipts.get(body.receipt_id)!.state = 'cancelled'
+      cancelled.push(body.receipt_id)
+      await route.fulfill({ json: status(body.receipt_id) })
+    } else await route.fulfill({ status: 400, json: { code: 'INVALID_AUTHORING_INPUT' } })
+  })
+  await page.goto(`/authoring/?session=${identity.session}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('tab', { name: 'Saved material' }).click()
+  async function submit(title: string) {
+    await page.getByLabel('Include ' + title + ' in Wiki publication').check()
+    await page.getByRole('button', { name: 'Review Wiki publication' }).click()
+    await expect(page.getByRole('heading', { name: 'Review canonical publication' })).toBeVisible()
+    await page.getByRole('button', { name: 'Publish reviewed world changes' }).click()
+  }
+  await submit('Queued subject one')
+  const panel = page.getByRole('region', { name: 'Wiki publication status' })
+  await expect(panel.getByText('Publication queued for validation')).toBeVisible()
+  await expect(panel.getByText(/published and verified/)).toHaveCount(0)
+  expect(published).toHaveLength(1)
+  const first = published[0]
+  // When reopening, an empty active listing does not discard the exact remembered receipt.
+  hideActiveListing = true
+  await page.reload()
+  await expect(panel.getByText('Publication queued for validation')).toBeVisible()
+  expect(exactReads).toContain(first)
+  receipts.get(first)!.state = 'running'
+  await expect(panel.getByText('Publication validation running')).toBeVisible()
+  await expect(panel.getByText('2 contexts processed · 7 checks')).toBeVisible()
+  receipts.get(first)!.state = 'complete'
+  await expect(panel.getByText('Independent Wiki publication readback is incomplete.')).toBeVisible()
+  await expect(panel.getByText(/published and verified/)).toHaveCount(0)
+  receipts.get(first)!.readback = true
+  await expect(panel.getByText('1 world records published and verified.')).toBeVisible()
+  await page.getByRole('tab', { name: 'Saved material' }).click()
+  hideActiveListing = false
+  await submit('Queued subject two')
+  await expect(panel.getByText('Publication queued for validation')).toBeVisible()
+  expect(published).toHaveLength(2)
+  await panel.getByRole('button', { name: 'Cancel pending publication' }).click()
+  await expect(panel.getByText('Publication cancelled')).toBeVisible()
+  await expect(panel.getByText('The authoring draft is intact.')).toBeVisible()
+  expect(cancelled).toEqual([published[1]])
+  await expect(panel.getByText('1 world records published and verified.')).toHaveCount(1)
+})
+
+test('recovers a committed source after a dropped response and reuses the exact request on retry', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(120_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from cgs.worlds.services import create_world
+
+owner = get_user_model().objects.get(username='cgs-author')
+_, world = create_world(owner.pk, uuid4(), 'Interrupted source fixture ' + str(uuid4())[:8])
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+response = client.post('/api/v1/authoring/sessions', {'title':'Interrupted source fixture', 'world_id':world['world']['id']}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+assert response.status_code == 201
+print(json.dumps({'session':str(response.data['id'])}))
+`)
+  const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string }
+  const seenKeys: string[] = []
+  let dropNextResponse = true
+  let receiptVisible = false
+  await page.route(`**/api/v1/authoring/sessions/${identity.session}/sources`, async route => {
+    const headers = await route.request().allHeaders()
+    seenKeys.push(headers['idempotency-key'])
+    const response = await route.fetch()
+    expect(response.status()).toBe(201)
+    if (dropNextResponse) {
+      dropNextResponse = false
+      await route.abort('failed')
+    } else await route.fulfill({ response })
+  })
+  await page.route('**/api/v1/authoring/receipts/*', async route => {
+    if (receiptVisible) await route.continue()
+    else await route.fulfill({ status: 404, json: { code: 'RESOURCE_UNAVAILABLE' } })
+  })
+  await page.goto(`/authoring/?session=${identity.session}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const panel = page.getByRole('region', { name: 'Interrupted authoring requests' })
+  const firstText = 'The exact retry retains this original passage once.'
+  await page.getByLabel('Label', { exact: true }).fill('Exact retry source')
+  await page.getByLabel('Exact source text').fill(firstText)
+  await page.getByRole('button', { name: 'Save source' }).click()
+  await expect(panel.getByText(/A saved receipt could not be verified/)).toBeVisible()
+  await page.getByRole('button', { name: 'Save source' }).click()
+  await expect(page.getByText('Source saved.', { exact: true })).toBeVisible()
+  expect(seenKeys).toHaveLength(2)
+  expect(seenKeys[0]).toBe(seenKeys[1])
+  await expect(panel).toHaveCount(0)
+  const secondText = 'The reload recovery opens this exact committed source.'
+  dropNextResponse = true
+  await page.getByLabel('Label', { exact: true }).fill('Reload recovery source')
+  await page.getByLabel('Exact source text').fill(secondText)
+  await page.getByRole('button', { name: 'Save source' }).click()
+  await expect(panel.getByText(/A saved receipt could not be verified/)).toBeVisible()
+  const stored = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('cgs.authoring.pending.'))
+    .flatMap(key => JSON.parse(sessionStorage.getItem(key) || '[]')))
+  expect(stored).toEqual([expect.objectContaining({ key: seenKeys[2], path: `/sessions/${identity.session}/sources`, digest: expect.stringMatching(/^[a-f0-9]{64}$/) })])
+  expect(JSON.stringify(stored)).not.toContain(secondText)
+  receiptVisible = true
+  await page.reload()
+  await expect(panel.getByText('Saved receipt found. Reopen the confirmed authoring result.')).toBeVisible()
+  await panel.getByRole('button', { name: 'Open recovered source' }).click()
+  await expect(page.getByText(secondText, { exact: true })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Sources & analysis' })).toHaveAttribute('aria-selected', 'true')
+  await expect(panel).toHaveCount(0)
+  expect(seenKeys).toHaveLength(3)
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('cgs.authoring.pending.')) throw new DOMException('Blocked fixture storage', 'QuotaExceededError')
+      return setItem.call(this, key, value)
+    }
+  })
+  await page.getByLabel('Label', { exact: true }).fill('Storage-blocked source')
+  await page.getByLabel('Exact source text').fill('This source requires a durable request identity.')
+  await page.getByRole('button', { name: 'Save source' }).click()
+  await expect(page.getByText('Browser session storage is unavailable. Enable it before retrying this authoring action.')).toBeVisible()
+  expect(seenKeys).toHaveLength(3)
+  expect(syntheticFixture(`from cgs.authoring.models import AuthoringSession
+print(AuthoringSession.objects.get(pk='${identity.session}').sources.count())`).trim().split(/\r?\n/).at(-1)).toBe('2')
+})
+
+test('promotes a saved note, retains its evidence, and compares independently changed reused material', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(150_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const title = 'Lantern note ' + suffix
+  const developed = 'Developed lantern bearer ' + suffix
+  const worldName = 'Reuse comparison world ' + suffix
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import quote_anchors
+from cgs.authoring.models import AuthoringConnection, AuthoringRun, AuthoringProposal, AuthoringSource
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-e2e-fixture', defaults=dict(client_id='synthetic', label='Offline test model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+create_world(owner.pk, uuid4(), '${worldName}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected=200):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == expected, f'Development fixture returned HTTP {response.status_code}, expected {expected}'
+    return response.data
+session = post('/sessions', {'title':'Personal development ${suffix}'}, 201)
+session_path = '/sessions/' + session['id']
+source_text = 'The lantern bearer is recorded in the original note.'
+source_id = post(session_path + '/sources', {'label':'Original note source', 'kind':'transcript', 'text':source_text}, 201)['id']
+source = AuthoringSource.objects.get(pk=source_id)
+run_id = post(session_path + '/runs', {'connection_id':str(connection.pk), 'model':'test-model', 'method':'direct', 'source_ids':[source_id], 'allow_provider':True}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+payload = content('${title}', kind='note')
+payload.pop('kind')
+payload['description'] = source_text
+payload['attributes'] = [{'field':'Weight', 'value_kind':'decimal', 'value':'0', 'unit':'kg', 'polarity':'affirmed', 'commitment':'asserted', 'holder':'', 'qualifier':'', 'time':payload['time']}]
+proposal = AuthoringProposal.objects.create(run=run, kind='note', payload=payload, original=payload, evidence=quote_anchors(source, 0, len(source_text), source_text, 'supports'))
+run.regions.update(completed_at=timezone.now())
+run.state = 'complete'
+run.save(update_fields=['state'])
+run_path = session_path + '/runs/' + run_id
+post(run_path + '/proposals/' + str(proposal.pk), {'decision':'accept', 'expected_revision':0})
+proposal.refresh_from_db()
+post(run_path + '/save', {'selection':[{'id':str(proposal.pk), 'revision':proposal.review_revision}]})
+print(json.dumps({'session':str(session['id'])}))
+`)
+  const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string }
+  await page.goto(`/authoring/?session=${identity.session}&tab=saved`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const card = (name: string) => page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+  const note = card(title)
+  await note.getByRole('button', { name: 'Promote note' }).click()
+  const promotion = note.getByRole('region', { name: 'Promote saved note' })
+  await promotion.getByLabel('Develop as').selectOption('person')
+  await promotion.getByLabel('Title', { exact: true }).fill(developed)
+  await promotion.getByRole('button', { name: 'Save developed draft' }).click()
+  const person = card(developed)
+  await expect(person).toContainText('Weight · 0 kg')
+  await expect(note).toContainText('revision 1')
+  await person.getByText('Evidence (2)', { exact: true }).click()
+  await expect(person.locator('blockquote').getByText('The lantern bearer is recorded in the original note.', { exact: true })).toBeVisible()
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: worldName })
+  await page.getByLabel('Reuse ' + developed + ' in world').check()
+  await page.getByRole('button', { name: 'Reuse selected material in world' }).click()
+  await expect(page.getByRole('heading', { name: 'Reused personal material', exact: true })).toBeVisible()
+  const reusedSession = new URL(page.url()).searchParams.get('session')!
+  expect(reusedSession).not.toBe(identity.session)
+  await page.getByRole('tab', { name: 'Saved material' }).click()
+  await person.getByRole('button', { name: 'Edit saved record' }).click()
+  await person.getByRole('textbox', { name: 'Description', exact: true }).fill('The local narrative develops independently.')
+  await person.getByRole('button', { name: 'Save correction' }).click()
+  await expect(person).toContainText('The local narrative develops independently.')
+
+  await page.goto(`/authoring/?session=${identity.session}&tab=saved`)
+  await person.getByRole('button', { name: 'Edit saved record' }).click()
+  await person.getByRole('textbox', { name: 'Description', exact: true }).fill('The personal origin was separately clarified.')
+  await person.getByRole('button', { name: 'Save correction' }).click()
+  await expect(person).toContainText('The personal origin was separately clarified.')
+  await page.goto(`/authoring/?session=${reusedSession}&tab=saved`)
+  await person.getByRole('button', { name: 'Compare reused material' }).click()
+  const comparison = person.getByRole('region', { name: 'Reuse comparison' })
+  await expect(comparison.getByText('Personal origin changes — description', { exact: false })).toBeVisible()
+  await expect(comparison.getByText('Local record changes — description', { exact: false })).toBeVisible()
+  const pinned = comparison.getByText('Personal origin at reuse · Revision 1 · Active', { exact: true })
+  await pinned.click()
+  await pinned.locator('..').getByText('Evidence (2)', { exact: true }).click()
+  await expect(pinned.locator('..').locator('blockquote').getByText('The lantern bearer is recorded in the original note.', { exact: true })).toBeVisible()
+  const upstream = comparison.getByText('Current personal origin · Revision 2 · Active', { exact: true })
+  await upstream.click()
+  await expect(upstream.locator('..').getByText('The personal origin was separately clarified.', { exact: true })).toBeVisible()
+  const local = comparison.getByText('Current local record · Revision 2 · Active', { exact: true })
+  await local.click()
+  await expect(local.locator('..').getByText('The local narrative develops independently.', { exact: true })).toBeVisible()
+  await expect(person.locator('p.authoring-prose')).toContainText('The local narrative develops independently.')
+})
+
+test('selects exact workspace and Wiki context with read-only references before analysis', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(120_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from cgs.authoring.models import AuthoringConnection, AuthoringRecord
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-e2e-fixture', defaults=dict(client_id='synthetic', label='Offline test model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+_, world = create_world(owner.pk, uuid4(), 'Exact context ${suffix}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected=200):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == expected, f'Context fixture returned HTTP {response.status_code}, expected {expected}'
+    return response.data
+session = post('/sessions', {'title':'Exact context ${suffix}', 'world_id':world['world']['id']}, 201)
+source = post('/sessions/' + session['id'] + '/sources', {'label':'Scope source', 'kind':'transcript', 'text':'A new statement awaits interpretation.'}, 201)
+ids = []
+for revision, title in enumerate(('Selected workspace identity', 'Selected Wiki identity')):
+    payload = content(title, kind='person')
+    payload.pop('kind')
+    saved = post('/workspaces/' + session['workspace_id'] + '/records', {'kind':'person', 'payload':payload, 'expected_revision':revision}, 201)
+    ids.append(saved['record']['id'])
+path = '/workspaces/' + session['workspace_id'] + '/publication'
+selection = [{'id':ids[1], 'revision':1}]
+preview = post(path, {'operation':'preview', 'selection':selection})
+post(path, {'operation':'publish', 'selection':selection, 'reviewed_digest':preview['digest']})
+wiki_id = AuthoringRecord.objects.get(pk=ids[1]).canonical_id
+print(json.dumps({'session':str(session['id']), 'workspace_record':str(ids[0]), 'excluded_workspace_record':str(ids[1]), 'wiki_record':str(wiki_id), 'source':str(source['id'])}))
+`)
+  const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; workspace_record: string; excluded_workspace_record: string; wiki_record: string; source: string }
+  let submitted: { context_scope?: { workspace_ids: string[]; wiki_ids: string[]; read_only_ids: string[] }; source_ids?: string[] } | undefined
+  let runId = ''
+  await page.route(`**/api/v1/authoring/sessions/${identity.session}/runs`, async route => {
+    submitted = route.request().postDataJSON()
+    const response = await route.fetch()
+    expect(response.status()).toBe(202)
+    runId = (await response.json()).run_id
+    await route.fulfill({ response })
+  })
+  await page.goto(`/authoring/?session=${identity.session}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByLabel('Connected account').selectOption({ label: 'Offline test model' })
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Synthetic model' })
+  const includeWiki = page.getByLabel('Include permitted Wiki names', { exact: false })
+  await includeWiki.check()
+  await page.getByLabel('Choose individual comparison records and read-only references').check()
+  const workspace = page.getByRole('group', { name: 'Saved authoring records' })
+  const wiki = page.getByRole('group', { name: 'Wiki records' })
+  await workspace.getByLabel('Selected workspace identity (person)', { exact: true }).check()
+  await workspace.getByRole('checkbox', { name: 'Read only — Selected workspace identity' }).check()
+  await wiki.getByLabel('Selected Wiki identity (person)', { exact: true }).check()
+  await wiki.getByRole('checkbox', { name: 'Read only — Selected Wiki identity' }).check()
+  const consent = page.getByLabel('Send the selected sources and context to OpenAI', { exact: false })
+  await consent.check()
+  await includeWiki.uncheck()
+  await expect(consent).not.toBeChecked()
+  await includeWiki.check()
+  await expect(wiki.getByLabel('Selected Wiki identity (person)', { exact: true })).not.toBeChecked()
+  await wiki.getByLabel('Selected Wiki identity (person)', { exact: true }).check()
+  await wiki.getByRole('checkbox', { name: 'Read only — Selected Wiki identity' }).check()
+  await expect(workspace.getByLabel('Selected Wiki identity (person)', { exact: true })).not.toBeChecked()
+  await consent.check()
+  await page.getByRole('button', { name: 'Analyze selected sources' }).click()
+  await expect.poll(() => runId).not.toBe('')
+  expect(submitted!.source_ids).toEqual([identity.source])
+  expect(submitted!.context_scope).toEqual({ workspace_ids: [identity.workspace_record], wiki_ids: [identity.wiki_record],
+    read_only_ids: [identity.workspace_record, identity.wiki_record] })
+  const durable = syntheticFixture(`import json
+from cgs.authoring.models import AuthoringRun
+run = AuthoringRun.objects.get(pk='${runId}')
+print(json.dumps({'records':[(row['id'],row.get('write_reserved')) for row in run.context['records']], 'wiki':[(row['id'],row.get('write_reserved')) for row in run.context['wiki_catalog']]}))`)
+  expect(JSON.parse(durable.trim().split(/\r?\n/).at(-1)!)).toEqual({ records: [[identity.workspace_record, true]], wiki: [[identity.wiki_record, true]] })
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: /cancelled/ })).toBeVisible()
 })
 
 test('reviews a large analysis across pages and saves the exact selected group', async ({ page }, info) => {
@@ -194,6 +707,7 @@ run.report['scope_history'] = [
     {'mode':'full', 'reason':'initial_or_broader_mapping', 'selected':28, 'total':28, 'affected_targets':0},
     {'mode':'incremental', 'reason':'localized_new_or_challenged_evidence', 'selected':4, 'total':28, 'affected_targets':2},
 ]
+run.report['failed_attempts'] = [{'at':'2026-01-01T12:00:00+00:00', 'code':'interrupted_provider_stream', 'state':'paused', 'ordinal':0, 'stage':'extract', 'attempt':1}]
 def feedback(trigger, resolution, action=None, question=''):
     entry = {'route':'P3→P1', 'trigger':trigger, 'resolution':resolution, 'requires_recheck':action == 'source_reread'}
     if action:
@@ -242,6 +756,8 @@ run.save(update_fields=['state','report'])
   await page.getByText('Coverage and interpretation checks', { exact: true }).click()
   await expect(page.getByText('Full mapping · 28 of 28 readings selected', { exact: false })).toBeVisible()
   await expect(page.getByText('Incremental mapping · 4 of 28 readings selected · 2 earlier candidates affected', { exact: false })).toBeVisible()
+  await page.getByText('Failed analysis attempts (1)', { exact: true }).click()
+  await expect(page.getByText('extract · Region 1 · Attempt 1 · interrupted provider stream · paused', { exact: false })).toBeVisible()
   await page.getByText('Saved identity updates · 1 combined · 1 held separately', { exact: true }).click()
   await expect(page.getByText('Existing saved identity · Combined candidates for review — The details in earlier candidate are compatible.', { exact: false })).toBeVisible()
   await expect(page.getByText('Existing saved identity · Held separately for review — The incompatible alternatives require author review.', { exact: false })).toBeVisible()
@@ -354,7 +870,7 @@ AuthoringConnection.objects.filter(subject='synthetic-e2e-fixture').update(enabl
   await expect(page.locator('mark#source-passage')).toHaveText('Ada visits Jo.', { timeout: 30_000 })
   await page.getByRole('tab', { name: 'Saved material' }).click()
   await page.getByText('Add material manually', { exact: true }).click()
-  const form = page.locator('details').filter({ has: page.getByText('Add material manually', { exact: true }) }).locator('form')
+  const form = page.getByText('Add material manually', { exact: true }).locator('xpath=..').locator('form')
   const title = 'Disconnected manual note ' + crypto.randomUUID().slice(0, 8)
   await form.getByRole('textbox', { name: 'Title', exact: true }).fill(title)
   await form.getByRole('textbox', { name: 'Description', exact: true }).fill('Author-supplied material created after restarting.')

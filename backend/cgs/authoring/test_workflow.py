@@ -143,6 +143,76 @@ class AuthoringWorkflowTests(TestCase):
         proposal.refresh_from_db()
         return {"id": str(proposal.id), "revision": proposal.review_revision}
 
+    def test_failed_attempt_origin_survives_resolved_run_and_saved_revision(self):
+        session, source = self.session(self.world_id)
+        attempts = 0
+
+        def model(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return "invalid structured response", {"input_tokens": 13, "output_tokens": 7, "total_tokens": 20}
+            return self.synthetic_model(*args, **kwargs)
+
+        run = self.complete(self.start(session, source), model)
+        history = run.report["failed_attempts"]
+        self.assertEqual(len(history), 1)
+        failed = history[0]
+        self.assertEqual((failed["ordinal"], failed["stage"], failed["attempt"], failed["code"], failed["state"]),
+                         (0, "extract", 1, "invalid_json_output", "queued"))
+        self.assertEqual(failed["usage"]["output_discarded_tokens"], 7)
+        self.assertEqual(run.error_code, "")
+        selection = [self.approve(session, run, proposal) for proposal in run.proposals.all()]
+        saved = self.post(f"/sessions/{session}/runs/{run.pk}/save", {"selection": selection})
+        self.assertEqual(saved.status_code, 200, saved.data)
+        record_id = saved.data["effects"][0]["id"]
+        record = AuthoringRecord.objects.get(pk=record_id)
+        detail = self.client.get(f"/api/v1/authoring/workspaces/{record.workspace_id}/records/{record_id}")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        revision = detail.data["history"][0]
+        self.assertEqual(revision["proposal_run_id"], str(run.pk))
+        self.assertEqual(revision["proposal_session_id"], session)
+        self.assertTrue(revision["proposal_id"])
+        reopened = self.client.get(f"/api/v1/authoring/sessions/{session}/runs/{run.pk}")
+        self.assertEqual(reopened.data["report"]["failed_attempts"], history)
+
+    def test_optional_invalid_context_request_does_not_repeat_grounded_partition(self):
+        session, source = self.session(self.world_id)
+        injected = False
+
+        def model(token, name, instructions, data, **kwargs):
+            nonlocal injected
+            response, usage = self.synthetic_model(token, name, instructions, data, **kwargs)
+            submitted = json.loads(data)
+            if "earlier_proposals" in submitted and not injected:
+                injected = True
+                output = json.loads(response)
+                output["context_requests"] = [{"reading_ids": ["R999999"], "origin_reading_ids": ["R999998"],
+                    "reason": "An additional comparison is uncertain."}]
+                response = json.dumps(output)
+            return response, usage
+
+        def split(readings, source_manifest, **kwargs):
+            middle = len(readings) // 2
+            return [(0, middle), (middle, len(readings))]
+
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=split):
+            run = self.complete(self.start(session, source), model)
+        self.assertTrue(injected)
+        partitions = list(run.regions.filter(stage="partition").order_by("ordinal"))
+        self.assertEqual(len(partitions), 2)
+        self.assertTrue(all(part.attempts == 1 for part in partitions))
+        self.assertEqual(run.proposals.count(), 2)
+        diagnostics = partitions[0].result["context_request_recovery"]["diagnostics"][0]
+        self.assertEqual(diagnostics["origin_basis"], "partition_fallback")
+        self.assertFalse(diagnostics["routable"])
+        self.assertEqual(diagnostics["removed_handles"], {"reading_ids": 1, "workspace_ids": 0, "origin_reading_ids": 1})
+        self.assertTrue(diagnostics["origin_reading_ids"])
+        self.assertEqual(run.report["mapping_coverage_status"], "requires_review")
+        self.assertEqual(run.report["context_request_recovery_metrics"]["context_requests_unroutable"], 1)
+        self.assertTrue(any("An additional comparison is uncertain." in value for value in run.report["limitations"]))
+        self.assertFalse(run.report.get("remaining_context_requests"))
+
     def test_dependent_save_retry_and_later_edit(self):
         session, source = self.session(self.world_id)
         run = self.complete(self.start(session, source))
@@ -491,6 +561,12 @@ class AuthoringWorkflowTests(TestCase):
         self.assertNotEqual(candidate.record_id, proposal.record_id)
         self.assertEqual(candidate.decision, "reject")
         self.assertIn(str(proposal.pk), second.report["retained_rejections"])
+        new_source = self.post(f"/sessions/{session}/sources", {"label": "Independent clarification", "kind": "clarification",
+                                                                 "text": "Only this new material is selected."})
+        self.assertEqual(new_source.status_code, 201, new_source.data)
+        next_run = AuthoringRun.objects.get(pk=self.start(session, new_source.data["id"]))
+        self.assertEqual(next_run.source_ids, [new_source.data["id"]])
+        self.assertEqual(next_run.context["rejected"], [])
 
     def test_explicit_reuse_skips_checked_source_reads_and_preserves_provenance(self):
         session, source = self.session(self.world_id)

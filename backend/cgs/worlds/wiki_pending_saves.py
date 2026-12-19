@@ -333,6 +333,9 @@ def stop_pending_save(work, receipt_id, error):
     work.save(update_fields=["state", "lease_until", "result"])
     MutationReceipt.objects.filter(pk=receipt_id, world_id=work.wiki_id, principal_id=work.principal_id,
         response_status=202, result__record_id=str(work.pk)).update(response_status=error.status_code, result=work.result)
+    if "authoring_publication" in work.payload:
+        from cgs.authoring.publication_queue import fail_authoring_publication
+        fail_authoring_publication(work, error)
 
 
 def _fail(work_id, generation, receipt_id, error):
@@ -391,6 +394,10 @@ def publish_pending_save(work_id, generation, receipt_id):
         if (work.cursor.get("phase", 0) != len(PHASES) or work.cursor.get("inner")
                 or work.cursor.get("direct_pending") or not work.cursor.get("publication", {}).get("complete")):
             raise ValueError("Candidate validation is unfinished.")
+        authoring = None
+        if "authoring_publication" in work.payload:
+            from cgs.authoring.publication_queue import lock_authoring_publication
+            authoring = lock_authoring_publication(work)
         from .wiki_temporal_responses import require_current_response_generation
         require_current_response_generation(work)
         command = work.payload["request"]["command"]
@@ -425,6 +432,9 @@ def publish_pending_save(work_id, generation, receipt_id):
             WikiRuleAssociationReview.objects.filter(pk=record_id).update(receipt=receipt)
         work.state = "complete"; work.lease_until = None; work.result = receipt.result
         work.save(update_fields=["state", "lease_until", "result"])
+        if authoring is not None:
+            from cgs.authoring.publication_queue import complete_authoring_publication
+            complete_authoring_publication(work, authoring, record_id, wiki.edit_counter, receipt)
         return {"receipt_id": str(receipt.pk), **receipt.result}
 
 
@@ -473,6 +483,7 @@ def run_claimed_save(claim):
     except CgsError as error:
         if error.status_code == 422 or error.envelope["code"] in (
             "STALE_VALIDATION_WORK", "PUBLICATION_AUTHORIZATION_CHANGED", "PUBLICATION_AUTHORIZATION_UNVERIFIED",
+            "AUTHORING_PUBLICATION_CHANGED",
         ):
             _fail(work.pk, generation, receipt.pk, error)
         raise

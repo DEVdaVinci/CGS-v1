@@ -266,11 +266,46 @@ def context_signature(context):
     return digest_json(comparable)
 
 
-def permitted_context(workspace, include_wiki, include_workspace):
+def explicit_context_scope(value, include_wiki, include_workspace):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"workspace_ids", "wiki_ids", "read_only_ids"}:
+        raise invalid("Choose exact context records and any read-only references.")
+    scope = {}
+    for field, identifiers in value.items():
+        if not isinstance(identifiers, list) or len(identifiers) > 2500:
+            raise invalid("Choose a valid context record selection.")
+        selected = {str(uuid_value(item)) for item in identifiers}
+        if len(selected) != len(identifiers):
+            raise invalid("A context record was selected more than once.")
+        scope[field] = sorted(selected)
+    workspace_ids, wiki_ids = set(scope["workspace_ids"]), set(scope["wiki_ids"])
+    if (workspace_ids and not include_workspace or wiki_ids and not include_wiki or
+            not set(scope["read_only_ids"]) <= workspace_ids | wiki_ids):
+        raise invalid("Reserve only selected current context records.")
+    return scope
+
+
+def context_options(workspace):
+    records = [{"id": str(record.pk), "kind": record.kind, "title": record.payload["title"],
+                "linked_ids": sorted({link["target"] for link in record.payload["links"]})}
+               for record in workspace.records.filter(active=True).order_by("kind", "id")]
+    wiki = []
+    if workspace.world_id:
+        wiki.extend({"id": str(row.pk), "kind": row.kind, "title": row.name}
+                    for row in WikiEntry.objects.filter(wiki_id=workspace.world_id, author_only=False).order_by("kind", "id"))
+        wiki.extend({"id": str(row.pk), "kind": "event", "title": row.name}
+                    for row in WikiEvent.objects.filter(wiki_id=workspace.world_id, node_kind="occurrence").order_by("id"))
+    return {"workspace": records, "wiki": wiki}
+
+
+def permitted_context(workspace, include_wiki, include_workspace, scope=None, selected_source_ids=()):
     records = []
     if include_workspace:
         histories = AuthoringRevision.objects.select_related("proposal", "receipt").order_by("revision")
         selected = workspace.records.filter(active=True).order_by("id").prefetch_related(Prefetch("history", queryset=histories))
+        if scope is not None:
+            selected = selected.filter(pk__in=scope["workspace_ids"])
         for record in selected:
             item = {"id": str(record.pk), "kind": record.kind, "payload": record.payload, "revision": record.revision,
                     "canonical_id": str(record.canonical_id) if record.canonical_id else None, "canonical_kind": record.canonical_kind}
@@ -282,18 +317,28 @@ def permitted_context(workspace, include_wiki, include_workspace):
     # are retrieved. Only the explicitly selected world catalog is included.
     wiki = []
     if include_wiki and workspace.world_id:
-        for entry in WikiEntry.objects.filter(wiki_id=workspace.world_id, author_only=False).order_by("id"):
+        entries = WikiEntry.objects.filter(wiki_id=workspace.world_id, author_only=False).order_by("id")
+        events = WikiEvent.objects.filter(wiki_id=workspace.world_id, node_kind="occurrence").order_by("id")
+        if scope is not None:
+            entries = entries.filter(pk__in=scope["wiki_ids"])
+            events = events.filter(pk__in=scope["wiki_ids"])
+        for entry in entries:
             wiki.append({"id": str(entry.id), "kind": entry.kind, "title": entry.name, "record_type": "entry",
                          "overview": entry.overview})
-        for event in WikiEvent.objects.filter(wiki_id=workspace.world_id, node_kind="occurrence").order_by("id"):
+        for event in events:
             wiki.append({"id": str(event.id), "kind": "event", "title": event.name, "record_type": "event",
                          "description": event.description, "summary": event.summary,
                          "date_precision": event.date_precision, "tick": event.tick,
                          "start_tick": event.start_tick, "end_tick": event.end_tick})
     rejections = []
-    if include_workspace:
+    if include_workspace and scope is None:
         by_run = {}
+        selected_sources = set(selected_source_ids)
         for proposal in AuthoringProposal.objects.filter(run__session__workspace=workspace, decision="reject").select_related("run"):
+            # A rejected, unsaved proposal may contain facts from prior private
+            # input. Current source consent must cover its complete origin.
+            if not set(proposal.run.source_ids) <= selected_sources:
+                continue
             if proposal.run_id not in by_run:
                 peers = list(proposal.run.proposals.values("record_id", "kind", "operation", "payload", "evidence", "canonical_id"))
                 by_run[proposal.run_id] = ({row["record_id"]: row for row in peers}, rejection_targets(peers))
@@ -302,7 +347,33 @@ def permitted_context(workspace, include_wiki, include_workspace):
             rejections.append({"id": str(proposal.id), "kind": proposal.kind, "payload": proposal.payload,
                                "source_ids": proposal.run.source_ids, "meaning_signature": rejection_signature(prior, targets),
                                "context_signature": context_signature(proposal.run.context)})
-    return {"records": records, "wiki_catalog": wiki, "rejected": rejections}
+    result = {"records": records, "wiki_catalog": wiki, "rejected": rejections}
+    if scope is not None:
+        selected_ids = {record["id"] for record in records}
+        wiki_ids = {record["id"] for record in wiki}
+        if selected_ids != set(scope["workspace_ids"]) or wiki_ids != set(scope["wiki_ids"]):
+            raise resource_unavailable()
+        reserved = set(scope["read_only_ids"])
+        # A retained draft and its exact canonical identity share the same fence.
+        for record in records:
+            if record["id"] in reserved and record["canonical_id"]:
+                reserved.add(record["canonical_id"])
+        for record in records:
+            if record["id"] in reserved or record["canonical_id"] in reserved:
+                record["write_reserved"] = True
+                reserved.add(record["id"])
+            excluded_links = [link for link in record["payload"]["links"] if link["target"] not in selected_ids]
+            if excluded_links and not record.get("write_reserved"):
+                raise invalid("Select the linked records needed to preserve editable values, or reserve the record for reference.")
+            if excluded_links:
+                record["payload"] = {**record["payload"], "links": [link for link in record["payload"]["links"]
+                                      if link["target"] in selected_ids]}
+        for record in wiki:
+            if record["id"] in reserved:
+                record["write_reserved"] = True
+        result["context_scope"] = {**scope, "read_only_ids": sorted(reserved & (selected_ids | wiki_ids)),
+            "instruction": "Read-only identities are available for reference or confirmation. Never propose an update or canonical change to them. Excluded records and historical rejected proposals are outside this selected task context."}
+    return result
 
 
 def start_run(owner, session_id, key, data):
@@ -336,7 +407,10 @@ def start_run(owner, session_id, key, data):
         model = text_value(data.get("model"), 150)
         if model not in {m["id"] for m in connection.catalog}:
             raise invalid("Select a model from your connected account.")
-        context = permitted_context(workspace, data.get("include_wiki") is True, data.get("include_workspace") is True)
+        include_wiki, include_workspace = data.get("include_wiki") is True, data.get("include_workspace") is True
+        scope = explicit_context_scope(data.get("context_scope"), include_wiki, include_workspace)
+        context = permitted_context(workspace, include_wiki, include_workspace, scope,
+                                    selected_source_ids=[str(source.pk) for source in sources])
         if data.get("include_wiki") is True and session.focus:
             candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
             if candidate:
@@ -611,7 +685,11 @@ def save_selection(owner, session_id, run_id, key, data):
         chosen_records = {str(p.record_id) for p in chosen}
         saved_proposals = {str(p.record_id) for p in proposals if p.decision == "saved"}
         canonical_targets = {r.canonical_id: r.id for r in workspace.records.exclude(canonical_id=None)}
+        reserved = {identifier for section in ("records", "wiki_catalog") for row in run.context.get(section, [])
+                    if row.get("write_reserved") for identifier in (row["id"], row.get("canonical_id")) if identifier}
         for p in chosen:
+            if str(p.record_id) in reserved or (p.canonical_id and str(p.canonical_id) in reserved):
+                raise conflict("A selected change would alter a read-only task reference.")
             if ambiguous_attribute_polarity(p.payload) and not p.decisions.filter(
                     revision=p.review_revision, reason="author_review_polarity_confirmed").exists():
                 raise conflict("A selected proposal requires a current individual polarity review.")
@@ -693,10 +771,15 @@ def save_selection(owner, session_id, run_id, key, data):
 
 
 def revision_public(revision):
-    return {"revision": revision.revision, "workspace_revision": revision.workspace_revision,
-            "payload": revision.payload, "evidence": revision.evidence, "active": revision.active,
-            "proposal_id": str(revision.proposal_id) if revision.proposal_id else None,
-            "receipt_id": str(revision.receipt_id), "created_at": revision.created_at}
+    result = {"revision": revision.revision, "workspace_revision": revision.workspace_revision,
+              "payload": revision.payload, "evidence": revision.evidence, "active": revision.active,
+              "proposal_id": str(revision.proposal_id) if revision.proposal_id else None,
+              "receipt_id": str(revision.receipt_id), "created_at": revision.created_at}
+    if revision.proposal_id:
+        run = revision.proposal.run
+        result["proposal_run_id"] = str(run.pk)
+        result["proposal_session_id"] = str(run.session_id)
+    return result
 
 
 def create_manual_record(owner, workspace_id, key, data):

@@ -17,6 +17,7 @@ from .contracts import (
 )
 from .models import AuthoringConnection, AuthoringProposal, AuthoringRegion, AuthoringRun
 from .services import current_run_basis, rejection_signature, rejection_targets, context_signature
+from .context_recovery import recover_context_requests
 from .access import authority
 from .compact import (compact_reading_batch, compact_readings_index, plan_compact_batches,
                       compact_partition_context, compact_workspace_context, COMPACT_INPUT_INSTRUCTIONS,
@@ -215,8 +216,13 @@ def claim_run():
     now = timezone.now()
     with transaction.atomic():
         # An uncertain provider attempt is not silently dispatched a second time.
-        AuthoringRun.objects.filter(state="running", lease_until__lte=now).update(
-            state="paused", error_code="attempt_interrupted", generation=uuid4(), lease_until=None)
+        from .attempt_history import record_failure
+        expired = AuthoringRun.objects.select_for_update(skip_locked=True).filter(state="running", lease_until__lte=now)
+        for interrupted in expired:
+            record_failure(interrupted, None, "attempt_interrupted", "paused")
+            interrupted.state, interrupted.error_code = "paused", "attempt_interrupted"
+            interrupted.generation, interrupted.lease_until = uuid4(), None
+            interrupted.save(update_fields=["report", "state", "error_code", "generation", "lease_until", "updated_at"])
         blocked = AuthoringRun.objects.filter(state="paused", error_code__in=provider.PLAN_LIMIT_ERRORS).values("connection_id")
         running = AuthoringRun.objects.filter(state="running").values("connection_id")
         run = AuthoringRun.objects.select_for_update(skip_locked=True).filter(state="queued").exclude(
@@ -794,6 +800,10 @@ def perform_region_inference(run, region, generation, token):
     instructions, data = region_request(region, run)
     if region.attempts:
         instructions += "\nA preceding attempt did not yield usable output. Check the complete schema, exact evidence and references before returning JSON."
+        if region.stage == "partition":
+            instructions += (" For context_requests, use only current detailed reading handles for origin_reading_ids. "
+                             "Requested reading handles may come from the complete session index. Request workspace identities "
+                             "only from the permitted context. Preserve an unresolved question if no exact request target exists.")
         if region.stage in READ_STAGES:
             instructions += (" To make quotation verification reliable, for each reading copy short, distinctive, contiguous "
                              "phrases directly from the original, preserving spelling, punctuation and capitalization. Use separate quotations "
@@ -865,6 +875,7 @@ def process_run(run_id, generation):
         optimized = run.report.get("synthesis_contract") == 5
         resynthesis_reason = ""
         context_requests = []
+        context_recovery = None
         confirmations = []
         update_merge_log = []
         if region.stage in READ_STAGES:
@@ -896,14 +907,18 @@ def process_run(run_id, generation):
                 raise ContractError("invalid_feedback_reference")
         elif region.stage == "partition":
             ordinal = f"{run.id.hex[:12]}-{region.ordinal}" if optimized else region.ordinal
+            detail = synthesis_readings(run, readings)[region.start:region.end]
+            if optimized:
+                context_recovery = recover_context_requests(result.get("context_requests", []),
+                    known_reading_ids=[row["key"] for row in readings],
+                    allowed_workspace_ids=[row["id"] for key in ("records", "wiki_catalog", "rejected") for row in run.context.get(key, [])],
+                    detailed_origin_ids=[row["key"] for row in detail])
+                result["context_requests"] = context_recovery.requests
             result = partition_synthesis(result, ordinal,
-                                         readings=synthesis_readings(run, readings)[region.start:region.end], all_reading_ids={r["key"] for r in readings},
+                                         readings=detail, all_reading_ids={r["key"] for r in readings},
                                          previous=current_parts(run), existing=run.context["records"], catalog=run.context["wiki_catalog"],
                                          allow_augmentations=run.report.get("synthesis_contract") in (3, 4, 5), allow_revisions=optimized)
             if optimized:
-                detailed_ids = [row["key"] for row in synthesis_readings(run, readings)[region.start:region.end]]
-                for request in result.get("context_requests", []):
-                    request["origin_reading_ids"] = request.get("origin_reading_ids") or detailed_ids
                 if run.report.get("incremental_active"):
                     result = defer_out_of_scope_mutations(result, candidate_base(run), set(run.report.get("affected_targets", [])))
         elif final:
@@ -914,16 +929,11 @@ def process_run(run_id, generation):
                     parts = current_parts(run)
                     context_requests.extend(request for part in parts for request in part.get("context_requests", []))
                     confirmations.extend(item for part in parts for item in part.get("confirmations", []))
-                known = {row["key"] for row in readings}
-                allowed_workspace = {row["id"] for key in ("records", "wiki_catalog", "rejected") for row in run.context.get(key, [])}
-                for request in context_requests:
-                    if not request.get("origin_reading_ids"):
-                        request["origin_reading_ids"] = request["reading_ids"] or [row["key"] for row in readings[:40]]
-                    if (not request["origin_reading_ids"] or
-                            set([*request["reading_ids"], *request["origin_reading_ids"]]) - known or
-                            set(request.get("workspace_ids", [])) - allowed_workspace):
-                        raise ContractError("invalid_context_request")
-                context_requests = list({canonical(request): request for request in context_requests}.values())
+                known = [row["key"] for row in readings]
+                context_recovery = recover_context_requests(context_requests, known_reading_ids=known,
+                    allowed_workspace_ids=[row["id"] for key in ("records", "wiki_catalog", "rejected") for row in run.context.get(key, [])],
+                    detailed_origin_ids=known, global_scope=True)
+                context_requests = list({canonical(request): request for request in context_recovery.requests}.values())
             if region.stage == "reconcile":
                 if optimized:
                     required = result.pop("resynthesis_required")
@@ -951,6 +961,20 @@ def process_run(run_id, generation):
             proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"],
                                                   run.context["wiki_catalog"], confirmations=confirmations)
             result = {**report, "candidate_checkpoint": checkpoint, "saved_identity_consolidations": update_merge_log} if optimized else report
+        if context_recovery and context_recovery.diagnostics:
+            result["context_request_recovery"] = {"diagnostics": context_recovery.diagnostics,
+                                                  "limitations": context_recovery.limitations,
+                                                  "metrics": context_recovery.metrics}
+        if final and optimized:
+            retained_recovery = list(base.get("context_request_recovery", [])) if base else []
+            retained_recovery.extend({"run_id": str(run.pk), "ordinal": part.ordinal, **part.result["context_request_recovery"]}
+                                     for part in run.regions.filter(completed_at__isnull=False).order_by("ordinal")
+                                     if (part.result or {}).get("context_request_recovery"))
+            if result.get("context_request_recovery"):
+                retained_recovery.append({"run_id": str(run.pk), "ordinal": region.ordinal, **result["context_request_recovery"]})
+            if retained_recovery:
+                checkpoint["context_request_recovery"] = list({(item["run_id"], item["ordinal"]): item
+                                                                for item in retained_recovery}.values())
         with transaction.atomic():
             run = lock_current(run_id, generation)
             region = run.regions.select_for_update().get(pk=region.pk)
@@ -1035,6 +1059,19 @@ def process_run(run_id, generation):
                         {"target": row["target"], "fields": sorted(row["changes"]), "reason": row["reason"],
                          "reading_ids": row["reading_ids"]}
                         for part in run.regions.filter(stage="partition", completed_at__isnull=False) for row in part.result.get("revisions", [])]
+                    recovered = checkpoint.get("context_request_recovery", [])
+                    if recovered:
+                        report["context_request_recovery"] = recovered
+                        report["context_request_recovery_metrics"] = {key: sum(row["metrics"].get(key, 0) for row in recovered)
+                            for key in recovered[0]["metrics"]}
+                        report["limitations"] = list(dict.fromkeys([*report["limitations"],
+                            *(value for row in recovered for value in row["limitations"])]))
+                        if any(row["metrics"]["context_requests_unroutable"] or
+                               row["metrics"]["context_request_invalid_reading_handles"] or
+                               row["metrics"]["context_request_invalid_workspace_handles"] for row in recovered):
+                            report["mapping_coverage_status"] = "requires_review"
+                if "failed_attempts" in run.report:
+                    report["failed_attempts"] = run.report["failed_attempts"]
                 run.report = report
                 run.state = "complete"
             else:
@@ -1053,16 +1090,20 @@ def process_run(run_id, generation):
         with transaction.atomic():
             active = AuthoringRun.objects.select_for_update().filter(id=run_id, generation=generation, state="running").first()
             if active:
-                if region and usage:
+                stored = None
+                if region:
                     stored = active.regions.select_for_update().get(id=region.id)
-                    stored.usage = {k: stored.usage.get(k, 0) + usage.get(k, 0) for k in set(stored.usage) | set(usage)}
-                    stored.save(update_fields=["usage"])
+                    if usage:
+                        stored.usage = {k: stored.usage.get(k, 0) + usage.get(k, 0) for k in set(stored.usage) | set(usage)}
+                        stored.save(update_fields=["usage"])
                 # A schema or grounding failure may be repaired once. Do not
                 # automatically repeat uncertain network calls or quota errors.
                 if isinstance(error, ContractError) and region and region.attempts == 0:
                     state = "queued"
+                from .attempt_history import record_failure
+                record_failure(active, stored, code, state, usage)
                 active.state, active.error_code, active.lease_until = state, code, None
-                active.save(update_fields=["state", "error_code", "lease_until", "updated_at"])
+                active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
                 if code in provider.PLAN_LIMIT_ERRORS:
                     from .source_wave import pause_queued_on_plan_limit
                     AuthoringConnection.objects.select_for_update().get(pk=active.connection_id)
@@ -1072,5 +1113,16 @@ def process_run(run_id, generation):
             AuthoringConnection.objects.filter(pk=run.connection_id, generation=run.connection_generation).update(
                 enabled=False, plan_enabled=False, spending_confirmed=False, catalog=[], generation=uuid4())
     except Exception:
-        AuthoringRun.objects.filter(id=run_id, generation=generation, state="running").update(
-            state="paused", error_code="analysis_worker_failed", lease_until=None)
+        with transaction.atomic():
+            active = AuthoringRun.objects.select_for_update().filter(id=run_id, generation=generation, state="running").first()
+            if active:
+                stored = active.regions.select_for_update().filter(pk=region.pk).first() if region else None
+                if stored is not None and usage:
+                    usage = {**usage, "worker_failure_attempts": 1,
+                             **({"output_discarded_tokens": usage["output_tokens"]} if "output_tokens" in usage else {})}
+                    stored.usage = {key: stored.usage.get(key, 0) + usage.get(key, 0) for key in set(stored.usage) | set(usage)}
+                    stored.save(update_fields=["usage"])
+                from .attempt_history import record_failure
+                record_failure(active, stored, "analysis_worker_failed", "paused", usage)
+                active.state, active.error_code, active.lease_until = "paused", "analysis_worker_failed", None
+                active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])

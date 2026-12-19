@@ -507,6 +507,8 @@ def grounded_synthesis(run, output, readings, existing, catalog=(), *, confirmat
             prior = known.get(record["target"])
             if not prior or prior["kind"] != record["kind"]:
                 raise ContractError("invalid_update_target")
+            if prior.get("write_reserved"):
+                raise ContractError("reserved_context_update")
             target = record["target"]
         else:
             if record["target"]:
@@ -517,6 +519,8 @@ def grounded_synthesis(run, output, readings, existing, catalog=(), *, confirmat
             candidate = wiki.get(canonical_ref)
             if not candidate or candidate["kind"] != record["kind"]:
                 raise ContractError("invalid_canonical_reference")
+            if candidate.get("write_reserved"):
+                raise ContractError("reserved_context_update")
             if record["operation"] == "update" and known[target].get("canonical_id") and known[target]["canonical_id"] != canonical_ref:
                 raise ContractError("canonical_identity_change_requires_review")
             if canonical_ref in wiki_targets and (record["operation"] != "update" or
@@ -637,6 +641,8 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
             if record["operation"] == "update":
                 if record["target"] not in saved or saved[record["target"]]["kind"] != record["kind"]:
                     raise ContractError("invalid_partition_target")
+                if saved[record["target"]].get("write_reserved"):
+                    raise ContractError("reserved_context_update")
                 if (record.get("canonical_ref") and saved[record["target"]].get("canonical_id") and
                         record["canonical_ref"] != saved[record["target"]]["canonical_id"]):
                     raise ContractError("canonical_identity_change_requires_review")
@@ -645,6 +651,8 @@ def partition_synthesis(value, ordinal, *, readings=None, all_reading_ids=None, 
             if record.get("canonical_ref") and (record["canonical_ref"] not in wiki or
                     wiki[record["canonical_ref"]]["kind"] != record["kind"]):
                 raise ContractError("invalid_partition_canonical_reference")
+            if record.get("canonical_ref") and wiki[record["canonical_ref"]].get("write_reserved"):
+                raise ContractError("reserved_context_update")
         for augmentation in augmentations:
             augmentation["evidence_ids"] = record_evidence_ids(augmentation, reading_map, "invalid_partition_evidence")
             target = augmentation["target"]

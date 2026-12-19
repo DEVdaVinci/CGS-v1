@@ -1,6 +1,6 @@
 import { UnitHistoryPanel } from './wiki-unit-history'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, type SignedInSession } from './api'
+import { ApiError, request, type SignedInSession } from './api'
 import { WorkspaceLink } from './home-masthead'
 import { interpretSaveWork, unavailableSaveStatus, type WikiSaveReceipt, type WikiSaveStop } from './wiki-save-work'
 import {
@@ -47,6 +47,39 @@ const temporalStateText = (state: string) => ({
   undetermined: 'Not determined at this time', conflict: 'Conflicting evidence',
   conditional_conflict: 'Conflicting in some possible histories',
 }[state] ?? 'Not determined at this time')
+
+type AuthoringOrigin = { id: string; title: string; kind: string; session_id: string; revision: number }
+
+function AuthoringOrigins({ worldId, kind, id, onAuthError }: {
+  worldId: string; kind: 'entry' | 'event'; id: string; onAuthError: (error: unknown) => boolean
+}) {
+  const key = `${worldId}/${kind}/${id}`
+  const [result, setResult] = useState<{ key: string; records: AuthoringOrigin[] }>()
+  useEffect(() => {
+    const controller = new AbortController()
+    if (validId.test(worldId) && validId.test(id)) {
+      const query = new URLSearchParams({ world: worldId, kind, id })
+      void request<{ records: AuthoringOrigin[] }>('/authoring/origins?' + query.toString(), { signal: controller.signal }).then(value => {
+        if (!controller.signal.aborted) setResult({ key, records: Array.isArray(value?.records) ? value.records.filter(record =>
+          validId.test(record.id) && validId.test(record.session_id) && typeof record.title === 'string' &&
+          Number.isInteger(record.revision) && record.revision > 0) : [] })
+      }, error => {
+        if (controller.signal.aborted) return
+        onAuthError(error)
+        setResult({ key, records: [] })
+      })
+    }
+    return () => controller.abort()
+  }, [worldId, kind, id, key, onAuthError])
+  const records = result?.key === key ? result.records : []
+  if (!records.length) return null
+  return <section className="wiki-block" aria-label="Related authoring material">
+    <p><strong>Related authoring material</strong></p>
+    <ul>{records.map(record => <li key={record.id}><a className="wiki-reference" href={'/authoring/?' + new URLSearchParams({
+      session: record.session_id, record: record.id,
+    }).toString()}>Open authoring draft — {record.title}</a> <small className="muted">· Revision {record.revision}</small></li>)}</ul>
+  </section>
+}
 
 function TemporalFamilyEvidence({ article, display }: { article: WikiArticle; display: Display }) {
   const evidence = article.family_assessment
@@ -636,7 +669,7 @@ function GrantHistory({ learned, display, holder, at, onReview }: { learned: Wik
   </>
 }
 
-function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel, knowledgePanel, canonicalPanel }: {
+function Article({ article, display, breadcrumbs, history, historyPanel, historyControls, historyHref, onShowHistory, onShowOverview, onEdit, onPreview, onTimeline, onCreateRelated, onLayoutEdit, mapPanel, knowledgePanel, canonicalPanel, authoringOrigins }: {
   article: WikiArticle; display: Display; onEdit?: (edit: ArticleEdit | RuleEdit) => void
   onPreview?: (preview: RulePreview) => void
   breadcrumbs: ReactNode
@@ -648,6 +681,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
   mapPanel?: ReactNode
   knowledgePanel?: ReactNode
   canonicalPanel?: ReactNode
+  authoringOrigins?: ReactNode
 }) {
   const { view } = display
   const isPlace = article.entry.kind === 'place'
@@ -702,6 +736,7 @@ function Article({ article, display, breadcrumbs, history, historyPanel, history
           </div>
         )}
       </header>
+      {authoringOrigins}
       {!view.viewpoint && <nav className="wiki-article-tabs" aria-label="Article views">
         <button className="button secondary" type="button" aria-pressed={!history} disabled={display.navigationLocked} onClick={onShowOverview}>Overview</button>
         <button className="button secondary" type="button" aria-pressed={history} disabled={display.navigationLocked} onClick={() => onShowHistory()}>History</button>
@@ -1875,13 +1910,15 @@ export function Wiki({ account, worldId, onAuthError }: {
                   {!editing && (view.viewpoint ? <CharacterEventReports reports={view.event_reports ?? []}
                     entries={view.entries} at={view.at} entryHref={entryHref} onOpen={navigationLocked ? undefined : openEntry} /> : (
                     <WikiTimeline worldId={worldId} events={view.timeline ?? []} entries={view.entries} fields={view.fields} reports={view.event_reports}
-                      historyPanel={!view.viewpoint && view.edit_counter !== undefined && view.history_authoring ? event =>
-                        <>{view.continuity_authoring && <ContinuityAtEvent key={'identity:' + event.id + ':' + view.edit_counter}
+                      historyPanel={!view.viewpoint ? event =>
+                        <>{view.can_edit && !navigationLocked && event.node_kind === 'occurrence' &&
+                          <AuthoringOrigins key={'origin:' + event.id + ':' + refresh} worldId={worldId} kind="event" id={event.id} onAuthError={onAuthError} />}
+                        {view.edit_counter !== undefined && view.history_authoring && <>{view.continuity_authoring && <ContinuityAtEvent key={'identity:' + event.id + ':' + view.edit_counter}
                           view={view} event={event} {...actions} busy={!canBuild || navigationLocked} />}
                         <CanonicalHistoryPanel key={event.id + ':' + view.edit_counter} worldId={worldId} accountId={account.account_id}
                           token={account.csrf_token} sourceEdit={view.edit_counter!} entries={view.entries} fields={view.fields}
                           event={event} events={view.timeline} policy={view.rule_policy ?? 'flag'} busy={navigationLocked}
-                          onSave={canBuild ? save : undefined} /></> : undefined}
+                          onSave={canBuild ? save : undefined} /></>}</> : undefined}
                       entryHref={entryHref}
                       eventTime={eventTime} onEventTimeChange={setEventTime}
                       currentEvent={location.eventId} onEdit={canBuild && !navigationLocked ? beginEdit : undefined}
@@ -1969,6 +2006,8 @@ export function Wiki({ account, worldId, onAuthError }: {
                       )}
                       {!editing && activeArticle && (
                         <Article article={activeArticle} onEdit={canBuild ? beginEdit : undefined} onPreview={canAnalyze ? beginEdit : undefined}
+                          authoringOrigins={view.can_edit && !view.viewpoint && !navigationLocked && <AuthoringOrigins
+                            key={'origin:' + activeArticle.entry.id + ':' + refresh} worldId={worldId} kind="entry" id={activeArticle.entry.id} onAuthError={onAuthError} />}
                           canonicalPanel={!view.viewpoint && showingHistory && view.edit_counter !== undefined && <>
                             {['resource', 'trait'].includes(activeArticle.entry.kind) && <UnitHistoryPanel
                               key={activeArticle.entry.id + ':' + view.edit_counter} workspace={{ worldId, sourceEdit: view.edit_counter }}

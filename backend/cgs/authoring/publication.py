@@ -185,9 +185,18 @@ def _publish(owner, workspace_id, key, data):
                     serializer = WikiWriteInput(data={"expected_edit": wiki_edit, "command": command})
                     serializer.is_valid(raise_exception=True)
                     request_key = uuid5(key, item["id"] + ":" + str(index))
-                    with candidate_ids(request_key), work_budget(WorkBudget(profile())):
-                        result = _save_immediate(workspace.world_id, owner.pk, request_key, serializer.validated_data,
-                                                 group_member=True)
+                    try:
+                        # The whole attempted command, including its budget
+                        # context, must roll back before reserving queued work.
+                        with transaction.atomic(), candidate_ids(request_key), work_budget(WorkBudget(profile())):
+                            result = _save_immediate(workspace.world_id, owner.pk, request_key, serializer.validated_data,
+                                                     group_member=True)
+                    except (NeedsValidation, WorkBudgetExceeded):
+                        if len(current["items"]) != 1 or len(commands) != 1:
+                            raise
+                        from .publication_queue import reserve_publication
+                        return reserve_publication(workspace, owner, key, digest, current, expected,
+                                                   serializer.validated_data, request_key)
                     if (result.get("pending") or result["edit_counter"] != wiki_edit + 1 or
                             (item["id"] in mapping and mapping[item["id"]] != result["record_id"])):
                         raise conflict("The canonical writer returned a different publication member.")
@@ -220,6 +229,15 @@ def _publish(owner, workspace_id, key, data):
 
 def publish(owner, workspace_id, key, data):
     result = _publish(owner, workspace_id, key, data)
+    if result.get("state") == "queued":
+        from .publication_queue import publication_status
+        return publication_status(owner, workspace_id, result["receipt_id"])
+    return publication_readback(owner, workspace_id, key, result)
+
+
+def publication_readback(owner, workspace_id, key, result):
+    if result.get("state") in ("queued", "failed", "cancelled"):
+        return {**result, "readback": []}
     # Independent read after commit. If intervening work changes the Wiki, do
     # not reapply the publication or represent current values as ours. Read all
     # members while holding the canonical writer's world fence so the result
