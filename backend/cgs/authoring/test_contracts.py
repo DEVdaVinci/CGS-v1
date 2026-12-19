@@ -54,6 +54,18 @@ class InterpretationContractTests(SimpleTestCase):
         with self.assertRaises(ContractError):
             quote_anchors(source, 0, 10, "Ada left", "supports")
 
+    def test_unique_whitespace_locator_keeps_exact_source_quote(self):
+        source = SimpleNamespace(id=uuid4(), text="Opening. Ada\tmet\n  Jo. Closing.")
+        normalized = quote_anchors(source, 0, len(source.text), "Ada met Jo.", "supports")[0]
+        exact = quote_anchors(source, 0, len(source.text), "Ada\tmet\n  Jo.", "supports")[0]
+        self.assertEqual(normalized, exact)
+        self.assertEqual(normalized["quote"], source.text[normalized["start"]:normalized["end"]])
+        with self.assertRaises(ContractError):
+            quote_anchors(source, 0, len(source.text), "Ada met Joe.", "supports")
+        repeated = SimpleNamespace(id=uuid4(), text="Ada\tmet Jo. Ada\nmet Jo.")
+        with self.assertRaises(ContractError):
+            quote_anchors(repeated, 0, len(repeated.text), "Ada met Jo.", "supports")
+
     def test_unique_aligned_rendition_shares_support_not_locator(self):
         shared = "Before the meeting Ada climbed upstairs and looked through the window. Jo waited in the courtyard. Ada later left quietly through the back door."
         root = SimpleNamespace(id=uuid4(), text="Original opening. " + shared)

@@ -142,11 +142,28 @@ def region_spans(text, size=12000, overlap=800):
 def quote_anchors(source, start, end, quote, relation):
     # Retain all locations for repeated wording. Never invent an offset.
     passage = source.text[start:end]
-    matches = []
+    locations = []
     offset = 0
     while (found := passage.find(quote, offset)) != -1:
+        locations.append((found, found + len(quote)))
+        offset = found + 1
+    if not locations:
+        # Models can collapse transcript line breaks or runs of spaces in a quotation.
+        # Accept only one contiguous match with otherwise identical characters;
+        # the persisted quotation and offsets always come from the original text.
+        words = quote.split()
+        if len(words) > 1:
+            pattern = r"\s+".join(re.escape(word) for word in words)
+            locations = [match.span() for match in re.finditer(pattern, passage)]
+            if len(locations) != 1:
+                locations = []
+    if not locations or len(locations) > 100:
+        raise ContractError("unverified_evidence_locator")
+    matches = []
+    for found, stop in locations:
         first = start + found
-        last = first + len(quote)
+        last = start + stop
+        exact_quote = source.text[first:last]
         digest = sha256(f"{source.id}:{first}:{last}:{relation}".encode()).hexdigest()
         # Identical bytes at the same position are duplicate evidence, even if
         # imported as different items. Other renditions retain their locators.
@@ -167,17 +184,14 @@ def quote_anchors(source, start, end, quote, relation):
                     aligned == -1 or parent.text.find(context, aligned + 1) != -1):
                 break
             support_first = aligned + support_first - context_start
-            support_last = support_first + len(quote)
+            support_last = support_first + len(exact_quote)
             support_source = parent
         source_digest = getattr(support_source, "digest", None) or sha256(support_source.text.encode()).hexdigest()
-        support_id = sha256(f"{root.id}:{source_digest}:{support_first}:{support_last}:{quote}".encode()).hexdigest()
+        support_id = sha256(f"{root.id}:{source_digest}:{support_first}:{support_last}:{exact_quote}".encode()).hexdigest()
         matches.append({"id": digest, "source_id": str(source.id), "start": first, "end": last,
-                        "relation": relation, "quote": source.text[first:last], "support_id": support_id})
+                        "relation": relation, "quote": exact_quote, "support_id": support_id})
         if getattr(source, "session_id", None):
             matches[-1].update(source_session_id=str(source.session_id), source_label=source.label)
-        offset = found + 1
-    if not matches or len(matches) > 100:
-        raise ContractError("unverified_evidence_locator")
     return matches
 
 

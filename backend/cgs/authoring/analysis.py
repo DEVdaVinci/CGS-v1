@@ -58,6 +58,7 @@ def source_read_basis():
     from hashlib import sha256
     # Change the grounding version whenever the interpretation of anchors or
     # source-only readings or rereading contract changes. An old read must never silently inherit it.
+    # Unique whitespace locator recovery leaves previously verified literal anchors valid.
     return sha256((EXTRACT_INSTRUCTIONS + AUDIT_INSTRUCTIONS + canonical(EXTRACT) + "\ngrounding-v2").encode()).hexdigest()
 
 SYNTHESIS_INSTRUCTIONS = """Reconcile grounded readings into a usable, typed authoring
