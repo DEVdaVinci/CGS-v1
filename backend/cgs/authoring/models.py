@@ -120,6 +120,18 @@ class AuthoringSource(models.Model):
         ]
 
 
+class AuthoringBudget(models.Model):
+    """An explicitly approved cumulative inference ceiling shared by recovery runs."""
+
+    limit_tokens = models.PositiveBigIntegerField()
+    next_reservation_tokens = models.PositiveBigIntegerField(default=0)
+    review_required = models.BooleanField(default=False)
+    approvals = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(limit_tokens__gt=0), name="authoring_budget_positive_limit")]
+
+
 class AuthoringRun(models.Model):
     class State(models.TextChoices):
         QUEUED = "queued"
@@ -134,6 +146,7 @@ class AuthoringRun(models.Model):
     session = models.ForeignKey(AuthoringSession, related_name="runs", on_delete=models.PROTECT)
     connection = models.ForeignKey(AuthoringConnection, on_delete=models.PROTECT)
     connection_generation = models.UUIDField()
+    budget = models.ForeignKey(AuthoringBudget, null=True, on_delete=models.PROTECT)
     model = models.CharField(max_length=150)
     method = models.CharField(max_length=20, default="selective")
     source_revision = models.PositiveBigIntegerField()
@@ -172,6 +185,29 @@ class AuthoringRegion(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["run", "ordinal"], name="authoring_run_region"),
             models.CheckConstraint(condition=Q(end__gte=models.F("start")), name="authoring_region_bounds"),
+        ]
+
+
+class AuthoringBudgetAttempt(models.Model):
+    """Durable admission receipt, independent of region success or run cancellation."""
+
+    budget = models.ForeignKey(AuthoringBudget, related_name="attempts", on_delete=models.PROTECT)
+    region = models.ForeignKey(AuthoringRegion, on_delete=models.PROTECT)
+    generation = models.UUIDField()
+    reservation_tokens = models.PositiveBigIntegerField()
+    output_limit_tokens = models.PositiveIntegerField()
+    charged_tokens = models.PositiveBigIntegerField(null=True)
+    state = models.CharField(max_length=12, default="reserved")
+    usage = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["region", "generation"], name="authoring_budget_attempt_generation"),
+            models.CheckConstraint(condition=Q(state="reserved", charged_tokens__isnull=True) |
+                Q(state__in=("settled", "unknown"), charged_tokens__isnull=False), name="authoring_budget_attempt_state"),
+            models.CheckConstraint(condition=Q(output_limit_tokens__gt=0, reservation_tokens__gte=models.F("output_limit_tokens")),
+                                   name="authoring_budget_attempt_positive"),
         ]
 
 

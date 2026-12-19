@@ -165,6 +165,24 @@ class TransportWorkflowTests(TestCase):
     def test_direct_mapping_transports_preserve_meaning(self):
         self.assert_equivalent_modes(partitioned=False)
 
+    def test_explicit_transport_is_pinned_and_invalid_choice_is_rejected(self):
+        session, source = self.session(self.world_id)
+        data = {"connection_id": str(self.connection.pk), "model": "test-model", "method": "selective",
+                "source_ids": [source], "allow_provider": True, "include_workspace": False, "include_wiki": False}
+        path = f"/sessions/{session}/runs"
+        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": "standard"}):
+            response = self.post(path, {**data, "synthesis_transport": "packed"})
+            self.assertEqual(response.status_code, 202, response.data)
+            run = AuthoringRun.objects.get(pk=response.data["run_id"])
+            self.assertEqual(run.report["synthesis_transport"], "packed")
+            invalid = self.post(path, {**data, "synthesis_transport": "unrecognized"})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual(AuthoringRun.objects.filter(session_id=session).count(), 1)
+        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": "packed"}):
+            response = self.post(path, {**data, "synthesis_transport": "standard"})
+            self.assertEqual(response.status_code, 202, response.data)
+            self.assertEqual(AuthoringRun.objects.get(pk=response.data["run_id"]).report.get("synthesis_transport", "standard"), "standard")
+
     def test_partition_and_reconciliation_transports_preserve_meaning(self):
         with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
             self.assert_equivalent_modes(partitioned=True)

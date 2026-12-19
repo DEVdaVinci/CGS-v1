@@ -118,7 +118,8 @@ class SourceDownloadView(CgsView):
 class RunsView(CgsView):
     def post(self, request, session_id):
         data = require_object(request.data, {"connection_id", "model", "method", "source_ids",
-                                             "allow_provider", "include_workspace", "include_wiki", "reuse_completed_reads", "context_scope"})
+                                             "allow_provider", "include_workspace", "include_wiki", "reuse_completed_reads", "context_scope", "token_budget",
+                                             "synthesis_transport"})
         return Response(start_run(request.user, session_id, key(request), data), status=202)
 
 
@@ -154,13 +155,27 @@ class RunView(CgsView):
         return Response(run_public(run, include_proposals=True))
 
     def post(self, request, session_id, run_id):
-        data = require_object(request.data, {"operation"})
+        data = require_object(request.data, {"operation", "expected_limit_tokens", "limit_tokens", "expected_review_token"})
+        operation = data.get("operation")
+        capability = {"read_source", "delegate_draft"} if operation in ("expand_budget", "acknowledge_budget") else {"read_source"}
         with transaction.atomic():
-            session = session_for(request.user, session_id, capability={"read_source"}, lock=True)
+            session = session_for(request.user, session_id, capability=capability, lock=True)
             run = session.runs.select_for_update().filter(pk=run_id).first()
             if not run:
                 raise resource_unavailable()
-            operation = data.get("operation")
+            from .inference_budget import acknowledge_budget, budget_public, expand_budget
+            if operation == "expand_budget":
+                if set(data) != {"operation", "expected_limit_tokens", "limit_tokens"}:
+                    raise invalid()
+                expand_budget(run, data.get("expected_limit_tokens"), data.get("limit_tokens"))
+                return Response(run_public(run))
+            if operation == "acknowledge_budget":
+                if set(data) != {"operation", "expected_limit_tokens", "expected_review_token"}:
+                    raise invalid()
+                acknowledge_budget(run, data.get("expected_limit_tokens"), data.get("expected_review_token"))
+                return Response(run_public(run))
+            if set(data) != {"operation"}:
+                raise invalid()
             if operation == "pause":
                 changed = request_pause(run)
                 if changed:
@@ -170,6 +185,12 @@ class RunView(CgsView):
                 run.state = "cancelled"
             elif operation == "resume" and run.state == "paused":
                 current_run_basis(run)
+                budget = budget_public(run)
+                if budget is not None and budget["lineage_active"]:
+                    from .services import conflict
+                    raise conflict("Another analysis in this checkpoint recovery chain is active.")
+                if budget is not None and not budget["can_resume"]:
+                    raise invalid("Review the cumulative token budget and approve a sufficient increase before resuming.")
                 from .models import AuthoringConnection
                 connection = AuthoringConnection.objects.select_for_update().get(pk=run.connection_id)
                 if not connection.enabled or not connection.plan_enabled or not connection.spending_confirmed or (

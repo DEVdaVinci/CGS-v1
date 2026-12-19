@@ -683,7 +683,7 @@ wiki_id = AuthoringRecord.objects.get(pk=ids[1]).canonical_id
 print(json.dumps({'session':str(session['id']), 'workspace_record':str(ids[0]), 'excluded_workspace_record':str(ids[1]), 'wiki_record':str(wiki_id), 'source':str(source['id'])}))
 `)
   const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; workspace_record: string; excluded_workspace_record: string; wiki_record: string; source: string }
-  let submitted: { context_scope?: { workspace_ids: string[]; wiki_ids: string[]; read_only_ids: string[] }; source_ids?: string[] } | undefined
+  let submitted: { context_scope?: { workspace_ids: string[]; wiki_ids: string[]; read_only_ids: string[] }; source_ids?: string[]; token_budget?: number } | undefined
   let runId = ''
   await page.route(`**/api/v1/authoring/sessions/${identity.session}/runs`, async route => {
     submitted = route.request().postDataJSON()
@@ -716,10 +716,18 @@ print(json.dumps({'session':str(session['id']), 'workspace_record':str(ids[0]), 
   await wiki.getByLabel('Selected Wiki identity (person)', { exact: true }).check()
   await wiki.getByRole('checkbox', { name: 'Read only — Selected Wiki identity' }).check()
   await expect(workspace.getByLabel('Selected Wiki identity (person)', { exact: true })).not.toBeChecked()
+  const initialBudget = page.getByLabel('Token budget (optional)', { exact: true })
+  await initialBudget.fill('12.5')
+  await consent.check()
+  await expect(page.getByRole('button', { name: 'Analyze selected sources' })).toBeDisabled()
+  await expect(page.getByText('Enter a positive whole-number token limit.')).toBeVisible()
+  await initialBudget.fill('200000')
+  await expect(consent).not.toBeChecked()
   await consent.check()
   await page.getByRole('button', { name: 'Analyze selected sources' }).click()
   await expect.poll(() => runId).not.toBe('')
   expect(submitted!.source_ids).toEqual([identity.source])
+  expect(submitted!.token_budget).toBe(200000)
   expect(submitted!.context_scope).toEqual({ workspace_ids: [identity.workspace_record], wiki_ids: [identity.wiki_record],
     read_only_ids: [identity.workspace_record, identity.wiki_record] })
   const durable = syntheticFixture(`import json
@@ -732,12 +740,69 @@ print(json.dumps({'records':[(row['id'],row.get('write_reserved')) for row in ru
   const resume = page.getByRole('button', { name: 'Resume', exact: true })
   const authorPaused = page.getByText('Analysis paused. Completed work is retained and can be resumed.', { exact: true })
   const pausePending = page.getByText('Pause requested. Current analysis work can finish before the analysis pauses.', { exact: true })
+  const budgetPanel = page.getByRole('region', { name: 'Analysis token budget' })
+  const budgetValue = (label: string) => budgetPanel.getByText(label, { exact: true }).locator('..').locator('dd')
   await expect(runStatus('queued')).toBeVisible()
+  await expect(budgetValue('Token limit')).toHaveText('200,000')
+  await expect(budgetValue('Charged tokens')).toHaveText('0')
+  await expect(budgetValue('Remaining tokens')).toHaveText('200,000')
+  await expect(budgetPanel.getByRole('button', { name: 'Increase token budget' })).toHaveCount(0)
   await pause.click()
   await expect(runStatus('paused')).toBeVisible()
   await expect(authorPaused).toBeVisible()
   await page.reload()
   await expect(authorPaused).toBeVisible()
+  syntheticFixture(`from uuid import uuid4
+from cgs.authoring.models import AuthoringRun, AuthoringBudgetAttempt
+run = AuthoringRun.objects.get(pk='${runId}')
+assert run.state == 'paused' and run.budget.limit_tokens == 200000
+run.error_code = 'token_budget_review_required'
+run.save(update_fields=['error_code'])
+run.budget.review_required = True
+run.budget.next_reservation_tokens = 100000
+run.budget.save(update_fields=['review_required','next_reservation_tokens'])
+AuthoringBudgetAttempt.objects.create(budget=run.budget, region=run.regions.first(), generation=uuid4(),
+    reservation_tokens=80000, output_limit_tokens=32768, charged_tokens=80000, state='unknown')
+`)
+  await expect(budgetPanel.getByText('Analysis paused for token budget review. Completed work is retained.')).toBeVisible()
+  await expect(budgetValue('Charged tokens')).toHaveText('80,000')
+  await expect(budgetValue('Reserved tokens')).toHaveText('0')
+  await expect(budgetValue('Remaining tokens')).toHaveText('120,000')
+  await expect(budgetValue('Attempts with unknown usage')).toHaveText('1')
+  await expect(budgetValue('Next operation reservation estimate (tokens)')).toHaveText('100,000')
+  await expect(budgetPanel.getByText('Charged tokens include conservative estimated usage for attempts whose actual usage is unavailable.')).toBeVisible()
+  await expect(resume).toBeDisabled()
+  const acknowledge = budgetPanel.getByRole('button', { name: 'Acknowledge usage within current limit' })
+  await expect(acknowledge).toBeVisible()
+  await budgetPanel.screenshot({ path: info.outputPath('acknowledge-current-budget.png') })
+  const acknowledgeRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(`/runs/${runId}`) && request.postDataJSON().operation === 'acknowledge_budget')
+  await acknowledge.click()
+  expect((await acknowledgeRequest).postDataJSON()).toEqual({ operation: 'acknowledge_budget', expected_limit_tokens: 200000, expected_review_token: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  await expect(budgetValue('Token limit')).toHaveText('200,000')
+  await expect(runStatus('paused')).toBeVisible()
+  await expect(resume).toBeEnabled()
+  syntheticFixture(`from cgs.authoring.models import AuthoringRun
+run = AuthoringRun.objects.get(pk='${runId}')
+assert run.state == 'paused' and run.budget.limit_tokens == 200000 and not run.budget.review_required
+run.budget.next_reservation_tokens = 150000
+run.budget.save(update_fields=['next_reservation_tokens'])
+`)
+  await expect(budgetValue('Next operation reservation estimate (tokens)')).toHaveText('150,000')
+  await expect(resume).toBeDisabled()
+  const newLimit = budgetPanel.getByLabel('New token limit', { exact: true })
+  const increase = budgetPanel.getByRole('button', { name: 'Increase token budget', exact: true })
+  await newLimit.fill('210000')
+  await expect(increase).toBeDisabled()
+  await expect(budgetPanel.getByText('Enter a whole-number limit of at least 230,000 tokens to cover accounted usage and the next reservation.')).toBeVisible()
+  await newLimit.fill('250000')
+  await page.screenshot({ path: info.outputPath('paused-cumulative-budget.png'), fullPage: true })
+  const expandRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(`/runs/${runId}`) && request.postDataJSON().operation === 'expand_budget')
+  await increase.click()
+  expect((await expandRequest).postDataJSON()).toEqual({ operation: 'expand_budget', expected_limit_tokens: 200000, limit_tokens: 250000 })
+  await expect(budgetValue('Token limit')).toHaveText('250,000')
+  await expect(budgetValue('Remaining tokens')).toHaveText('170,000')
+  await expect(runStatus('paused')).toBeVisible()
+  await expect(resume).toBeEnabled()
   await resume.click()
   await expect(runStatus('queued')).toBeVisible()
 
@@ -811,6 +876,90 @@ print(json.dumps({'hold':run.report['broader_mapping_hold'],'regions':list(run.r
   expect(releasedReadback).toEqual({ hold: { ...heldPlanReadback.hold, status: 'released', released_at: expect.any(String) }, regions: heldPlanReadback.regions })
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: /cancelled/ })).toBeVisible()
+})
+
+test('opts into experimental packed transport and preserves the pinned analysis choice', async ({ page }, info) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for an offline authoring fixture.')
+  test.setTimeout(120_000)
+  page.setDefaultTimeout(20_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from cgs.authoring.models import AuthoringConnection
+owner = get_user_model().objects.get(username='cgs-author')
+AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-e2e-fixture', defaults=dict(client_id='synthetic', label='Offline test model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+session = client.post('/api/v1/authoring/sessions', {'title':'Transport choice ${suffix}'}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+assert session.status_code == 201
+session_id = session.data['id']
+source = client.post('/api/v1/authoring/sessions/' + session_id + '/sources', {'label':'Transport source', 'kind':'transcript', 'text':'A fixture statement awaits interpretation.'}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+assert source.status_code == 201
+print(json.dumps({'session':session_id,'source':source.data['id']}))
+`)
+  const identity = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; source: string }
+  const submissions: { synthesis_transport?: string; allow_provider: boolean; source_ids: string[] }[] = []
+  await page.route(`**/api/v1/authoring/sessions/${identity.session}/runs`, async route => {
+    submissions.push(route.request().postDataJSON())
+    const response = await route.fetch()
+    expect(response.status()).toBe(202)
+    await route.fulfill({ response })
+  })
+  await page.goto(`/authoring/?session=${identity.session}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByLabel('Connected account').selectOption({ label: 'Offline test model' })
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Synthetic model' })
+  const transport = page.getByRole('combobox', { name: 'Synthesis transport', exact: true })
+  const experimentalApproval = page.getByRole('checkbox', { name: 'Approve experimental packed transport for this analysis.', exact: true })
+  const consent = page.getByLabel('Send the selected sources and context to OpenAI', { exact: false })
+  const analyze = page.getByRole('button', { name: 'Analyze selected sources', exact: true })
+  await expect(transport).toHaveValue('standard')
+  await expect(page.getByText(/Equivalent live quality remains unverified/)).toBeVisible()
+  await expect(page.getByText(/Changing transport may require fresh mapping even when completed source readings are reused/)).toBeVisible()
+  await expect(page.getByText(/Checkpoint recovery is currently available only from a Standard analysis checkpoint/)).toBeVisible()
+  await consent.check()
+  await expect(analyze).toBeEnabled()
+  await transport.selectOption('packed')
+  await expect(consent).not.toBeChecked()
+  await expect(experimentalApproval).not.toBeChecked()
+  await consent.check()
+  await expect(analyze).toBeDisabled()
+  await experimentalApproval.check()
+  await expect(consent).not.toBeChecked()
+  await consent.check()
+  await expect(analyze).toBeEnabled()
+  await page.screenshot({ path: info.outputPath('experimental-transport-approval.png'), fullPage: true })
+  await transport.selectOption('standard')
+  await expect(consent).not.toBeChecked()
+  await expect(experimentalApproval).toHaveCount(0)
+  await consent.check()
+  await analyze.click()
+  await expect(page.getByText('Pinned synthesis transport · Standard', { exact: true })).toBeVisible()
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0]).toMatchObject({ synthesis_transport: 'standard', allow_provider: true, source_ids: [identity.source] })
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: /^cancelled ·/ })).toBeVisible()
+  await page.getByRole('tab', { name: 'Sources & analysis' }).click()
+  await expect(transport).toHaveValue('standard')
+  await transport.selectOption('packed')
+  await expect(experimentalApproval).not.toBeChecked()
+  await experimentalApproval.check()
+  await consent.check()
+  await analyze.click()
+  await expect(page.getByText('Pinned synthesis transport · Packed (experimental)', { exact: true })).toBeVisible()
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1]).toMatchObject({ synthesis_transport: 'packed', allow_provider: true, source_ids: [identity.source] })
+  await page.reload()
+  await expect(page.getByText('Pinned synthesis transport · Packed (experimental)', { exact: true })).toBeVisible()
+  await expect(transport).toHaveCount(0)
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: /^cancelled ·/ })).toBeVisible()
 })
 
 test('reviews a large analysis across pages and saves the exact selected group', async ({ page }, info) => {

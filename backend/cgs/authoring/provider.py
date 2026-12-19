@@ -269,6 +269,24 @@ def events(response):
             lines.append(line[5:].strip())
 
 
+def response_usage(result):
+    usage = result.get("usage")
+    if not isinstance(usage, dict):
+        return {}
+    safe_usage = {k: usage[k] for k in ("input_tokens", "output_tokens", "total_tokens")
+                  if type(usage.get(k)) is int and usage[k] >= 0}
+    for detail_key, token_key, metric_key in (
+        ("input_tokens_details", "cached_tokens", "cached_input_tokens"),
+        ("output_tokens_details", "reasoning_tokens", "reasoning_tokens"),
+    ):
+        details = usage.get(detail_key)
+        if isinstance(details, dict):
+            count = details.get(token_key)
+            if type(count) is int and count >= 0:
+                safe_usage[metric_key] = count
+    return safe_usage
+
+
 def completed_output(response, heartbeat=None):
     for event in events(response):
         if heartbeat:
@@ -280,9 +298,10 @@ def completed_output(response, heartbeat=None):
             info = event.get("response") or event
             error = info.get("error") or info
             code = error.get("code")
-            if isinstance(code, str) and code.startswith("subscription_sharing_"):
-                raise ProviderError(code)
-            raise ProviderError("incomplete_provider_response")
+            error = ProviderError(code if isinstance(code, str) and code.startswith("subscription_sharing_")
+                                  else "incomplete_provider_response")
+            error.usage = response_usage(info)
+            raise error
         if event_type == "response.completed":
             result = event.get("response", {})
             if result.get("status") != "completed":
@@ -292,34 +311,33 @@ def completed_output(response, heartbeat=None):
                 if item.get("type") == "message" and item.get("role") == "assistant":
                     for part in item.get("content", []):
                         if part.get("type") == "refusal":
-                            raise ProviderError("provider_refused")
+                            error = ProviderError("provider_refused")
+                            error.usage = response_usage(result)
+                            raise error
                         if part.get("type") == "output_text" and isinstance(part.get("text"), str):
                             text.append(part["text"])
             if not text:
-                raise ProviderError("empty_provider_response")
-            usage = result.get("usage")
-            if not isinstance(usage, dict):
-                usage = {}
-            safe_usage = {k: usage[k] for k in ("input_tokens", "output_tokens", "total_tokens")
-                          if type(usage.get(k)) is int and usage[k] >= 0}
-            for detail_key, token_key, metric_key in (
-                ("input_tokens_details", "cached_tokens", "cached_input_tokens"),
-                ("output_tokens_details", "reasoning_tokens", "reasoning_tokens"),
-            ):
-                details = usage.get(detail_key)
-                if isinstance(details, dict):
-                    count = details.get(token_key)
-                    if type(count) is int and count >= 0:
-                        safe_usage[metric_key] = count
-            return "".join(text), safe_usage
+                error = ProviderError("empty_provider_response")
+                error.usage = response_usage(result)
+                raise error
+            return "".join(text), response_usage(result)
     raise ProviderError("interrupted_provider_stream")
 
 
-def infer(token, model, instructions, input_text, *, heartbeat=None):
+def inference_payload(model, instructions, input_text, max_output_tokens=None):
     payload = {"model": model, "input": [
         {"role": "developer", "content": instructions},
         {"role": "user", "content": input_text},
     ], "store": False, "stream": True}
+    if max_output_tokens is not None:
+        if type(max_output_tokens) is not int or max_output_tokens <= 0:
+            raise ValueError("Invalid provider output cap")
+        payload["max_output_tokens"] = max_output_tokens
+    return payload
+
+
+def infer(token, model, instructions, input_text, *, heartbeat=None, max_output_tokens=None):
+    payload = inference_payload(model, instructions, input_text, max_output_tokens)
     try:
         with open_request(RESOURCE + "/responses", payload=payload, token=token, timeout=120) as response:
             return completed_output(response, heartbeat=heartbeat)

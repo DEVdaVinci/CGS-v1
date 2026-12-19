@@ -948,8 +948,21 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
                              "verifiable quotation only as unresolved, never as a grounded reading.")
         if run.error_code in ("invalid_partition_support", "invalid_partition_reading", "invalid_partition_evidence", "unverified_synthesis_support"):
             instructions += " The previous attempt had invalid support: select reading handles supplied in the detailed readings and leave evidence_ids empty so CGS inherits their exact anchors."
+    from .inference_budget import BUDGET_REVIEW_REQUIRED, request_reservation, reserve_attempt, settle_attempt
+    attempt = None
     with transaction.atomic():
-        lock_current(run_id, generation)
+        current = lock_current(run_id, generation)
+        if current.budget_id:
+            reservation = request_reservation(run.model, instructions, data)
+            attempt = reserve_attempt(current, region, generation, reservation)
+            if attempt is None:
+                # Admission never reached the provider and must not consume a
+                # contract repair attempt or change the next request's prompt.
+                from django.db.models import F
+                current.regions.filter(pk=region.pk, completed_at__isnull=True,
+                                       attempts=region.attempts + 1).update(attempts=F("attempts") - 1)
+    if current.budget_id and attempt is None:
+        raise provider.ProviderError(BUDGET_REVIEW_REQUIRED)
     last_heartbeat = monotonic()
 
     def heartbeat():
@@ -966,10 +979,17 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
     metrics["preparation_ms"] = elapsed_ms(prepared)
     started = monotonic()
     try:
-        output, usage = provider.infer(token, run.model, instructions, data, heartbeat=heartbeat)
-    except (provider.ProviderError, CgsError) as error:
-        error.usage = {**metrics, "inference_ms": elapsed_ms(started), "failed_provider_attempts": 1}
+        cap = {"max_output_tokens": attempt.output_limit_tokens} if attempt else {}
+        output, usage = provider.infer(token, run.model, instructions, data, heartbeat=heartbeat, **cap)
+    except Exception as error:
+        received = getattr(error, "usage", {})
+        if attempt:
+            settle_attempt(attempt, received)
+        if isinstance(error, (provider.ProviderError, CgsError)):
+            error.usage = {**metrics, **received, "inference_ms": elapsed_ms(started), "failed_provider_attempts": 1}
         raise
+    if attempt:
+        settle_attempt(attempt, usage)
     optional_counts = {key + "_reported": 1 for key in ("cached_input_tokens", "reasoning_tokens") if key in usage}
     return output, {**metrics, **usage, **optional_counts, "inference_ms": elapsed_ms(started),
                     "output_text_bytes": len(output.encode("utf-8"))}
@@ -1337,6 +1357,10 @@ def process_run(run_id, generation):
             else:
                 run.state = "queued"
             run.error_code = ""
+            if run.state == "queued":
+                from .inference_budget import BUDGET_REVIEW_REQUIRED, budget_pause_required
+                if budget_pause_required(run):
+                    run.state, run.error_code = "paused", BUDGET_REVIEW_REQUIRED
             settle_pause_request(run)
             run.save(update_fields=["state", "report", "error_code", "lease_until", "updated_at"])
     except (provider.ProviderError, ContractError, CgsError) as error:
@@ -1361,9 +1385,14 @@ def process_run(run_id, generation):
                 # automatically repeat uncertain network calls or quota errors.
                 if isinstance(error, ContractError) and region and region.attempts == 0:
                     state = "queued"
+                pause_code = code
+                if state == "queued":
+                    from .inference_budget import BUDGET_REVIEW_REQUIRED, budget_pause_required
+                    if budget_pause_required(active):
+                        state, pause_code = "paused", BUDGET_REVIEW_REQUIRED
                 from .attempt_history import record_failure
                 record_failure(active, stored, code, state, usage)
-                active.state, active.error_code, active.lease_until = state, code, None
+                active.state, active.error_code, active.lease_until = state, pause_code, None
                 settle_pause_request(active)
                 active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
                 if code in provider.PLAN_LIMIT_ERRORS:

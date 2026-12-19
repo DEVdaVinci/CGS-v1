@@ -104,11 +104,12 @@ def proposal_public(proposal):
 
 
 def run_public(run, include_proposals=False):
+    from .inference_budget import budget_public
     regions = list(run.regions.values("ordinal", "source_id", "start", "end", "stage", "completed_at", "usage", "attempts"))
     usage_keys = {"input_tokens", "output_tokens", "total_tokens"} | {key for region in regions for key in region["usage"]}
     usage = {key: sum(r["usage"].get(key, 0) for r in regions) for key in sorted(usage_keys)}
     result = {"id": str(run.id), "state": run.state, "model": run.model, "method": run.method,
-              "error_code": run.error_code, "report": run.report, "usage": usage,
+              "error_code": run.error_code, "report": run.report, "usage": usage, "budget": budget_public(run),
               "source_ids": run.source_ids,
               "source_revision": run.source_revision, "workspace_revision": run.workspace_revision,
               "review_workspace_revision": run.review_workspace_revision,
@@ -378,6 +379,12 @@ def permitted_context(workspace, include_wiki, include_workspace, scope=None, se
 
 
 def start_run(owner, session_id, key, data):
+    from .inference_budget import valid_limit, preflight_initial_request
+    from .models import AuthoringBudget
+
+    limit = data.get("token_budget")
+    if "token_budget" in data and not valid_limit(limit):
+        raise invalid("Choose a positive whole-number cumulative token budget.")
     method = data.get("method", "selective")
     if method not in ("direct", "staged", "selective"):
         raise invalid("Choose an interpretation method.")
@@ -422,8 +429,10 @@ def start_run(owner, session_id, key, data):
         selected_source_ids = {str(source.pk) for source in sources}
         report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
                   "context_followup_policy": 2}
-        transport = os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard")
+        transport = data.get("synthesis_transport", os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
         if transport not in ("standard", "schema", "packed"):
+            if "synthesis_transport" in data:
+                raise invalid("Choose a supported interpretation transport.")
             raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
         if transport != "standard":
             report["synthesis_transport"] = transport
@@ -432,7 +441,8 @@ def start_run(owner, session_id, key, data):
             candidates = AuthoringRun.objects.filter(session=session, model=model, method=method,
                 state="complete", report__synthesis_contract=5, report__read_basis=read_basis).order_by("-created_at")
             for prior_run in candidates:
-                if not set(prior_run.source_ids) <= selected_source_ids or prior_run.context != context:
+                if (not set(prior_run.source_ids) <= selected_source_ids or prior_run.context != context or
+                        prior_run.report.get("synthesis_transport", "standard") != transport):
                     continue
                 prior_final = prior_run.regions.filter(stage__in=["synthesize", "reconcile"],
                     completed_at__isnull=False).order_by("-ordinal").first()
@@ -465,7 +475,15 @@ def start_run(owner, session_id, key, data):
                     # checkpoint, including a distinct second challenge of one window.
                     reusable[span].append(region)
         # Pin context, sources, and authority to the submitted run.
+        budget = None
+        if limit is not None:
+            from django.utils import timezone
+            budget = AuthoringBudget.objects.create(limit_tokens=limit, approvals=[{
+                "previous_limit_tokens": None, "limit_tokens": limit, "owner_id": str(owner.pk),
+                "approved_at": timezone.now().isoformat(), "session_id": str(session.pk),
+            }])
         run = AuthoringRun.objects.create(
+            budget=budget,
             session=session, connection=connection, connection_generation=connection.generation, model=model,
             method=method, source_revision=session.revision, workspace_revision=workspace.revision,
             wiki_revision=wiki_revision(workspace.world_id),
@@ -497,6 +515,7 @@ def start_run(owner, session_id, key, data):
                 ordinal += 1
             regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_synthesis"))
         AuthoringRegion.objects.bulk_create(regions)
+        preflight_initial_request(run)
         result = {"run_id": str(run.id)}
         AuthoringReceipt.objects.create(workspace=workspace, key=key, operation="start_run", digest=digest, result=result)
         return result

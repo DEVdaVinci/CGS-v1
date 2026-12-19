@@ -64,6 +64,10 @@ def finish_wave(run_id, generation, claim, state, code, connection_id, connectio
             record_failure(active, region, error_code(error), state, getattr(error, "usage", None))
         if code and not failures:
             record_failure(active, None, code, state)
+        if state == "queued":
+            from .inference_budget import BUDGET_REVIEW_REQUIRED, budget_pause_required
+            if budget_pause_required(active):
+                state, code = "paused", BUDGET_REVIEW_REQUIRED
         active.state, active.error_code, active.lease_until = state, code, None
         settle_pause_request(active)
         active.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])

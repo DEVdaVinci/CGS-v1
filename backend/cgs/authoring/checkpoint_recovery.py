@@ -249,6 +249,7 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
                    "context_followup_duplicate_requests": 0, "context_followup_recovery_unselected": len(held)}
         recovered_id = uuid4()
         recovered = AuthoringRun.objects.create(id=recovered_id, session=session, connection=connection,
+            budget_id=source_run.budget_id,
             connection_generation=source_run.connection_generation, model=source_run.model, method=source_run.method,
             source_revision=source_run.source_revision, workspace_revision=source_run.workspace_revision,
             wiki_revision=source_run.wiki_revision, authority=deepcopy(source_run.authority),

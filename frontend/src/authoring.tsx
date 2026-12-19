@@ -40,11 +40,15 @@ type RunUsage = {
   input_tokens: number; output_tokens: number; total_tokens: number
   provider_attempts?: number; cached_input_tokens?: number; reasoning_tokens?: number
 }
+type RunBudget = {
+  limit_tokens: number; charged_tokens: number; reserved_tokens: number; remaining_tokens: number
+  unknown_attempts: number; next_reservation_tokens: number; can_resume: boolean; lineage_active?: boolean; can_acknowledge?: boolean; review_token?: string
+}
 type Run = {
   id: string; state: string; model: string; method: string; error_code: string; report: RecordReport
   created_at: string; source_ids: string[]
   regions: { ordinal: number; source_id: string | null; stage: string; start: number; end: number; completed_at: string | null }[]
-  proposals?: Proposal[]; usage: RunUsage
+  proposals?: Proposal[]; usage: RunUsage; budget?: RunBudget | null
 }
 type InterpretationFeedback = {
   route: string; trigger: string; resolution: string; requires_recheck?: boolean
@@ -88,7 +92,7 @@ type BroaderMappingHold = {
   estimated_tokens: number | null; estimate_basis: string; released_at?: string
 }
 type RecordReport = {
-  synthesis_transport?: 'schema' | 'packed'
+  synthesis_transport?: 'standard' | 'schema' | 'packed'
   pause_requested?: boolean
   broader_mapping_hold?: BroaderMappingHold
   feedback?: InterpretationFeedback[]
@@ -139,6 +143,59 @@ function RunUsageSummary({ usage }: { usage: RunUsage }) {
   if (typeof usage.cached_input_tokens === 'number') labels.push(`${usage.cached_input_tokens.toLocaleString()} reported cached input tokens`)
   if (typeof usage.reasoning_tokens === 'number') labels.push(`${usage.reasoning_tokens.toLocaleString()} reported reasoning tokens`)
   return <span className="muted">{labels.join(' · ')}</span>
+}
+
+function positiveTokenLimit(value: string) {
+  if (!/^\d+$/.test(value)) return undefined
+  const limit = Number(value)
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined
+}
+
+function RunBudgetPanel({ budget, state, errorCode, busy, recovery, expand, acknowledge }: {
+  budget: RunBudget; state: string; errorCode: string; busy: boolean; recovery: boolean
+  expand: (expectedLimit: number, newLimit: number) => Promise<boolean>
+  acknowledge: (expectedLimit: number, expectedReviewToken: string) => Promise<boolean>
+}) {
+  const [newLimit, setNewLimit] = useState('')
+  const [expectedLimit, setExpectedLimit] = useState(budget.limit_tokens)
+  const proposed = positiveTokenLimit(newLimit)
+  const stale = expectedLimit !== budget.limit_tokens
+  const minimum = Math.max(budget.limit_tokens + 1, budget.charged_tokens + budget.reserved_tokens + Math.max(1, budget.next_reservation_tokens))
+  const invalid = newLimit !== '' && (proposed === undefined || proposed < minimum)
+  return <section className="authoring-fields" aria-label="Analysis token budget">
+    <h3>Analysis token budget</h3>
+    <p className="muted">{recovery ? 'Cumulative budget shared with the earlier analysis checkpoint and its recoveries' : 'Cumulative across this analysis and any checkpoint recoveries'}.</p>
+    <dl className="authoring-publication-values">
+      <div><dt>Token limit</dt><dd>{budget.limit_tokens.toLocaleString()}</dd></div>
+      <div><dt>Charged tokens</dt><dd>{budget.charged_tokens.toLocaleString()}</dd></div>
+      <div><dt>Reserved tokens</dt><dd>{budget.reserved_tokens.toLocaleString()}</dd></div>
+      <div><dt>Remaining tokens</dt><dd>{budget.remaining_tokens.toLocaleString()}</dd></div>
+      <div><dt>Attempts with unknown usage</dt><dd>{budget.unknown_attempts.toLocaleString()}</dd></div>
+      <div><dt>Next operation reservation estimate (tokens)</dt><dd>{budget.next_reservation_tokens > 0 ? budget.next_reservation_tokens.toLocaleString() : 'Not recorded'}</dd></div>
+    </dl>
+    <p className="muted">Each reservation conservatively covers the request input and a capped model output, including reasoning. Actual reported usage replaces the reservation. The next reservation is an admission estimate and may exceed the eventual charge.</p>
+    {budget.unknown_attempts > 0 && <p className="muted">Charged tokens include conservative estimated usage for attempts whose actual usage is unavailable.</p>}
+    {state === 'paused' && errorCode === 'token_budget_review_required' && <p role="status" className="notice">Analysis paused for token budget review. Completed work is retained.</p>}
+    {state === 'paused' && budget.lineage_active && <p className="muted">Another analysis in this checkpoint recovery chain is active. Pause it before changing the shared budget or resuming this analysis.</p>}
+    {state === 'paused' && budget.can_acknowledge && budget.review_token && <div className="authoring-fields">
+      <p className="muted">The accounted usage and next reservation fit the existing limit. Acknowledge the usage review to retain that limit, then Resume separately.</p>
+      <button type="button" className="button secondary" disabled={busy} onClick={() => void acknowledge(budget.limit_tokens, budget.review_token!)}>Acknowledge usage within current limit</button>
+    </div>}
+    {state === 'paused' && !budget.can_resume && !budget.can_acknowledge && !budget.lineage_active && <p className="muted">Resume of this exact analysis requires an explicit higher token limit. You can leave it paused and retain the completed work while reviewing the remaining scope.</p>}
+    {state === 'paused' && budget.can_resume && errorCode === 'token_budget_review_required' && <p role="status" className="muted">The current token limit permits Resume when ready.</p>}
+    {state === 'paused' && !budget.lineage_active && <form onSubmit={event => {
+      event.preventDefault()
+      if (busy || stale || invalid || proposed === undefined) return
+      void expand(expectedLimit, proposed).then(success => { if (success) setNewLimit('') })
+    }} className="authoring-fields">
+      <label className="field">New token limit<input value={newLimit} inputMode="numeric" aria-invalid={invalid || undefined}
+        onChange={event => { setNewLimit(event.target.value); setExpectedLimit(budget.limit_tokens) }} /></label>
+      {invalid && <p className="error-message">{minimum > budget.limit_tokens + 1 ? `Enter a whole-number limit of at least ${minimum.toLocaleString()} tokens to cover accounted usage and the next reservation.` : 'Enter a whole number greater than the current token limit.'}</p>}
+      {stale && newLimit && <p className="muted">The current limit changed. Review the displayed limit and enter the new amount again.</p>}
+      <p className="muted">Increasing the limit updates the cumulative budget. Resume separately to continue analysis.</p>
+      <button type="submit" className="button secondary" disabled={busy || stale || invalid || proposed === undefined}>Increase token budget</button>
+    </form>}
+  </section>
 }
 
 function AuditSummary({ scope }: { scope: NonNullable<RecordReport['audit_scope']> }) {
@@ -1051,6 +1108,11 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [contextScope, setContextScope] = useState<ContextScope>()
   const [reuseReads, setReuseReads] = useState(false)
   const [allow, setAllow] = useState(false)
+  const [synthesisTransport, setSynthesisTransport] = useState<'standard' | 'packed'>('standard')
+  const [approvePacked, setApprovePacked] = useState(false)
+  const [tokenBudgetInput, setTokenBudgetInput] = useState('')
+  const tokenBudget = positiveTokenLimit(tokenBudgetInput)
+  const tokenBudgetInvalid = tokenBudgetInput !== '' && tokenBudget === undefined
   const [tab, setTab] = useState<'review' | 'source' | 'saved'>('source')
   const [filter, setFilter] = useState('')
   const [reviewFilter, setReviewFilter] = useState('')
@@ -1164,7 +1226,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     return () => window.clearInterval(timer)
   }, [reloadConnections, report])
   useEffect(() => {
-    setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false)
+    setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false); setTokenBudgetInput('')
+    setSynthesisTransport('standard'); setApprovePacked(false)
     setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false); setContextScope(undefined)
     const params = new URLSearchParams(window.location.search)
     if (!sessionId || !validAuthoringId.test(sessionId)) {
@@ -1517,6 +1580,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <button className="button secondary" disabled={busy || !worldId} onClick={() => void act(async () => {
               await post('/sessions/' + sessionId, account, { world_id: worldId }, crypto.randomUUID()); await reloadList(); await reloadSession(sessionId)
               setRunId(''); setRun(undefined); setTab('source'); setContextScope(undefined); setAllow(false)
+              setSynthesisTransport('standard'); setApprovePacked(false)
             })}>Assign session</button></div>}
           <div className="authoring-actions" role="tablist" aria-label="Authoring workspace">
             {(['source', 'review', 'saved'] as const).map(t => <button key={t} role="tab" aria-selected={tab === t}
@@ -1567,12 +1631,22 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <ContextScopePanel key={sessionId} sessionId={sessionId} includeWorkspace={includeWorkspace} includeWiki={includeWiki}
               value={contextScope} onChange={value => { setContextScope(value); setAllow(false) }} report={report} />
             {detail.runs.length > 0 && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
+            <label className="field">Synthesis transport<select value={synthesisTransport} aria-describedby="authoring-transport-help"
+              onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setAllow(false) }}>
+              <option value="standard">Standard</option><option value="packed">Packed (experimental)</option></select></label>
+            <p id="authoring-transport-help" className="muted">Packed uses a smaller reversible representation with exact reconstruction verified offline. Actual token savings for your sources are unmeasured. Equivalent live quality remains unverified. Changing transport may require fresh mapping even when completed source readings are reused. Checkpoint recovery is currently available only from a Standard analysis checkpoint.</p>
+            {synthesisTransport === 'packed' && <label className="authoring-check"><input type="checkbox" checked={approvePacked}
+              onChange={e => { setApprovePacked(e.target.checked); setAllow(false) }} />Approve experimental packed transport for this analysis.</label>}
+            <label className="field">Token budget (optional)<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
+              aria-describedby="authoring-token-budget-help" onChange={e => { setTokenBudgetInput(e.target.value); setAllow(false) }} /></label>
+            <p id="authoring-token-budget-help" className={tokenBudgetInvalid ? 'error-message' : 'muted'}>{tokenBudgetInvalid ? 'Enter a positive whole-number token limit.' : 'Set an optional cumulative token limit for this analysis and checkpoint recoveries. A first-request preflight pauses before inference if its conservative reservation exceeds the limit.'}</p>
             <label className="authoring-check"><input type="checkbox" checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
-            <button className="button primary" disabled={busy || !allow || !model || !selectedSources.length} onClick={() => void act(async () => {
+            <button className="button primary" disabled={busy || !allow || !model || !selectedSources.length || tokenBudgetInvalid || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
                 { connection_id: connectionId, model, method, source_ids: selectedSources, allow_provider: true, include_workspace: includeWorkspace, include_wiki: includeWiki, reuse_completed_reads: reuseReads,
-                  ...(contextScope !== undefined ? { context_scope: contextScope } : {}) }, crypto.randomUUID())
-              setRunId(value.run_id); setAllow(false); setTab('review'); await reloadSession(sessionId)
+                  ...(contextScope !== undefined ? { context_scope: contextScope } : {}), ...(tokenBudget !== undefined ? { token_budget: tokenBudget } : {}),
+                  synthesis_transport: synthesisTransport }, crypto.randomUUID())
+              setRunId(value.run_id); setAllow(false); setTokenBudgetInput(''); setSynthesisTransport('standard'); setApprovePacked(false); setTab('review'); await reloadSession(sessionId)
             })}>Analyze selected sources</button>
           </section>}
           {tab === 'review' && <section className="authoring-panel">
@@ -1588,6 +1662,15 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             {run && <><div className="authoring-heading"><strong role="status">{run.state} · {run.regions.filter(r => r.completed_at).length}/{run.regions.length} regions</strong>
               <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
+              <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
+              {run.budget && <RunBudgetPanel key={run.id} budget={run.budget} state={run.state} errorCode={run.error_code} busy={busy}
+                recovery={Boolean(run.report.checkpoint_recovery)} expand={(expectedLimit, newLimit) => act(async () => {
+                  await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'expand_budget', expected_limit_tokens: expectedLimit, limit_tokens: newLimit })
+                  await reloadRun(sessionId, runId)
+                })} acknowledge={(expectedLimit, expectedReviewToken) => act(async () => {
+                  await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'acknowledge_budget', expected_limit_tokens: expectedLimit, expected_review_token: expectedReviewToken })
+                  await reloadRun(sessionId, runId)
+                })} />}
               {run.report.audit_scope && <AuditSummary scope={run.report.audit_scope} />}
               <CheckpointRecoveryDetails report={run.report} runs={detail.runs} names={names} />
               {run.state !== 'complete' && run.report.scope_history && run.report.scope_history.length > 0 &&
@@ -1595,9 +1678,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {run.state !== 'complete' && <ContextFollowupDetails report={run.report} runId={run.id} names={names} />}
               {run.state === 'paused' && run.error_code === 'paused_by_author' && <p className="notice" role="status">Analysis paused. Completed work is retained and can be resumed.</p>}
               {run.report.broader_mapping_hold && <BroaderMappingReview hold={run.report.broader_mapping_hold} state={run.state} />}
-              {run.error_code && run.error_code !== 'paused_by_author' && run.error_code !== 'broader_mapping_review_required' && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
+              {run.error_code && !['paused_by_author', 'broader_mapping_review_required', 'token_budget_review_required'].includes(run.error_code) && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
               {run.state === 'running' && run.report.pause_requested && <p className="muted" role="status">Pause requested. Current analysis work can finish before the analysis pauses.</p>}
-              <div className="authoring-actions">{run.state === 'paused' && <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
+              <div className="authoring-actions">{run.state === 'paused' && <button className="button secondary" disabled={busy || run.budget?.can_resume === false} onClick={() => void act(async () => {
                 await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'resume' }); await reloadRun(sessionId, runId)
               })}>Resume</button>}
               {['queued', 'running'].includes(run.state) && <button className="button secondary" disabled={busy || run.report.pause_requested} onClick={() => void act(async () => {
@@ -1615,7 +1698,6 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                     run.report.regions?.some(region => region.unresolved.length || region.limits.length)) &&
                   <p className="muted">Source extent reviewed; unresolved questions or source limitations remain.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
-                  {run.report.synthesis_transport && <p className="muted">{run.report.synthesis_transport === 'packed' ? 'Compact synthesis representation' : 'Compact response schema'} was used for the mapping stages.</p>}
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
                   {run.report.context_request_recovery_metrics && <p>Context request recovery · {run.report.context_request_recovery_metrics.context_requests_recovered || 0} repaired · {run.report.context_request_recovery_metrics.context_requests_unroutable || 0} held unresolved. See the interpretation limitations for the original questions.</p>}
