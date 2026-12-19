@@ -215,6 +215,9 @@ class AuthoringDecision(models.Model):
     decision = models.CharField(max_length=12)
     payload = models.JSONField()
     evidence = models.JSONField(default=list)
+    dependencies = models.JSONField(null=True)
+    explicit_dependencies = models.JSONField(null=True)
+    group = models.CharField(max_length=100, null=True)
     reason = models.CharField(max_length=100, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

@@ -1,5 +1,6 @@
 """Recoverable interpretation work with independently grounded region reads."""
 from datetime import timedelta
+from time import monotonic
 from uuid import uuid4
 
 from django.db import transaction
@@ -389,7 +390,19 @@ def process_run(run_id, generation):
                 instructions += " The previous attempt had invalid support: select reading handles supplied in the detailed readings and leave evidence_ids empty so CGS inherits their exact anchors."
         with transaction.atomic():
             lock_current(run_id, generation)
-        output, usage = provider.infer(token, run.model, instructions, data)
+        last_heartbeat = monotonic()
+
+        def heartbeat():
+            nonlocal last_heartbeat
+            if monotonic() - last_heartbeat < 45:
+                return
+            with transaction.atomic():
+                current = lock_current(run_id, generation)
+                current.lease_until = timezone.now() + timedelta(minutes=10)
+                current.save(update_fields=["lease_until"])
+            last_heartbeat = monotonic()
+
+        output, usage = provider.infer(token, run.model, instructions, data, heartbeat=heartbeat)
         final = region.stage in ("synthesize", "reconcile")
         if region.stage in READ_STAGES:
             result = grounded_region(region, output)

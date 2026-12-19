@@ -112,13 +112,14 @@ function Confirm-LocalBrowser {
     if ($LASTEXITCODE -or $fingerprint -notmatch '^[a-f0-9]{64}$') { throw 'Unable to attest the local installation.' }
     $download = Join-Path $private 'browser-index.html'
     function Test-BrowserIdentity {
-        $status = curl.exe --noproxy '*' --max-time 7 --silent --output $download --write-out '%{http_code}' $url
+        $status = curl.exe --noproxy '*' --max-time 20 --silent --output $download --write-out '%{http_code}' $url
         if ($LASTEXITCODE -ne 0 -or $status -ne '200') { return $false }
         if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected.Trim()) {
             throw 'The browser address serves a different application build.'
         }
-        $actual = curl.exe --noproxy '*' --max-time 7 --silent --fail "http://127.0.0.1:$Port/authoring/installation-check"
-        if ($LASTEXITCODE -or $actual -ne $fingerprint) { throw 'The browser address serves a different installation.' }
+        $actual = curl.exe --noproxy '*' --max-time 20 --silent --fail "http://127.0.0.1:$Port/authoring/installation-check"
+        if ($LASTEXITCODE) { return $false }
+        if ($actual -ne $fingerprint) { throw 'The browser address serves a different installation.' }
         return $true
     }
     if (Test-BrowserIdentity) {

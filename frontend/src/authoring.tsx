@@ -24,12 +24,15 @@ type Evidence = { source_id?: string; source_session_id?: string; source_label?:
 type Record = { id: string; kind: string; revision: number; payload: Content; evidence: Evidence[]; canonical_id: string | null; canonical_kind: string }
 type Proposal = {
   id: string; record_id: string; kind: string; operation: string; payload: Content; original: Content
-  decision: string; review_revision: number; group: string; dependencies: string[]; evidence: Evidence[]
+  decision: string; review_revision: number; group: string; dependencies: string[]; explicit_dependencies: string[]; evidence: Evidence[]
   before: Content | null
   routine_eligible: boolean
+  decision_history?: { revision: number; decision: string; reason: string; group: string | null; explicit_dependencies: string[] | null }[]
 }
+type ReviewStructure = { group: string; explicit_dependencies: string[] }
 type Run = {
   id: string; state: string; model: string; method: string; error_code: string; report: RecordReport
+  created_at: string; source_ids: string[]
   regions: { ordinal: number; source_id: string | null; stage: string; start: number; end: number; completed_at: string | null }[]
   proposals?: Proposal[]; usage: { input_tokens: number; output_tokens: number; total_tokens: number }
 }
@@ -236,13 +239,17 @@ function ManualRecord({ names, busy, create }: { names: Map<string, string>; bus
   </details>
 }
 
-function ProposalCard({ proposal, sources, names, decide, working }: {
-  proposal: Proposal; sources: Source[]; names: Map<string, string>; working: boolean
-  decide: (proposal: Proposal, decision: string, content?: Content) => Promise<boolean>
+function ProposalCard({ proposal, sources, names, candidateNames, decide, working }: {
+  proposal: Proposal; sources: Source[]; names: Map<string, string>; candidateNames: Map<string, string>; working: boolean
+  decide: (proposal: Proposal, decision: string, content?: Content, structure?: ReviewStructure) => Promise<boolean>
 }) {
   const [editing, setEditing] = useState(false)
   const [content, setContent] = useState(proposal.payload)
-  useEffect(() => { setContent(proposal.payload) }, [proposal.review_revision])
+  const [group, setGroup] = useState(proposal.group)
+  const [requires, setRequires] = useState(proposal.explicit_dependencies)
+  const [nextRequirement, setNextRequirement] = useState('')
+  function resetEdit() { setContent(proposal.payload); setGroup(proposal.group); setRequires(proposal.explicit_dependencies); setNextRequirement('') }
+  useEffect(resetEdit, [proposal.review_revision])
   const chosen = proposal.decision === 'saved'
   return <article className="authoring-proposal">
     <div className="authoring-heading"><div><span className="muted">{proposal.kind.replaceAll('_', ' ')} · {proposal.operation}</span>
@@ -263,16 +270,24 @@ function ProposalCard({ proposal, sources, names, decide, working }: {
       {proposal.group && <>Joint group {proposal.group}. </>}{proposal.dependencies.length > 0 && <>Requires {proposal.dependencies.map(id => names.get(id) || id).join(', ')}.</>}</p>}
     <EvidenceList evidence={proposal.evidence} sources={sources} />
     {JSON.stringify(proposal.original) !== JSON.stringify(proposal.payload) && <details><summary>Original proposal</summary><p>{proposal.original.title}</p><p>{proposal.original.description}</p></details>}
+    {!!proposal.decision_history?.length && <details><summary>Review history</summary><ul>{proposal.decision_history.map(d => <li key={d.revision}>Revision {d.revision} · {d.decision} · {d.reason.replaceAll('_', ' ')}
+      {d.group && ' · Joint group ' + d.group}{!!d.explicit_dependencies?.length && ' · Prerequisites ' + d.explicit_dependencies.map(id => names.get(id) || id).join(', ')}</li>)}</ul></details>}
     {editing && <><ContentFields value={content} setValue={setContent} names={names} />
+      <label className="field">Joint review group (leave blank for separate review)<input value={group} maxLength={100} onChange={e => setGroup(e.target.value)} /></label>
+      <h4>Explicit prerequisites</h4><p className="muted">Required linked identities are also checked automatically from the links above.</p>
+      {requires.map(id => <div className="authoring-actions" key={id}><span>{names.get(id) || id}</span><button className="button secondary" onClick={() => setRequires(old => old.filter(v => v !== id))}>Remove prerequisite</button></div>)}
+      <div className="authoring-actions"><label className="field">Add prerequisite<select value={nextRequirement} onChange={e => setNextRequirement(e.target.value)}><option value="">Choose a proposal</option>
+        {[...candidateNames].filter(([id]) => id !== proposal.record_id && !requires.includes(id)).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
+        <button className="button secondary" disabled={!nextRequirement} onClick={() => { setRequires(old => [...old, nextRequirement]); setNextRequirement('') }}>Add prerequisite</button></div>
       <button className="button primary" disabled={working} onClick={() => void decide(proposal, 'pending', {
         ...content, qualifiers: content.qualifiers.filter(Boolean), classifications: content.classifications.filter(Boolean), alternatives: content.alternatives.filter(Boolean),
-      }).then(saved => { if (saved) setEditing(false) })}>Apply correction for review</button></>}
+      }, { group, explicit_dependencies: requires }).then(saved => { if (saved) setEditing(false) })}>Apply correction for review</button></>}
     {!chosen && <div className="authoring-actions">
       <button className="button primary" disabled={working || editing} onClick={() => void decide(proposal, 'accept')}>Accept</button>
       <button className="button secondary" disabled={working || editing} onClick={() => void decide(proposal, 'open')}>Keep open</button>
       <button className="button secondary" disabled={working || editing} onClick={() => void decide(proposal, 'defer')}>Defer</button>
       <button className="button secondary" disabled={working || editing} onClick={() => void decide(proposal, 'reject')}>Reject</button>
-      <button className="button secondary" disabled={working} onClick={() => { setContent(proposal.payload); setEditing(!editing) }}>{editing ? 'Cancel edit' : 'Edit proposal'}</button>
+      <button className="button secondary" disabled={working} onClick={() => { resetEdit(); setEditing(!editing) }}>{editing ? 'Cancel edit' : 'Edit proposal'}</button>
     </div>}
   </article>
 }
@@ -522,6 +537,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const names = new Map([...(detail?.records || []).map(r => [r.id, r.payload.title] as const),
     ...(tab === 'review' ? run?.proposals || [] : []).map(p => [p.record_id, p.payload.title] as const)])
   const proposals = run?.proposals || []
+  const candidateNames = new Map(proposals.map(row => [row.record_id, row.payload.title]))
   const accepted = proposals.filter(p => ['accept', 'open'].includes(p.decision))
   const routine = proposals.filter(p => p.routine_eligible)
   const selected = accepted.filter(p => !excluded.includes(p.id))
@@ -530,10 +546,10 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     ...payload.links.map(link => [link.relation, names.get(link.target) || link.target, link.role, link.qualifier].join(' ')),
     ...(payload.attributes || []).map(attribute => [attribute.field, attribute.value, attribute.unit, attribute.holder, attribute.qualifier].join(' '))]
     .join(' ').toLowerCase().includes(filter.trim().toLowerCase())
-  async function decide(proposal: Proposal, decision: string, payload?: Content) {
+  async function decide(proposal: Proposal, decision: string, payload?: Content, structure?: ReviewStructure) {
     return act(async () => {
       await post('/sessions/' + sessionId + '/runs/' + runId + '/proposals/' + proposal.id, account,
-        { expected_revision: proposal.review_revision, decision, ...(payload ? { payload } : {}) })
+        { expected_revision: proposal.review_revision, decision, ...(payload ? { payload } : {}), ...structure })
       await reloadRun(sessionId, runId)
     })
   }
@@ -623,7 +639,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
           </section>}
           {tab === 'review' && <section className="authoring-panel">
             <label className="field">Analysis<select value={runId} onChange={e => setRunId(e.target.value)}><option value="">Choose analysis</option>
-              {detail.runs.map(r => <option key={r.id} value={r.id}>{r.model} · {r.method} · {r.id === run?.id ? run.state : r.state}</option>)}</select></label>
+              {detail.runs.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.model} · {r.method} · {r.id === run?.id ? run.state : r.state} · {r.source_ids.map(id => detail.sources.find(source => source.id === id)?.label || 'source').join(', ')}</option>)}</select></label>
             {run && <><div className="authoring-heading"><strong role="status">{run.state} · {run.regions.filter(r => r.completed_at).length}/{run.regions.length} regions</strong>
               <span className="muted">{run.usage.total_tokens.toLocaleString()} recorded tokens</span></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
@@ -662,7 +678,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 {proposals.filter(matches).map(p => <div key={p.id}>{accepted.some(a => a.id === p.id) &&
                   <label className="authoring-check"><input type="checkbox" checked={!excluded.includes(p.id)} onChange={e =>
                     setExcluded(old => e.target.checked ? old.filter(id => id !== p.id) : [...old, p.id])} />Include {p.payload.title} in this save</label>}
-                  <ProposalCard proposal={p} sources={detail.sources} names={names} decide={decide} working={busy} /></div>)}
+                  <ProposalCard proposal={p} sources={detail.sources} names={names} candidateNames={candidateNames} decide={decide} working={busy} /></div>)}
               </>}
             </>}
           </section>}

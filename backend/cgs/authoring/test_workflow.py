@@ -50,7 +50,7 @@ class AuthoringWorkflowTests(TestCase):
         return response.data["run_id"]
 
     @staticmethod
-    def synthetic_model(token, model, instructions, data):
+    def synthetic_model(token, model, instructions, data, *, heartbeat=None):
         data = json.loads(data)
         if "original" in data:
             response = {"readings": [
@@ -100,6 +100,7 @@ class AuthoringWorkflowTests(TestCase):
         scene = run.proposals.get(kind="scene")
         self.assertFalse(AuthoringRecord.objects.exists())
         self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world_id).exists())
+
         event_choice = self.approve(session, run, event)
         response = self.post(f"/sessions/{session}/runs/{run.id}/save", {"selection": [event_choice]})
         self.assertEqual(response.status_code, 409, response.data)
@@ -131,6 +132,37 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world_id).exists())
 
+    def test_author_can_revise_explicit_requirements_and_split_group_without_losing_links(self):
+        session, source = self.session(self.world_id)
+        run = self.complete(self.start(session, source))
+        event = run.proposals.get(kind="event")
+        scene = run.proposals.get(kind="scene")
+        # A model can propose an unnecessary reciprocal requirement in addition
+        # to the legitimate scene-to-event depiction and joint group.
+        event.explicit_dependencies = [str(scene.record_id)]
+        event.dependencies = [str(scene.record_id)]
+        event.save(update_fields=["explicit_dependencies", "dependencies"])
+        self.approve(session, run, scene)
+        self.approve(session, run, event)
+        response = self.post(f"/sessions/{session}/runs/{run.id}/proposals/{event.id}",
+                             {"decision": "pending", "expected_revision": event.review_revision,
+                              "group": "", "explicit_dependencies": []})
+        self.assertEqual(response.status_code, 200, response.data)
+        event.refresh_from_db()
+        scene.refresh_from_db()
+        self.assertEqual(event.dependencies, [])
+        self.assertEqual(event.group, "")
+        self.assertEqual(scene.decision, "pending")
+        self.assertEqual(scene.dependencies, [str(event.record_id)])
+        self.assertEqual(event.decisions.first().explicit_dependencies, [str(scene.record_id)])
+        self.assertEqual(event.decisions.last().explicit_dependencies, [])
+        self.assertEqual(event.decisions.first().group, "visit")
+        self.assertEqual(event.decisions.last().group, "")
+        choice = self.approve(session, run, event)
+        response = self.post(f"/sessions/{session}/runs/{run.id}/save", {"selection": [choice]})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(AuthoringRecord.objects.count(), 1)
+
     def test_other_account_and_stale_grant(self):
         session, source = self.session(self.world_id)
         run_id = self.start(session, source)
@@ -144,6 +176,26 @@ class AuthoringWorkflowTests(TestCase):
             process_run(*claim_run())
             inference.assert_not_called()
         self.assertEqual(AuthoringRun.objects.get(pk=run_id).state, "superseded")
+
+    def test_active_provider_stream_renews_only_its_current_lease(self):
+        session, source = self.session(self.world_id)
+        run_id = self.start(session, source)
+        claim = claim_run()
+        initial = AuthoringRun.objects.get(pk=run_id).lease_until
+
+        def model(token, name, instructions, data, *, heartbeat):
+            heartbeat()
+            self.assertGreater(AuthoringRun.objects.get(pk=run_id).lease_until, initial)
+            return self.synthetic_model(token, name, instructions, data)
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model), \
+                patch("cgs.authoring.analysis.monotonic", side_effect=[0, 60, 61]):
+            process_run(*claim)
+        run = AuthoringRun.objects.get(pk=run_id)
+        self.assertEqual(run.state, "queued")
+        self.assertIsNone(run.lease_until)
+        self.assertTrue(run.regions.filter(stage="extract", completed_at__isnull=False).exists())
 
     def test_source_and_run_retry_after_inbox_assignment(self):
         session, _ = self.session()
@@ -167,7 +219,7 @@ class AuthoringWorkflowTests(TestCase):
         run_id = self.start(session, source)
         challenged = False
 
-        def model(token, name, instructions, data):
+        def model(token, name, instructions, data, *, heartbeat=None):
             nonlocal challenged
             response, usage = self.synthetic_model(token, name, instructions, data)
             submitted = json.loads(data)
@@ -197,7 +249,7 @@ class AuthoringWorkflowTests(TestCase):
         session, source = self.session(self.world_id)
         run_id = self.start(session, source)
 
-        def model(token, name, instructions, data):
+        def model(token, name, instructions, data, *, heartbeat=None):
             response, usage = self.synthetic_model(token, name, instructions, data)
             submitted = json.loads(data)
             if "readings" in submitted:
@@ -258,7 +310,7 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(source.status_code, 201, source.data)
         run_id = self.start(session, source.data["id"])
 
-        def model(token, name, instructions, data):
+        def model(token, name, instructions, data, *, heartbeat=None):
             submitted = json.loads(data)
             if "original" in submitted:
                 readings = [{"key": match[0], **content(match[0], kind="event"), "description": match[0],

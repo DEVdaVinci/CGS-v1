@@ -21,15 +21,18 @@ body { margin: 0; }
 .authoring h2, .authoring h3 { margin-block: .25rem; }
 .authoring p { line-height: 1.5; overflow-wrap: anywhere; }
 .authoring-layout { display: grid; grid-template-columns: minmax(200px, 270px) minmax(0, 1fr); gap: 1rem; align-items: start; }
-.authoring-main, .authoring-fields { display: grid; gap: 1rem; min-width: 0; }
-.authoring-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: clamp(1rem, 2vw, 1.45rem); display: grid; gap: 1rem; min-width: 0; }
+.authoring-main, .authoring-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0; }
+.authoring-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: clamp(1rem, 2vw, 1.45rem); display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0; }
 .authoring-heading, .authoring-row { display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; }
 .authoring-row { border-top: 1px solid var(--line); padding-top: .85rem; }
 .authoring-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-.authoring-session-list { display: grid; gap: .5rem; list-style: none; padding: 0; margin: .4rem 0 0; }
-.authoring-session-list button { display: block; text-align: left; width: 100%; overflow-wrap: anywhere; }
+.authoring-session-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; list-style: none; padding: 0; margin: .4rem 0 0; }
+.authoring-session-list li { min-width: 0; }
+.authoring-session-list button { display: block; text-align: left; width: 100%; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .authoring-session-list small { display: block; font-weight: 400; margin-top: .25rem; }
-.authoring textarea, .authoring select { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: .6rem; width: 100%; }
+.authoring .field { min-width: 0; }
+.authoring .field input { max-width: 100%; }
+.authoring textarea, .authoring select { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: .6rem; width: 100%; min-width: 0; max-width: 100%; }
 .authoring textarea { resize: vertical; }
 .authoring-check { display: flex; gap: .5rem; align-items: start; line-height: 1.45; }
 .authoring-check input { flex: none; margin-top: .2rem; }

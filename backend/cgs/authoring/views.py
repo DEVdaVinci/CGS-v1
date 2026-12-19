@@ -142,7 +142,7 @@ class RunView(CgsView):
 
 class ProposalView(CgsView):
     def post(self, request, session_id, run_id, proposal_id):
-        data = require_object(request.data, {"decision", "payload", "expected_revision"})
+        data = require_object(request.data, {"decision", "payload", "expected_revision", "explicit_dependencies", "group"})
         return Response(review(request.user, session_id, run_id, proposal_id, data))
 
 

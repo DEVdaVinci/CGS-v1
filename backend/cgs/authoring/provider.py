@@ -266,8 +266,10 @@ def events(response):
             lines.append(line[5:].strip())
 
 
-def completed_output(response):
+def completed_output(response, heartbeat=None):
     for event in events(response):
+        if heartbeat:
+            heartbeat()
         if not isinstance(event, dict):
             raise ProviderError("invalid_provider_stream")
         event_type = event.get("type")
@@ -299,13 +301,13 @@ def completed_output(response):
     raise ProviderError("interrupted_provider_stream")
 
 
-def infer(token, model, instructions, input_text):
+def infer(token, model, instructions, input_text, *, heartbeat=None):
     payload = {"model": model, "input": [
         {"role": "developer", "content": instructions},
         {"role": "user", "content": input_text},
     ], "store": False, "stream": True}
     try:
         with open_request(RESOURCE + "/responses", payload=payload, token=token, timeout=120) as response:
-            return completed_output(response)
+            return completed_output(response, heartbeat=heartbeat)
     except (OSError, TimeoutError):
         raise ProviderError("interrupted_provider_stream") from None

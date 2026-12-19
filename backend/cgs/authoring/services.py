@@ -91,12 +91,13 @@ def proposal_public(proposal):
             "operation": proposal.operation, "payload": proposal.payload, "original": proposal.original,
             "before": proposal.before,
             "canonical_id": str(proposal.canonical_id) if proposal.canonical_id else None,
-            "evidence": proposal.evidence, "dependencies": proposal.dependencies, "group": proposal.group,
+            "evidence": proposal.evidence, "dependencies": proposal.dependencies, "explicit_dependencies": proposal.explicit_dependencies, "group": proposal.group,
             "decision": proposal.decision, "review_revision": proposal.review_revision,
             "routine_eligible": routine_eligible(proposal),
             "expected_revision": proposal.expected_revision,
             "decision_history": [{"revision": d.revision, "decision": d.decision, "reason": d.reason,
-                                  "created_at": d.created_at} for d in proposal.decisions.all()]}
+                                  "dependencies": d.dependencies, "explicit_dependencies": d.explicit_dependencies,
+                                  "group": d.group, "created_at": d.created_at} for d in proposal.decisions.all()]}
 
 
 def run_public(run, include_proposals=False):
@@ -104,6 +105,7 @@ def run_public(run, include_proposals=False):
     usage = {key: sum(r["usage"].get(key, 0) for r in regions) for key in ("input_tokens", "output_tokens", "total_tokens")}
     result = {"id": str(run.id), "state": run.state, "model": run.model, "method": run.method,
               "error_code": run.error_code, "report": run.report, "usage": usage,
+              "source_ids": run.source_ids,
               "source_revision": run.source_revision, "workspace_revision": run.workspace_revision,
               "review_workspace_revision": run.review_workspace_revision,
               "wiki_revision": run.wiki_revision, "regions": regions, "created_at": run.created_at}
@@ -393,32 +395,45 @@ def review(owner, session_id, run_id, proposal_id, data):
             validate_content(payload)
         except ContractError:
             raise invalid("Check the proposed fields.") from None
+        old_group = proposal.group
+        group = text_value(data["group"], 100, empty=True).strip() if "group" in data else old_group
+        explicit = data.get("explicit_dependencies", proposal.explicit_dependencies)
+        if not isinstance(explicit, list) or len(explicit) > 100:
+            raise invalid("Choose valid explicit prerequisites.")
+        explicit = sorted({str(uuid_value(value)) for value in explicit})
+        structure_changed = group != old_group or explicit != sorted(proposal.explicit_dependencies)
         # A custom answer is author evidence. Preserve the model's original.
-        edited = payload != proposal.payload
+        edited = payload != proposal.payload or structure_changed
         if edited and decision != "pending":
             raise invalid("Review your revised proposal before deciding.")
         if decision == "open":
             payload = {**payload, "commitment": "open"}
-        changed = payload != proposal.payload
+        changed = payload != proposal.payload or structure_changed
+        if proposal.review_revision == 0 and not proposal.decisions.exists():
+            record_decision(proposal, "initial_proposal")
         if changed:
             existing = {str(r.pk) for r in session.workspace.records.filter(active=True)}
             possible = {str(r) for r in run.proposals.values_list("record_id", flat=True)}
             references = {link["target"] for link in payload["links"]}
             if references - (existing | possible):
                 raise invalid("Choose valid linked project records.")
-            dependencies = set(proposal.explicit_dependencies) | (references & possible)
+            if set(explicit) - (possible - {str(proposal.record_id)}):
+                raise invalid("Choose explicit prerequisites from other proposals in this analysis.")
+            dependencies = set(explicit) | (references & possible)
             dependencies.discard(str(proposal.record_id))
             proposal.dependencies = sorted(dependencies)
+            proposal.explicit_dependencies = explicit
+            proposal.group = group
         proposal.payload = payload
         proposal.decision = decision
         proposal.review_revision += 1
         if changed:
-            proposal.evidence = [*proposal.evidence, {"relation": "author_revision", "author_id": str(owner.pk),
+            proposal.evidence = [*proposal.evidence, {"relation": "author_review_structure" if structure_changed else "author_revision", "author_id": str(owner.pk),
                                                     "review_revision": proposal.review_revision}]
         proposal.save()
         record_decision(proposal, "author_review")
         if changed:
-            invalidate_dependents(run, {str(proposal.record_id)}, {proposal.group} if proposal.group else set(), {proposal.id})
+            invalidate_dependents(run, {str(proposal.record_id)}, {old_group, proposal.group} - {""}, {proposal.id})
         return proposal_public(proposal)
 
 
@@ -432,7 +447,7 @@ def routine_eligible(proposal):
             len({a["field"].casefold() for a in attributes}) == len(attributes) and
             proposal.kind not in {"question", "alternative", "note", "claim", "relationship", "belief",
                                   "motive", "state", "rule"} and
-            not any(e.get("relation") in ("opposes", "supersedes", "changed_prerequisite") for e in proposal.evidence))
+            not any(e.get("relation") in ("opposes", "supersedes", "changed_prerequisite", "author_revision", "author_review_structure") for e in proposal.evidence))
 
 
 def bulk_review(owner, session_id, run_id, selection):
@@ -456,6 +471,8 @@ def bulk_review(owner, session_id, run_id, selection):
         if len(chosen) != len(revisions) or any(not routine_eligible(p) or p.review_revision != revisions[p.id] for p in chosen):
             raise conflict("A selected proposal requires individual review or has changed.")
         for proposal in chosen:
+            if proposal.review_revision == 0 and not proposal.decisions.exists():
+                record_decision(proposal, "initial_proposal")
             proposal.decision = "accept"
             proposal.review_revision += 1
             proposal.save(update_fields=["decision", "review_revision"])
@@ -466,7 +483,8 @@ def bulk_review(owner, session_id, run_id, selection):
 def record_decision(proposal, reason):
     AuthoringDecision.objects.create(proposal=proposal, revision=proposal.review_revision,
                                      decision=proposal.decision, payload=proposal.payload,
-                                     evidence=proposal.evidence, reason=reason)
+                                     evidence=proposal.evidence, dependencies=proposal.dependencies,
+                                     explicit_dependencies=proposal.explicit_dependencies, group=proposal.group, reason=reason)
 
 
 def invalidate_dependents(run, targets, groups, excluded_ids):
