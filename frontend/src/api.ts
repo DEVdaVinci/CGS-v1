@@ -7,14 +7,38 @@ export type SignedInSession = {
 
 export type Session = SignedInSession | { authenticated: false; csrf_token: string }
 
+let requestSession: { accountId: string | null } = { accountId: null }
+
+export function bindRequestSession(session: Session | null) {
+  const accountId = session?.authenticated ? session.account_id : null
+  if (accountId !== requestSession.accountId) requestSession = { accountId }
+}
+
 export type World = {
   id: string
   name: string
+  title_revision: number
   role: 'owner' | 'editor' | 'reader' | 'player'
   capabilities: string[]
+  title_collision?: boolean
 }
 
 export type WorldPage = { items: World[]; next_cursor: string | null }
+
+const blankWorldNameBases = new Set('\u115f\u1160\u2800\u3164\uffa0')
+
+export function normalizedSearch(value: string) {
+  return value.normalize('NFC').replace(/[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/gu, ' ')
+    .replace(/^ | $/g, '')
+}
+
+export function worldNameHasVisibleBase(name: string) {
+  return Array.from(name).some(character => !blankWorldNameBases.has(character) && /[\p{L}\p{N}\p{P}\p{S}]/u.test(character))
+}
+
+export function worldDisplayName(name: string, id: string) {
+  return worldNameHasVisibleBase(name) ? name : 'Unnamed world · ' + id.slice(0, 8)
+}
 
 type CreatedWorld = {
   world: World
@@ -27,7 +51,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    readonly fieldErrors: { code: string; message: string; pointer?: string }[] = [],
+    readonly fieldErrors: { code: string; message: string; pointer?: string;
+      related_record?: { kind: 'history_boundary'; id: string; entry_id: string } }[] = [],
     readonly conflictRevision?: number,
   ) {
     super(code)
@@ -37,12 +62,18 @@ export class ApiError extends Error {
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'application/json')
+  const scope = /^\/worlds(?:\/|\?|$)/.test(path) ? requestSession : null
+  if (scope) {
+    if (!scope.accountId) throw new ApiError(401, 'SIGN_IN_REQUIRED')
+    headers.set('X-CGS-Account', scope.accountId)
+  }
   const response = await fetch('/api/v1' + path, {
     ...options,
     credentials: 'same-origin',
     headers,
   })
 
+  if (scope && scope !== requestSession) throw new ApiError(409, 'SESSION_REQUEST_SUPERSEDED')
   if (!response.ok) {
     const body = await response.json().catch(() => null) as {
       code?: string
@@ -53,7 +84,9 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   }
 
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  const result = await response.json() as T
+  if (scope && scope !== requestSession) throw new ApiError(409, 'SESSION_REQUEST_SUPERSEDED')
+  return result
 }
 
 export function getSession(signal?: AbortSignal) {
@@ -96,6 +129,16 @@ export function createWorld(name: string, key: string, token: string) {
       'Idempotency-Key': key,
     },
     body: JSON.stringify({ name }),
+  })
+}
+
+export type PendingWorldRename = { name: string; expected_title_revision: number; key: string }
+
+export function renameWorld(worldId: string, attempt: PendingWorldRename, token: string) {
+  return request<{ world: World; receipt_id: string; saved_title_revision: number }>('/worlds/' + encodeURIComponent(worldId), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token, 'Idempotency-Key': attempt.key },
+    body: JSON.stringify({ name: attempt.name, expected_title_revision: attempt.expected_title_revision }),
   })
 }
 

@@ -1,0 +1,518 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cgs:retention-repair:v2",
+  "$comment": "Version 2 adds explicit original-record rating correction. Existing record dates, occurrences and boundary evidence retain their meanings; v1 reviewed-interval edits remain unchanged.",
+  "$ref": "#/$defs/RetentionRepairTreeV2",
+  "$defs": {
+    "SourceEventScope": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "kind": {
+          "const": "event"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "date_precision": {
+          "enum": [
+            "exact",
+            "bounded",
+            "unknown"
+          ]
+        },
+        "tick": {
+          "anyOf": [
+            {
+              "$ref": "integration-v1.schema.json#/$defs/Tick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_tick": {
+          "anyOf": [
+            {
+              "$ref": "integration-v1.schema.json#/$defs/Tick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_tick": {
+          "anyOf": [
+            {
+              "$ref": "integration-v1.schema.json#/$defs/Tick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "date_precision",
+        "tick",
+        "start_tick",
+        "end_tick"
+      ],
+      "additionalProperties": false
+    },
+    "SourceBoundaryScope": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "event": {
+          "$ref": "#/$defs/SourceEventScope"
+        },
+        "source_id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "basis": {
+          "const": "world_authored_canon"
+        },
+        "source_edit": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "supersedes_id": {
+          "anyOf": [
+            {
+              "$ref": "integration-v1.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "event",
+        "source_id",
+        "basis",
+        "source_edit",
+        "active",
+        "supersedes_id"
+      ],
+      "additionalProperties": false
+    },
+    "SourceAppliedEndScope": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "applied_event": {
+          "$ref": "#/$defs/SourceEventScope"
+        },
+        "next_producer_id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "boundary_event": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceEventScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_edit": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "profile": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "capture_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "id",
+        "applied_event",
+        "next_producer_id",
+        "boundary_event",
+        "source_edit",
+        "profile",
+        "capture_digest"
+      ],
+      "additionalProperties": false
+    },
+    "SourceRecordScope": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "source_record"
+        },
+        "record": {
+          "$ref": "integration-v1.schema.json#/$defs/Ref"
+        },
+        "value": {
+          "type": "string"
+        },
+        "from_tick": {
+          "anyOf": [
+            {
+              "$ref": "integration-v1.schema.json#/$defs/Tick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "until_tick": {
+          "anyOf": [
+            {
+              "$ref": "integration-v1.schema.json#/$defs/Tick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opened_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceEventScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closed_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceEventScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "canonical_anchor": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "source_id": {
+                  "$ref": "integration-v1.schema.json#/$defs/Id"
+                },
+                "basis": {
+                  "const": "world_authored_canon"
+                },
+                "persistence": {
+                  "const": "standing"
+                },
+                "source_edit": {
+                  "$ref": "integration-v1.schema.json#/$defs/Tick"
+                }
+              },
+              "required": [
+                "source_id",
+                "basis",
+                "persistence",
+                "source_edit"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "boundaries": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/SourceBoundaryScope"
+          }
+        },
+        "applied_end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceAppliedEndScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "record",
+        "value",
+        "from_tick",
+        "until_tick",
+        "opened_by",
+        "closed_by",
+        "canonical_anchor",
+        "boundaries",
+        "applied_end"
+      ],
+      "additionalProperties": false
+    },
+    "SourceRatingCorrection": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "$ref": "integration-v1.schema.json#/$defs/Ref"
+        },
+        "field": {
+          "const": "actual_rating"
+        },
+        "qualifier": {
+          "$ref": "integration-v1.schema.json#/$defs/Ref"
+        },
+        "action": {
+          "const": "correct_source"
+        },
+        "value": {
+          "$ref": "integration-v1.schema.json#/$defs/Value"
+        },
+        "effective": {
+          "$ref": "#/$defs/SourceRecordScope"
+        }
+      },
+      "required": [
+        "subject",
+        "field",
+        "qualifier",
+        "action",
+        "value",
+        "effective"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionRepairEditV2": {
+      "anyOf": [
+        {
+          "$ref": "integration-v1.schema.json#/$defs/Edit"
+        },
+        {
+          "$ref": "#/$defs/SourceRatingCorrection"
+        }
+      ]
+    },
+    "RetentionRepairOptionV2": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "integration-v1.schema.json#/$defs/Id"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "requirements": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "retention-repair-v1.schema.json#/$defs/RetentionConstraint"
+          }
+        },
+        "edits": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/RetentionRepairEditV2"
+          }
+        },
+        "fixed_issue_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "downstream_issue_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "cost": {
+          "$ref": "retention-repair-v1.schema.json#/$defs/RetentionCost"
+        },
+        "unexamined": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "requirements",
+        "edits",
+        "fixed_issue_ids",
+        "downstream_issue_ids",
+        "cost",
+        "unexamined"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionRepairTreeV2": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "retention_repair_tree"
+        },
+        "version": {
+          "const": 2
+        },
+        "base_evaluation": {
+          "$ref": "integration-v1.schema.json#/$defs/Id",
+          "description": "The exact saved continuing-eligibility assessment; this is not an acquisition evaluation."
+        },
+        "base_edit": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "root_issue_ids": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Id"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "retention-repair-v1.schema.json#/$defs/RetentionIssue"
+          }
+        },
+        "options": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/RetentionRepairOptionV2"
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 512,
+          "items": {
+            "$ref": "integration-v1.schema.json#/$defs/Reason"
+          }
+        },
+        "interval": {
+          "$ref": "integration-v1.schema.json#/$defs/Time"
+        },
+        "goal": {
+          "enum": [
+            "continuing_eligibility",
+            "access_dependents"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "base_evaluation",
+        "base_edit",
+        "root_issue_ids",
+        "issues",
+        "options",
+        "reasons",
+        "interval",
+        "goal"
+      ],
+      "additionalProperties": false
+    },
+    "RetentionRepairSaveV2": {
+      "type": "object",
+      "properties": {
+        "expected_edit": {
+          "$ref": "integration-v1.schema.json#/$defs/Tick"
+        },
+        "command": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "apply_retention_repair"
+            },
+            "version": {
+              "const": 2
+            },
+            "base_evaluation": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "source": {
+              "$ref": "integration-v1.schema.json#/$defs/Ref"
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/RetentionRepairEditV2"
+              },
+              "minItems": 1,
+              "maxItems": 512
+            },
+            "policy": {
+              "enum": [
+                "strict",
+                "flag"
+              ]
+            },
+            "branch": {
+              "$ref": "integration-v1.schema.json#/$defs/Id"
+            },
+            "goal": {
+              "enum": [
+                "continuing_eligibility",
+                "access_dependents"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "version",
+            "base_evaluation",
+            "edits",
+            "policy"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "expected_edit",
+        "command"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

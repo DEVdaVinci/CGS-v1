@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { type Audience, type Draft, type DraftSource, type Edit, type Rule, type RuleTemplate, type WorkspaceRecovery } from './draft-api'
+import { DraftRecordRestore } from './draft-record-restore'
 import { Choices, NumberField, Pick, RecordRows, ScenarioIssues, audienceChoices, centimeters, entryChoices, factChoices, ruleChoices, ruleLabel, textValue, values } from './scenario-fields'
 
 function ruleFromForm(id: string, template: RuleTemplate, data: FormData): Rule {
@@ -120,40 +121,45 @@ function describeRule(rule: Rule) {
 export function DraftRules({ draft, recovery, editable, disabled, onBusy, onSave }: {
   draft: Draft; editable: boolean; disabled: boolean; onBusy: (busy: boolean) => void
   recovery?: WorkspaceRecovery
-  onSave: (edits: Edit[], baseline: DraftSource) => void
+  onSave: (edits: Edit[], base: Draft) => void
 }) {
-  const [panel, setPanel] = useState<{ id?: string; prefill?: Rule; base: DraftSource } | null>(() => {
+  const [panel, setPanel] = useState<{ id?: string; prefill?: Rule; base: Draft } | null>(() => {
     const edit = recovery?.edits[0]
-    if (!recovery || !edit || edit.op === 'remove') return null
+    if (!recovery || !edit || (edit.op !== 'add' && edit.op !== 'set')) return null
     const id = edit.pointer.split('/').at(-1)!
     return { id: edit.op === 'set' ? id : undefined, prefill: recovery.source.rules[id], base: recovery.base }
   })
-  const busy = panel !== null
+  const [restoring, setRestoring] = useState(false)
+  const busy = panel !== null || restoring
   useEffect(() => { onBusy(busy) }, [busy, onBusy])
   const rules = draft.source.rules
   const options = ruleChoices(rules)
-  const canOpen = !disabled && !panel
+  const canOpen = !disabled && !busy
   return (
     <div className="scenario-columns">
       <section className="draft-sheet" aria-label="Action rules">
         <div className="draft-entry-heading">
           <h2>Rules</h2>
-          {editable && <button className="button secondary" type="button" disabled={!canOpen} onClick={() => setPanel({ base: draft.source })}>Add rule</button>}
+          {editable && <button className="button secondary" type="button" disabled={!canOpen} onClick={() => setPanel({ base: draft })}>Add rule</button>}
         </div>
         {options.length ? <RecordRows disabled={!canOpen} rows={options.map(({ value, label }) => ({
           id: value, label, detail: ruleLabel[rules[value].template] + ' · ' + describeRule(rules[value]),
-        }))} onEdit={editable ? (id) => setPanel({ id, base: draft.source }) : undefined} onRemove={editable ? (id) => {
-          if (window.confirm('Remove this rule from the draft?')) onSave([{ op: 'remove', pointer: '/rules/' + id }], draft.source)
+        }))} onEdit={editable ? (id) => setPanel({ id, base: draft }) : undefined} onRemove={editable ? (id) => {
+          if (window.confirm('Remove this rule from the draft?')) onSave([{ op: 'remove', pointer: '/rules/' + id }], draft)
         } : undefined} /> : <p className="muted">No rules yet.</p>}
         <ScenarioIssues problems={draft.problems} prefix="/rules" />
+        {editable && draft.revision > 0 && !restoring && <button className="button secondary" type="button"
+          disabled={!canOpen} onClick={() => setRestoring(true)}>Restore removed facts or rules</button>}
       </section>
       {panel && (
         <section className="draft-sheet" aria-label="Rule details">
           <h2>{panel.id ? 'Edit rule' : 'New rule'}</h2>
-          <RuleForm key={panel.id ?? 'new'} record={panel.prefill ?? (panel.id ? panel.base.rules[panel.id] : undefined)} source={draft.source} disabled={disabled || !editable}
+          <RuleForm key={panel.id ?? 'new'} record={panel.prefill ?? (panel.id ? panel.base.source.rules[panel.id] : undefined)} source={panel.base.source} disabled={disabled || !editable}
             onCancel={() => setPanel(null)} onSave={(rule) => onSave([{ op: panel.id ? 'set' : 'add', pointer: '/rules/' + rule.id, value: rule }], panel.base)} />
         </section>
       )}
+      {restoring && <DraftRecordRestore draft={draft} disabled={disabled || !editable}
+        onCancel={() => setRestoring(false)} onSave={onSave} />}
     </div>
   )
 }

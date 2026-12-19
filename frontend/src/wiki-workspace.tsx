@@ -1,5 +1,6 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { HomeMasthead, WorkspaceLink } from './home-masthead'
+import { normalizedSearch, worldDisplayName, worldNameHasVisibleBase } from './api'
 import {
   isWikiActor, mapImageUrl, searchWiki, wikiHref, type WikiEntry, type WikiEntryTemplate, type WikiLocation, type WikiSection, type WikiWorldHome,
 } from './wiki-api'
@@ -37,7 +38,7 @@ const navigation: { title: string; destinations: Destination[] }[] = [
       chooser: {
         label: 'New definition', types: ['class', 'role', 'status_def', 'ability', 'resource', 'resource_mv', 'body_part', 'body_fn', 'trait',
           'goal', 'milestone', 'requirement', 'method', 'method_step', 'value_def', 'preference', 'motivation',
-          'behavior', 'process', 'skill', 'context', 'relation_def', 'relation', 'rel_term', 'era'],
+          'behavior', 'process', 'skill', 'context', 'relation_def', 'relation', 'rel_term', 'era', 'property', 'stimulus', 'response'],
       },
     },
     { key: 'sources', label: 'Sources', create: [{ type: 'source', label: 'New source' }] },
@@ -48,7 +49,26 @@ const navigation: { title: string; destinations: Destination[] }[] = [
 ]
 export const sections = navigation.flatMap(({ destinations }) => destinations)
 
+export const wikiHomeCreate = [
+  { key: 'character', label: 'New character', section: 'characters', edit: { kind: 'create', fixedTemplate: 'person' } },
+  { key: 'place', label: 'New place', section: 'places', edit: { kind: 'create', fixedTemplate: 'place' } },
+  { key: 'item', label: 'New item', section: 'items', edit: { kind: 'create', fixedTemplate: 'item' } },
+  { key: 'vehicle', label: 'New vehicle', section: 'vehicles', edit: { kind: 'create', fixedTemplate: 'vehicle' } },
+  { key: 'map', label: 'New map', section: 'maps', edit: { kind: 'map-image' } },
+  { key: 'event', label: 'New event', section: 'timeline', edit: { kind: 'new-event' } },
+  { key: 'entry', label: 'More entry types', section: 'all', edit: { kind: 'create' } },
+] as const
+
+const worldToolDetails: Partial<Record<WikiSection, string>> = {
+  maps: 'Image maps and linked pins',
+  timeline: 'Nested events and dated changes',
+  definitions: 'Classes, roles, goals, and relationships',
+  sources: 'Records, citations, and evidence',
+  media: 'Images, models, and other references',
+}
+
 export function sectionFor(entry: WikiEntry): WikiSection {
+  if (entry.kind === 'health_case') return 'all'
   if (entry.kind === 'person') return 'characters'
   if (entry.kind === 'organism' || entry.kind === 'species') return 'organisms'
   if (entry.kind === 'place' || entry.kind === 'territory') return 'places'
@@ -88,48 +108,63 @@ export function WikiNavigation({ section, disabled, hrefFor, onSelect }: {
   )
 }
 
-export function WikiHome({ worldId, worldName, home, entries, sectionHref, entryHref, onSelect, onEntry, actions, disabled }: {
+export function WikiHome({ worldId, worldName, home, entries, sectionHref, entryHref, onSelect, onEntry, actions, nameEditor, canCreate, disabled }: {
   worldId: string; worldName: string; home?: WikiWorldHome; entries?: WikiEntry[]
   sectionHref?: (section: WikiSection) => string; entryHref?: (entry: WikiEntry) => string
-  onSelect?: (section: WikiSection) => void; onEntry?: (entry: WikiEntry) => void; actions?: ReactNode; disabled?: boolean
+  onSelect?: (section: WikiSection) => void; onEntry?: (entry: WikiEntry) => void; actions?: ReactNode; nameEditor?: ReactNode
+  canCreate?: boolean; disabled?: boolean
 }) {
   const hrefFor = sectionHref ?? ((section) => wikiHref(worldId, { section }))
   const articleHref = entryHref ?? ((entry) => wikiHref(worldId, { entryId: entry.id, section: sectionFor(entry) }))
-  function catalogLink(key: WikiSection, label: string) {
-    const count = entries?.filter((entry) => inDirectory(entry, key)).length
+  function catalogLink(key: WikiSection, label: string, detail?: string) {
+    const count = detail ? undefined : entries?.filter((entry) => inDirectory(entry, key)).length
     return <WorkspaceLink key={key} className="home-index-link" href={hrefFor(key)} disabled={disabled}
       onFollow={onSelect && (() => onSelect(key))}>
       <strong>{label}</strong>
-      {count !== undefined && key !== 'timeline' && <span>{count} {count === 1 ? 'article' : 'articles'}</span>}
+      {detail ? <span>{detail}</span> : count !== undefined && <span>{count} {count === 1 ? 'article' : 'articles'}</span>}
       <span aria-hidden="true">↗</span>
     </WorkspaceLink>
   }
   return (
     <section className="world-home" aria-label="World Wiki overview">
-      <HomeMasthead title={worldName} introduction={home?.introduction}
-        cover={home?.cover_map_id ? mapImageUrl(worldId, home.cover_map_id) : undefined}>{actions}</HomeMasthead>
-      <div className="world-home-columns">
-        <div className="world-home-articles">
-          {Boolean(home?.featured.length) && <section className="home-index" aria-labelledby="featured-title">
-            <h2 id="featured-title">Featured articles</h2>
-            <ul className="home-featured">{home?.featured.map((entry) => (
-              <li key={entry.id}><WorkspaceLink href={articleHref(entry)} disabled={disabled} onFollow={onEntry && (() => onEntry(entry))}>
-                <span>{entryLabel(entry)}</span><strong>{entry.name}</strong>
-              </WorkspaceLink></li>
-            ))}</ul>
-          </section>}
-          <section className="home-index" aria-labelledby="world-catalog-title">
-            <div className="home-index-heading">
-              <h2 id="world-catalog-title">Explore the Wiki</h2>
-              <WorkspaceLink href={hrefFor('all')} disabled={disabled} onFollow={onSelect && (() => onSelect('all'))}>All articles</WorkspaceLink>
-            </div>
-            <div className="home-index-grid">{navigation[1].destinations.map(({ key, label }) => catalogLink(key, label))}</div>
-          </section>
-        </div>
+      <HomeMasthead title={worldDisplayName(worldName, worldId)} introduction={home?.introduction}
+        cover={home?.cover_map_id ? mapImageUrl(worldId, home.cover_map_id) : undefined}>
+        {actions}
+        {nameEditor === undefined && !worldNameHasVisibleBase(worldName) &&
+          <a className="button secondary" href={'/worlds/' + worldId + '/'}>Open world home to review its name</a>}
+      </HomeMasthead>
+      {nameEditor}
+      <div className={canCreate ? 'world-home-workspace world-home-workspace--build' : 'world-home-workspace'}>
         <section className="home-index home-tools" aria-labelledby="world-tools-title">
           <h2 id="world-tools-title">World tools</h2>
-          {navigation[2].destinations.map(({ key, label }) => catalogLink(key, label))}
+          <div className="home-tool-grid">
+            {navigation[2].destinations.map(({ key, label }) => catalogLink(key, label, worldToolDetails[key]))}
+          </div>
         </section>
+        {canCreate && <section className="home-index home-create" aria-labelledby="world-create-title">
+          <h2 id="world-create-title">Create in this world</h2>
+          <div className="home-create-links">{wikiHomeCreate.map(({ key, label, section }) => (
+            <WorkspaceLink key={key} className="button secondary" disabled={disabled}
+              href={wikiHref(worldId, { section }) + '&create=' + key}>{label}</WorkspaceLink>
+          ))}</div>
+        </section>}
+      </div>
+      <div className={home?.featured.length ? 'world-home-columns world-home-columns--featured' : 'world-home-columns'}>
+        <section className="home-index" aria-labelledby="world-catalog-title">
+          <div className="home-index-heading">
+            <h2 id="world-catalog-title">Explore the Wiki</h2>
+            <WorkspaceLink href={hrefFor('all')} disabled={disabled} onFollow={onSelect && (() => onSelect('all'))}>All articles</WorkspaceLink>
+          </div>
+          <div className="home-index-grid">{navigation[1].destinations.map(({ key, label }) => catalogLink(key, label))}</div>
+        </section>
+        {Boolean(home?.featured.length) && <section className="home-index" aria-labelledby="featured-title">
+          <h2 id="featured-title">Featured articles</h2>
+          <ul className="home-featured">{home?.featured.map((entry) => (
+            <li key={entry.id}><WorkspaceLink href={articleHref(entry)} disabled={disabled} onFollow={onEntry && (() => onEntry(entry))}>
+              <span>{entryLabel(entry)}</span><strong>{entry.name}</strong>
+            </WorkspaceLink></li>
+          ))}</ul>
+        </section>}
       </div>
     </section>
   )
@@ -212,14 +247,24 @@ function inDirectory(entry: WikiEntry, section: WikiSection) {
 function EntryList({ entries, currentId, disabled, hrefFor, onOpen }: {
   entries: WikiEntry[]; currentId?: string; disabled: boolean; hrefFor: (entry: WikiEntry) => string; onOpen: (entry: WikiEntry) => void
 }) {
-  return <ul>{entries.map((entry) => (
-    <li key={entry.id}>
+  const listId = useId()
+  const names = new Map<string, number>()
+  const labelKey = (entry: WikiEntry) => normalizedSearch(entry.name) + '|' + entryLabel(entry)
+  for (const entry of entries) {
+    const key = labelKey(entry)
+    names.set(key, (names.get(key) ?? 0) + 1)
+  }
+  return <ul>{entries.map(entry => {
+    const collision = (names.get(labelKey(entry)) ?? 0) > 1
+    const description = collision ? listId + '-' + entry.id : undefined
+    return <li key={entry.id}>
       <WorkspaceLink href={hrefFor(entry)} disabled={disabled} aria-current={entry.id === currentId ? 'page' : undefined}
-        onFollow={() => onOpen(entry)}>
+        aria-describedby={description} onFollow={() => onOpen(entry)}>
         <strong>{entry.name}</strong><span>{entryLabel(entry)}</span>
       </WorkspaceLink>
+      {description && <small className="muted" id={description}>Article ID {entry.id.slice(0, 8)}</small>}
     </li>
-  ))}</ul>
+  })}</ul>
 }
 
 export function WikiDirectory({ section, entries, currentId, disabled, hrefFor, onOpen, onPlaces, actions }: {
@@ -228,9 +273,14 @@ export function WikiDirectory({ section, entries, currentId, disabled, hrefFor, 
   onOpen: (entry: WikiEntry) => void; onPlaces: () => void; actions?: ReactNode
 }) {
   const [filter, setFilter] = useState('')
+  const [type, setType] = useState('')
   const available = entries.filter((entry) => inDirectory(entry, section))
-  const query = filter.trim().toLowerCase()
-  const results = available.filter((entry) => entry.name.toLowerCase().includes(query))
+  const query = normalizedSearch(filter).toLowerCase()
+  const showTypes = section === 'definitions' || section === 'all'
+  const types = showTypes ? [...new Set(available.map(entryLabel))].sort((first, second) => first.localeCompare(second)) : []
+  const selectedType = types.includes(type) ? type : ''
+  const results = available.filter((entry) => (!selectedType || entryLabel(entry) === selectedType) &&
+    (normalizedSearch(entry.name).toLowerCase().includes(query) || entry.id.startsWith(query)))
   return (
     <nav className={currentId ? 'wiki-directory wiki-related-directory' : 'wiki-directory wiki-catalog'} aria-label="Wiki entries">
       <div className="wiki-card-heading">
@@ -241,24 +291,33 @@ export function WikiDirectory({ section, entries, currentId, disabled, hrefFor, 
         Open an image map or a saved reference. Open a place to view its measured layout in History.{' '}
         <button className="wiki-reference" type="button" disabled={disabled} onClick={onPlaces}>Open Places</button>
       </p>}
-      {available.length > 0 && <label className="field">Find an entry
-        <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} disabled={disabled} />
-      </label>}
+      {available.length > 0 && <div className="wiki-directory-filters">
+        <label className="field">Find an entry
+          <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} disabled={disabled} />
+        </label>
+        {(types.length > 1 || selectedType) && <label className="field">Article type
+          <select value={selectedType} disabled={disabled} onChange={(event) => setType(event.target.value)}>
+            <option value="">All types</option>
+            {types.map((entryType) => <option key={entryType} value={entryType}>{entryType}</option>)}
+          </select>
+        </label>}
+      </div>}
       {results.length > 0
         ? <EntryList entries={results} currentId={currentId} disabled={disabled} hrefFor={hrefFor} onOpen={onOpen} />
-        : <p className="muted">{query ? 'No matching entries.' : 'No articles in this section yet.'}</p>}
+        : <p className="muted">{query || selectedType ? 'No matching entries.' : 'No articles in this section yet.'}</p>}
     </nav>
   )
 }
 
-export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAuthError }: {
-  worldId: string; revision: number; disabled: boolean
+export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAuthError, previous, onRemember }: {
+  worldId: string; revision: number; disabled: boolean; previous: string; onRemember: (query: string) => void
   hrefFor: (entry: WikiEntry) => string
   onOpen: (entry: WikiEntry) => void; onAuthError: (error: unknown) => boolean
 }) {
   const [input, setInput] = useState('')
   const [query, setQuery] = useState('')
   const [result, setResult] = useState<{ entries: WikiEntry[] } | { error: true } | null>(null)
+  const field = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (!query) return
@@ -273,7 +332,7 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const name = input.trim()
+    const name = normalizedSearch(input)
     if (name !== query) {
       setResult(null)
       setQuery(name)
@@ -283,7 +342,7 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
   return <div className="wiki-search">
     <form role="search" className="wiki-search-form" onSubmit={submit}>
       <label className="field"><span className="visually-hidden">Search this world</span>
-        <input type="search" value={input} placeholder="Search this world" maxLength={100} required
+        <input ref={field} type="search" value={input} placeholder="Search this world" maxLength={100} required
           disabled={disabled} onChange={(event) => {
             setInput(event.target.value)
             if (!event.target.value.trim()) setQuery('')
@@ -291,16 +350,22 @@ export function WikiSearch({ worldId, revision, disabled, hrefFor, onOpen, onAut
       </label>
       <button type="submit" className="button secondary" disabled={disabled}>Search</button>
     </form>
+    {!query && previous && <button className="wiki-reference" type="button" disabled={disabled} onClick={() => {
+      setInput(previous); setQuery(previous); setResult(null); field.current?.focus()
+    }}>Return to search results</button>}
     {query && <section className="wiki-directory wiki-search-results" aria-label="Search results">
       <div className="wiki-card-heading">
         <h2>Search results</h2>
-        <button type="button" className="wiki-reference" onClick={() => { setInput(''); setQuery(''); setResult(null) }}>Clear</button>
+        <button type="button" className="wiki-reference" onClick={() => {
+          setInput(''); setQuery(''); onRemember(''); setResult(null); field.current?.focus()
+        }}>Clear</button>
       </div>
       {!result ? <p role="status" className="muted">Searching…</p>
         : 'error' in result ? <p role="alert" className="error-message">Search unavailable. Clear and try again.</p>
-          : result.entries.length ? <EntryList entries={result.entries} disabled={disabled} hrefFor={hrefFor}
-            onOpen={(entry) => { setInput(''); setQuery(''); setResult(null); onOpen(entry) }} />
-            : <p className="muted" role="status">No matching articles.</p>}
+          : result.entries.length ? <><p className="visually-hidden" role="status">{result.entries.length} articles found.</p>
+            <EntryList entries={result.entries} disabled={disabled} hrefFor={hrefFor}
+              onOpen={(entry) => { onRemember(query); setInput(''); setQuery(''); onOpen(entry) }} /></>
+            : <p className="muted" role="status">No matching articles. Try part of a title, an alias, or the article ID.</p>}
     </section>}
   </div>
 }

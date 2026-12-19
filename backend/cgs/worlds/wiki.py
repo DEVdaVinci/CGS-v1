@@ -3,7 +3,7 @@ from decimal import Decimal
 import json
 import re
 
-from django.db.models import Q
+from django.db.models import Count, Exists, Min, OuterRef, Q
 
 from cgs.api import CgsError, parse_id, resource_unavailable
 
@@ -84,6 +84,15 @@ def date_window_bounds(value):
     return (earliest, latest) if earliest <= latest <= MAX_CLOCK else None
 
 
+def probability_range_bounds(value):
+    parts = value.split(":") if isinstance(value, str) else []
+    if len(parts) == 2 and all(EXACT_DECIMAL.fullmatch(part) for part in parts):
+        lower, upper = map(Decimal, parts)
+        if 0 <= lower <= upper <= 1:
+            return lower, upper
+    return None
+
+
 def typed_value(entry, field, value):
     definition = FIELDS[field]
     if entry.kind not in definition.kinds:
@@ -111,6 +120,11 @@ def typed_value(entry, field, value):
         return _decimal_text(amount)
     elif definition.value_kind == "distribution":
         return _distribution(value, definition.label)
+    elif definition.value_kind == "probability_range":
+        bounds = probability_range_bounds(value)
+        if bounds is None:
+            reject("INVALID_PROBABILITY_RANGE", "Enter both probability bounds in order, from 0 to 1.")
+        return ":".join(map(_decimal_text, bounds))
     elif definition.value_kind == "time_window":
         if value == "unknown":
             return value
@@ -125,21 +139,39 @@ def typed_value(entry, field, value):
     return value
 
 
-def unit_at(field, qualifier_id, tick):
-    if field not in MEASURED_FIELDS or qualifier_id is None or tick is None:
+def unit_at(field, qualifier_id, tick, *, occurrence_id=None, step_id=None):
+    if field not in MEASURED_FIELDS or qualifier_id is None or (tick is None) == (occurrence_id is None):
         return None, None
-    units = at_tick(WikiAssertion.objects.filter(entry_id=qualifier_id, field="unit"), tick)
-    matches = list(units.order_by("author_only", "id").values_list("value", "id"))
-    if len({value for value, _ in matches}) == 1:
-        return matches[0]
-    return None, None
+    from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
+    from .wiki_temporal_reads import MAX_RECORDS, _rows
+
+    symbolic = (Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+                Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk"))))
+    units = WikiAssertion.objects.filter(entry_id=qualifier_id, field="unit").annotate(
+        _wiki_temporal_boundary_present=symbolic)
+    if tick is not None:
+        units = units.filter(Q(from_tick__isnull=True) | Q(_wiki_temporal_boundary_present=True) |
+                             (Q(from_tick__lte=tick) & (Q(until_tick__isnull=True) | Q(until_tick__gt=tick))))
+    rows = _rows(units.order_by("id"), MAX_RECORDS, "unit declarations")
+    if not rows:
+        return None, None
+    if tick is None or any(row.from_tick is None or row._wiki_temporal_boundary_present for row in rows):
+        from .wiki_temporal_validity import assertion_validities_at
+        states = assertion_validities_at(rows[0].entry.wiki, rows, tick=tick, occurrence_id=occurrence_id, step_id=step_id)
+        if any(state not in ("proven", "refuted") for state in states):
+            return None, None
+        rows = [row for row, state in zip(rows, states, strict=True) if state == "proven"]
+    # A matching label alone cannot identify which authored declaration applied.
+    return (rows[0].value, rows[0].pk) if len(rows) == 1 else (None, None)
 
 
 def visible_unit(record):
-    return record.recorded_unit if record.unit_source_id and not record.unit_source.author_only else None
+    from .wiki_unit_declarations import public_unit_declaration
+
+    return record.recorded_unit if public_unit_declaration(record) else None
 
 
-def typed_assertion(entry, field, value, qualifier_id=None, *, tick):
+def typed_assertion(entry, field, value, qualifier_id=None, *, tick, occurrence_id=None, step_id=None):
     definition = FIELDS[field]
     qualifier = None
     if qualifier_id is not None:
@@ -148,10 +180,14 @@ def typed_assertion(entry, field, value, qualifier_id=None, *, tick):
         qualifier = entry_for(entry.wiki, qualifier_id, definition.qualifier_kind)
     elif definition.qualifier_required:
         reject("INVALID_QUALIFIER", f"Choose a {definition.qualifier_kind.replace('_', ' ')} for {definition.label}.")
-    unit, unit_source_id = unit_at(field, qualifier.pk if qualifier else None, tick)
+    from .wiki_unit_declarations import measurement_unit
+
+    unit, unit_source_id, unit_version_id, unit_is_intrinsic = measurement_unit(
+        field, qualifier.pk if qualifier else None, tick, occurrence_id=occurrence_id, step_id=step_id)
     return {
         "entry": entry, "field": field, "value": typed_value(entry, field, value),
         "qualifier": qualifier, "recorded_unit": unit, "unit_source_id": unit_source_id,
+        "unit_version_id": unit_version_id, "unit_is_intrinsic": unit_is_intrinsic,
     }
 
 
@@ -165,6 +201,26 @@ def check_interval(start, end):
         reject("INVALID_INTERVAL", "The ending time must be after the starting time.")
 
 
+def check_health_records(affected):
+    health_fields = {key for key, field in FIELDS.items() if field.kinds == (WikiEntry.Kind.HEALTH_CASE,)}
+    case_ids = {entry_id for entry_id, field in affected if field in health_fields}
+    if not case_ids:
+        return
+
+    subject = Q(field="health_subject")
+    records = WikiAssertion.objects.filter(entry_id__in=case_ids, field__in=health_fields).values("entry__name", "entry_id")
+    for record in records.annotate(
+        subjects=Count("id", filter=subject),
+        onset=Min("from_tick", filter=subject & Q(until_tick__isnull=True)),
+        first_fact=Min("from_tick"),
+    ):
+        if record["subjects"] != 1 or record["onset"] is None:
+            reject("HEALTH_SUBJECT_FIXED", "Correct the original affected individual in the health record's Fact history.")
+        if record["first_fact"] < record["onset"]:
+            reject("HEALTH_RECORD_START", f"{record['entry__name']} starts at time {record['onset']}. "
+                   "Set its health facts at or after that time.")
+
+
 def check_hierarchies(wiki, affected):
     subjects = defaultdict(set)
     for entry_id, field in affected:
@@ -176,8 +232,22 @@ def check_hierarchies(wiki, affected):
         rows = WikiAssertion.objects.filter(entry__wiki=wiki, field__in=fields)
         if field == "located_in":
             rows = rows.filter(entry__kind=WikiEntry.Kind.PLACE)
+        from .models import WikiAppliedTransitionEnd, WikiAssertionEventBoundary
+        rows = rows.annotate(_temporal_end=(Exists(WikiAssertionEventBoundary.objects.filter(assertion_id=OuterRef("pk"))) |
+            Exists(WikiAppliedTransitionEnd.objects.filter(assertion_id=OuterRef("pk")))))
+        declarations = list(rows.values_list("entry_id", "value", "from_tick", "until_tick", "_temporal_end"))
+        if any(start is None or boundary for _, _, start, _, boundary in declarations):
+            from .wiki_temporal_hierarchy import capture_hierarchy
+            report, _ = capture_hierarchy(wiki, field, sources)
+            label = "Place containment" if field == "located_in" else FIELDS[field].label
+            if report["state"] == "conflict":
+                reject("TEMPORAL_INPUT_CONFLICT", f"Review inconsistent temporal evidence for {label}.")
+            if report["state"] != "acyclic":
+                qualification = "would" if report["state"] == "certain_cycle" else "could"
+                reject("RELATIONSHIP_CYCLE", f"{label} {qualification} form a jointly active cycle. Review the linked declarations and ordering evidence.")
+            continue
         edges = defaultdict(list)
-        for entry_id, target, starts, ends in rows.values_list("entry_id", "value", "from_tick", "until_tick"):
+        for entry_id, target, starts, ends, _ in declarations:
             edges[str(entry_id)].append((target, starts, ends if ends is not None else MAX_CLOCK + 1))
         for source in sources:
             pending = list(edges[source])

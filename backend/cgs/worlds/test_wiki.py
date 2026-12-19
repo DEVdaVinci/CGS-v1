@@ -1,23 +1,57 @@
+import json
 from datetime import timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+from unittest.mock import patch
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TransactionTestCase, override_settings
 from django.utils import timezone
 from PIL import Image
+from cgs.api import CgsError
 
 from .drafts import apply_draft_edits
-from .models import MutationReceipt, WikiEntry, WikiEvent, WikiEventReport, WikiFinding, WikiMapImage, WikiMapPin, WikiWorld, WorldAccess
+from .models import (
+    MutationReceipt, WikiEntry, WikiEvent, WikiEventReport, WikiFinding, WikiMapImage, WikiMapImageDisposal,
+    WikiMapPin, WikiProposition,
+    WikiWorld, WorldAccess,
+)
 from .services import create_world, digest_json
 from .tests import SESSION, provision
+from .test_wiki_rule_eligibility import ward_step_expression
+from .wiki_rule_eligibility import RATING_REGISTRY_V1
+from .wiki_rule_reads import evaluate_author_rating_requirements
+
+
+def repair_preview_post(browser, path, options, *, headers=None):
+    payload = dict(options)
+    for key in ("proposed_ratings", "operational_goals"):
+        if isinstance(payload.get(key), str):
+            payload[key] = json.loads(payload[key])
+    token = browser.get(SESSION).json()["csrf_token"]
+    return browser.post(path, payload, content_type="application/json",
+        headers={"X-CSRFToken": token, **(headers or {})})
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
 class WikiTests(TransactionTestCase):
     def setUp(self):
+        # Semantic/query unit fixtures inject the shared runner. Dedicated
+        # process tests and real browser requests use the production adapter.
+        from .wiki_pending_saves import resume_pending_save
+        self.inline_work_adapter = patch("cgs.worlds.wiki_work_process.resume_isolated_save", side_effect=resume_pending_save)
+        self.inline_work_adapter.start()
+        self.addCleanup(self.inline_work_adapter.stop)
+        from .wiki_rule_work import run_claimed_rebuild
+        self.inline_index_adapter = patch("cgs.worlds.wiki_work_process.resume_isolated_index", side_effect=run_claimed_rebuild)
+        self.inline_index_adapter.start()
+        self.addCleanup(self.inline_index_adapter.stop)
+        from .wiki_preview_work import run_claimed_preview
+        self.inline_preview_adapter = patch("cgs.worlds.wiki_work_process.resume_isolated_preview", side_effect=run_claimed_preview)
+        self.inline_preview_adapter.start()
+        self.addCleanup(self.inline_preview_adapter.stop)
         self.owner = provision("wiki-owner")
         _, created = create_world(self.owner.pk, uuid4(), "Cedar World")
         self.world = created["world"]["id"]
@@ -26,7 +60,7 @@ class WikiTests(TransactionTestCase):
         self.edit = 0
 
     def sign_in(self, account):
-        browser = Client(enforce_csrf_checks=True)
+        browser = Client(enforce_csrf_checks=True, headers={"X-CGS-Wiki-Read-Version": "10"})
         browser.force_login(account)
         return browser, browser.get(SESSION).json()["csrf_token"]
 
@@ -72,6 +106,1006 @@ class WikiTests(TransactionTestCase):
 
     def values(self, entry, at):
         return {item["field"]: item.get("value", item["state"]) for item in self.article(entry, at)["values"]}
+
+    def test_ward_step_rating_preview_uses_dated_author_evidence(self):
+        holder = self.entry("Mira", "person")
+        a = self.entry("Focus control", "trait")
+        b = self.entry("Ward control", "trait")
+        self.fact(holder, "actual_rating", "10", qualifier_id=a)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b, until_tick=10)
+        self.fact(holder, "actual_rating", "10", start=10, qualifier_id=b)
+        expression = ward_step_expression(a, b)
+
+        def preview(at, account=None, rule=None):
+            return evaluate_author_rating_requirements(
+                self.world, (account or self.owner).pk, holder, at, rule or expression,
+            )
+
+        before = preview(9)
+        self.assertEqual(before.status, "failed")
+        self.assertEqual([str(check.actual) for check in before.checks], ["10", "5"])
+        self.assertEqual([fact.value for fact in before.checks[1].evidence], ["5"])
+        self.assertEqual(preview(10).status, "passed")
+
+        inherited = self.entry("Trainee", "class")
+        legacy = self.fact(inherited, "actual_rating", "6", qualifier_id=b)
+        self.fact(holder, "character_class", inherited)
+        self.assertNotIn(legacy, [fact.id for fact in preview(9).checks[1].evidence])
+        conflict = self.fact(holder, "actual_rating", "8", start=8, until_tick=10, qualifier_id=b)
+        unsettled = preview(9).checks[1]
+        self.assertEqual(unsettled.status, "unresolved")
+        self.assertIn(conflict, [fact.id for fact in unsettled.evidence])
+        self.assertEqual({fact.value for fact in unsettled.evidence}, {"5", "8"})
+
+        with self.assertRaises(CgsError):
+            preview(10, account=provision("other-rating-reader"))
+        with self.assertRaises(CgsError):
+            preview(10, rule=ward_step_expression(a, str(uuid4())))
+        self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+
+    def test_ward_step_candidate_preview_http(self):
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus control", "trait")
+        b = self.entry("Ward control", "trait")
+        self.fact(holder, "actual_rating", "10", qualifier_id=a)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b)
+        subject = {"id": holder, "kind": "character"}
+        time = {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]}
+        preview = {
+            "kind": "preview", "version": 1, "purpose": "acquisition",
+            "subject": subject, "bindings": {"holder": subject}, "overlay": [],
+            "frame": {
+                "world": self.world, "branch": self.world, "source_edit": self.edit,
+                "time": time, "perspective": {"kind": "canon"},
+            },
+            "definition": {"kind": "candidate", "definition": {
+                "family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                "roles": {"holder": "character"}, "effective": time,
+                "expression": ward_step_expression(a, b),
+                "registry": RATING_REGISTRY_V1, "source": [],
+            }},
+        }
+
+        def post_preview():
+            return self.browser.post(
+                self.path + "/evaluations/preview", preview,
+                content_type="application/json", headers={"X-CSRFToken": self.token},
+            )
+
+        response = post_preview()
+        self.assertEqual(response.status_code, 200, response.json())
+        result = response.json()
+        self.assertEqual(result["outcome"]["value"], {"kind": "boolean", "value": False})
+        self.assertEqual([reason["code"] for reason in result["reasons"]], ["MINIMUM_MET", "BELOW_MINIMUM"])
+        self.assertEqual(result["reasons"][1]["actual"]["decimal"], "5")
+        self.assertEqual(result["reasons"][1]["expected"]["decimal"], "10")
+        self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+
+        preview["frame"]["perspective"] = {"kind": "actor", "actor": holder, "learned_by": 0}
+        unsupported = post_preview()
+        self.assertEqual(unsupported.status_code, 200, unsupported.json())
+        self.assertEqual(unsupported.json()["computation"], "unsupported")
+        self.assertIsNone(unsupported.json()["outcome"])
+        preview["frame"]["perspective"] = {"kind": "canon"}
+
+        preview["frame"]["source_edit"] -= 1
+        stale = post_preview()
+        self.assertEqual(stale.status_code, 409, stale.json())
+        self.assertEqual(stale.json()["code"], "STALE_WIKI")
+
+        preview["version"] = 2
+        self.assertEqual(post_preview().status_code, 422)
+        oversized = self.browser.post(
+            self.path + "/evaluations/preview", " " * (256 * 1024 + 1),
+            content_type="application/json", headers={"X-CSRFToken": self.token},
+        )
+        self.assertEqual(oversized.status_code, 413, oversized.json())
+
+    def test_ward_step_definition_saves_and_reopens_immutable_revisions(self):
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus control", "trait")
+        b = self.entry("Ward control", "trait")
+        holder = self.entry("Mira", "person")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a)
+        self.fact(holder, "actual_rating", "10", qualifier_id=b)
+        time = {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]}
+        definition = {
+            "family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+            "roles": {"holder": "character"}, "effective": time,
+            "expression": ward_step_expression(a, b), "registry": RATING_REGISTRY_V1, "source": [],
+        }
+        command = {
+            "op": "save_definition_revision", "version": 1, "supersedes": None,
+            "definition": definition, "policy": "strict",
+        }
+        key, before = uuid4(), self.edit
+        first = self.post(command, key=key)
+        self.assertEqual(first.status_code, 200, first.json())
+        root = first.json()["record_id"]
+        self.edit = first.json()["edit_counter"]
+        self.assertEqual(self.post(command, key=key, expected=before).json(), first.json())
+
+        def reopen(revision, browser=None):
+            return (browser or self.browser).get(self.path + "/definitions/revisions/" + revision)
+
+        self.assertEqual(reopen(root).json()["definition"], definition)
+        command["supersedes"] = root
+        command["definition"] = {**definition, "expression": ward_step_expression(b, a)}
+        next_revision = self.apply(command)
+        reopened = reopen(next_revision).json()
+        self.assertEqual((reopened["revision"], reopened["supersedes"]), (2, root))
+        self.assertEqual(reopen(root).json()["definition"], definition)
+        stale = self.post(command)
+        self.assertEqual(stale.status_code, 409, stale.json())
+        outside, _ = self.sign_in(provision("unrelated-rule-reader"))
+        self.assertEqual(reopen(root, outside).status_code, 404)
+
+        subject = {"kind": "character", "id": holder}
+        preview = self.browser.post(
+            self.path + "/evaluations/preview", {
+                "kind": "preview", "version": 1, "purpose": "acquisition",
+                "subject": subject, "bindings": {"holder": subject}, "overlay": [],
+                "frame": {
+                    "world": self.world, "branch": self.world, "source_edit": self.edit,
+                    "time": time, "perspective": {"kind": "canon"},
+                },
+                "definition": {"kind": "saved", "revision": root},
+            }, content_type="application/json", headers={"X-CSRFToken": self.token},
+        )
+        self.assertEqual(preview.status_code, 200, preview.json())
+        self.assertEqual(preview.json()["revisions"], [root])
+        self.assertEqual(preview.json()["outcome"]["value"], {"kind": "boolean", "value": True})
+        ruled_grant = self.post({
+            "op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+            "learned_at": 0, "source": "",
+        })
+        self.assertEqual(ruled_grant.status_code, 422, ruled_grant.json())
+        self.assertEqual(ruled_grant.json()["field_errors"][0]["code"], "GRANT_REQUIREMENT_FAILED")
+        self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+
+        grant_id = self.apply({
+            "op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+            "learned_at": 0, "source": "Original record", "policy": "flag",
+        })
+        grant = self.article(holder)["learned_abilities"][0]
+        self.assertEqual(grant["id"], grant_id)
+        original, = grant["evaluations"]
+        self.assertEqual(original["status"], "failed")
+        self.assertEqual(original["rules"][0]["revision_id"], next_revision)
+        self.assertEqual(
+            (original["rules"][0]["checks"][1]["actual"], original["rules"][0]["checks"][1]["minimum"]),
+            ("5", "10"),
+        )
+        self.fact(holder, "actual_rating", "10", start=1, qualifier_id=a)
+        self.apply({
+            "op": "correct_learned_ability", "learned_ability_id": grant_id,
+            "learned_at": 1, "source": "Corrected date",
+        })
+        current, archived = self.article(holder, 1)["learned_abilities"][0]["evaluations"]
+        self.assertEqual(current["status"], "outside")
+        self.assertEqual(archived, original)
+
+    def test_new_rule_revisions_require_exact_operands_and_distinct_clauses(self):
+        from copy import deepcopy
+        from .models import WikiRuleRevision
+
+        ability = self.entry("Measured lift", "ability")
+        trait = self.entry("Load training", "trait")
+        definition = {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+            "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [
+                {"kind": "exact", "tick": 0}]}, "expression": ward_step_expression(trait, trait),
+            "registry": RATING_REGISTRY_V1, "source": []}
+        command = {"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict"}
+        saved = self.apply({**command, "definition": definition})
+        self.assertEqual(WikiRuleRevision.objects.get(pk=saved).definition, definition)
+        for error, change in (
+            ("UNSUPPORTED_RATING_EXPRESSION", "comparison"),
+            ("UNSUPPORTED_RATING_EXPRESSION", "read"),
+            ("DUPLICATE_EXPRESSION_CLAUSE", "duplicate"),
+        ):
+            with self.subTest(change=change):
+                revision = deepcopy(definition)
+                first, second = revision["expression"]["args"]
+                literal_trait = first["args"][0]["bindings"]["qualifier"]
+                if change == "duplicate":
+                    second["clause"] = first["clause"]
+                else:
+                    bindings = first["bindings"] if change == "comparison" else first["args"][0]["bindings"]
+                    bindings["extra"] = literal_trait
+                refused = self.post({**command, "supersedes": saved, "definition": revision})
+                self.assertEqual(refused.status_code, 422, refused.json())
+                self.assertEqual(refused.json()["field_errors"][0]["code"], error)
+                self.assertEqual(WikiRuleRevision.objects.filter(family_id=definition["family"]).count(), 1)
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+
+    def test_cited_rating_rules_keep_provenance_separate_from_missing_ratings(self):
+        from .models import WikiRuleRevision
+
+        holder = self.entry("Reader", "person")
+        ability = self.entry("Translate", "ability")
+        trait = self.entry("Fluency", "trait")
+        sources = [{"kind": "source", "id": self.entry(name, "source")} for name in ("Handbook", "Appendix")]
+        expression = ward_step_expression(trait, self.entry("Memory", "trait"))["args"][0]
+        for purpose in ("acquisition", "retention"):
+            definition = {
+                "family": str(uuid4()), "entry": ability, "purpose": purpose, "roles": {"holder": "character"},
+                "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 0}]},
+                "expression": expression, "registry": RATING_REGISTRY_V1, "source": sources,
+            }
+            command = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                       "definition": definition, "policy": "flag"}
+            invalid = {**definition, "source": [{"kind": "source", "id": trait}]}
+            self.assertFalse(self.post({**command, "definition": invalid}).status_code == 200)
+            original = self.apply(command)
+            successor = self.apply({**command, "supersedes": original})
+            for pk in (original, successor):
+                self.assertEqual(WikiRuleRevision.objects.get(pk=pk).definition, definition)
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 0, "policy": "flag"})
+        checks = self.article(holder, 0)["learned_abilities"][0]["evaluations"]
+        self.assertTrue(checks)
+        self.assertEqual({check["status"] for check in checks}, {"unresolved"})
+
+    def test_rule_amendment_correction_and_missing_rating_recheck(self):
+        from copy import deepcopy
+        from .models import WikiRuleRevision
+
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a)
+        expression = ward_step_expression(a, b)
+        expression["args"][1]["args"][1]["value"]["decimal"] = "5"
+        definition = {
+            "family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+            "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]},
+            "expression": expression, "registry": RATING_REGISTRY_V1, "source": [],
+        }
+        command = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                   "definition": definition, "policy": "strict"}
+        original = self.apply(command)
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 2, "policy": "flag"})
+
+        def evaluations():
+            return self.article(holder, 2)["learned_abilities"][0]["evaluations"]
+
+        unresolved = evaluations()[0]
+        self.assertEqual(unresolved["status"], "unresolved")
+        # Previously absent evidence is a dependency, without a manual grant edit.
+        fact = self.fact(holder, "actual_rating", "5", qualifier_id=b)
+        passed = evaluations()[0]
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(evaluations()[1], unresolved)
+        amended = deepcopy(definition)
+        amended["effective"]["terms"] = [{"kind": "lower", "tick": 10, "inclusive": True}]
+        amended["expression"]["args"][1]["args"][1]["value"]["decimal"] = "10"
+        amendment = self.apply({**command, "supersedes": original, "definition": amended})
+        self.assertEqual(evaluations()[0], passed)
+        self.assertEqual(evaluations()[0]["rules"][0]["revision_id"], original)
+        correction = deepcopy(amended)
+        correction["effective"]["terms"] = [{"kind": "lower", "tick": 0, "inclusive": True}]
+        changed = {**command, "supersedes": amendment, "definition": correction}
+        before = self.edit
+        response = self.post(changed)
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+        self.assertEqual(WikiRuleRevision.objects.filter(family_id=definition["family"]).count(), 2)
+        self.assertEqual(evaluations()[0], passed)
+        corrected = self.apply({**changed, "policy": "flag"})
+        failed = evaluations()[0]
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["rules"][0]["revision_id"], corrected)
+        self.assertEqual(evaluations()[1], passed)
+        grant_id = self.article(holder, 2)["learned_abilities"][0]["id"]
+        self.assertEqual(self.post({"op": "correct_learned_ability", "learned_ability_id": grant_id,
+                                    "learned_at": 2, "source": ""}).status_code, 422)
+        self.apply({"op": "correct_fact", "assertion_id": fact, "value": "10"})
+        self.assertEqual(evaluations()[0]["status"], "passed")
+        self.assertEqual(evaluations()[1], failed)
+        self.assertEqual(failed["rules"][0]["checks"][1]["evidence"][0]["value"], "5")
+
+    def test_strict_grant_keeps_missing_ratings_while_rechecking_both_dates(self):
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        focus, ward = self.entry("Focus", "trait"), self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=focus)
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        for purpose, tick in (("acquisition", 0), ("retention", 20)):
+            definition = {"family": str(uuid4()), "entry": ability, "purpose": purpose,
+                          "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [
+                              {"kind": "lower", "tick": tick, "inclusive": True}]},
+                          "expression": ward_step_expression(focus, ward), "registry": RATING_REGISTRY_V1, "source": []}
+            self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                        "policy": "strict", "definition": definition})
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 10, "policy": "strict"})
+
+        def history(at):
+            return self.article(holder, at)["learned_abilities"][0]
+
+        original = history(20)
+        acquisition = original["evaluations"][0]
+        self.assertEqual(acquisition["status"], "unresolved")
+        self.assertEqual(original["retention_evaluations"][0]["status"], "unresolved")
+        self.assertEqual(history(19)["retention_evaluations"][0]["status"], "outside")
+        self.fact(holder, "actual_rating", "10", start=20, qualifier_id=ward)
+        later = history(20)
+        self.assertEqual(later["evaluations"], [acquisition])
+        self.assertEqual(later["retention_evaluations"][0]["status"], "passed")
+        self.fact(holder, "actual_rating", "10", start=10, until_tick=20, qualifier_id=ward)
+        current = history(20)
+        self.assertEqual(current["evaluations"][0]["status"], "passed")
+        self.assertEqual(current["evaluations"][1], acquisition)
+        self.assertEqual(current["retention_evaluations"], later["retention_evaluations"])
+
+    def test_retention_intervals_are_separate_from_acquisition_and_recheck_missing_inputs(self):
+        from copy import deepcopy
+        from .models import WikiLearnedAbility, WikiRetentionEvaluation, WikiRuleRevision
+        from .wiki_grant_evaluations import evaluate_grant_rules
+
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b, until_tick=30)
+        expression = ward_step_expression(a, b)
+        expression["args"][1]["args"][1]["value"]["decimal"] = "5"
+        definition = {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                      "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [
+                          {"kind": "lower", "tick": 0, "inclusive": True}]},
+                      "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                    "policy": "strict", "definition": definition})
+        grant_id = self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                               "learned_at": 10})
+        acquisition = self.article(holder, 10)["learned_abilities"][0]["evaluations"]
+        retention = deepcopy(definition)
+        retention.update(family=str(uuid4()), purpose="retention")
+        retention["effective"]["terms"][0]["tick"] = 20
+        retention["expression"]["args"][1]["args"][1]["value"]["decimal"] = "10"
+        command = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                   "policy": "strict", "definition": retention}
+        rejected = self.post(command)
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        self.assertFalse(WikiRuleRevision.objects.filter(family_id=retention["family"]).exists())
+        self.assertFalse(WikiRetentionEvaluation.objects.filter(grant_id=grant_id).exists())
+        revision = self.apply({**command, "policy": "flag"})
+
+        def continuing(at):
+            article = self.article(holder, at)["learned_abilities"][0]
+            self.assertEqual(article["evaluations"], acquisition)
+            return article["retention_evaluations"]
+
+        self.assertEqual(continuing(19)[0]["status"], "outside")
+        failed = continuing(20)[0]
+        self.assertEqual((failed["from_tick"], failed["until_tick"], failed["status"]), (20, 30, "failed"))
+        self.assertEqual(failed["rules"][0]["revision_id"], revision)
+        self.assertEqual(continuing(29)[0], failed)
+        missing = continuing(30)[0]
+        self.assertEqual(missing["status"], "unresolved")
+        from .wiki_activation import evaluate_activation
+
+        resource = self.entry("Focus reserve", "resource")
+        status = self.entry("Ward status", "status_def")
+        origin = self.entry("Court")
+        destination = self.entry("Hall")
+        self.fact(holder, "resource_amount", "12", qualifier_id=resource)
+        self.fact(holder, "located_in", origin)
+
+        def constant(kind, **value):
+            return {"kind": "const", "value": {"kind": kind, **value}}
+
+        use = {"entry": ability, "roles": {"holder": "character", "destination": "place"},
+               "result_domain": "proposed_effects", "expression": {
+                   "kind": "call", "operator": "O23", "clause": str(uuid4()), "bindings": {}, "args": [
+                       {"kind": "call", "operator": "O16", "clause": str(uuid4()), "args": [], "bindings": {
+                           "resource": constant("ref", ref={"id": resource, "kind": "resource"}),
+                           "amount": constant("quantity", decimal="4", unit=resource)}},
+                       {"kind": "call", "operator": "O21", "clause": str(uuid4()), "args": [], "bindings": {
+                           "destination": {"kind": "role", "name": "destination"}}},
+                       {"kind": "call", "operator": "O22", "clause": str(uuid4()), "args": [], "bindings": {
+                           "status": constant("ref", ref={"id": status, "kind": "status_def"}),
+                           "duration": constant("quantity", decimal="3", unit="tick")}},
+                   ]}}
+
+        def activation(at):
+            return evaluate_activation(self.world, self.owner.pk, use, holder, destination, at, self.edit)
+
+        self.assertEqual(activation(19)[0], True)
+        self.assertEqual(activation(20)[:2], (False, "RETENTION_REQUIREMENT_FAILED"))
+        self.assertEqual(activation(30)[:2], (None, "RETENTION_UNRESOLVED"))
+        self.fact(holder, "actual_rating", "10", start=30, qualifier_id=b)
+        passed, archived = continuing(30)
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(archived, missing)
+        self.assertEqual(passed["rules"][0]["checks"][1]["actual"], "10")
+        self.assertEqual(continuing(29)[0]["status"], "failed")
+        grant = WikiLearnedAbility.objects.get(pk=grant_id)
+        self.assertEqual(evaluate_grant_rules(grant, "retention", 29)[0], "failed")
+        self.assertEqual(evaluate_grant_rules(grant, "retention", 30)[0], "passed")
+        self.assertEqual(self.article(ability)["retention_rules"][0]["id"], revision)
+        before = self.edit
+        self.assertEqual(activation(30)[0], True)
+        self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+        self.assertEqual(self.values(holder, 30)["resource_amount"], "12")
+
+    def test_completed_missing_mass_is_not_a_confirmed_contradiction(self):
+        from .test_wiki_expressions import call, literal, quantity
+
+        owner = self.entry("Lift charter", "place")
+        subject = self.entry("Unweighed lantern", "item")
+        expression = call("O03.LE", call("O02", subject={"kind": "role", "name": "subject"},
+                                        field=literal("text", value="mass_kg")), quantity("500", "kg"))
+        revision = self._save_lantern_limit(owner, expression)
+        check = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0,
+                 "policy": "strict"}
+        self.apply(check)
+        missing = self.article(subject)["rule_evaluations"][0]
+        self.assertEqual(missing["status"], "unresolved")
+        self.assertEqual(missing["result"]["computation"], "complete")
+        self.fact(subject, "mass_kg", "500")
+        current, earlier = self.article(subject)["rule_evaluations"]
+        self.assertEqual(earlier, missing)
+        self.assertEqual(current["status"], "passed")
+        heavy = self.entry("Heavy lantern", "item")
+        self.fact(heavy, "mass_kg", "501")
+        refused = self.post({**check, "subject_id": heavy})
+        self.assertEqual(refused.status_code, 422)
+        self.assertEqual(refused.json()["field_errors"][0]["code"], "RULE_REQUIREMENT_FAILED")
+        self.apply({**check, "subject_id": heavy, "policy": "flag"})
+        self.assertEqual(self.article(heavy)["rule_evaluations"][0]["status"], "failed")
+
+    def test_unsupported_context_and_calculation_error_are_not_missing_facts(self):
+        from .test_wiki_expressions import call, literal, quantity
+        from .models import WikiAssertion
+
+        owner = self.entry("Load calculation", "place")
+        subject = self.entry("Unmeasured freight", "item")
+        measured = self.entry("Measured freight", "item")
+        self.fact(measured, "mass_kg", "10")
+        mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        revision = self._save_lantern_limit(owner, call("O03.LE",
+            call("O12", mass, quantity("0", "scalar")), quantity("500", "kg")))
+        check = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0}
+        for policy in ("strict", "flag"):
+            self.apply({"op": "set_rule_policy", "policy": policy})
+            self.apply({**check, "policy": policy})
+            history = self.article(subject)["rule_evaluations"]
+            self.assertEqual(history[0]["status"], "unresolved")
+            self.assertEqual(history[0]["result"]["computation"], "complete")
+            for command, code in (
+                ({**check, "policy": policy, "bindings": {"subject": {"id": subject, "kind": "item"}}},
+                 "UNSUPPORTED_CHECK_CONTEXT"),
+                ({**check, "policy": policy, "subject_id": measured}, "RULE_CALCULATION_FAILED"),
+                ({"op": "record_fact", "entry_id": subject, "field": "mass_kg", "value": "10", "from_tick": 0},
+                 "RULE_CALCULATION_FAILED"),
+            ):
+                rejected = self.post(command)
+                self.assertEqual(rejected.status_code, 422, rejected.json())
+                error = rejected.json()
+                if code == "UNSUPPORTED_CHECK_CONTEXT":
+                    self.assertEqual(error["field_errors"][0]["code"], code)
+                else:
+                    self.assertEqual(error["code"], code, error)
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+                self.assertFalse(WikiAssertion.objects.filter(entry_id=subject, field="mass_kg").exists())
+                self.assertEqual(self.article(subject)["rule_evaluations"], history)
+                self.assertEqual(self.article(measured)["rule_evaluations"], [])
+
+    def test_missing_mass_does_not_hide_an_independent_failed_condition(self):
+        from .test_wiki_expressions import call, literal, quantity
+
+        owner = self.entry("Freight charter", "place")
+        subject = self.entry("Unweighed parcel", "item")
+        mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+        revision = self._save_lantern_limit(owner, call("O04",
+            call("O03.LE", mass, quantity("500", "kg")),
+            call("O03.LE", quantity("4", "kg"), quantity("3", "kg"))))
+        command = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0}
+        refused = self.post({**command, "policy": "strict"})
+        self.assertEqual(refused.status_code, 422, refused.json())
+        self.assertEqual(self.article(subject)["rule_evaluations"], [])
+        self.apply({**command, "policy": "flag"})
+        original, = self.article(subject)["rule_evaluations"]
+        self.assertEqual(original["status"], "failed")
+        self.assertEqual([r["code"] for r in original["result"]["reasons"]],
+                         ["INPUT_UNRESOLVED", "CONDITION_UNMET", "CONDITION_UNMET"])
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        edit = {"op": "record_fact", "entry_id": subject, "field": "mass_kg", "value": "500", "from_tick": 0}
+        refused = self.post(edit)
+        self.assertEqual(refused.status_code, 422, refused.json())
+        self.assertEqual(refused.json()["field_errors"][0]["code"], "RULE_REQUIREMENT_FAILED")
+        self.assertEqual(self.article(subject)["rule_evaluations"], [original])
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.apply(edit)
+        current, previous = self.article(subject)["rule_evaluations"]
+        self.assertEqual(previous, original)
+        self.assertEqual(current["status"], "failed")
+        self.assertEqual([r["code"] for r in current["result"]["reasons"]],
+                         ["CONDITION_MET", "CONDITION_UNMET", "CONDITION_UNMET"])
+
+    def test_policy_cannot_bypass_write_authority_or_publish_unfinished_direct_checks(self):
+        from .test_wiki_expressions import call, quantity
+        from .models import WikiRuleEvaluation
+        account = provision("read-only-checks")
+        WorldAccess.objects.create(world_id=self.world, account=account, role="editor", capabilities=[], enabled=True)
+        reader, token = self.sign_in(account)
+        owner = self.entry("Handling rule", "place")
+        revision = self._save_lantern_limit(owner, call("O03.LE", quantity("500", "kg"), quantity("500", "kg")))
+        for policy in ("strict", "flag"):
+            subject = self.entry(f"Cargo {policy}", "item")
+            command = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject,
+                       "tick": 0, "policy": policy}
+            for candidate in (command, {"op": "set_rule_policy", "policy": policy}):
+                self.assertEqual(self.post(candidate, browser=reader, token=token).status_code, 403)
+            self.assertEqual(self.post({**command, "tick": -1}).status_code, 400)
+            self.assertEqual(self.post({**command, "revision_id": str(uuid4())}).status_code, 404)
+            key = uuid4()
+            with override_settings(WIKI_INTERACTIVE_NODES=1):
+                result = self.post(command, key=key)
+            self.assertEqual(result.status_code, 202, result.json())
+            for _ in range(10):
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, self.edit)
+                self.assertFalse(WikiRuleEvaluation.objects.filter(subject_id=subject).exists())
+                result = self.post(command, key=key)
+                if result.status_code != 202:
+                    break
+            self.assertEqual(result.status_code, 200, result.json())
+            self.edit = result.json()["edit_counter"]
+            finding, = self.article(subject)["rule_evaluations"]
+            self.assertEqual(finding["status"], "passed")
+
+    def test_both_policies_preserve_paged_mass_and_outside_history(self):
+        from copy import deepcopy
+        from .test_wiki_expressions import call, literal, quantity
+        from .models import WikiAssertion, WikiRuleRevision
+
+        for policy in ("strict", "flag"):
+            with self.subTest(policy=policy):
+                self.apply({"op": "set_rule_policy", "policy": policy})
+                owner = self.entry(f"Lift charter {policy}", "place")
+                subject = self.entry(f"Parcel {policy}", "item")
+                mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+                groups = [call("O04", *(call("O03.EQ", quantity("1", "kg"), quantity("1", "kg"))
+                                        for _ in range(10))) for _ in range(10)]
+                groups[-1]["args"][-1] = call("O03.LE", mass, quantity("0.5", "tonne"))
+                definition = {"family": str(uuid4()), "entry": owner, "purpose": "feasibility",
+                    "result_domain": "feasibility", "roles": {"subject": "item"}, "source": [],
+                    "registry": RATING_REGISTRY_V1, "expression": call("O04", *groups),
+                    "effective": {"kind": "constraints", "terms": [{"kind": "upper", "tick": 10, "inclusive": False}]}}
+                save = {"op": "save_definition_revision", "version": 1, "supersedes": None,
+                        "definition": definition, "policy": policy}
+                revision = self.apply(save)
+                check = {"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject,
+                         "tick": 9, "policy": policy}
+                self.apply({**check, "tick": 10})
+                self.apply(check)
+                initial = self.article(subject)["rule_evaluations"]
+                self.assertEqual([row["status"] for row in initial], ["unresolved", "outside"])
+                fact = self.fact(subject, "mass_kg", "500")
+                passed = self.article(subject)["rule_evaluations"][0]
+                self.assertEqual(passed["status"], "passed")
+                self.assertEqual(len(passed["result"]["reasons"]), 111)
+                self.apply(check)
+                history = self.article(subject)["rule_evaluations"]
+                correction = {"op": "correct_fact", "assertion_id": fact, "value": "501"}
+                if policy == "strict":
+                    refused = self.post(correction)
+                    self.assertEqual(refused.status_code, 422, refused.json())
+                    self.assertEqual(WikiAssertion.objects.get(pk=fact).value, "500")
+                    self.assertEqual(self.article(subject)["rule_evaluations"], history)
+                else:
+                    self.apply(correction)
+                    failed = self.article(subject)["rule_evaluations"][:2]
+                    self.assertEqual([row["status"] for row in failed], ["failed", "failed"])
+                    for row in failed:
+                        self.assertEqual(row["result"]["reasons"][108]["code"], "CONDITION_UNMET")
+                revised = deepcopy(definition)
+                revised["effective"]["terms"][0]["tick"] = 9
+                change = {**save, "definition": revised, "supersedes": revision}
+                invalid = self.post({**change, "definition": {**revised, "source": [{"kind": "source", "id": subject}]}})
+                self.assertIn(invalid.status_code, (404, 422), invalid.json())
+                self.assertEqual(WikiRuleRevision.objects.filter(family_id=definition["family"]).count(), 1)
+                before_revision = self.article(subject)["rule_evaluations"]
+                successor = self.apply(change)
+                reopened = self.article(subject)["rule_evaluations"]
+                # At 9 the earlier v1 rule still governs. At 10 neither applies.
+                self.assertEqual((reopened[0]["tick"], reopened[0]["status"]), (10, "outside"))
+                self.assertEqual(reopened[0]["result"]["revisions"], [successor])
+                self.assertEqual(reopened[1:], before_revision)
+                self.assertEqual(reopened[-2:], initial)
+
+    def test_strict_mass_rechecks_resume_without_publishing_partial_answers(self):
+        self._verify_mass_continuation("strict")
+
+    def test_flag_mass_rechecks_resume_without_publishing_partial_answers(self):
+        self._verify_mass_continuation("flag")
+
+    def _verify_mass_continuation(self, policy):
+        from .test_wiki_expressions import call, literal, quantity
+
+        subject = self.entry("Suspended cargo", "item")
+        for limit in ("500", "510"):
+            owner = self.entry(f"Lift {limit}", "place")
+            mass = call("O02", subject={"kind": "role", "name": "subject"}, field=literal("text", value="mass_kg"))
+            revision = self._save_lantern_limit(owner, call("O03.LE", mass, quantity(limit, "kg")))
+            self.apply({"op": "record_rule_evaluation", "revision_id": revision,
+                        "subject_id": subject, "tick": 0, "policy": policy})
+        self.apply({"op": "set_rule_policy", "policy": policy})
+        original = self.article(subject)["rule_evaluations"]
+        self.assertEqual([r["status"] for r in original], ["unresolved", "unresolved"])
+        edit = {"op": "record_fact", "entry_id": subject, "field": "mass_kg", "value": "500", "from_tick": 0}
+        before, key = self.edit, uuid4()
+        with override_settings(WIKI_INTERACTIVE_CHECKS=1, WIKI_WORK_CHECKS=1):
+            response = self.post(edit, key=key)
+            self.assertEqual(response.status_code, 202, response.json())
+            for _ in range(12):
+                pending = response.json()["pending"]
+                self.assertTrue(pending["id"])
+                self.assertGreaterEqual(pending["processed"], 0)
+                self.assertEqual(WikiWorld.objects.get(pk=self.world).edit_counter, before)
+                self.assertEqual(self.article(subject)["rule_evaluations"], original)
+                response = self.post(edit, key=key)
+                if response.status_code != 202:
+                    break
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["edit_counter"], before + 1)
+        self.assertEqual(self.post(edit, key=key, expected=before).json(), response.json())
+        rows = self.article(subject)["rule_evaluations"]
+        self.assertEqual([r["status"] for r in rows], ["passed", "passed", "unresolved", "unresolved"])
+        self.assertEqual(rows[2:], original)
+
+    def _save_lantern_limit(self, owner, expression):
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": "feasibility", "result_domain": "feasibility",
+                      "roles": {"subject": "item"}, "effective": {"kind": "constraints", "terms": [
+                          {"kind": "lower", "tick": 0, "inclusive": True}]},
+                      "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}
+        return self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                           "definition": definition, "policy": "strict"})
+
+    def test_operational_truth_survives_reason_page_boundary(self):
+        from .test_wiki_expressions import call, quantity
+        from .wiki_rule_wire import rule_validator
+
+        owner = self.entry("Lantern charter", "place")
+        for count in (111, 99, 100, 101):
+            for passed in (True, False):
+                with self.subTest(count=count, passed=passed):
+                    subject = self.entry(f"Jade lantern {count} {passed}", "item")
+                    # Ten inner groups plus the root each contribute one reason.
+                    leaves = [call("O03.EQ", quantity("1", "kg"), quantity("1", "kg"))
+                              for _ in range(count - 11)]
+                    if not passed:
+                        leaves[-1]["args"][1]["value"]["decimal"] = "2"
+                    groups = [call("O04", *leaves[i * 9:(i + 1) * 9]) for i in range(9)]
+                    groups.append(call("O04", *leaves[81:]))
+                    revision = self._save_lantern_limit(owner, call("O04", *groups))
+                    self.apply({"op": "record_rule_evaluation", "revision_id": revision,
+                                "subject_id": subject, "tick": 0, "policy": "flag"})
+                    check = self.article(subject)["rule_evaluations"][0]
+                    result = check["result"]
+                    self.assertEqual(check["status"], "passed" if passed else "failed")
+                    self.assertEqual(result["computation"], "complete")
+                    self.assertEqual(len(result["reasons"]), count)
+                    for operand in ("actual", "expected"):
+                        self.assertEqual(result["reasons"][-1][operand], {"kind": "boolean", "value": True})
+                    if not passed:
+                        decisive = next(reason for reason in result["reasons"] if reason["clause"] == leaves[-1]["clause"])
+                        self.assertEqual(decisive["actual"], {"kind": "quantity", "decimal": "1", "unit": "kg"})
+                        self.assertEqual(decisive["expected"], {"kind": "quantity", "decimal": "2", "unit": "kg"})
+                    self.assertEqual(len({reason["id"] for reason in result["reasons"]}), count)
+                    self.assertTrue(rule_validator("Result").is_valid(result))
+
+    def test_operational_rules_reuse_units_coverage_and_immutable_findings(self):
+        from .test_wiki_expressions import call, literal, quantity
+        from .wiki_rule_wire import rule_validator
+
+        owner = self.entry("Crossing authority", "group")
+        subject = self.entry("Relief van", "item")
+        mass = self.fact(subject, "mass_kg", "500", source="Weighbridge")
+        expression = call("O03.LE", call("O02", subject={"kind": "role", "name": "subject"},
+                                       field=literal("text", value="mass_kg")), quantity("0.5", "tonne"))
+        definition = {"family": str(uuid4()), "entry": owner, "purpose": "feasibility", "result_domain": "feasibility",
+                      "roles": {"subject": "item"}, "effective": {"kind": "constraints", "terms": [
+                          {"kind": "lower", "tick": 0, "inclusive": True}]},
+                      "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                               "definition": definition, "policy": "strict"})
+        check = self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0})
+        original = self.article(subject)["rule_evaluations"][0]
+        self.assertEqual(original["id"], check)
+        self.assertEqual(original["status"], "passed")
+        self.assertTrue(rule_validator("Result").is_valid(original["result"]), original["result"])
+        self.assertEqual(original["snapshots"][0]["value"], "500")
+        self.apply({"op": "correct_fact", "assertion_id": mass, "value": "600"})
+        current, archived = self.article(subject)["rule_evaluations"]
+        self.assertEqual(current["status"], "failed")
+        self.assertEqual(current["check_id"], archived["check_id"])
+        self.assertEqual(archived, original)
+        rejected = self.post({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": subject, "tick": 0})
+        self.assertEqual(rejected.status_code, 422, rejected.json())
+        missing = self.entry("Unweighed van", "item")
+        self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": missing, "tick": 0, "policy": "flag"})
+        self.assertEqual(self.article(missing)["rule_evaluations"][0]["status"], "unresolved")
+        self.fact(missing, "mass_kg", "450")
+        self.assertEqual(self.article(missing)["rule_evaluations"][0]["status"], "passed")
+        invalid = {**definition, "family": str(uuid4()), "expression": call("O03.LE", quantity("1", "kg"), quantity("1", "cm"))}
+        self.assertEqual(self.post({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                                   "definition": invalid, "policy": "flag"}).status_code, 422)
+
+        role = self.entry("Bridge operator", "role")
+        actor = self.entry("Mira", "person")
+        register = self.entry("Credential register", "source")
+        coverage = call("O03.EQ", call("O02", subject=literal("ref", ref={"id": register, "kind": "source"}),
+                                       field=literal("text", value="status")), literal("text", value="Complete"))
+        credential = call("O07", subject={"kind": "role", "name": "subject"}, field=literal("text", value="role"),
+                          qualifier=literal("ref", ref={"id": owner, "kind": "group"}),
+                          target=literal("ref", ref={"id": role, "kind": "role"}), coverage=coverage)
+        authorization = {**definition, "family": str(uuid4()), "purpose": "compliance", "result_domain": "compliance",
+                         "roles": {"subject": "character"}, "expression": credential,
+                         "source": [{"id": register, "kind": "source"}]}
+        revision = self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None,
+                               "definition": authorization, "policy": "strict"})
+        self.apply({"op": "record_rule_evaluation", "revision_id": revision, "subject_id": actor, "tick": 0, "policy": "flag"})
+        self.assertEqual(self.article(actor)["rule_evaluations"][0]["status"], "unresolved")
+        self.fact(register, "status", "Complete")
+        self.assertEqual(self.article(actor)["rule_evaluations"][0]["status"], "failed")
+        self.fact(actor, "role", role, qualifier_id=owner, citation_id=register)
+        current = self.article(actor)["rule_evaluations"][0]
+        self.assertEqual(current["status"], "passed")
+        self.assertTrue(rule_validator("Result").is_valid(current["result"]), current["result"])
+        self.assertNotIn("rule_evaluations", self.article(actor, observer=actor))
+
+    def _repair_fixture(self, *, private=False):
+        ability = self.entry("Ward Step", "ability")
+        holder = self.entry("Mira", "person")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        self.fact(holder, "actual_rating", "5", qualifier_id=a, until_tick=10)
+        self.fact(holder, "actual_rating", "5", qualifier_id=b, until_tick=10)
+        source = self.entry("Training ledger", "source", author_only=private)
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict",
+                    "definition": {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                        "roles": {"holder": "character"}, "registry": RATING_REGISTRY_V1, "source": [],
+                        "expression": ward_step_expression(a, b), "effective": {"kind": "constraints", "terms": [
+                            {"kind": "lower", "tick": 0, "inclusive": True}]}}})
+        grant = self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                            "learned_at": 2, "policy": "flag"})
+        evaluation = self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]
+        edit = {"subject": {"id": holder, "kind": "character"}, "field": "actual_rating",
+                "qualifier": {"id": b, "kind": "trait"}, "action": "set",
+                "value": {"kind": "quantity", "decimal": "10", "unit": "rating_level"},
+                "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 2}]}}
+        command = {"op": "apply_repair", "version": 1, "base_evaluation": evaluation["id"],
+                   "edits": [edit], "policy": "strict", "source": {"id": source, "kind": "source"}}
+        return ability, holder, a, b, source, grant, evaluation, command
+
+    def test_reviewed_rating_repair_history_retry_stale_and_policy(self):
+        from copy import deepcopy
+        from .models import WikiAssertion, WikiRepairApplication
+        _, holder, _, b, source, _, original, command = self._repair_fixture()
+        baseline = list(WikiAssertion.objects.filter(entry_id=holder).values())
+        unsourced = {key: value for key, value in command.items() if key != "source"}
+        for policy in ("strict", "flag"):
+            rejected = self.post({**unsourced, "policy": policy})
+            self.assertEqual(rejected.status_code, 422, rejected.json())
+            self.assertEqual(rejected.json()["field_errors"][0]["code"], "REPAIR_SOURCE_REQUIRED")
+            self.assertIn("source", rejected.json()["field_errors"][0]["message"])
+        invalid = deepcopy(command)
+        invalid["edits"].append({**invalid["edits"][0], "field": "arbitrary_override"})
+        self.assertEqual(self.post(invalid).status_code, 422)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), baseline)
+        self.assertEqual(WikiRepairApplication.objects.count(), 0)
+        insufficient = deepcopy(command)
+        insufficient["edits"][0]["value"]["decimal"] = "6"
+        self.assertEqual(self.post(insufficient).status_code, 422)
+        self.assertEqual(list(WikiAssertion.objects.filter(entry_id=holder).values()), baseline)
+        key, before = uuid4(), self.edit
+        response = self.post(command, key=key)
+        self.assertEqual(response.status_code, 200, response.json())
+        self.edit = response.json()["edit_counter"]
+        self.assertEqual(self.post(command, key=key, expected=before).json(), response.json())
+        self.assertEqual(self.post({**command, "policy": "flag"}, key=key, expected=before).status_code, 409)
+        self.assertEqual(self.post(command, expected=before).status_code, 409)
+        self.assertEqual(self.post(command).status_code, 409)
+        application = WikiRepairApplication.objects.get(pk=response.json()["record_id"])
+        self.assertEqual(str(application.receipt_id), response.json()["receipt_id"])
+        self.assertEqual(str(application.source_id), source)
+        self.assertEqual(application.before_state[0]["value"], "5")
+        grant = self.article(holder, 2)["learned_abilities"][0]
+        self.assertEqual([item["status"] for item in grant["evaluations"]], ["passed", "failed"])
+        self.assertEqual(grant["evaluations"][1], original)
+        self.assertEqual(grant["repairs"][0]["id"], str(application.pk))
+        def rating(at):
+            return next(item["value"] for item in self.article(holder, at)["values"]
+                        if item["field"] == "actual_rating" and item.get("qualifier_id") == b)
+        self.assertEqual([rating(at) for at in (1, 2, 3, 9)], ["5", "10", "5", "5"])
+        point = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=b, from_tick=2)
+        self.assertEqual((point.until_tick, str(point.citation_id)), (3, source))
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        denied = self.post({"op": "correct_fact", "assertion_id": str(point.pk), "value": "5"})
+        self.assertEqual(denied.status_code, 422, denied.json())
+        point.refresh_from_db()
+        self.assertEqual(point.value, "10")
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.apply({"op": "correct_fact", "assertion_id": str(point.pk), "value": "5"})
+        self.assertEqual(self.article(holder, 2)["learned_abilities"][0]["evaluations"][0]["status"], "failed")
+        outside, token = self.sign_in(provision("unauthorized-repair-writer"))
+        self.assertEqual(self.post(command, browser=outside, token=token).status_code, 404)
+
+    def test_access_repair_requires_assignment_followups_and_preserves_occurrences(self):
+        from .models import WikiAbilityAssignment, WikiLearnedAbility, WikiRepairApplication
+        ability, holder, a, b, _, grant_id, original, command = self._repair_fixture()
+        replacement = self.entry("Tarin", "person")
+        for trait in (a, b):
+            self.fact(replacement, "actual_rating", "10", qualifier_id=trait)
+        replacement_grant = self.apply({"op": "record_learned_ability", "character_id": replacement,
+                                       "ability_id": ability, "learned_at": 0})
+        assignment = self.apply({"op": "record_ability_assignment", "grant_id": grant_id,
+                                 "name": "Required practice", "tick": 4, "required": True})
+        event = self.apply({"op": "record_event", "name": "Witnessed Ward Step", "tick": 2,
+                            "ability_use": {"ability_id": ability, "actor_id": holder}})
+        occurred = WikiEvent.objects.get(pk=event)
+        before_event = (occurred.pk, occurred.tick, occurred.ability_id, occurred.performed_by_id)
+        ending = {"subject": {"id": grant_id, "kind": "grant"}, "field": "ability_access", "qualifier": None,
+                  "action": "end", "value": None, "effective": {"kind": "constraints", "terms": [
+                      {"kind": "lower", "tick": 3, "inclusive": True}]}}
+        target = {"subject": {"id": assignment, "kind": "ability_assignment"}, "field": "assigned_grant",
+                  "qualifier": None, "action": "set", "value": {"kind": "ref", "ref": {"id": replacement_grant, "kind": "grant"}},
+                  "effective": {"kind": "constraints", "terms": [{"kind": "exact", "tick": 4}]}}
+        plan = {**command, "edits": [ending]}
+        self.assertEqual(self.post(plan).status_code, 422)
+        cancelled = {**target, "field": "assignment", "action": "remove", "value": None}
+        self.assertEqual(self.post({**plan, "edits": [ending, cancelled]}).status_code, 422)
+        self.assertIsNone(WikiLearnedAbility.objects.get(pk=grant_id).ended_at)
+        self.assertEqual(str(WikiAbilityAssignment.objects.get(pk=assignment).grant_id), grant_id)
+        repair = self.apply({**plan, "edits": [ending, target]})
+        self.assertEqual(WikiLearnedAbility.objects.get(pk=grant_id).ended_at, 3)
+        self.assertEqual(str(WikiAbilityAssignment.objects.get(pk=assignment).grant_id), replacement_grant)
+        self.assertEqual(self.article(holder, 4)["learned_abilities"][0]["evaluations"], [original])
+        occurred.refresh_from_db()
+        self.assertEqual((occurred.pk, occurred.tick, occurred.ability_id, occurred.performed_by_id), before_event)
+        self.assertEqual(len(WikiRepairApplication.objects.get(pk=repair).before_state), 2)
+
+    def test_flagged_commitment_reopens_and_accepts_reassignment_followup(self):
+        from .models import WikiAbilityAssignment, WikiRepairApplication
+        from .wiki_repairs import explore_grant_repairs
+        ability, holder, a, b, _, grant, original, command = self._repair_fixture()
+        replacement = self.entry("Tarin", "person")
+        for trait in (a, b):
+            self.fact(replacement, "actual_rating", "10", qualifier_id=trait)
+        self.apply({"op": "record_learned_ability", "character_id": replacement, "ability_id": ability, "learned_at": 0})
+        assignment = self.apply({"op": "record_ability_assignment", "grant_id": grant,
+                                 "name": "Required practice", "tick": 4, "required": True})
+        tree = explore_grant_repairs(self.world, self.owner.pk, original["id"], self.edit, 3, False)
+        cancellation = next(option for option in tree["options"] if option["description"] == "Cancel assignment")
+        self.apply({**command, "edits": cancellation["edits"], "policy": "flag"})
+        self.assertTrue(WikiAbilityAssignment.objects.get(pk=assignment).cancelled)
+        reopened = explore_grant_repairs(self.world, self.owner.pk, original["id"], self.edit, 3, False)
+        followup = next(option for option in reopened["options"] if option["description"] == "Reassign to Tarin")
+        self.assertEqual(len(followup["edits"]), 1)
+        self.apply({**command, "edits": followup["edits"]})
+        saved = WikiAbilityAssignment.objects.get(pk=assignment)
+        self.assertEqual(str(saved.grant.character_id), replacement)
+        self.assertFalse(saved.cancelled)
+        self.assertEqual(WikiRepairApplication.objects.filter(base_evaluation_id=original["id"]).count(), 2)
+        self.assertEqual(self.article(holder, 4)["learned_abilities"][0]["evaluations"], [original])
+
+    def test_point_repair_at_interval_start_preserves_future_and_private_evidence(self):
+        from .models import WikiAssertion
+        _, holder, _, b, source, grant, _, command = self._repair_fixture(private=True)
+        self.apply({"op": "correct_learned_ability", "learned_ability_id": grant, "learned_at": 0, "policy": "flag"})
+        command["base_evaluation"] = self.article(holder, 0)["learned_abilities"][0]["evaluations"][0]["id"]
+        command["edits"][0]["effective"]["terms"][0]["tick"] = 0
+        self.apply(command)
+        point = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=b, from_tick=0)
+        tail = WikiAssertion.objects.get(entry_id=holder, field="actual_rating", qualifier_id=b, from_tick=1)
+        self.assertEqual((point.value, point.until_tick, point.author_only, str(point.citation_id)), ("10", 1, True, source))
+        self.assertEqual((tail.value, tail.until_tick, tail.author_only), ("5", 10, False))
+
+    def test_world_strict_policy_rejects_new_canon_conflicts(self):
+        subject = self.entry("Relief bridge")
+        self.fact(subject, "status", "Open")
+        self.apply({"op": "set_rule_policy", "policy": "strict"})
+        response = self.post({"op": "record_fact", "entry_id": subject, "field": "status", "value": "Closed", "from_tick": 0})
+        self.assertEqual(response.status_code, 422, response.json())
+        self.assertEqual(self.values(subject, 0)["status"], "Open")
+        self.apply({"op": "set_rule_policy", "policy": "flag"})
+        self.fact(subject, "status", "Closed")
+        self.assertEqual(self.values(subject, 0)["status"], "conflict")
+
+    def test_absent_quest_award_rechecks_existing_grant(self):
+        holder = self.entry("Mira", "person")
+        ability = self.entry("Ward Step", "ability")
+        issuer = self.entry("Guild", "group")
+        source = self.entry("Ledger", "source")
+        a = self.entry("Focus", "trait")
+        b = self.entry("Ward", "trait")
+        for trait in (a, b):
+            self.fact(holder, "actual_rating", "5", qualifier_id=trait)
+        expression = {"kind": "call", "operator": "O14", "clause": str(uuid4()),
+                      "args": [ward_step_expression(a, b)], "bindings": {
+                          "issuer": {"kind": "const", "value": {
+                              "kind": "ref", "ref": {"id": issuer, "kind": "group"}}}}}
+        self.apply({"op": "save_definition_revision", "version": 1, "supersedes": None, "policy": "strict",
+                    "definition": {"family": str(uuid4()), "entry": ability, "purpose": "acquisition",
+                                   "roles": {"holder": "character"}, "effective": {"kind": "constraints", "terms": [{"kind": "lower", "tick": 0, "inclusive": True}]},
+                                   "expression": expression, "registry": RATING_REGISTRY_V1, "source": []}})
+        self.apply({"op": "record_learned_ability", "character_id": holder, "ability_id": ability,
+                    "learned_at": 2, "policy": "flag"})
+        self.apply({"op": "record_quest_award", "ability_id": ability, "holder_id": holder,
+                    "issuer_id": issuer, "source_id": source, "from_tick": 3})
+        self.assertEqual(len(self.article(holder, 2)["learned_abilities"][0]["evaluations"]), 1)
+        award = self.apply({"op": "record_quest_award", "ability_id": ability, "holder_id": holder,
+                            "issuer_id": issuer, "source_id": source, "from_tick": 2})
+        current, earlier = self.article(holder, 2)["learned_abilities"][0]["evaluations"]
+        self.assertEqual((current["status"], earlier["status"]), ("passed", "failed"))
+        self.assertEqual(current["rules"][0]["quest_award"]["award_id"], award)
+
+    def test_wiki_lookup_normalizes_names_and_aliases_and_accepts_a_visible_id(self):
+        title = self.entry("Cafe\u0301\u00a0\u2009Road", "place")
+        alias = self.entry("South gate", "person")
+        self.fact(alias, "alias", "Cafe\u0301    Road")
+        found = self.browser.get(self.path + "/search", {"q": "Café Road"})
+        self.assertEqual(found.status_code, 200, found.json())
+        self.assertEqual({item["id"] for item in found.json()["entries"]}, {title, alias})
+        address = self.browser.get(self.path + "/search", {"q": title[:8]})
+        self.assertEqual([row["id"] for row in address.json()["entries"]], [title])
+        self.assertEqual(address.json()["entries"][0]["name"], "Caf\u00e9\u00a0\u2009Road")
+        self.assertEqual(WikiEntry.objects.get(pk=title).name, address.json()["entries"][0]["name"])
+
+    def test_alias_search_and_relationship_history_with_an_undated_event(self):
+        subject = self.entry("Amara Bell", "person")
+        parent = self.entry("Rene Bell", "person")
+        source = self.entry("Family papers", "source")
+        event = self.apply({
+            "op": "record_event", "name": "Read family papers", "tick": None, "date_precision": "unknown",
+        })
+        parent_claim = self.apply({
+            "op": "record_claim", "entry_id": subject, "field": "parent", "value": parent,
+            "tick": None, "date_precision": "unknown", "citation_id": source, "anchor_event_id": event,
+        })
+        alias = 'Amara "Blue" Bell'
+        self.fact(subject, "alias", alias)
+        self.apply({
+            "op": "record_claim", "entry_id": subject, "field": "alias", "value": alias,
+            "tick": None, "date_precision": "unknown", "citation_id": source,
+        })
+        results = self.browser.get(self.path + "/search", {"q": '"blue"'}).json()["entries"]
+        self.assertEqual([item["id"] for item in results], [subject])
+
+        def overview(entry_id):
+            return self.browser.get(self.path + "/entries/" + entry_id, {"overview": "true"}).json()["article"]
+
+        outgoing = overview(subject)
+        self.assertEqual(outgoing["relationship_history"], [{
+            "id": parent_claim, "field": "parent", "outgoing": True, "other_id": parent,
+            "qualifier_id": None, "citation_id": source, "kind": "claim", "start": None, "end": None,
+            "tick": None, "anchor_event_id": event,
+        }])
+        self.assertEqual(next(item for item in outgoing["claims"] if item["id"] == parent_claim)["anchor_event_id"], event)
+        self.assertEqual([item["id"] for item in outgoing["events"]], [event])
+        incoming = overview(parent)["relationship_history"][0]
+        self.assertEqual((incoming["outgoing"], incoming["other_id"]), (False, subject))
+        self.assertEqual(self.article(subject)["family"]["parents"], [])
+        self.assertNotIn("relationship_history", self.article(subject))
+
+        invalid_group = self.apply({"op": "record_event_group", "name": "Archive"})
+        _, foreign = create_world(self.owner.pk, uuid4(), "Unrelated archive")
+        other_wiki = WikiWorld.objects.create(world_id=foreign["world"]["id"])
+        foreign_event = WikiEvent.objects.create(wiki=other_wiki, name="Open foreign archive", date_precision="unknown")
+        correction = {"op": "correct_claim", "claim_id": parent_claim, "value": parent}
+        self.assertEqual(self.post({**correction, "anchor_event_id": invalid_group}).status_code, 422)
+        self.assertEqual(self.post({**correction, "anchor_event_id": str(foreign_event.pk)}).status_code, 422)
+        self.apply(correction)
+        self.assertEqual(overview(subject)["relationship_history"][0]["anchor_event_id"], event)
+        self.apply({**correction, "anchor_event_id": None})
+        self.assertIsNone(overview(subject)["relationship_history"][0]["anchor_event_id"])
+        self.assertEqual(overview(subject)["events"], [])
 
     def upload_map(self, content, *, key=None, browser=None, token=None):
         return (browser or self.browser).post(
@@ -190,6 +1224,57 @@ class WikiTests(TransactionTestCase):
             self.assertEqual(self.post(command, expected=self.edit + 1).status_code, 409)
             self.assertFalse(WikiEntry.objects.filter(name="Expired map").exists())
             self.assertTrue(self.apply({**command, "name": "Recovered chart"}))
+
+    def test_map_disposal_retries_without_affecting_the_new_upload(self):
+        from .wiki_map_storage import drain_map_image_disposal
+
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            expired = WikiMapImage.objects.get(pk=self.upload_map(self.map_image_bytes()).json()["upload_id"])
+            WikiMapImage.objects.filter(pk=expired.pk).update(created_at=timezone.now() - timedelta(days=8))
+            image = self.map_image_bytes("olive")
+            key = uuid4()
+            delete = default_storage.delete
+
+            def fail_old_deletion(path):
+                if path == expired.storage_key:
+                    raise OSError("Injected file disposal failure")
+                return delete(path)
+
+            with patch.object(default_storage, "delete", side_effect=fail_old_deletion):
+                saved = self.upload_map(image, key=key)
+            self.assertEqual(saved.status_code, 200, saved.content)
+            self.assertEqual(self.upload_map(image, key=key).json(), saved.json())
+            self.assertTrue(default_storage.exists(expired.storage_key))
+            self.assertFalse(WikiMapImage.objects.filter(pk=expired.pk).exists())
+            self.assertTrue(WikiMapImageDisposal.objects.filter(pk=expired.storage_key).exists())
+            article = self.apply({"op": "create_image_map", "name": "Estuary", "upload_id": saved.json()["upload_id"]})
+            WikiMapImageDisposal.objects.filter(pk=expired.storage_key).update(available_at=timezone.now())
+            drain_map_image_disposal()
+            drain_map_image_disposal()
+            self.assertFalse(default_storage.exists(expired.storage_key))
+            self.assertFalse(WikiMapImageDisposal.objects.filter(pk=expired.storage_key).exists())
+            response = self.browser.get(self.path + "/maps/" + article + "/image")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), image)
+
+    def test_map_image_attachment_and_replay_check_the_stored_bytes(self):
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            image = self.map_image_bytes()
+            key = uuid4()
+            saved = self.upload_map(image, key=key)
+            self.assertEqual(saved.status_code, 200, saved.content)
+            staged = WikiMapImage.objects.get(pk=saved.json()["upload_id"])
+            command = {"op": "create_image_map", "name": "Estuary", "upload_id": str(staged.pk)}
+            default_storage.delete(staged.storage_key)
+            self.assertEqual(self.upload_map(image, key=key).status_code, 422)
+            self.assertEqual(self.post(command).status_code, 422)
+            with default_storage.open(staged.storage_key, "wb") as stored:
+                stored.write(self.map_image_bytes("olive"))
+            self.assertEqual(self.upload_map(image, key=key).status_code, 422)
+            self.assertEqual(self.post(command).status_code, 422)
+            staged.refresh_from_db()
+            self.assertIsNone(staged.entry_id)
+            self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world, name="Estuary").exists())
 
     def test_workspace_overviews_and_dates_preserve_legacy_facts(self):
         person = self.entry("Surveyor", "person", overview="A surveyor working on the coast.")
@@ -563,6 +1648,210 @@ class WikiTests(TransactionTestCase):
         preview = self.browser.get(self.path + "/timeline", {"at": 2, "view_as": mira}).json()
         self.assertEqual(preview["timeline"], [])
 
+    def test_place_context_preserves_overlap_conflicts_and_reparenting(self):
+        ridge = self.entry("Survey coast")
+        station = self.entry("Survey settlement")
+        building = self.entry("Survey station")
+        wing = self.entry("Archive wing")
+        floor = self.entry("Second floor")
+        room = self.entry("Map room")
+        new_site = self.entry("Southern settlement")
+        administration = self.entry("Coastal board", "group")
+        district = self.entry("Survey district", "territory")
+        reserve = self.entry("Coastal reserve", "territory")
+        service_area = self.entry("Station service area", "territory")
+        map_id = self.entry("Regional survey map", "map")
+        relation = self.entry("Reserve stewardship", "relation")
+        table = self.entry("Map table", "item")
+        model = self.entry("Table model", "model_3d")
+        for child, parent in ((station, ridge), (building, station), (wing, building), (floor, wing), (room, floor)):
+            self.fact(child, "located_in", parent)
+        self.fact(ridge, "territory", district)
+        self.fact(station, "territory", reserve, 2, until_tick=8)
+        self.fact(room, "territory", service_area)
+        self.fact(room, "place_purpose", "Store the regional surveys")
+        self.fact(room, "appearance", "North-facing glass and oak cabinets")
+        self.fact(room, "description", "The public reference room")
+        self.fact(table, "appearance", "Pale oak with blue trim")
+        self.fact(table, "model_3d", model)
+        self.fact(relation, "first_party", administration)
+        self.fact(relation, "second_party", reserve)
+        self.fact(ridge, "map", map_id)
+        self.fact(reserve, "map", map_id, 2)
+
+        scoped = self.article(room, 4)
+        self.assertEqual(scoped["place_path"], [ridge, station, building, wing, floor])
+        self.assertEqual([(item["place_id"], item["territory_id"]) for item in scoped["enclosing_territories"]],
+                         [(ridge, district), (station, reserve)])
+        self.assertEqual(self.values(room, 4)["territory"], service_area)
+        self.assertEqual(self.values(room, 4)["appearance"], "North-facing glass and oak cabinets")
+        self.assertEqual(self.values(room, 4)["description"], "The public reference room")
+        self.assertEqual(self.values(table, 4)["model_3d"], model)
+        self.assertEqual({item["entry_id"] for item in self.article(map_id, 4)["incoming_links"]}, {ridge, reserve})
+        self.assertIn(relation, {item["entry_id"] for item in self.article(reserve, 4)["incoming_links"]})
+
+        self.event("Move the survey station", 9, (building, "located_in", new_site))
+        self.assertEqual(self.article(room, 8)["place_path"], [ridge, station, building, wing, floor])
+        self.assertEqual(self.article(room, 8)["enclosing_territories"], [{"place_id": ridge, "territory_id": district}])
+        self.assertEqual(self.article(room, 9)["place_path"], [new_site, building, wing, floor])
+        self.assertEqual(self.article(room, 9)["entry"]["id"], room)
+        self.assertEqual([entry["id"] for entry in self.article(new_site, 9)["parts"]], [building])
+        self.fact(wing, "located_in", station, 10)
+        ambiguous = self.article(room, 10)
+        self.assertTrue(ambiguous["place_path_needs_review"])
+        self.assertEqual(ambiguous["place_path"], [wing, floor])
+        self.assertEqual(ambiguous["enclosing_territories"], [])
+        cycle = self.post({"op": "record_fact", "entry_id": ridge, "field": "located_in", "value": room, "from_tick": 1})
+        self.assertEqual(cycle.json()["field_errors"][0]["code"], "RELATIONSHIP_CYCLE")
+        _, outside = create_world(self.owner.pk, uuid4(), "Unrelated world")
+        foreign_world = WikiWorld.objects.create(world_id=outside["world"]["id"])
+        foreign = WikiEntry.objects.create(wiki=foreign_world, name="Outside place", kind="place")
+        foreign_link = self.post({
+            "op": "record_fact", "entry_id": ridge, "field": "located_in", "value": str(foreign.pk), "from_tick": 1,
+        })
+        self.assertEqual(foreign_link.json()["field_errors"][0]["code"], "INVALID_ENTRY")
+
+    def test_health_records_preserve_individual_conditions_and_atomic_recovery(self):
+        from .models import WikiAssertion
+
+        mechanic = self.entry("Dock mechanic", "person")
+        tern = self.entry("Mottled tern", "organism")
+        ankle = self.entry("Left ankle", "body_part")
+        register = self.entry("Inspection register", "source")
+        scale = self.entry("Field severity", "trait")
+        self.fact(scale, "unit", "marks")
+        self.fact(mechanic, "health_pct", "93.5")
+        self.fact(mechanic, "condition", "Older strain", qualifier_id=ankle, until_tick=3)
+
+        case = {"op": "create_entry", "kind": "health_case", "name": "Work strain", "initial_at": 3}
+        self.assertEqual(self.post(case).status_code, 400)
+        initial = [
+            {"field": "health_subject", "value": mechanic}, {"field": "health_part", "value": ankle},
+            {"field": "health_course", "value": "Ongoing"},
+        ]
+        self.assertEqual(self.post({**case, "initial_at": None, "initial_values": initial}).status_code, 400)
+        wrong_subject = self.post({**case, "initial_values": [{"field": "health_subject", "value": ankle}]})
+        self.assertEqual(wrong_subject.json()["field_errors"][0]["code"], "INVALID_REFERENCE")
+        _, outside = create_world(self.owner.pk, uuid4(), "Unrelated clinic")
+        external = WikiEntry.objects.create(wiki=WikiWorld.objects.create(world_id=outside["world"]["id"]),
+                                            name="Outside visitor", kind="person")
+        foreign_subject = self.post({**case, "initial_values": [{"field": "health_subject", "value": str(external.pk)}]})
+        self.assertEqual(foreign_subject.json()["field_errors"][0]["code"], "INVALID_ENTRY")
+        self.assertFalse(WikiEntry.objects.filter(wiki_id=self.world, kind="health_case").exists())
+
+        strain = self.apply({**case, "initial_values": initial})
+        swelling = self.apply({**case, "name": "Tender swelling", "initial_values": initial})
+        fatigue = self.entry("Flight fatigue", "health_case", initial_at=4, author_only=True, initial_values=[
+            {"field": "health_subject", "value": tern, "author_only": True},
+        ])
+        self.fact(strain, "health_severity", "4.25", 4, qualifier_id=scale, citation_id=register, source="Log entry 12")
+        first_check = self.apply({"op": "record_event", "name": "New dock injury", "tick": 4, "citation_id": register,
+                                  "changes": [
+            {"entry_id": mechanic, "field": "health_pct", "value": "81.5"},
+            {"entry_id": mechanic, "field": "part_damage_pct", "qualifier_id": ankle, "value": "20"},
+            {"entry_id": mechanic, "field": "part_function_pct", "qualifier_id": ankle, "value": "70"},
+        ]})
+        resolve = {"op": "record_event", "name": "Strength restored", "tick": 8, "citation_id": register, "changes": [
+            {"entry_id": strain, "field": "health_course", "value": "Resolved"},
+            {"entry_id": mechanic, "field": "part_damage_pct", "qualifier_id": ankle, "value": "105"},
+            {"entry_id": mechanic, "field": "part_function_pct", "qualifier_id": ankle, "value": "90"},
+        ]}
+        invalid = self.post(resolve)
+        self.assertEqual(invalid.json()["field_errors"][0]["code"], "INVALID_VALUE")
+        self.assertFalse(WikiEvent.objects.filter(wiki_id=self.world, name="Strength restored").exists())
+        self.assertEqual(self.values(strain, 8)["health_course"], "Ongoing")
+        self.assertEqual(self.values(mechanic, 8)["part_damage_pct"], "20")
+        resolve["changes"][1]["value"] = "5"
+        recovery = self.apply(resolve)
+
+        self.assertEqual(self.values(mechanic, 2)["condition"], "Older strain")
+        self.assertFalse(self.article(mechanic, 2)["incoming_links"])
+        self.assertEqual(self.values(mechanic, 2)["health_pct"], "93.5")
+        self.assertEqual(self.values(mechanic, 7)["part_function_pct"], "70")
+        self.assertEqual(self.values(mechanic, 8)["part_function_pct"], "90")
+        self.assertEqual(self.values(mechanic, 8)["part_damage_pct"], "5")
+        self.assertEqual(self.values(mechanic, 8)["health_pct"], "81.5")
+        self.assertEqual(self.values(swelling, 8)["health_course"], "Ongoing")
+        self.assertEqual(self.values(strain, 7)["health_course"], "Ongoing")
+        self.assertEqual(self.values(strain, 8)["health_course"], "Resolved")
+        links = self.article(mechanic, 8)["incoming_links"]
+        self.assertEqual({link["entry_id"] for link in links if link["field"] == "health_subject"}, {strain, swelling})
+        self.assertEqual(self.values(fatigue, 5)["health_subject"], tern)
+        self.assertEqual(self.values(fatigue, 5)["health_part"], "unknown")
+        damage = WikiAssertion.objects.get(entry_id=mechanic, field="part_damage_pct", opened_by_id=first_check)
+        self.assertEqual((damage.from_tick, damage.until_tick, str(damage.closed_by_id)), (4, 8, recovery))
+        self.assertEqual(WikiEvent.objects.get(pk=recovery).citation_id, WikiEvent.objects.get(pk=first_check).citation_id)
+        severity = WikiAssertion.objects.get(entry_id=strain, field="health_severity")
+        self.assertEqual((severity.value, severity.recorded_unit, severity.from_tick, str(severity.citation_id), severity.source),
+                         ("4.25", "marks", 4, register, "Log entry 12"))
+        self.discover(tern, mechanic, at=4)
+        self.assertNotIn("incoming_links", self.article(tern, 8, mechanic))
+        self.assertEqual(self.browser.get(self.path + "/entries/" + fatigue, {"at": 8, "view_as": mechanic}).status_code, 404)
+
+    def test_health_record_correction_preserves_onset_and_rejects_timeline_reassignment(self):
+        from .models import WikiAssertion
+
+        first = self.entry("Quay worker", "person")
+        second = self.entry("Relief worker", "person")
+        case = self.entry("Wrist stiffness", "health_case", initial_at=5, initial_values=[
+            {"field": "health_subject", "value": first},
+        ])
+        subject = WikiAssertion.objects.get(entry_id=case, field="health_subject")
+
+        def rejects(command, code):
+            request = uuid4()
+            response = self.post(command, key=request)
+            self.assertEqual(response.status_code, 422, response.json())
+            self.assertEqual(response.json()["field_errors"][0]["code"], code)
+            self.assertEqual(WikiWorld.objects.get(world_id=self.world).edit_counter, self.edit)
+            self.assertFalse(MutationReceipt.objects.filter(request_key=request).exists())
+
+        rejects({"op": "record_fact", "entry_id": case, "field": "health_subject", "value": second,
+                 "from_tick": 6}, "HEALTH_SUBJECT_FIXED")
+        rejects({"op": "record_event", "name": "Attempted reassignment", "tick": 6, "changes": [
+            {"entry_id": case, "field": "health_subject", "value": second},
+        ]}, "HEALTH_SUBJECT_FIXED")
+        rejects({"op": "record_event", "name": "Attempted end", "tick": 6, "changes": [
+            {"entry_id": case, "field": "health_subject", "value": first, "mode": "end"},
+        ]}, "HEALTH_SUBJECT_FIXED")
+        rejects({"op": "record_fact", "entry_id": case, "field": "health_course", "value": "Ongoing",
+                 "from_tick": 4}, "HEALTH_RECORD_START")
+        rejects({"op": "record_event", "name": "Premature recovery", "tick": 4, "changes": [
+            {"entry_id": first, "field": "health_pct", "value": "90"},
+            {"entry_id": case, "field": "health_course", "value": "Resolved"},
+        ]}, "HEALTH_RECORD_START")
+        self.assertFalse(WikiEvent.objects.filter(wiki_id=self.world).exists())
+        self.assertEqual(self.values(first, 4)["health_pct"], "unknown")
+
+        recovery = self.event("Wrist recovery", 8, (case, "health_course", "Resolved"))
+        rejects({"op": "correct_event_date", "event_id": recovery, "tick": 4}, "HEALTH_RECORD_START")
+        self.assertEqual(WikiEvent.objects.get(pk=recovery).tick, 8)
+        self.assertEqual(self.values(case, 4)["health_course"], "unknown")
+        self.assertEqual(self.values(case, 8)["health_course"], "Resolved")
+
+        corrected = self.apply({"op": "correct_fact", "assertion_id": str(subject.pk), "value": second})
+        self.assertEqual(corrected, str(subject.pk))
+        subject.refresh_from_db()
+        self.assertEqual((subject.value, subject.from_tick, subject.until_tick), (second, 5, None))
+        self.assertEqual(self.values(case, 4)["health_subject"], "unknown")
+        self.assertEqual(self.values(case, 5)["health_subject"], second)
+        self.assertEqual(self.values(case, 8)["health_course"], "Resolved")
+        self.assertFalse(any(link["entry_id"] == case for link in self.article(first, 8)["incoming_links"]))
+        self.assertTrue(any(link["entry_id"] == case for link in self.article(second, 8)["incoming_links"]))
+
+        corrected_start = {"op": "correct_fact", "assertion_id": str(subject.pk), "value": second}
+        self.assertEqual(self.apply({**corrected_start, "from_tick": 3}), str(subject.pk))
+        self.assertEqual(self.values(case, 2)["health_subject"], "unknown")
+        self.assertEqual(self.values(case, 3)["health_subject"], second)
+        rejects({**corrected_start, "from_tick": 9}, "HEALTH_RECORD_START")
+        subject.refresh_from_db()
+        self.assertEqual(subject.from_tick, 3)
+        transition = WikiAssertion.objects.get(entry_id=case, field="health_course", opened_by_id=recovery)
+        rejects({"op": "correct_fact", "assertion_id": str(transition.pk), "value": "Resolved", "from_tick": 7},
+                "EVENT_OWNS_FACT_START")
+        self.assertEqual(self.values(case, 7)["health_course"], "unknown")
+        self.assertEqual(self.values(case, 8)["health_course"], "Resolved")
+
     def test_world_calendar_and_conflicting_defaults_resolve_without_changing_other_characters(self):
         first = self.entry("Ridge folk", "species")
         second = self.entry("Valley folk", "species")
@@ -671,7 +1960,7 @@ class WikiTests(TransactionTestCase):
         self.assertEqual({field for field in fields if earlier[field] != later[field]}, {"processing_cost"})
         self.assertEqual(later["processing_cost"], "7.25")
         costs = [fact for fact in self.article(context, 5)["assertions"] if fact["field"] == "processing_cost"]
-        self.assertEqual([(fact["unit"], fact["citation_id"], fact["from_tick"], fact["until_tick"]) for fact in costs],
+        self.assertEqual([(fact["unit"], fact["citation_id"], fact["declared_interval"]["from_tick"], fact["declared_interval"]["until_tick"]) for fact in costs],
                          [("index units", first_source, 2, 5), ("index units", second_source, 5, None)])
         self.assertEqual(self.article(actor, 5)["incoming_links"][0]["entry_id"], context)
 
@@ -866,6 +2155,56 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(self.article(mira)["incoming_links"][0]["entry_id"], goal)
         self.assertEqual(self.article(goal)["propositions"][0]["kind"], "desired_state")
 
+    def test_dated_belief_change_preserves_evidence_and_retries_atomically(self):
+        gate = self.entry("Gate")
+        actor = self.entry("Courier", "person")
+        other = self.entry("Witness", "person")
+        self.discover(gate, actor)
+        self.discover(gate, other)
+        canon = self.fact(gate, "status", "Open")
+        claim = self.apply({"op": "record_claim", "entry_id": gate, "field": "status", "value": "Closed",
+                            "speaker_id": other, "tick": 2})
+        observation = {"op": "record_observation", "observer_id": actor}
+        old_evidence = self.apply({**observation, "source_kind": "claim", "source_id": claim, "learned_at": 3})
+        new_evidence = self.apply({**observation, "source_kind": "assertion", "source_id": canon, "learned_at": 7})
+        slot = {"holder_id": actor, "entry_id": gate, "field": "status"}
+        previous = self.apply({"op": "record_proposition", **slot, "value": "Closed", "from_tick": 4,
+                               "until_tick": 10, "evidence_id": old_evidence, "confidence": "0.65"})
+        unrelated = self.apply({"op": "record_proposition", **slot, "holder_id": other, "value": "Locked", "from_tick": 1})
+        account = self.apply({"op": "record_causal_account", "holder_id": actor, "title": "Why I waited",
+                              "from_tick": 4, "terms": [{"phase": "cause", "belief_id": previous}]})
+        change = {"op": "change_belief", "previous_belief_id": previous, **slot, "value": "Open",
+                  "from_tick": 7, "evidence_id": new_evidence, "confidence": "0.9"}
+        for override, code in (
+            ({"from_tick": 4}, "INVALID_BELIEF_CHANGE_TIME"),
+            ({"from_tick": 10}, "INVALID_BELIEF_CHANGE_TIME"),
+            ({"from_tick": 6}, "INVALID_EVIDENCE_TIME"),
+            ({"holder_id": other}, "INVALID_BELIEF_SLOT"),
+        ):
+            invalid = self.post({**change, **override})
+            self.assertEqual(invalid.status_code, 422, invalid.json())
+            self.assertEqual(invalid.json()["field_errors"][0]["code"], code)
+        self.assertEqual(WikiProposition.objects.get(pk=previous).until_tick, 10)
+        self.assertEqual(WikiProposition.objects.count(), 2)
+
+        key = uuid4()
+        saved = self.post(change, key=key)
+        self.assertEqual(saved.status_code, 200, saved.json())
+        self.assertEqual(self.post(change, key=key).json(), saved.json())
+        successor = saved.json()["record_id"]
+        old, new = (WikiProposition.objects.get(pk=record) for record in (previous, successor))
+        self.assertEqual((old.from_tick, old.until_tick, old.value, str(old.evidence_id)), (4, 7, "Closed", old_evidence))
+        self.assertEqual((new.from_tick, new.until_tick, new.value, str(new.evidence_id)), (7, 10, "Open", new_evidence))
+        self.assertFalse(new.author_only)
+        self.assertEqual(WikiProposition.objects.count(), 3)
+        self.assertEqual(self.article(gate, 6, observer=actor)["propositions"][0]["id"], previous)
+        self.assertEqual(self.article(gate, 7, observer=actor)["propositions"][0]["id"], successor)
+        self.assertEqual(self.article(gate, 7, observer=other)["propositions"][0]["id"], unrelated)
+        self.assertEqual(self.article(gate, 10, observer=actor)["propositions"], [])
+        self.assertEqual(self.values(gate, 7)["status"], "Open")
+        saved_account = next(item for item in self.article(actor, 7)["causal_accounts"] if item["id"] == account)
+        self.assertEqual(saved_account["terms"][0]["belief"]["id"], previous)
+
     def test_measured_connections_and_occupants_read_at_the_requested_time(self):
         hall = self.entry("Harbor Hall")
         landing = self.entry("Landing")
@@ -935,11 +2274,21 @@ class WikiTests(TransactionTestCase):
                            "tick": 12, "changes": [{"entry_id": milk, "field": "status", "value": "In cart"}]})
         self.apply({"op": "edit_event", "event_id": arrival, "name": "Arrival", "cross_reference_ids": [cart]})
         self.apply({"op": "organize_event", "event_id": cart, "parent_id": help_group, "position": 0})
-        cycle = self.post({"op": "organize_event", "event_id": trip, "parent_id": help_group})
-        self.assertEqual(cycle.json()["field_errors"][0]["code"], "EVENT_CYCLE")
-        out_of_range = self.post({"op": "correct_event_date", "event_id": cart, "tick": 32})
-        self.assertEqual(out_of_range.json()["field_errors"][0]["code"], "EVENT_OUTSIDE_PARENT")
+        _, other = create_world(self.owner.pk, uuid4(), "Unrelated world")
+        foreign_wiki = WikiWorld.objects.create(world_id=other["world"]["id"])
+        foreign_group = WikiEvent.objects.create(wiki=foreign_wiki, name="Other outline", node_kind="group")
         timeline = self.browser.get(self.path + "/timeline", {"at": 12}).json()["timeline"]
+        for attempt, code in (
+            ({"op": "organize_event", "event_id": trip, "parent_id": help_group}, "EVENT_CYCLE"),
+            ({"op": "correct_event_date", "event_id": cart, "tick": 32}, "EVENT_OUTSIDE_PARENT"),
+            ({"op": "organize_event", "event_id": cart, "parent_id": str(foreign_group.pk)}, "INVALID_EVENT"),
+        ):
+            with self.subTest(code=code):
+                reply = self.post(attempt)
+                self.assertEqual((reply.status_code, reply.json()["field_errors"][0]["code"]), (422, code))
+                unchanged = self.browser.get(self.path + "/timeline", {"at": 12}).json()
+                self.assertEqual(unchanged["timeline"], timeline)
+                self.assertEqual(unchanged["edit_counter"], self.edit)
         records = {event["id"]: event for event in timeline}
         self.assertEqual(records[cart]["parent_id"], help_group)
         self.assertEqual(records[cart]["sort_order"], 0)
@@ -952,6 +2301,97 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(self.values(milk, 12)["status"], "In cart")
         restricted = self.browser.get(self.path + "/timeline", {"at": 12, "view_as": mira}).json()
         self.assertEqual(restricted["timeline"], [])
+
+    def test_event_significance_and_retiming_preserve_parallel_branches_and_evidence(self):
+        from .models import WikiAssertion, WikiObservation
+
+        worker = self.entry("Station operator", "person")
+        observer = self.entry("Visiting engineer", "person")
+        east = self.entry("East pump house")
+        west = self.entry("West intake")
+        pump = self.entry("Circulation pump", "item")
+        tray = self.entry("Sample tray", "item")
+        register = self.entry("Project register", "source")
+        self.fact(worker, "status", "Traveling")
+        self.fact(pump, "status", "Idle")
+        project = self.apply({
+            "op": "record_event_group", "name": "Waterworks renewal", "start_tick": 0, "end_tick": 16,
+            "significance": "major", "citation_id": register,
+        })
+        east_crew = self.apply({"op": "record_event_group", "name": "East crew", "parent_id": project})
+        west_crew = self.apply({"op": "record_event_group", "name": "West crew", "parent_id": project})
+        activation = self.apply({
+            "op": "record_event", "name": "Start circulation", "node_kind": "action", "tick": 7, "parent_id": east_crew,
+            "start_tick": 6, "end_tick": 9, "significance": "minor", "place_ids": [east], "citation_id": register,
+            "performer_ids": [worker], "participant_ids": [observer], "target_ids": [pump, tray], "changes": [
+                {"entry_id": worker, "field": "status", "value": "On station"},
+                {"entry_id": pump, "field": "status", "value": "Active"},
+                {"entry_id": east, "field": "status", "value": "Operating"},
+            ],
+        })
+        concurrent = self.apply({
+            "op": "record_event", "name": "Sample at intake", "tick": 7, "node_kind": "action",
+            "parent_id": west_crew, "place_ids": [west], "significance": "major",
+        })
+        self.apply({"op": "edit_event", "event_id": west_crew, "name": "West crew", "cross_reference_ids": [activation]})
+        estimate_a = self.apply({
+            "op": "record_event", "name": "Reports arrive", "tick": None, "date_precision": "bounded",
+            "start_tick": 8, "end_tick": 12, "parent_id": east_crew,
+        })
+        estimate_b = self.apply({
+            "op": "record_event", "name": "Council discussion", "tick": None, "date_precision": "bounded",
+            "start_tick": 10, "end_tick": 14, "parent_id": west_crew,
+        })
+        undated = self.apply({
+            "op": "record_event", "name": "Unrecorded inspection date", "tick": None, "date_precision": "unknown",
+            "parent_id": west_crew,
+        })
+
+        def events():
+            return {event["id"]: event for event in self.browser.get(self.path + "/timeline").json()["timeline"]}
+
+        tree = events()
+        self.assertEqual((tree[project]["significance"], tree[activation]["significance"], tree[concurrent]["significance"]),
+                         ("major", "minor", "major"))
+        self.assertEqual((tree[activation]["parent_id"], tree[concurrent]["parent_id"]), (east_crew, west_crew))
+        self.assertEqual(tree[west_crew]["cross_reference_ids"], [activation])
+        self.assertEqual({event["id"] for event in tree.values() if event["tick"] == 7}, {activation, concurrent})
+        self.assertEqual((tree[estimate_a]["display_start"], tree[estimate_b]["display_end"]), (8, 14))
+        self.assertIsNone(tree[undated]["display_start"])
+        self.assertEqual({(link["entry_id"], link["role"]) for link in tree[activation]["links"]}, {
+            (worker, "performer"), (observer, "participant"), (east, "place"), (pump, "target"), (tray, "target"),
+        })
+        self.assertEqual(self.values(east, 6)["status"], "unknown")
+        self.assertEqual(self.values(east, 7)["status"], "Operating")
+        self.assertEqual(self.values(tray, 7)["status"], "unknown")
+        reading = WikiAssertion.objects.get(entry_id=pump, opened_by_id=activation)
+        observation = self.apply({
+            "op": "record_observation", "observer_id": observer, "source_kind": "assertion",
+            "source_id": str(reading.pk), "learned_at": 7, "learning_note": "Read the control display.",
+        })
+
+        self.assertEqual(self.apply({"op": "correct_event_date", "event_id": activation, "tick": 8}), activation)
+        after = events()[activation]
+        self.assertEqual((after["tick"], after["start_tick"], after["end_tick"], after["citation_id"], after["significance"]),
+                         (8, 7, 10, register, "minor"))
+        self.assertEqual({change["id"] for change in after["changes"]}, {change["id"] for change in tree[activation]["changes"]})
+        for entry_id, before, changed in ((worker, "Traveling", "On station"), (pump, "Idle", "Active"),
+                                          (east, "unknown", "Operating")):
+            self.assertEqual(self.values(entry_id, 7)["status"], before)
+            self.assertEqual(self.values(entry_id, 8)["status"], changed)
+        known = WikiObservation.objects.get(pk=observation)
+        self.assertEqual((known.value, known.about_tick, known.learned_at), ("Active", 7, 7))
+        self.assertEqual(self.article(pump, 8)["findings"][0]["record_ids"], [str(reading.pk), observation])
+
+        outside = self.post({"op": "correct_event_date", "event_id": activation, "tick": 15})
+        self.assertEqual(outside.json()["field_errors"][0]["code"], "EVENT_OUTSIDE_PARENT")
+        self.assertEqual(events()[activation], after)
+        self.event("Stop circulation", 12, (pump, "status", "Off"))
+        intervening = self.post({"op": "correct_event_date", "event_id": activation, "tick": 13})
+        self.assertEqual(intervening.json()["field_errors"][0]["code"], "INTERVENING_BOUNDARY")
+        self.assertEqual(events()[activation]["tick"], 8)
+        self.assertEqual(self.values(pump, 12)["status"], "Off")
+        self.assertEqual(self.values(worker, 8)["status"], "On station")
 
     def test_event_reports_scope_references_and_dates_independently_of_canonical_history(self):
         observer = self.entry("Harbor witness", "person")
@@ -1033,7 +2473,7 @@ class WikiTests(TransactionTestCase):
         self.event("The gate closes unseen", 20, (gate, "status", "Closed"))
         self.assertEqual(self.values(gate, 9)["status"], "Closed")
         self.assertEqual(self.values(gate, 10)["status"], "Open")
-        opened = next(fact for fact in self.article(gate)["assertions"] if fact["from_tick"] == 10)
+        opened = next(fact for fact in self.article(gate)["assertions"] if fact["declared_interval"]["from_tick"] == 10)
         learned = self.apply({
             "op": "record_observation", "observer_id": mira, "source_kind": "assertion",
             "source_id": opened["id"], "learned_at": 11,
@@ -1155,6 +2595,36 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(self.browser.get(draft_path).json(), baseline)
         self.assertEqual(list(baseline["source"]["entities"]), [old_id])
         self.assertNotEqual(gate, old_id)
+
+    def test_observation_learning_source_preserves_the_existing_knowledge_boundary(self):
+        from .models import WikiObservation
+
+        observer = self.entry("Inspector", "person")
+        gate = self.entry("Freight gate", "place")
+        source = self.entry("Dispatch log", "source")
+        restricted = self.entry("Restricted index", "source", author_only=True)
+        fact_id = self.fact(gate, "status", "Open")
+        command = {"op": "record_observation", "source_id": fact_id, "source_kind": "assertion",
+                   "observer_id": observer, "learned_at": 5}
+        invalid = self.post({**command, "learning_source_id": gate})
+        self.assertEqual(invalid.status_code, 422, invalid.json())
+        self.assertFalse(WikiObservation.objects.filter(assertion_id=fact_id).exists())
+
+        saved = self.apply({**command, "learning_source_id": source})
+        private_link = self.apply({**command, "learning_source_id": restricted})
+        observation = WikiObservation.objects.get(pk=saved)
+        self.assertEqual((str(observation.learning_source_id), str(observation.assertion_id), observation.value),
+                         (source, fact_id, "Open"))
+        author = {item["id"]: item for item in self.article(gate, 5)["observations"]}
+        self.assertEqual(author[private_link]["learning_source_id"], restricted)
+        self.assertEqual(author[saved]["source_id"], fact_id)
+        self.assertTrue(all("learning_source_id" not in item for item in self.article(gate, 5, observer)["observations"]))
+        self.assertEqual(self.browser.get(self.path + "/entries/" + source, {"at": 5, "view_as": observer}).status_code, 404)
+
+        self.discover(source, observer, at=6)
+        visible = {item["id"]: item for item in self.article(gate, 6, observer)["observations"]}
+        self.assertEqual(visible[saved]["learning_source_id"], source)
+        self.assertNotIn("learning_source_id", visible[private_link])
 
     def test_claims_observations_and_beliefs_keep_separate_evidence_and_scope(self):
         from .models import WikiClaim, WikiObservation, WikiProposition
@@ -1967,6 +3437,39 @@ class WikiTests(TransactionTestCase):
         self.assertEqual(invalid.status_code, 422)
         self.assertEqual(self.values(relationship, 4)["relationship_type"], definition)
 
+    def test_context_probability_range_and_difficulty_have_independent_evidence_and_dates(self):
+        from .models import WikiAssertion
+
+        context = self.entry("Sorting a disputed record", "context")
+        source = self.entry("Reviewer worksheet", "source")
+        scale = self.entry("Review complexity", "trait")
+        self.fact(scale, "unit", "review points")
+        probability = self.fact(context, "context_probability", "0.6", 2)
+        command = {"op": "record_fact", "entry_id": context, "field": "context_probability_range",
+                   "from_tick": 4, "until_tick": 7, "citation_id": source}
+        for invalid in ("0.8:0.2", "0.1:1.1", "0.2:", "-0.1:0.5"):
+            self.assertEqual(self.post({**command, "value": invalid}).status_code, 422)
+        limits = self.apply({**command, "value": "0.700:0.90"})
+        difficult = self.fact(context, "context_difficulty", "2.500", 5, qualifier_id=scale, citation_id=source)
+        self.assertEqual(self.values(context, 3)["context_probability_range"], "unknown")
+        self.assertEqual(self.values(context, 4).get("context_difficulty", "unknown"), "unknown")
+        finding = self.article(context, 5)["findings"][0]
+        self.assertEqual((finding["code"], set(finding["record_ids"])),
+                         ("PROBABILITY_OUTSIDE_RANGE", {probability, limits}))
+        measure = WikiAssertion.objects.get(pk=difficult)
+        self.assertEqual((measure.value, str(measure.qualifier_id), measure.recorded_unit, str(measure.citation_id)),
+                         ("2.5", scale, "review points", source))
+        self.assertEqual(WikiAssertion.objects.get(pk=limits).value, "0.7:0.9")
+        self.assertEqual((finding["from_tick"], finding["until_tick"]), (4, 7))
+        self.assertEqual(self.values(context, 7)["context_probability_range"], "unknown")
+        self.assertEqual(self.post({
+            "op": "record_fact", "entry_id": context, "field": "context_difficulty", "value": "4",
+            "from_tick": 7, "qualifier_id": source,
+        }).status_code, 422)
+        self.apply({"op": "correct_fact", "assertion_id": probability, "value": "0.75"})
+        self.assertFalse(self.article(context, 5)["findings"])
+        self.assertEqual(self.values(context, 5)["context_probability_range"], "0.7:0.9")
+
     def test_relationship_policies_keep_exact_overlaps_and_recheck_affected_assignments(self):
         office = self.entry("Survey office", "group")
         person = self.entry("Surveyor", "person")
@@ -2007,6 +3510,9 @@ class WikiTests(TransactionTestCase):
         })
         self.assertEqual(kind_issue["record_entries"], {
             allowed: definition, wrong_party: south, type_assertion: south,
+        })
+        self.assertEqual(kind_issue["record_fields"], {
+            allowed: "allowed_first_party_kind", wrong_party: "first_party", type_assertion: "relationship_type",
         })
         self.assertEqual(limit_issue["details"]["actual_count"], 2)
         self.assertEqual(limit_issue["details"]["maximum_count"], 1)
