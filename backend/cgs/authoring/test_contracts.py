@@ -8,7 +8,9 @@ from django.test import SimpleTestCase
 from .contracts import (
     ContractError, region_spans, grounded_region, grounded_synthesis,
     quote_anchors, validate_graph, validate_content, ambiguous_attribute_polarity, partition_synthesis, reconcile_partitions,
-    fold_partition_records,
+    fold_partition_records, validate, validate_feedback_actions,
+    SYNTHESIS, PARTITION_SYNTHESIS, RECONCILIATION, INTERMEDIATE,
+    SYNTHESIS_V4, PARTITION_SYNTHESIS_V4, RECONCILIATION_V4, INTERMEDIATE_V4,
 )
 from .provider import ProviderError, completed_output
 from .analysis import partition_context_index
@@ -26,7 +28,89 @@ def stream(*items):
     return BytesIO(b"".join(b"data: " + json.dumps(item).encode() + b"\n\n" for item in items))
 
 
+def feedback_action(action, **changes):
+    reread = action == "source_reread"
+    return {"route": "P3→P1", "trigger": "An ambiguous passage", "reading_ids": ["r1", "r2"],
+            "resolution": "Retain the supported interpretation with its qualification.",
+            "requires_recheck": reread, "action": action,
+            "reread_reading_ids": ["r1"] if reread else [],
+            "reread_question": "Does the adjoining sentence identify the speaker?" if reread else "",
+            "reread_reason": "unexamined_extent" if reread else "none", **changes}
+
+
 class InterpretationContractTests(SimpleTestCase):
+    def test_v4_feedback_fields_are_required_without_invalidating_legacy_output(self):
+        empty = {"feedback": [], "unresolved": [], "limitations": []}
+        schemas = (
+            (SYNTHESIS, SYNTHESIS_V4, {**empty, "records": []}),
+            (PARTITION_SYNTHESIS, PARTITION_SYNTHESIS_V4, {**empty, "records": [], "augmentations": []}),
+            (RECONCILIATION, RECONCILIATION_V4, {**empty, "identity_merges": [], "additional_links": []}),
+            (INTERMEDIATE, INTERMEDIATE_V4, {**empty, "connections": []}),
+        )
+        required_fields = ("requires_recheck", "action", "reread_reading_ids", "reread_question", "reread_reason")
+        item = feedback_action("source_reread")
+        old = {key: value for key, value in item.items() if key not in required_fields}
+        for base, v4, payload in schemas:
+            validate(base, {**payload, "feedback": [old, {**old, "requires_recheck": True}, item]})
+            validate(v4, {**payload, "feedback": [item]})
+            for field in required_fields:
+                with self.subTest(schema=list(payload.keys()), missing=field), self.assertRaisesRegex(
+                        ContractError, "invalid_structured_output"):
+                    validate(v4, {**payload, "feedback": [{key: value for key, value in item.items() if key != field}]})
+
+    def test_feedback_actions_accept_every_category_and_reread_reason(self):
+        items = [feedback_action(action) for action in
+                 ("resolved", "context_review", "author_clarification", "outside_source")]
+        items.extend(feedback_action("source_reread", reread_reason=reason) for reason in
+                     ("unexamined_extent", "recoverable_evidence", "new_context"))
+        items.append(dict(items[-1]))
+        snapshot = json.dumps(items)
+        validate_feedback_actions(items, ["r1", "r2", "r3"])
+        self.assertEqual(json.dumps(items), snapshot)
+
+    def test_feedback_actions_reject_unknown_handles_and_invalid_reread_requests(self):
+        reread = feedback_action("source_reread")
+        no_reread = feedback_action("author_clarification")
+        for item, changes, error in (
+            (reread, {"reading_ids": ["r1", "missing"]}, "invalid_feedback_reference"),
+            (reread, {"reread_reading_ids": ["missing"]}, "invalid_feedback_reference"),
+            (reread, {"reread_reading_ids": ["r3"]}, "invalid_feedback_action"),
+            (reread, {"reread_reading_ids": []}, "invalid_feedback_action"),
+            (reread, {"reread_question": ""}, "invalid_feedback_action"),
+            (reread, {"reread_question": "   "}, "invalid_feedback_action"),
+            (reread, {"reread_reason": "none"}, "invalid_feedback_action"),
+            (reread, {"requires_recheck": False}, "invalid_feedback_action"),
+            (no_reread, {"reading_ids": ["missing"]}, "invalid_feedback_reference"),
+            (no_reread, {"requires_recheck": True}, "invalid_feedback_action"),
+            (no_reread, {"reread_reading_ids": ["r1"]}, "invalid_feedback_action"),
+            (no_reread, {"reread_question": "Is the speaker identified?"}, "invalid_feedback_action"),
+            (no_reread, {"reread_reason": "new_context"}, "invalid_feedback_action"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ContractError, error):
+                validate_feedback_actions([{**item, **changes}], ["r1", "r2", "r3"])
+
+    def test_reconciliation_and_grounding_keep_all_v4_feedback_and_uncertainty(self):
+        reread = feedback_action("source_reread", route="P4→P2")
+        open_question = feedback_action("author_clarification", route="P5→P3")
+        context = feedback_action("context_review", route="P6→P4")
+        resolved = feedback_action("resolved", route="P3→P1")
+        empty = {"records": [], "unresolved": [], "limitations": [], "augmentations": []}
+        part = partition_synthesis({**empty, "feedback": [reread, open_question, context],
+                                    "unresolved": ["The author's choice remains open."]}, 5, allow_augmentations=True)
+        resolution = {"identity_merges": [], "additional_links": [], "feedback": [reread, resolved],
+                      "unresolved": [], "limitations": []}
+        result = reconcile_partitions([part], resolution)
+        expected = [reread, resolved, reread, open_question, context]
+        self.assertEqual(result["feedback"], expected)
+        validate(SYNTHESIS_V4, result)
+        readings = [{"key": key, **content(key), "evidence": [{"id": f"e-{key}", "source_id": "source"}]}
+                    for key in ("r1", "r2")]
+        validate_feedback_actions(result["feedback"], (reading["key"] for reading in readings))
+        proposals, report = grounded_synthesis(SimpleNamespace(id=uuid4()), json.dumps(result), readings, [])
+        self.assertEqual(report["feedback"], expected)
+        self.assertEqual(report["unresolved"], part["unresolved"])
+        self.assertEqual(len(proposals), 2)
+
     def test_partition_context_retains_all_reading_handles_and_link_targets(self):
         readings = [{"key": "R1", **content("First"), "description": "A" * 350, "source_region": 0,
                      "evidence": [{"support_id": "S1"}], "links": [{"relation": "related_to", "target": "R2"}]},

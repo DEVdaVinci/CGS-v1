@@ -65,10 +65,16 @@ READING_FIELDS = {"key": string(80), **CONTENT, "evidence": array(EVIDENCE_QUOTE
 READING = obj(READING_FIELDS, required=[key for key in READING_FIELDS if key != "attributes"])
 EXTRACT = obj({"readings": array(READING, 250), "unresolved": array(string(2000), 60),
                "coverage": {"enum": ["checked", "partial"]}, "limits": array(string(1500), 20)})
-FEEDBACK = obj({"route": {"enum": ["P3→P1", "P4→P2", "P5→P3", "P6→P4"]},
-                "trigger": string(1200), "reading_ids": array(string(80), 40),
-                "resolution": string(2000), "requires_recheck": {"type": "boolean"}},
-               required=["route", "trigger", "reading_ids", "resolution"])
+FEEDBACK_FIELDS = {
+    "route": {"enum": ["P3→P1", "P4→P2", "P5→P3", "P6→P4"]},
+    "trigger": string(1200), "reading_ids": array(string(80), 40),
+    "resolution": string(2000), "requires_recheck": {"type": "boolean"},
+    "action": {"enum": ["resolved", "context_review", "author_clarification", "outside_source", "source_reread"]},
+    "reread_reading_ids": array(string(80), 40), "reread_question": string(2000, empty=True),
+    "reread_reason": {"enum": ["none", "unexamined_extent", "recoverable_evidence", "new_context"]},
+}
+FEEDBACK = obj(FEEDBACK_FIELDS, required=["route", "trigger", "reading_ids", "resolution"])
+FEEDBACK_V4 = obj(FEEDBACK_FIELDS)
 SYNTH_FIELDS = {"key": string(80), **CONTENT, "evidence_ids": array(string(80), 5000),
                     "reading_ids": array(string(80), 100),
                     "operation": {"enum": ["create", "update"]}, "target": string(80, empty=True),
@@ -99,6 +105,11 @@ INTERMEDIATE = obj({
     "feedback": array(FEEDBACK, 300), "unresolved": array(string(2000), 150),
     "limitations": array(string(1500), 80),
 })
+SYNTHESIS_V4 = obj({**SYNTHESIS["properties"], "feedback": array(FEEDBACK_V4, 1500)})
+PARTITION_SYNTHESIS_V4 = obj({**PARTITION_SYNTHESIS["properties"], "feedback": array(FEEDBACK_V4, 1500)})
+RECONCILIATION_V4 = obj({**RECONCILIATION_FIELDS, "feedback": array(FEEDBACK_V4, 300)},
+                        required=RECONCILIATION["required"])
+INTERMEDIATE_V4 = obj({**INTERMEDIATE["properties"], "feedback": array(FEEDBACK_V4, 300)})
 RECORD_CONTENT = obj({k: v for k, v in CONTENT.items() if k != "kind"},
                      required=[k for k in CONTENT if k not in ("kind", "basis", "confidence", "attributes")])
 
@@ -110,6 +121,27 @@ class ContractError(ValueError):
 def validate(schema, value):
     if next(Draft202012Validator(schema).iter_errors(value), None):
         raise ContractError("invalid_structured_output")
+
+
+def validate_feedback_actions(items, all_reading_ids):
+    """Check v4 feedback without rewriting or deduplicating its records."""
+    known = set(all_reading_ids)
+    for item in items:
+        validate(FEEDBACK_V4, item)
+        references = set(item["reading_ids"])
+        targets = set(item["reread_reading_ids"])
+        if (references | targets) - known:
+            raise ContractError("invalid_feedback_reference")
+        reread = item["action"] == "source_reread"
+        question = item["reread_question"]
+        reason = item["reread_reason"]
+        if item["requires_recheck"] != reread:
+            raise ContractError("invalid_feedback_action")
+        if reread:
+            if not targets or targets - references or not question.strip() or reason == "none":
+                raise ContractError("invalid_feedback_action")
+        elif targets or question or reason != "none":
+            raise ContractError("invalid_feedback_action")
 
 
 def decode(schema, output):

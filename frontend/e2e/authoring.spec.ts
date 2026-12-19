@@ -165,6 +165,20 @@ run.regions.update(completed_at=timezone.now())
 run.state = 'complete'
 run.report['coverage_status'] = 'reported_checked'
 run.report['unresolved'] = ['The visit duration is unspecified.']
+def feedback(trigger, resolution, action=None, question=''):
+    entry = {'route':'P3→P1', 'trigger':trigger, 'resolution':resolution, 'requires_recheck':action == 'source_reread'}
+    if action:
+        entry.update(action=action, reread_question=question, reread_reading_ids=['visit'] if question else [], reread_reason='recoverable_evidence' if question else 'none')
+    return entry
+run.report['feedback'] = [
+    feedback('Visit reference', 'Linked to the event.', 'resolved'),
+    feedback('Rendition comparison', 'Compare the two mentions.', 'context_review'),
+    feedback('Visit duration', 'Duration is unspecified.', 'author_clarification'),
+    feedback('Visit motive', 'No motive appears in these sources.', 'outside_source'),
+    feedback('Arrival wording', 'Check the adjoining sentence.', 'source_reread', 'Does the adjoining sentence name an arrival?'),
+    feedback('Legacy reference', 'Matched the prior spelling.'),
+]
+run.report['feedback_requested'] = [feedback('Original wording', 'Inspect first passage.', 'source_reread', 'Does the first passage name Jo?')]
 run.save(update_fields=['state','report'])
 `)
   await page.goto('/authoring/')
@@ -181,6 +195,15 @@ run.save(update_fields=['state','report'])
   await expect(page.getByText('Source extent reviewed; unresolved questions or source limitations remain.')).toBeVisible()
   await page.getByText('Coverage and interpretation checks', { exact: true }).click()
   await expect(page.getByText('The visit duration is unspecified.')).toBeVisible()
+  await expect(page.getByText('Visit reference — Linked to the event. · Resolved during interpretation', { exact: false })).toBeVisible()
+  await expect(page.getByText('Rendition comparison — Compare the two mentions. · Context review', { exact: false })).toBeVisible()
+  await expect(page.getByText('Visit duration — Duration is unspecified. · Author clarification needed', { exact: false })).toBeVisible()
+  await expect(page.getByText('Visit motive — No motive appears in these sources. · Evidence outside selected sources', { exact: false })).toBeVisible()
+  await expect(page.getByText('Arrival wording — Check the adjoining sentence. · Source reread requested · Reread question — Does the adjoining sentence name an arrival?', { exact: false })).toBeVisible()
+  await expect(page.getByText('Legacy reference — Matched the prior spelling. · Resolved during interpretation', { exact: false })).toBeVisible()
+  await expect(page.getByText('Resolved during interpretation', { exact: false })).toHaveCount(2)
+  await page.getByText('Source reread requests during analysis', { exact: true }).click()
+  await expect(page.getByText('Reread question — Does the first passage name Jo?', { exact: false })).toBeVisible()
   const acrossPages: string[] = []
   for (let p = 1; p <= 3; p++) {
     await navigation.getByLabel('Page').selectOption(String(p))

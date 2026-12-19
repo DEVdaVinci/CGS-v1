@@ -260,7 +260,9 @@ class AuthoringWorkflowTests(TestCase):
                 challenged = True
                 result = json.loads(response)
                 result["feedback"] = [{"route": "P4→P2", "trigger": "Check the visit's occurrence",
-                                       "reading_ids": [reading["key"] for reading in submitted["readings"]], "resolution": "Requires source reread"}]
+                                       "reading_ids": [reading["key"] for reading in submitted["readings"]], "resolution": "Requires source reread",
+                                       "requires_recheck": True, "action": "source_reread", "reread_reason": "recoverable_evidence",
+                                       "reread_reading_ids": [submitted["readings"][0]["key"]], "reread_question": "Verify explicit occurrence wording."}]
                 response = json.dumps(result)
             return response, usage
 
@@ -289,7 +291,13 @@ class AuthoringWorkflowTests(TestCase):
                 result = json.loads(response)
                 result["feedback"] = [{"route": "P5→P3", "trigger": "Resolve linked identity",
                                        "reading_ids": [submitted["readings"][0]["key"]],
-                                       "resolution": "Established by the grounded reading", "requires_recheck": False}]
+                                       "resolution": "Established by the grounded reading", "requires_recheck": False,
+                                       "action": "resolved", "reread_reason": "none", "reread_reading_ids": [], "reread_question": ""}]
+                for route, action in (("P3→P1", "context_review"), ("P4→P2", "author_clarification"), ("P6→P4", "outside_source")):
+                    result["feedback"].append({"route": route, "trigger": "Reconsider unresolved context",
+                                               "reading_ids": [submitted["readings"][0]["key"]], "resolution": "Unanswered, retained",
+                                               "requires_recheck": False, "action": action, "reread_reason": "none",
+                                               "reread_reading_ids": [], "reread_question": ""})
                 response = json.dumps(result)
             return response, usage
 
@@ -302,6 +310,49 @@ class AuthoringWorkflowTests(TestCase):
         self.assertFalse(run.regions.filter(stage="recheck").exists())
         self.assertEqual(run.report["feedback"][0]["route"], "P5→P3")
         self.assertFalse(run.report["feedback"][0]["requires_recheck"])
+        self.assertEqual({item["route"] for item in run.report["feedback"]}, {"P3→P1", "P4→P2", "P5→P3", "P6→P4"})
+
+    def test_feedback_targets_only_requested_source_span_and_exposes_prior_reread(self):
+        session, source = self.session(self.world_id)
+        neighbor = self.post(f"/sessions/{session}/sources", {"label": "Companion evidence", "kind": "transcript",
+                                                               "text": "Ada visits Jo. A scene depicts the visit."})
+        self.assertEqual(neighbor.status_code, 201, neighbor.data)
+        submitted = self.post(f"/sessions/{session}/runs", {"connection_id": str(self.connection.pk), "model": "test-model",
+                              "source_ids": [source, neighbor.data["id"]], "allow_provider": True, "method": "selective"})
+        self.assertEqual(submitted.status_code, 202, submitted.data)
+        challenged = False
+
+        def model(token, name, instructions, data, *, heartbeat=None):
+            nonlocal challenged
+            response, usage = self.synthetic_model(token, name, instructions, data)
+            parsed = json.loads(data)
+            if "readings" in parsed:
+                result = json.loads(response)
+                if not challenged:
+                    challenged = True
+                    first = parsed["readings"][0]["key"]
+                    other = next(r["key"] for r in parsed["readings"] if r["source_region"] == 2)
+                    result["feedback"] = [{"route": "P4→P2", "trigger": "Check the first wording against the companion",
+                                           "reading_ids": [first, other], "resolution": "The first wording needs exact verification",
+                                           "requires_recheck": True, "action": "source_reread", "reread_reason": "new_context",
+                                           "reread_reading_ids": [first], "reread_question": "Verify the verb in the first transcript."}]
+                else:
+                    self.assertTrue(any(r["prior_recheck"] is not None for r in parsed["readings"] if r["source_region"] == 0))
+                    self.assertTrue(all(r["prior_recheck"] is None for r in parsed["readings"] if r["source_region"] == 2))
+                response = json.dumps(result)
+            return response, usage
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model):
+            for _ in range(12):
+                claim = claim_run()
+                if not claim:
+                    break
+                process_run(*claim)
+        run = AuthoringRun.objects.get(pk=submitted.data["run_id"])
+        self.assertEqual(run.state, "complete", run.error_code)
+        self.assertEqual([str(value) for value in run.regions.filter(stage="recheck").values_list("source_id", flat=True)], [source])
+        self.assertEqual(run.report["feedback_requested"][0]["action"], "source_reread")
 
     def test_manual_resume_retries_source_with_verbatim_quote_guidance(self):
         session, source = self.session(self.world_id)

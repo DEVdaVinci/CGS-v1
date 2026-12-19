@@ -348,7 +348,7 @@ def start_run(owner, session_id, key, data):
             wiki_revision=wiki_revision(workspace.world_id),
             authority=authority(owner.pk, workspace.world_id, capability={"delegate_draft", "read_source"}),
             source_ids=[str(s.id) for s in sources], context=context,
-            report={"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 3})
+            report={"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 4})
         ordinal = 0
         regions = []
         for source in sources:

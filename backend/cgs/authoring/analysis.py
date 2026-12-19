@@ -10,7 +10,9 @@ from cgs.api import CgsError
 from . import provider
 from .contracts import (
     ContractError, EXTRACT, SYNTHESIS, PARTITION_SYNTHESIS, RECONCILIATION, INTERMEDIATE,
-    canonical, decode, grounded_region, grounded_synthesis, partition_synthesis, fold_partition_records, reconcile_partitions,
+    SYNTHESIS_V4, PARTITION_SYNTHESIS_V4, RECONCILIATION_V4, INTERMEDIATE_V4,
+    canonical, decode, grounded_region, grounded_synthesis, partition_synthesis, fold_partition_records,
+    reconcile_partitions, validate_feedback_actions,
 )
 from .models import AuthoringConnection, AuthoringProposal, AuthoringRegion, AuthoringRun
 from .services import current_run_basis, rejection_signature, rejection_targets, context_signature
@@ -78,6 +80,19 @@ state or other appropriate proposal with a qualifying or superseding link and fe
 Use concrete entity, event, relationship, scene, placement and other supported kinds. Notes are reserved for genuine residual information
 that has no appropriate structured destination; do not generate a note simply to preserve evidence or a previously introduced identity.
 Each supported reading should map to an appropriate typed record, augmentation, or explicitly unresolved destination.
+"""
+FEEDBACK_ACTION_INSTRUCTIONS = """For every feedback trigger preserve the route, involved reading handles, question and result.
+Choose action=resolved when resolved, context_review when existing grounded readings or overlapping renditions can be compared,
+author_clarification for absent facts or unsettled author decisions, outside_source for evidence not in the selected sources,
+or source_reread only for a concrete recoverable question that needs more original text analysis.
+Only source_reread sets requires_recheck=true. Identify the smallest reread_reading_ids subset of the involved reading handles,
+an actionable reread_question and reread_reason (unexamined_extent, recoverable_evidence or new_context). Other actions use an empty
+reread_reading_ids array, empty reread_question and reread_reason=none. Keep unanswered matters explicit in resolution and unresolved.
+If prior_recheck is non-null, the same source window has already been reread, possibly in an earlier analysis. Review its evidence and
+reported limits, overlapping/alternate renditions and newly supplied context before requesting another provider pass. Request a repeat
+only for a specific missed/recoverable source proposition or new contextual cue that can actually change the result. Include that cue
+among reading_ids but only the source window requiring renewed attention in reread_reading_ids. Missing speech, genre assumptions or
+author choices cannot be recovered by rereading the same unchanged text. Do not mislabel incomplete factual knowledge as unread source.
 """
 
 
@@ -203,12 +218,16 @@ READ_STAGES = ("extract", "audit", "recheck")
 def run_readings(run):
     readings = []
     current_basis = source_read_basis()
-    for part in run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False).order_by("ordinal"):
+    parts = list(run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False).order_by("ordinal"))
+    rereads = {(part.source_id, part.start, part.end): part.ordinal for part in parts if part.stage == "recheck"}
+    for part in parts:
         read_basis = part.result.get("read_basis", run.report.get("read_basis"))
         for reading in part.result["readings"]:
             mapped = {**reading, "reading_stage": part.stage, "source_region": part.ordinal}
-            if run.report.get("synthesis_contract") in (2, 3):
+            if run.report.get("synthesis_contract") in (2, 3, 4):
                 mapped["legacy_polarity"] = read_basis != current_basis
+            if run.report.get("synthesis_contract") == 4:
+                mapped["prior_recheck"] = rereads.get((part.source_id, part.start, part.end))
             readings.append(mapped)
     return readings
 
@@ -226,7 +245,8 @@ def current_parts(run):
 
 def compact_readings(readings):
     return [{"key": r["key"], "kind": r["kind"], "title": r["title"], "commitment": r["commitment"],
-             "description": r["description"][:300], "holder": r["holder"], "source_region": r["source_region"]}
+             "description": r["description"][:300], "holder": r["holder"], "source_region": r["source_region"],
+             **({"prior_recheck": r["prior_recheck"]} if "prior_recheck" in r else {})}
             for r in readings]
 
 
@@ -250,7 +270,8 @@ def partition_context_index(readings, detailed):
                       "commitment": row["commitment"], "holder": row["holder"], "source_region": row["source_region"],
                       "description": row["description"][:length],
                       "description_abbreviated": len(row["description"]) > length,
-                      "links": [[link["relation"], link["target"]] for link in row["links"]]})
+                      "links": [[link["relation"], link["target"]] for link in row["links"]],
+                      **({"prior_recheck": row["prior_recheck"]} if "prior_recheck" in row else {})})
     return index
 
 
@@ -297,7 +318,9 @@ def translate_reading_result(result, reading_keys, evidence_ids):
     if "connections" in result:
         translated["connections"] = [{**row, "readings": remap(row["readings"], reading_keys)} for row in result["connections"]]
     if "feedback" in result:
-        translated["feedback"] = [{**row, "reading_ids": remap(row["reading_ids"], reading_keys)} for row in result["feedback"]]
+        translated["feedback"] = [{**row, "reading_ids": remap(row["reading_ids"], reading_keys),
+                                   **({"reread_reading_ids": remap(row["reread_reading_ids"], reading_keys)}
+                                      if "reread_reading_ids" in row else {})} for row in result["feedback"]]
     return translated
 
 
@@ -326,8 +349,10 @@ def region_request(region, run):
         return instructions + canonical(EXTRACT), canonical(data)
     original_readings = run_readings(run)
     readings, reading_keys, evidence_ids, support_ids = reading_references(original_readings)
-    revised_synthesis = run.report.get("synthesis_contract") in (2, 3)
-    augment_enabled = run.report.get("synthesis_contract") == 3
+    revised_synthesis = run.report.get("synthesis_contract") in (2, 3, 4)
+    augment_enabled = run.report.get("synthesis_contract") in (3, 4)
+    targeted_feedback = run.report.get("synthesis_contract") == 4
+    feedback_instructions = FEEDBACK_ACTION_INSTRUCTIONS if targeted_feedback else ""
     polarity_instructions = ATTRIBUTE_POLARITY_INSTRUCTIONS + LEGACY_POLARITY_INSTRUCTIONS if revised_synthesis else ""
     common = {"source_manifest": source_manifest(run), "permitted_context": run.context}
     intermediate = run.regions.filter(stage="interpret", completed_at__isnull=False).first()
@@ -341,7 +366,8 @@ def region_request(region, run):
         return ("Derive ideas and context across the grounded readings before mapping them to project records. "
                 "Identify shared and distinct identities, temporal frames, corrections, alternatives and limited implications. "
                 "Use only supplied reading IDs, preserve uncertainty, and record feedback challenges. Return JSON matching:\n" +
-                canonical(INTERMEDIATE), canonical({"readings": compact_readings(readings), **common}))
+                feedback_instructions + canonical(INTERMEDIATE_V4 if targeted_feedback else INTERMEDIATE),
+                canonical({"readings": compact_readings(readings), **common}))
     if region.stage == "partition":
         previous = current_parts(run)
         prior_rows = fold_partition_records(previous) if augment_enabled else [r for part in previous for r in part["records"]]
@@ -351,16 +377,19 @@ def region_request(region, run):
                 entry.update(description=row["description"][:200], holder=row["holder"], time=row["time"],
                              reading_ids=[reading_keys[key] for key in row["reading_ids"] if key in reading_keys])
         detailed = readings[region.start:region.end]
+        limit_regions = {r["source_region"] for r in detailed}
+        if targeted_feedback:
+            limit_regions.update(r["prior_recheck"] for r in detailed if r.get("prior_recheck") is not None)
         common.update({"readings": detailed, "earlier_proposals": earlier,
-                       "source_read_limits": reading_limits(run, {r["source_region"] for r in detailed}),
+                       "source_read_limits": reading_limits(run, limit_regions),
                        "session_index": partition_context_index(readings, detailed) if revised_synthesis else compact_readings(readings)})
         instructions = ("Map only the detailed readings in this partition. Earlier proposed identities may be "
                         "referenced by their exact indexed key. Do not create a second identity just because it occurs "
                         "in another partition. Preserve distinct events, and include all new evidence. "
                         "The session index supplies context only. Cite reading and evidence handles only from the detailed partition readings. "
                         "Return records for this partition.\n" + SYNTHESIS_INSTRUCTIONS)
-        schema = PARTITION_SYNTHESIS if augment_enabled else SYNTHESIS
-        return instructions + polarity_instructions + (PARTITION_AUGMENTATION_INSTRUCTIONS if augment_enabled else "") + canonical(schema), canonical(common)
+        schema = PARTITION_SYNTHESIS_V4 if targeted_feedback else PARTITION_SYNTHESIS if augment_enabled else SYNTHESIS
+        return instructions + polarity_instructions + (PARTITION_AUGMENTATION_INSTRUCTIONS if augment_enabled else "") + feedback_instructions + canonical(schema), canonical(common)
     if region.stage == "reconcile":
         parts = current_parts(run)
         index = fold_partition_records(parts) if augment_enabled else [r for part in parts for r in part["records"]]
@@ -379,6 +408,8 @@ def region_request(region, run):
             relationship_guidance = ("The reading links list supplies exact cross-reading relationship handles. "
                                      "Map supported relationships across proposals and preserve unresolved links. "
                                      "Compare attribute polarity, scope and holder before merging; use feedback for inconsistent legacy encodings. ")
+        if targeted_feedback:
+            common["source_read_limits"] = reading_limits(run, {r["prior_recheck"] for r in readings if r.get("prior_recheck") is not None})
         return ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
                 "missing links, conflicting context, missed qualifications and implications. "
                 "Only merge provably identical supported identities. Do not merge merely similar occurrences. "
@@ -388,13 +419,13 @@ def region_request(region, run):
                 + relationship_guidance +
                 "Use exact proposal keys. Identify cross-partition joint commit groups when the effects must stay together. "
                 "Report ambiguity and actual feedback triggers with reading handles. Set requires_recheck only when original text must be reread to resolve a material issue. "
-                "Return only JSON satisfying:\n" + canonical(RECONCILIATION),
+                + feedback_instructions + "Return only JSON satisfying:\n" + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION),
                 canonical({"proposals": compact, "reading_index": compact_readings(readings), **common}))
     common["source_read_limits"] = reading_limits(run)
     data = canonical({"readings": readings, **common})
     if len(data) > 1_000_000:
         raise provider.ProviderError("synthesis_scope_too_large")
-    return SYNTHESIS_INSTRUCTIONS + polarity_instructions + canonical(SYNTHESIS), data
+    return SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions + canonical(SYNTHESIS_V4 if targeted_feedback else SYNTHESIS), data
 
 
 def plan_synthesis(run, region):
@@ -433,10 +464,14 @@ def schedule_rechecks(run, region, report):
         requested = [*requested, *intermediate.result["feedback"]]
     by_key = {r["key"]: r for r in run_readings(run)}
     triggers = {}
+    targeted_feedback = run.report.get("synthesis_contract") == 4
     for item in requested:
         if item.get("requires_recheck") is False:
             continue
-        regions = {by_key[key]["source_region"] for key in item["reading_ids"] if key in by_key}
+        if targeted_feedback and item.get("action") != "source_reread":
+            continue
+        keys = item["reread_reading_ids"] if targeted_feedback else item["reading_ids"]
+        regions = {by_key[key]["source_region"] for key in keys if key in by_key}
         for ordinal in sorted(regions):
             triggers.setdefault(ordinal, []).append(item)
     if run.method == "selective":
@@ -525,7 +560,12 @@ def process_run(run_id, generation):
             schema = INTERMEDIATE if region.stage == "interpret" else RECONCILIATION if region.stage == "reconcile" else SYNTHESIS
             if region.stage == "partition" and run.report.get("synthesis_contract") == 3:
                 schema = PARTITION_SYNTHESIS
+            if run.report.get("synthesis_contract") == 4:
+                schema = {"interpret": INTERMEDIATE_V4, "reconcile": RECONCILIATION_V4, "partition": PARTITION_SYNTHESIS_V4,
+                          "synthesize": SYNTHESIS_V4}[region.stage]
             result = translate_reading_result(decode(schema, output), reverse_readings, reverse_evidence)
+            if run.report.get("synthesis_contract") == 4:
+                validate_feedback_actions(result.get("feedback", []), {row["key"] for row in readings})
         if region.stage == "interpret":
             keys = {reading["key"] for reading in run_readings(run)}
             if (any(set(item["readings"]) - keys for item in result["connections"]) or
@@ -535,7 +575,7 @@ def process_run(run_id, generation):
             result = partition_synthesis(result, region.ordinal,
                                          readings=readings[region.start:region.end], all_reading_ids={r["key"] for r in readings},
                                          previous=current_parts(run), existing=run.context["records"], catalog=run.context["wiki_catalog"],
-                                         allow_augmentations=run.report.get("synthesis_contract") == 3)
+                                         allow_augmentations=run.report.get("synthesis_contract") in (3, 4))
         elif final:
             if region.stage == "reconcile":
                 support = {e["id"]: e["support_id"] for reading in readings for e in reading["evidence"]}
