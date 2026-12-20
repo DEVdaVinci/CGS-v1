@@ -5,6 +5,7 @@ import unittest
 from jsonschema import Draft202012Validator
 
 from . import contracts
+from .metrics import request_metrics
 from .candidate_references import CandidateReferences
 from .compact_output import compact_content_schema, expand_reading, expand_record
 from .compact import compact_reading_batch, plan_compact_batches
@@ -46,6 +47,18 @@ def attribute(field, value_kind, value, polarity):
 
 
 class PromptSchemaTransportTests(unittest.TestCase):
+    def test_packed_directory_prefix_is_stable_and_exactly_accounted(self):
+        directory = {"columns": ["key", "title"], "rows": [["R1", "Quotation \"名\""]]}
+        prefix = '{"session_index":' + contracts.canonical(directory) + ','
+        for label in ("first", "second"):
+            context = {"session_index": directory, "variable": label, "readings": []}
+            instructions, data = mapping_request("Map.", PARTITION_V5, context, "packed", index_first=True)
+            self.assertTrue(data.startswith(prefix))
+            self.assertEqual(unpack_partition_context(json.loads(data)), context)
+            legacy = mapping_request("Map.", PARTITION_V5, context, "packed")[1]
+            self.assertEqual(request_metrics(instructions, data), request_metrics(instructions, legacy))
+            self.assertEqual(legacy, contracts.canonical(json.loads(data)))
+
     def test_packed_planner_uses_transmitted_detail_budget_without_increasing_count_limit(self):
         manifest = [{"id": "selected-source"}]
         rows = []

@@ -14,10 +14,18 @@ INPUT_COMPONENTS = frozenset({
 })
 
 
+def indexed_request_text(context):
+    """Place the complete session directory before the batch-specific data."""
+    index = json.dumps(context["session_index"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    remaining = {key: value for key, value in context.items() if key != "session_index"}
+    suffix = json.dumps(remaining, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return '{"session_index":' + index + (',' + suffix[1:] if remaining else '}')
+
+
 def request_metrics(instructions, input_text):
     """Return only integer sizes of the actual instruction and input strings.
 
-    The authoring input is canonical JSON. The known component sizes count
+    The authoring input is compact JSON. The known component sizes count
     the UTF-8 bytes of their serialized values, including nested structure.
     Other fields, field names, delimiters and whitespace occupy other bytes.
     Noncanonical or non-object input still receives an exact overall size.
@@ -37,7 +45,7 @@ def request_metrics(instructions, input_text):
         # attribute byte counts to component values if it exactly matches.
         try:
             canonical = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-            if canonical == input_text:
+            if canonical == input_text or ("session_index" in parsed and indexed_request_text(parsed) == input_text):
                 for component in sorted(INPUT_COMPONENTS & parsed.keys()):
                     serialized = json.dumps(parsed[component], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
                     component_sizes[f"input_{component}_bytes"] = len(serialized.encode("utf-8"))

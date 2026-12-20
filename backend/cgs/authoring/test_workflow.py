@@ -1062,6 +1062,57 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(run.report["context_followup_trace"], prior.report["context_followup_trace"])
         self.assertEqual(run.report["scope_history"][-1]["reason"], "unchanged_grounded_inventory")
 
+    def reused_context_run(self):
+        prior = self.localized_candidate_fixture(context_request=True, context_chain=True)
+        held = prior.report["context_followup_trace"][-1]["held"]
+        question = next(item["request"] for item in held if item["status"] == "already_supplied")
+        response = self.post(f"/sessions/{prior.session_id}/runs", {"connection_id": str(self.connection.pk),
+            "model": "test-model", "method": "selective", "source_ids": prior.source_ids, "allow_provider": True,
+            "include_workspace": True, "include_wiki": True, "reuse_completed_reads": True})
+        self.assertEqual(response.status_code, 202, response.data)
+        return prior, question, AuthoringRun.objects.get(pk=response.data["run_id"])
+
+    def test_prior_delivery_cannot_cross_changed_basis_or_changed_read_with_same_key(self):
+        from .analysis import unchanged_context_proof
+
+        prior, question, run = self.reused_context_run()
+        run.report["scope_history"] = [{"reason": "unchanged_grounded_inventory"}]
+        self.assertEqual(unchanged_context_proof(run, [question])[0], [question])
+        for field, changed in (("source_ids", prior.source_ids[:-1]), ("source_revision", prior.source_revision + 1),
+                               ("context", {}), ("authority", {}), ("model", "different")):
+            with self.subTest(field=field), patch.object(run, field, changed):
+                self.assertEqual(unchanged_context_proof(run, [question]), ((), ()))
+        with patch.dict(run.report, {"synthesis_transport": "packed"}):
+            self.assertEqual(unchanged_context_proof(run, [question]), ((), ()))
+        part = run.regions.filter(stage="extract").first()
+        part.result["readings"][0]["description"] = "Changed interpretation of the same evidence."
+        part.save(update_fields=["result"])
+        self.assertEqual(unchanged_context_proof(run, [question]), ((), ()))
+
+    def test_repeated_delivered_question_on_unchanged_reconciliation_stays_held_without_remapping(self):
+        prior, question, pending = self.reused_context_run()
+        calls = []
+
+        def repeat_question(token, model, instructions, data, *, heartbeat=None):
+            request = json.loads(data)
+            self.assertIn("proposals", request)
+            calls.append("reconcile")
+            index = request["reading_index"]
+            rows = [dict(zip(index["columns"], row)) for row in index["rows"]]
+            target = next(row["key"] for row in reversed(rows) if row["title"] == "Blue tower")
+            output, usage = self.synthetic_model(token, model, instructions, data)
+            return json.dumps({**json.loads(output), "context_requests": [
+                {"reading_ids": [target], "reason": question["reason"]}]}), usage
+
+        run = self.complete(pending.pk, repeat_question)
+        self.assertEqual(calls, ["reconcile"])
+        self.assertFalse(run.regions.filter(stage="partition").exists())
+        self.assertEqual(run.report["context_followup_rounds"], 0)
+        self.assertEqual(run.report["context_followup_trace"][-1]["held"],
+                         [{"status": "already_supplied", "request": question}])
+        self.assertEqual(run.report["remaining_context_requests"], prior.report["remaining_context_requests"])
+        self.assertEqual(run.report["mapping_coverage_status"], "requires_review")
+
     def test_method_entry_points_include_expected_audit_and_interpretation_stages(self):
         for method in ("direct", "staged", "selective"):
             with self.subTest(method=method):

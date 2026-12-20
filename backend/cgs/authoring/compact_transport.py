@@ -11,6 +11,7 @@ import json
 import re
 
 from .compact_output import _CONTENT_DEFAULTS, _RECORD_DEFAULTS
+from .metrics import indexed_request_text
 
 
 PROMPT_SCHEMA_INSTRUCTIONS = "Resolve every standard JSON Schema $ref against the local $defs before producing the exact required response.\n"
@@ -554,7 +555,7 @@ def _cached_prompt_schema(schema_text, packed):
     return _canonical(compact_prompt_schema(schema))
 
 
-def mapping_request(instructions, schema, context, mode):
+def mapping_request(instructions, schema, context, mode, *, index_first=False):
     """Select an explicitly pinned transport without changing grounding semantics."""
     if mode == "standard":
         return instructions + _canonical(schema), _canonical(context)
@@ -567,4 +568,5 @@ def mapping_request(instructions, schema, context, mode):
         if "direct_review" in context:
             instructions += DIRECT_REVIEW_INSTRUCTIONS
     schema_text = _cached_prompt_schema(_canonical(schema), packed)
-    return instructions + PROMPT_SCHEMA_INSTRUCTIONS + schema_text, _canonical(context)
+    data = indexed_request_text(context) if packed and index_first else _canonical(context)
+    return instructions + PROMPT_SCHEMA_INSTRUCTIONS + schema_text, data

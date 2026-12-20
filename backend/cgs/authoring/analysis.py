@@ -355,6 +355,45 @@ def include_recovery_report(report, checkpoint, field, review_metrics):
         report["mapping_coverage_status"] = "requires_review"
 
 
+def unchanged_context_proof(run, requests):
+    """Recover only the immediate checkpoint's own already-delivered questions."""
+    reference = run.report.get("previous_candidate_basis")
+    history = run.report.get("scope_history", [])
+    if (not requests or not reference or reference != run.report.get("incremental_base") or
+            len(history) != 1 or history[0]["reason"] != "unchanged_grounded_inventory" or
+            run.report.get("checkpoint_recovery")):
+        return (), ()
+    prior = AuthoringRun.objects.filter(pk=reference["run_id"], session_id=run.session_id, state="complete").first()
+    if (not prior or prior.source_ids != run.source_ids or prior.source_revision != run.source_revision or
+            prior.authority != run.authority or prior.context != run.context or
+            prior.model != run.model or prior.method != run.method or
+            any(prior.report.get(key) != run.report.get(key) for key in
+                ("synthesis_contract", "read_basis", "synthesis_transport", "mapping_index_first", "context_followup_policy"))):
+        return (), ()
+    questions = [item["request"] for entry in prior.report.get("context_followup_trace", [])
+                 if entry["run_id"] == str(prior.pk) and entry["ordinal"] == reference["ordinal"]
+                 for item in entry["held"] if item["status"] == "already_supplied" and item["request"] in requests]
+    if not questions:
+        return (), ()
+
+    # A matching list of reading IDs alone does not prove equal evidence.
+    # Verify the exact ordered read payloads, windows and original witnesses.
+    def read_basis(owner):
+        for part in owner.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False).order_by("ordinal"):
+            origin = part.result.get("reused_from") or {"run_id": str(owner.pk), "ordinal": part.ordinal}
+            result = {**part.result, "reused_from": origin,
+                      "read_basis": part.result.get("read_basis", owner.report.get("read_basis"))}
+            # A reused audit can move ahead of plan_audit. Its original ordinal
+            # stays in reused_from even when the new queue position changes.
+            yield part.stage, part.source_id, part.start, part.end, result
+
+    if list(read_basis(prior)) != list(read_basis(run)):
+        return (), ()
+    deliveries = prior.regions.filter(stage__in=("partition", "synthesize"), completed_at__isnull=False,
+        ordinal__lte=reference["ordinal"], result__has_key="context_delivery").values_list("result__context_delivery", flat=True)
+    return questions, deliveries
+
+
 def bounded_context_schedule(run, region, requests, resynthesis_reason):
     """Keep exact local questions local unless global reconsideration is substantiated."""
     previous = run.report.get("routed_context_requests", [])
@@ -363,7 +402,9 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason):
         if part.result.get("context_delivery")]
     rounds = run.report.get("context_followup_rounds", 0)
     global_exhausted = run.report.get("context_global_exhausted", False)
+    questions, earlier = unchanged_context_proof(run, requests)
     routing = route_context_followup(requests, previous_routed_requests=previous, successful_deliveries=deliveries,
+        inherited_questions=questions, inherited_deliveries=earlier,
         targeted_pass_count=rounds, global_exhausted=global_exhausted)
     broader = bool(resynthesis_reason and run.report.get("incremental_active") and not global_exhausted)
     followup = bool(routing.eligible_requests and not broader)
@@ -634,7 +675,8 @@ def region_request(region, run, *, context_delivery=None):
         if mode == "packed":
             context = CandidateReferences(prior_rows).encode_context(context)
             instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
-        return mapping_request(instructions, COMPACT_PARTITION_V5, context, mode)
+        return mapping_request(instructions, COMPACT_PARTITION_V5, context, mode,
+                               index_first=run.report.get("mapping_index_first", False))
     if region.stage == "partition":
         previous = current_parts(run)
         prior_rows = fold_partition_records(previous) if augment_enabled else [r for part in previous for r in part["records"]]
@@ -1372,6 +1414,8 @@ def process_run(run_id, generation):
                 report["synthesis_contract"] = run.report.get("synthesis_contract")
                 if "synthesis_transport" in run.report:
                     report["synthesis_transport"] = run.report["synthesis_transport"]
+                if run.report.get("mapping_index_first"):
+                    report["mapping_index_first"] = True
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
                 if "direct_draft_pipeline" in run.report:
                     for field in ("direct_draft_pipeline", "direct_stage_progress", "direct_inventory"):

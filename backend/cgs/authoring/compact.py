@@ -108,21 +108,46 @@ def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_char
     if max_readings < 1 or max_chars < 1 or tail_slack < 0 or tail_slack > 5:
         raise ValueError("invalid_compact_batch_limits")
 
-    def detail_size(rows):
-        batch = compact_reading_batch(rows, source_manifest)
+    if packed:
+        from .compact_transport import pack_reading
+
+    # Precompute the exact JSON contribution once. Batch growth appends one row
+    # and only the evidence locators which are new to that batch.
+    empty = _size(compact_reading_batch([], source_manifest))
+    row_sizes = []
+    locator_sizes = {}
+    locators = {}
+    for reading in readings:
+        single = compact_reading_batch([reading], source_manifest)
+        row = single["readings"][0]
         if packed:
-            from .compact_transport import pack_partition_context
-            batch = pack_partition_context(batch)
-        return _size(batch)
+            row = pack_reading(row)
+        row_sizes.append(_size(row))
+        for handle, locator in single["evidence_table"].items():
+            if locators.setdefault(handle, locator) != locator:
+                raise ValueError("inconsistent_compact_evidence_handle")
+            locator_sizes[handle] = _size({handle: locator}) - 2
+
+    def sizes_from(start, limit):
+        size = empty
+        seen = set()
+        for position in range(start, limit):
+            size += row_sizes[position] + int(position != start)
+            for anchor in readings[position]["evidence"]:
+                handle = anchor["id"]
+                if handle not in seen:
+                    size += locator_sizes[handle] + int(bool(seen))
+                    seen.add(handle)
+            yield size
 
     ranges = []
     start = 0
     while start < len(readings):
         end = start + 1
-        while end < len(readings) and end - start < max_readings:
-            if detail_size(readings[start:end + 1]) > max_chars:
+        for stop, size in enumerate(sizes_from(start, min(len(readings), start + max_readings)), start + 1):
+            if size > max_chars:
                 break
-            end += 1
+            end = stop
         ranges.append((start, end))
         start = end
     # A tiny extra partition can repeat the whole global index and candidate
@@ -132,7 +157,7 @@ def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_char
         previous_start, tail_start = ranges[-2]
         _, tail_end = ranges[-1]
         if (tail_end - tail_start <= tail_slack and tail_end - previous_start <= max_readings + tail_slack and
-                detail_size(readings[previous_start:tail_end]) <= max_chars):
+                max(sizes_from(previous_start, tail_end)) <= max_chars):
             ranges[-2:] = [(previous_start, tail_end)]
     return ranges
 

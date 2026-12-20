@@ -14,6 +14,23 @@ def delivery(origins, readings, workspace=()):
 
 
 class ContextFollowupTests(TestCase):
+    def test_inherited_delivery_only_holds_the_same_question_with_complete_proof(self):
+        question = request(["r3"], ["r1", "r2"], workspace=["w"], reason="Compare identity.")
+        changed = {**question, "reason": "Compare chronology."}
+        novel = request(["r3"], ["r1"], workspace=["w"], reason=question["reason"])
+        first = delivery(["r1"], ["r1", "r2", "r3"], ["w"])
+        second = delivery(["r2"], ["r1", "r2", "r3"], ["w"])
+        decision = route_context_followup([question, changed, novel], inherited_questions=[question],
+                                          inherited_deliveries=[first, second])
+        self.assertEqual(decision.eligible_requests, [changed, novel])
+        self.assertEqual(decision.held_diagnostics, [{"status": "already_supplied", "request": question}])
+        self.assertEqual(decision.metrics["context_followup_already_supplied"], 1)
+        for prior, current in (([], []), ([first], [second]), ([first, {**second, "workspace_ids": []}], [])):
+            with self.subTest(prior=prior, current=current):
+                decision = route_context_followup([question], inherited_questions=[question],
+                    inherited_deliveries=prior, successful_deliveries=current)
+                self.assertEqual(decision.eligible_requests, [question])
+
     def test_novel_initial_request_and_new_target_in_additional_pass(self):
         first = request(["r2"], ["r1"], reason="Compare the original recorded event.")
         novel = request(["r2", "r3"], ["r1"], reason="Compare this additional event against both earlier readings.")

@@ -25,6 +25,20 @@ def reading(key, title, evidence, *, region=1, description=None, links=()):
 
 
 class CompactInputTests(unittest.TestCase):
+    def test_batch_limits_match_full_serialization_including_shared_and_escaped_evidence(self):
+        from .compact_transport import pack_partition_context
+        from .compact import _size
+        rows = [{**row, "attributes": [], "time": {"domain": "unknown", "description": "",
+                 "lower": None, "upper": None, "exact": None}} for row in self.readings]
+        for packed in (True, False):
+            for count in range(2, len(rows) + 1):
+                batch = compact_reading_batch(rows[:count], SOURCES)
+                limit = _size(pack_partition_context(batch) if packed else batch)
+                for offset in (-1, 0):
+                    with self.subTest(count=count, packed=packed, offset=offset):
+                        ranges = plan_compact_batches(rows, SOURCES, max_chars=limit + offset, packed=packed)
+                        self.assertEqual(ranges[0], (0, count + offset))
+
     def setUp(self):
         self.shared = anchor("E1", "original", "S1")
         self.direct = {"relation": "qualifies", "target": "R3", "role": "witness", "qualifier": "Exact qualifier"}

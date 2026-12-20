@@ -72,6 +72,7 @@ def _previously_routed(route, previous):
 
 
 def route_context_followup(requests, *, previous_routed_requests=(), successful_deliveries=(),
+                           inherited_questions=(), inherited_deliveries=(),
                            targeted_pass_count=0, global_exhausted=False):
     """Select at most two targeted passes without guessing question resolution.
 
@@ -85,6 +86,7 @@ def route_context_followup(requests, *, previous_routed_requests=(), successful_
         raise ValueError("invalid_targeted_context_pass_count")
     previous = [_route(request) for request in previous_routed_requests]
     deliveries = [_delivery(item) for item in successful_deliveries]
+    earlier = [_delivery(item) for item in inherited_deliveries]
     eligible, held, seen = [], [], set()
     metrics = {"context_followup_eligible": 0, "context_followup_held": 0,
                "context_followup_already_supplied": 0, "context_followup_repeated_request": 0,
@@ -97,7 +99,11 @@ def route_context_followup(requests, *, previous_routed_requests=(), successful_
             metrics["context_followup_duplicate_requests"] += 1
             continue
         seen.add(key)
-        if _already_supplied(route, deliveries):
+        # Never pool partial deliveries across runs. Even with an identical
+        # checkpoint, the old proof applies only to the same question, including
+        # its reason. The same handles may support a new comparison.
+        if _already_supplied(route, deliveries) or (
+                request in inherited_questions and _already_supplied(route, earlier)):
             status = "already_supplied"
         elif _previously_routed(route, previous):
             status = "repeated_request"

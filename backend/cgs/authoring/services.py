@@ -447,6 +447,8 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
     if transport != "standard":
         report["synthesis_transport"] = transport
+    if transport == "packed" and method != "direct_draft":
+        report["mapping_index_first"] = True
     reusable, summary = {}, None
     if reuse or compare:
         if method == "direct_draft":
