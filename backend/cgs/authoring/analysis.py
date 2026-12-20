@@ -394,7 +394,7 @@ def unchanged_context_proof(run, requests):
     return questions, deliveries
 
 
-def bounded_context_schedule(run, region, requests, resynthesis_reason):
+def bounded_context_schedule(run, region, requests, resynthesis_reason, *, materialization_requests=()):
     """Keep exact local questions local unless global reconsideration is substantiated."""
     previous = run.report.get("routed_context_requests", [])
     deliveries = [part.result["context_delivery"] for part in run.regions.filter(
@@ -403,8 +403,16 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason):
     rounds = run.report.get("context_followup_rounds", 0)
     global_exhausted = run.report.get("context_global_exhausted", False)
     questions, earlier = unchanged_context_proof(run, requests)
+    previous_repairs = run.report.get("endpoint_repair_requests", [])
+    if questions and materialization_requests:
+        previous_repairs = list({canonical(item): item for item in [*previous_repairs,
+            *(item for item in (candidate_base(run) or {}).get("endpoint_repair_requests", []) if item in questions)]}.values())
+        if previous_repairs:
+            run.report["endpoint_repair_requests"] = previous_repairs
     routing = route_context_followup(requests, previous_routed_requests=previous, successful_deliveries=deliveries,
         inherited_questions=questions, inherited_deliveries=earlier,
+        materialization_requests=materialization_requests,
+        previous_materialization_requests=previous_repairs,
         targeted_pass_count=rounds, global_exhausted=global_exhausted)
     broader = bool(resynthesis_reason and run.report.get("incremental_active") and not global_exhausted)
     followup = bool(routing.eligible_requests and not broader)
@@ -420,6 +428,10 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason):
         run.report["upcoming_context_requests"] = scheduled
         run.report["context_pending"] = True
         run.report["routed_context_requests"] = list({canonical(item): item for item in [*previous, *scheduled]}.values())
+        repairs = [item for item in scheduled if item in materialization_requests]
+        if repairs:
+            run.report["endpoint_repair_requests"] = list({canonical(item): item for item in
+                [*run.report.get("endpoint_repair_requests", []), *repairs]}.values())
     if followup:
         run.report["broaden_context"] = True
         run.report["context_followup_rounds"] = rounds + 1
@@ -791,10 +803,12 @@ def region_request(region, run, *, context_delivery=None):
                 context = CandidateReferences(index).encode_context(context)
                 instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
             schema = RECONCILIATION_V5
-            if run.report.get("scoped_resynthesis_contract") == 1:
-                from .resynthesis_scope import SCOPED_RESYNTHESIS_INSTRUCTIONS, scoped_reconciliation_schema
+            if run.report.get("scoped_resynthesis_contract") in (1, 2):
+                from .resynthesis_scope import ENDPOINT_SCOPE_INSTRUCTIONS, SCOPED_RESYNTHESIS_INSTRUCTIONS, scoped_reconciliation_schema
                 schema = scoped_reconciliation_schema(schema)
                 instructions += SCOPED_RESYNTHESIS_INSTRUCTIONS
+                if run.report["scoped_resynthesis_contract"] == 2:
+                    instructions += ENDPOINT_SCOPE_INSTRUCTIONS
             return mapping_request(instructions, schema, context, mode)
         return instructions + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION), canonical(context)
     common["source_read_limits"] = reading_limits(run)
@@ -1177,6 +1191,8 @@ def process_run(run_id, generation):
         scoped_reconciliation = bounded_recovery or optimized and run.report.get("incremental_active", False)
         resynthesis_reason = ""
         resynthesis_routing = None
+        endpoint_findings = []
+        endpoint_requests = []
         context_requests = []
         context_recovery = None
         revision_recovery = None
@@ -1200,7 +1216,7 @@ def process_run(run_id, generation):
             if optimized:
                 schema = {"interpret": INTERMEDIATE_V4, "reconcile": RECONCILIATION_V5,
                           "partition": COMPACT_PARTITION_V5, "synthesize": SYNTHESIS_V5}[region.stage]
-            if optimized and region.stage == "reconcile" and run.report.get("scoped_resynthesis_contract") == 1:
+            if optimized and region.stage == "reconcile" and run.report.get("scoped_resynthesis_contract") in (1, 2):
                 from .resynthesis_scope import scoped_reconciliation_schema
                 schema = scoped_reconciliation_schema(schema)
             if optimized and region.stage != "interpret" and run.report.get("synthesis_transport") == "packed":
@@ -1274,7 +1290,7 @@ def process_run(run_id, generation):
                     parts = current_parts(run)
                     context_requests.extend(request for part in parts for request in part.get("context_requests", []))
                     confirmations.extend(item for part in parts for item in part.get("confirmations", []))
-                    if run.report.get("scoped_resynthesis_contract") == 1:
+                    if run.report.get("scoped_resynthesis_contract") in (1, 2):
                         from .resynthesis_scope import route_resynthesis_scope
                         resynthesis_routing = route_resynthesis_scope(result, [row["key"] for row in readings],
                                                                      fold_partition_records(parts))
@@ -1331,6 +1347,18 @@ def process_run(run_id, generation):
                 reading_map = {row["key"]: {e["id"] for e in row["evidence"]} for row in readings}
                 for record in result["records"]:
                     record["evidence_ids"] = record_evidence_ids(record, reading_map, "unverified_synthesis_support")
+                if run.report.get("scoped_resynthesis_contract") == 2:
+                    from .relationship_coverage import endpoint_review_requests
+                    endpoint_requests, endpoint_findings = endpoint_review_requests(result["records"], reading_map,
+                        other_requests=context_requests)
+                    if bounded_context and not bounded_recovery:
+                        context_requests = list({canonical(item): item for item in
+                            [*context_requests, *endpoint_requests]}.values())
+                    else:
+                        for finding in endpoint_findings:
+                            finding["eligible"] = False
+                    if endpoint_findings:
+                        result["limitations"].append("Some relationship proposals have an incomplete linked endpoint. Review exact grounding and preserve unresolved identities.")
                 confirmations = validate_confirmations(confirmations, reading_map, run.context["records"])
                 if scoped_reconciliation:
                     inherited = {canonical(item) for item in (base or {}).get("confirmations", [])}
@@ -1351,6 +1379,9 @@ def process_run(run_id, generation):
             proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"],
                                                   run.context["wiki_catalog"], confirmations=confirmations)
             result = {**report, "candidate_checkpoint": checkpoint, "saved_identity_consolidations": update_merge_log} if optimized else report
+            if endpoint_findings:
+                result["endpoint_review_findings"] = endpoint_findings
+                checkpoint["endpoint_review_findings"] = endpoint_findings
             if direct_merge_held:
                 result["direct_merge_held"] = direct_merge_held
         if context_recovery and context_recovery.diagnostics:
@@ -1386,7 +1417,8 @@ def process_run(run_id, generation):
             context_followup = False
             if final and optimized:
                 if bounded_context:
-                    broader, context_followup = bounded_context_schedule(run, region, context_requests, resynthesis_reason)
+                    broader, context_followup = bounded_context_schedule(run, region, context_requests, resynthesis_reason,
+                        materialization_requests=endpoint_requests if not bounded_recovery else ())
                 else:
                     broader = bool(run.report.get("incremental_active") and (
                         resynthesis_reason or (run.report.get("broaden_context") and context_requests)))
@@ -1448,8 +1480,14 @@ def process_run(run_id, generation):
                 if run.report.get("mapping_index_first"):
                     report["mapping_index_first"] = True
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
-                if run.report.get("scoped_resynthesis_contract") == 1:
-                    report["scoped_resynthesis_contract"] = 1
+                if run.report.get("scoped_resynthesis_contract") in (1, 2):
+                    report["scoped_resynthesis_contract"] = run.report["scoped_resynthesis_contract"]
+                    if endpoint_findings:
+                        report["endpoint_review_findings"] = endpoint_findings
+                        report["mapping_coverage_status"] = "requires_review"
+                    if run.report.get("endpoint_repair_requests"):
+                        report["endpoint_repair_requests"] = run.report["endpoint_repair_requests"]
+                        checkpoint["endpoint_repair_requests"] = run.report["endpoint_repair_requests"]
                     trace = run.report.get("resynthesis_scope_trace", [])
                     if trace:
                         report["resynthesis_scope_trace"] = trace

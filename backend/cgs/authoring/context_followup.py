@@ -73,18 +73,23 @@ def _previously_routed(route, previous):
 
 def route_context_followup(requests, *, previous_routed_requests=(), successful_deliveries=(),
                            inherited_questions=(), inherited_deliveries=(),
+                           materialization_requests=(), previous_materialization_requests=(),
                            targeted_pass_count=0, global_exhausted=False):
     """Select at most two targeted passes without guessing question resolution.
 
     Call after ordinary request recovery and grounding. Persist the returned
     held diagnostics as unresolved review information, including across later
     rounds. Neither prior delivery nor prior routing resolves a question.
-    The caller alone retains independent explicit global resynthesis and the
-    ordinary genuine broad/uncertain scope planning rules.
+    A server-identified materialization defect is distinct from a missing
+    detail. It can receive one bounded repair despite prior co-delivery;
+    previous repair routes and the ordinary pass limits still apply.
+    The caller retains independent explicit global resynthesis and ordinary
+    genuine broad/uncertain scope planning rules.
     """
     if type(targeted_pass_count) is not int or targeted_pass_count < 0:
         raise ValueError("invalid_targeted_context_pass_count")
     previous = [_route(request) for request in previous_routed_requests]
+    prior_repairs = [_route(request) for request in previous_materialization_requests]
     deliveries = [_delivery(item) for item in successful_deliveries]
     earlier = [_delivery(item) for item in inherited_deliveries]
     eligible, held, seen = [], [], set()
@@ -99,13 +104,16 @@ def route_context_followup(requests, *, previous_routed_requests=(), successful_
             metrics["context_followup_duplicate_requests"] += 1
             continue
         seen.add(key)
+        repair = request in materialization_requests
         # Never pool partial deliveries across runs. Even with an identical
         # checkpoint, the old proof applies only to the same question, including
         # its reason. The same handles may support a new comparison.
-        if _already_supplied(route, deliveries) or (
-                request in inherited_questions and _already_supplied(route, earlier)):
+        if repair and _previously_routed(route, prior_repairs):
+            status = "repeated_request"
+        elif not repair and (_already_supplied(route, deliveries) or (
+                request in inherited_questions and _already_supplied(route, earlier))):
             status = "already_supplied"
-        elif _previously_routed(route, previous):
+        elif not repair and _previously_routed(route, previous):
             status = "repeated_request"
         elif global_exhausted:
             status = "full_mapping_exhausted"

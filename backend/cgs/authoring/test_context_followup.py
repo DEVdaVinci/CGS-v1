@@ -14,6 +14,22 @@ def delivery(origins, readings, workspace=()):
 
 
 class ContextFollowupTests(TestCase):
+    def test_server_materialization_repair_gets_one_pass_despite_co_delivery(self):
+        question = request(["r1"], ["r1"], reason="Repair the grounded missing object link.")
+        supplied = [delivery(["r1"], ["r1"])]
+        ordinary = route_context_followup([question], successful_deliveries=supplied)
+        self.assertEqual(ordinary.held_diagnostics[0]["status"], "already_supplied")
+        repair = route_context_followup([question], successful_deliveries=supplied,
+            previous_routed_requests=[question], materialization_requests=[question])
+        self.assertEqual(repair.eligible_requests, [question])
+        repeated = {**question, "reason": "Same missing link, different wording."}
+        result = route_context_followup([repeated], successful_deliveries=supplied,
+            materialization_requests=[repeated], previous_materialization_requests=[question])
+        self.assertEqual(result.held_diagnostics, [{"status": "repeated_request", "request": repeated}])
+        exhausted = route_context_followup([question], successful_deliveries=supplied,
+            materialization_requests=[question], targeted_pass_count=2)
+        self.assertEqual(exhausted.held_diagnostics[0]["status"], "budget_exhausted")
+
     def test_inherited_delivery_only_holds_the_same_question_with_complete_proof(self):
         question = request(["r3"], ["r1", "r2"], workspace=["w"], reason="Compare identity.")
         changed = {**question, "reason": "Compare chronology."}

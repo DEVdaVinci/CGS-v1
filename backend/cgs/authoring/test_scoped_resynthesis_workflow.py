@@ -76,7 +76,7 @@ class ScopedResynthesisWorkflowTests(TestCase):
         self.declared = None
         self.reason = None
         run = self.localized_candidate_fixture(context_request=True)
-        self.assertEqual(run.report["scoped_resynthesis_contract"], 1)
+        self.assertEqual(run.report["scoped_resynthesis_contract"], 2)
         diagnostic = {
             "scope_history": run.report["scope_history"],
             "resynthesis_scope_trace": run.report.get("resynthesis_scope_trace", []),

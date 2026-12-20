@@ -127,6 +127,7 @@ type RecordReport = {
   scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number; changed_reading_fields?: { [key: string]: string[] } }[]
   resynthesis_scope_trace?: { ordinal: number; reason: string; global_reason: string; held?: string;
     declared: { mode: 'none' | 'targeted' | 'global'; origin_reading_ids: string[]; reading_ids: string[]; candidate_ids: string[] } }[]
+  endpoint_review_findings?: { candidate_id: string; missing_role: string; reading_ids: string[]; reason: string; eligible: boolean }[]
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
@@ -1884,6 +1885,10 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <details><summary>Coverage and interpretation checks</summary>
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {!!run.report.resynthesis_scope_trace?.length && <ResynthesisScopeDetails trace={run.report.resynthesis_scope_trace} />}
+                  {!!run.report.endpoint_review_findings?.length && <details><summary>Incomplete relationship materialization ({run.report.endpoint_review_findings.length})</summary>
+                    <ul>{run.report.endpoint_review_findings.map(finding => <li key={`${finding.candidate_id}-${finding.missing_role}`}>
+                      {finding.reason}{!finding.eligible && <p className="muted">The complete evidence scope requires review before additional mapping.</p>}
+                    </li>)}</ul></details>}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
                   {run.report.context_request_recovery_metrics && <p>Context request recovery · {run.report.context_request_recovery_metrics.context_requests_recovered || 0} repaired · {run.report.context_request_recovery_metrics.context_requests_unroutable || 0} held unresolved. See the interpretation limitations for the original questions.</p>}
                   <ContextFollowupDetails report={run.report} runId={run.id} names={names} />

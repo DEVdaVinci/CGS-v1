@@ -22,6 +22,14 @@ Include known references when there are any. A global request remains subject to
 Never request global remapping just to repeat a local comparison or resolve missing author choices.
 """
 
+ENDPOINT_SCOPE_INSTRUCTIONS = """
+Check structured relationship coverage as well as wording. A relationship may have a grounded but
+unnamed second party. A missing subject or object link is a mapping omission when the readings
+establish that party, even if its identity is open. Request targeted repair with the exact candidate
+and reading handles rather than declaring that naming the person is required or that the existing
+one-ended record is complete. Do not invent a party when the source does not establish one.
+"""
+
 
 def scoped_reconciliation_schema(schema):
     result = deepcopy(schema)
