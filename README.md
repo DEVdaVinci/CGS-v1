@@ -78,9 +78,17 @@ An optional **Token budget** provides a cumulative admission limit for an analys
 
 In a completed analysis, select **Check relationship structure** in Review to check the current pending proposals against the saved draft. The panel identifies root relationship issues, dependent holds, structurally admissible proposals and their original source evidence. Open a root proposal to make an explicit correction. If a separate supporting identity is needed, select the relevant original evidence and use **Add supporting proposal** to create pending author-authored material in the same run. Edits preserve the original proposal and review history. The graph review refreshes as the relevant proposal revisions change. Review and approve the resulting proposals individually or through the ordinary eligible review controls, then save your chosen coherent selection. The selected graph is validated again at save.
 
+Use **Review sets** to browse related proposals without changing their individual decisions. **Inspect this set's save requirements** and **Inspect selected save requirements** explain additional linked proposals, joint groups and outstanding decisions before saving. An optional **Author clarification** on a correction retains the exact author statement alongside the original proposal, evidence and review revision.
+
 For a paused analysis with a compatible completed mapping checkpoint, the authenticated checkpoint recovery endpoint supports an explicitly reviewed local follow-up. It requires the exact checkpoint fingerprint and selected outstanding context request fingerprints, retains the original analysis and its history, and creates a separate bounded analysis with independent usage and review records. Any newly requested full mapping or source reread remains visible for further review.
 
-Reopen the same installation with `& .\tools\start_authoring_local.ps1 -Restart`. For a custom project, port or image, pass the same options used when creating it. To stop the default local installation while retaining its project data, run:
+Reopen the same installation with `& .\tools\start_authoring_local.ps1 -Restart`. This starts the provider worker and can resume queued analyses. To review or edit previously generated material while keeping model processing stopped, use:
+
+```powershell
+& .\tools\start_authoring_local.ps1 -Restart -ReviewOnly
+```
+
+Review-only startup runs the database, migration, API and rule worker and verifies that the dedicated authoring worker is stopped. If the worker is already running, the launcher refuses to restart. Pause active analysis, wait for admitted work to finish, and stop the dedicated worker before retrying. The same `-ReviewOnly` switch can create a new installation with its provider worker stopped. For a custom project, port or image, pass the same options used when creating it. To stop the default local installation while retaining its project data, run:
 
 ```powershell
 $project = 'cgs-authoring-local'

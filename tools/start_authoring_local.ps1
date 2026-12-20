@@ -5,7 +5,8 @@ param(
     [ValidatePattern('^10\.251\.\d{1,3}\.0/28$')][string]$EgressSubnet = '10.251.240.0/28',
     [ValidatePattern('^10\.251\.\d{1,3}\.0/28$')][string]$InternalSubnet = '10.251.241.0/28',
     [ValidatePattern('^cgs-authoring:[a-zA-Z0-9_.-]+$')][string]$Image = 'cgs-authoring:development',
-    [switch]$Restart
+    [switch]$Restart,
+    [switch]$ReviewOnly
 )
 
 # Explicit Compose files and distinct storage avoid the original CGS installation.
@@ -58,9 +59,44 @@ function Assert-ServiceIdentity([string]$service, [string]$expectedImage, [strin
     $networks = @($actual.NetworkSettings.Networks.PSObject.Properties.Name | Sort-Object)
     $mounts = @($actual.Mounts | ForEach-Object { "$($_.Type):$($_.Name):$($_.Destination)" } | Sort-Object)
     if ($LASTEXITCODE -or $actual.Config.Labels.'com.docker.compose.project' -ne $Project -or
+        $actual.Config.Labels.'com.docker.compose.service' -ne $service -or
         $actual.Image -ne $expectedImage -or (($networks -join '|') -ne (($expectedNetworks | Sort-Object) -join '|')) -or
         (($mounts -join '|') -ne (($expectedMounts | Sort-Object) -join '|'))) {
         throw "Actual identity, network or mounts differ for $service"
+    }
+}
+
+function Assert-ProviderWorkerStopped([switch]$AllowMissing) {
+    $ids = @(docker @base ps -a -q authoring-worker)
+    if ($LASTEXITCODE -or $ids.Count -gt 1) { throw 'Unable to identify the dedicated authoring worker.' }
+    if ($ids.Count -eq 0 -and $AllowMissing) { return }
+    if ($ids.Count -ne 1) { throw 'The dedicated authoring worker is missing.' }
+    $actual = (docker inspect $ids[0] | ConvertFrom-Json)[0]
+    if ($LASTEXITCODE -or $actual.Config.Labels.'com.docker.compose.project' -ne $Project -or
+        $actual.Config.Labels.'com.docker.compose.service' -ne 'authoring-worker') {
+        throw 'Unable to attest the dedicated authoring worker.'
+    }
+    if ($actual.State.Running -or $actual.State.Restarting -or $actual.State.Paused -or
+        $actual.State.Status -notin @('created','exited')) {
+        throw 'Review-only startup requires the dedicated authoring worker to be stopped. Pause active work, let admitted requests finish, then stop that worker before restarting. No services were stopped by this check.'
+    }
+}
+
+function Start-LocalServices {
+    if ($ReviewOnly) {
+        Assert-ProviderWorkerStopped -AllowMissing
+        docker @base up -d --no-build db migrate api rule-worker
+        if ($LASTEXITCODE) { throw 'Review-only service startup failed.' }
+        Assert-ProviderWorkerStopped -AllowMissing
+        # Compose can create/recreate the exact worker container without
+        # executing its command or starting its dependencies.
+        docker @base up --no-start --no-deps --no-build authoring-worker
+        if ($LASTEXITCODE) { throw 'Review-only worker creation failed.' }
+        Assert-ProviderWorkerStopped
+    } else {
+        if ($Restart) { docker @base up -d --no-build }
+        else { docker @base up -d --no-build migrate api rule-worker authoring-worker }
+        if ($LASTEXITCODE) { throw 'Authoring startup failed.' }
     }
 }
 
@@ -72,7 +108,10 @@ function Assert-RunningServices {
     Assert-ServiceIdentity 'api' $imageId @("${Project}_default") @("volume:${Project}_wiki-media:/workspace/backend/media")
     Assert-ServiceIdentity 'rule-worker' $imageId @("${Project}_default") @("volume:${Project}_wiki-media:/workspace/backend/media")
     Assert-ServiceIdentity 'authoring-worker' $imageId @("${Project}_default","${Project}_provider-egress") @("volume:${Project}_authoring-credentials:/private/authoring-credentials")
-    foreach ($svc in @('db','api','rule-worker','authoring-worker')) {
+    if ($ReviewOnly) { Assert-ServiceIdentity 'migrate' $imageId @("${Project}_default") @() }
+    $runningServices = @('db','api','rule-worker')
+    if (!$ReviewOnly) { $runningServices += 'authoring-worker' }
+    foreach ($svc in $runningServices) {
         $serviceId = docker @base ps -a -q $svc
         $state = docker inspect $serviceId --format '{{json .State}}' | ConvertFrom-Json
         if ($LASTEXITCODE -or !$state.Running -or ($svc -eq 'db' -and $state.Health.Status -ne 'healthy')) {
@@ -82,6 +121,7 @@ function Assert-RunningServices {
     $migration = docker @base ps -a -q migrate
     $state = docker inspect $migration --format '{{json .State}}' | ConvertFrom-Json
     if ($LASTEXITCODE -or $state.Running -or $state.ExitCode -ne 0) { throw 'Migration did not finish successfully.' }
+    if ($ReviewOnly) { Assert-ProviderWorkerStopped }
 }
 
 function Initialize-AuthoringAccounts {
@@ -170,12 +210,18 @@ if ($Restart) {
             throw "Persistent volume $volume is missing or owned by another installation. Recover its storage before restarting."
         }
     }
+    # Reject a running or restarting provider worker before changing the
+    # browser relay or starting/recreating any services.
+    if ($ReviewOnly) { Assert-ProviderWorkerStopped -AllowMissing }
     Stop-OwnedBrowserRelay
-    docker @base up -d --no-build
-    if ($LASTEXITCODE) { throw 'Local startup failed.' }
+    Start-LocalServices
     Assert-RunningServices
     Initialize-AuthoringAccounts
     Confirm-LocalBrowser
+    if ($ReviewOnly) {
+        Assert-ProviderWorkerStopped
+        Write-Output 'Review-only startup verified. The authoring worker is stopped.'
+    }
     docker @base ps -a
     return
 }
@@ -268,11 +314,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE cgs_authoring_migrator IN SCHEMA public GRANT 
 ALTER DEFAULT PRIVILEGES FOR ROLE cgs_authoring_migrator IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO cgs_authoring_runtime;
 "@ | docker @base exec -T db psql -X -v ON_ERROR_STOP=1 -U cgs_authoring_admin -d cgs_authoring
 if ($LASTEXITCODE) { throw 'Database role initialization failed.' }
-docker @base up -d --no-build migrate api rule-worker authoring-worker
-if ($LASTEXITCODE) { throw 'Authoring startup failed.' }
+Start-LocalServices
 Assert-RunningServices
 Initialize-AuthoringAccounts
 Confirm-LocalBrowser
+if ($ReviewOnly) {
+    Assert-ProviderWorkerStopped
+    Write-Output 'Review-only startup verified. The authoring worker is stopped.'
+}
 docker @base ps -a
 if ($LASTEXITCODE) { throw 'Status check failed.' }
 Write-Output "CGS authoring: http://127.0.0.1:$Port/"
