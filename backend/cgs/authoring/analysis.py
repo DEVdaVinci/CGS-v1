@@ -279,12 +279,15 @@ def next_region(run_id, generation):
         region = run.regions.filter(completed_at__isnull=True).order_by("ordinal").first()
         if not region:
             raise provider.ProviderError("missing_analysis_region")
+        if "direct_draft_pipeline" in run.report:
+            from .direct_pipeline import config
+            config(run)
         from django.db.models import F
         run.regions.filter(id=region.id).update(attempts=F("attempts") + 1)
         connection = AuthoringConnection.objects.select_for_update().get(pk=run.connection_id)
         if not connection.enabled or connection.generation != run.connection_generation or not connection.spending_confirmed:
             raise provider.ProviderError("connection_changed")
-        token = None if region.stage in ("plan_audit", "plan_synthesis") else provider.access_token(connection)
+        token = None if region.stage in ("plan_audit", "plan_synthesis", "direct_assembly") else provider.access_token(connection)
         return region, token
 
 
@@ -296,6 +299,12 @@ def run_readings(run):
     modern_bases = {source_read_basis(), expanded_source_read_basis()}
     parts = list(run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False).order_by("ordinal"))
     rereads = {(part.source_id, part.start, part.end): part.ordinal for part in parts if part.stage == "recheck"}
+    if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
+        from .direct_pipeline import assembly_result
+        locations = {part.ordinal: (part.source_id, part.start, part.end) for part in parts}
+        for reading in assembly_result(run)["readings"]:
+            readings.append({**reading, "prior_recheck": rereads.get(locations.get(reading["source_region"]))})
+        parts = [part for part in parts if part.stage == "recheck"]
     for part in parts:
         read_basis = part.result.get("read_basis", run.report.get("read_basis"))
         for reading in part.result["readings"]:
@@ -419,6 +428,9 @@ def current_parts(run):
             raise ContractError("missing_candidate_checkpoint")
         parts.insert(0, {"records": base["records"], "feedback": [], "unresolved": base["unresolved"],
                          "limitations": base["limitations"], "confirmations": base.get("confirmations", [])})
+    elif run.report.get("direct_draft_pipeline", {}).get("phase") == "global" and run.report["direct_inventory"]["assembly_ordinal"] >= floor:
+        from .direct_pipeline import assembly_result
+        parts.insert(0, assembly_result(run)["part"])
     return parts
 
 
@@ -509,6 +521,12 @@ def translate_reading_result(result, reading_keys, evidence_ids):
 
 
 def region_request(region, run, *, context_delivery=None):
+    if region.stage in ("direct_draft", "direct_alignment"):
+        from .direct_pipeline import request_for_stage
+        prepared = request_for_stage(run, region)
+        if context_delivery is not None:
+            context_delivery["direct_request"] = prepared
+        return prepared["instructions"], prepared["input"]
     optimized = run.report.get("synthesis_contract") == 5
     if region.stage in READ_STAGES:
         instructions = EXTRACT_INSTRUCTIONS
@@ -691,6 +709,24 @@ def region_request(region, run, *, context_delivery=None):
                     "including new independently grounded candidates in those partitions. Preserve unrelated earlier candidate payloads, "
                     "links, requirements, groups and evidence exactly. Report any broader dependency change or further source reread as "
                     "an unresolved review question; do not rewrite unaffected candidates to implement it. ")
+            if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
+                from .direct_pipeline import assembly_result
+                from .direct_review import issue_meaning
+                assembled = assembly_result(run)
+                common["direct_review"] = {
+                    "issues": [{**issue_meaning(issue), "source_id": issue["source_id"],
+                                "range": issue["observation"] if issue["category"] == "uncovered_ranges" else issue["window"],
+                                "candidate_ids": issue.get("candidate_ids", []),
+                                "reading_ids": [reading_keys[key] for key in issue.get("reading_ids", [])],
+                                "evidence_ids": [evidence_ids[key] for key in issue.get("evidence_ids", [])]}
+                               for issue in assembled["issues"]],
+                    "unresolved": list(dict.fromkeys(assembled["all_unresolved"])),
+                    "limitations": list(dict.fromkeys(assembled["all_limitations"])),
+                }
+                relationship_guidance += ("The direct source drafts and independent audit candidates are provisional. "
+                    "Respect their unresolved timing, identity, correction and qualification issues. "
+                    "A permitted existing record may represent the same identity; request its exact context with affected reading handles "
+                    "when needed instead of creating duplicate identities or guessing. Preserve independently supported material. ")
         instructions = ("Audit the combined proposal index across partitions for repeated identities, distinct events, "
                 "missing links, conflicting context, missed qualifications and implications. "
                 "Only merge provably identical supported identities. Do not merge merely similar occurrences. "
@@ -931,7 +967,8 @@ def schedule_rechecks(run, region, report):
     return True
 
 
-def perform_region_inference(run, region, generation, token, *, context_delivery=None):
+def perform_region_inference(run, region, generation, token, *, context_delivery=None, output_limit_tokens=None,
+                             admission_guard=None):
     run_id = run.id
     prepared = monotonic()
     instructions, data = region_request(region, run, context_delivery=context_delivery)
@@ -948,19 +985,31 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
                              "verifiable quotation only as unresolved, never as a grounded reading.")
         if run.error_code in ("invalid_partition_support", "invalid_partition_reading", "invalid_partition_evidence", "unverified_synthesis_support"):
             instructions += " The previous attempt had invalid support: select reading handles supplied in the detailed readings and leave evidence_ids empty so CGS inherits their exact anchors."
-    from .inference_budget import BUDGET_REVIEW_REQUIRED, request_reservation, reserve_attempt, settle_attempt
+    from .inference_budget import (BUDGET_REVIEW_REQUIRED, OUTPUT_LIMIT_TOKENS, request_reservation,
+                                  reserve_attempt, settle_attempt, valid_output_limit)
+    if output_limit_tokens is not None and (not run.budget_id or not valid_output_limit(output_limit_tokens)):
+        raise provider.ProviderError(BUDGET_REVIEW_REQUIRED)
+    limit = OUTPUT_LIMIT_TOKENS if output_limit_tokens is None else output_limit_tokens
     attempt = None
+    admission_stopped = False
     with transaction.atomic():
         current = lock_current(run_id, generation)
-        if current.budget_id:
-            reservation = request_reservation(run.model, instructions, data)
-            attempt = reserve_attempt(current, region, generation, reservation)
+        if admission_guard is not None and not admission_guard(current):
+            from django.db.models import F
+            current.regions.filter(pk=region.pk, completed_at__isnull=True,
+                                   attempts=region.attempts + 1).update(attempts=F("attempts") - 1)
+            admission_stopped = True
+        elif current.budget_id:
+            reservation = request_reservation(run.model, instructions, data, output_limit_tokens=limit)
+            attempt = reserve_attempt(current, region, generation, reservation, output_limit_tokens=limit)
             if attempt is None:
                 # Admission never reached the provider and must not consume a
                 # contract repair attempt or change the next request's prompt.
                 from django.db.models import F
                 current.regions.filter(pk=region.pk, completed_at__isnull=True,
                                        attempts=region.attempts + 1).update(attempts=F("attempts") - 1)
+    if admission_stopped:
+        raise provider.ProviderError("direct_wave_admission_stopped")
     if current.budget_id and attempt is None:
         raise provider.ProviderError(BUDGET_REVIEW_REQUIRED)
     last_heartbeat = monotonic()
@@ -1011,6 +1060,10 @@ def process_run(run_id, generation):
     region = None
     usage = {}
     try:
+        from .direct_wave import process_direct_wave
+        if process_direct_wave(run_id, generation, lock_current=lock_current,
+                               perform_region_inference=perform_region_inference, ground_source=ground_source):
+            return
         from .source_wave import configured_source_workers, process_source_wave
         if process_source_wave(run_id, generation, max_workers=configured_source_workers(), lock_current=lock_current,
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
@@ -1019,6 +1072,30 @@ def process_run(run_id, generation):
         if region is None:
             return
         run = AuthoringRun.objects.get(pk=run_id)
+        if "direct_draft_pipeline" in run.report and run.report["direct_draft_pipeline"].get("phase") != "global":
+            from .direct_pipeline import ASSEMBLY_STAGE, assemble, decode_stage, hold_response, output_cap, save_result
+            if region.stage == ASSEMBLY_STAGE:
+                with transaction.atomic():
+                    current = lock_current(run_id, generation)
+                    current_region = current.regions.select_for_update().get(pk=region.pk)
+                    assemble(current, current_region)
+                return
+            limit = output_cap(run, region)
+            # Do not automatically resubmit a direct draft or audit whose
+            # earlier response is retained or whose consumption is uncertain.
+            if region.attempts or region.result is not None:
+                raise provider.ProviderError("direct_repair_required")
+            delivery = {}
+            output, usage = perform_region_inference(run, region, generation, token, context_delivery=delivery,
+                                                     output_limit_tokens=limit)
+            try:
+                result = decode_stage(run, region, output, usage, delivery.get("direct_request"), ground_source)
+            except ContractError as error:
+                hold_response(run_id, generation, region, output, usage, str(error), lock_current)
+                usage["retained_raw_output_tokens"] = usage.get("output_tokens", 0)
+                raise
+            save_result(run_id, generation, region, result, usage, lock_current)
+            return
         if region.stage in ("plan_synthesis", "plan_audit"):
             with transaction.atomic():
                 run = lock_current(run_id, generation)
@@ -1043,6 +1120,7 @@ def process_run(run_id, generation):
         context_recovery = None
         revision_recovery = None
         recovery_reconciliation_held = []
+        direct_merge_held = []
         confirmations = []
         update_merge_log = []
         if region.stage in READ_STAGES:
@@ -1147,6 +1225,9 @@ def process_run(run_id, generation):
                         resynthesis_reason = reason
                 support = {e["id"]: e["support_id"] for reading in readings for e in reading["evidence"]}
                 parts = current_parts(run)
+                if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
+                    from .direct_pipeline import guard_global_merges
+                    result, direct_merge_held = guard_global_merges(run, parts, result, support)
                 if bounded_recovery:
                     recovered = reconcile_checkpoint(parts, result, base=candidate_base(run),
                         affected_targets=run.report["affected_targets"], evidence_support=support, existing=run.context["records"])
@@ -1194,6 +1275,8 @@ def process_run(run_id, generation):
             proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"],
                                                   run.context["wiki_catalog"], confirmations=confirmations)
             result = {**report, "candidate_checkpoint": checkpoint, "saved_identity_consolidations": update_merge_log} if optimized else report
+            if direct_merge_held:
+                result["direct_merge_held"] = direct_merge_held
         if context_recovery and context_recovery.diagnostics:
             result["context_request_recovery"] = {"diagnostics": context_recovery.diagnostics,
                                                   "limitations": context_recovery.limitations,
@@ -1216,6 +1299,8 @@ def process_run(run_id, generation):
             region.completed_at = timezone.now()
             region.save(update_fields=["result", "usage", "completed_at"])
             run.lease_until = None
+            if direct_merge_held:
+                run.report.setdefault("direct_merge_held", []).extend({**item, "ordinal": region.ordinal} for item in direct_merge_held)
             rechecks_scheduled = final and not bounded_recovery and schedule_rechecks(run, region, report)
             broader = False
             context_followup = False
@@ -1281,6 +1366,13 @@ def process_run(run_id, generation):
                 if "synthesis_transport" in run.report:
                     report["synthesis_transport"] = run.report["synthesis_transport"]
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
+                if "direct_draft_pipeline" in run.report:
+                    for field in ("direct_draft_pipeline", "direct_stage_progress", "direct_inventory"):
+                        report[field] = run.report[field]
+                    if run.report.get("direct_merge_held"):
+                        report["direct_merge_held"] = run.report["direct_merge_held"]
+                    if run.report["direct_inventory"]["issue_count"] or run.report.get("direct_merge_held"):
+                        report["mapping_coverage_status"] = "requires_review"
                 if optimized:
                     if base:
                         report["previous_candidate_feedback"] = base["feedback"]
@@ -1367,7 +1459,7 @@ def process_run(run_id, generation):
         usage = getattr(error, "usage", usage)
         if isinstance(error, ContractError) and usage:
             usage["contract_failure_attempts"] = 1
-            if "output_tokens" in usage:
+            if "output_tokens" in usage and "retained_raw_output_tokens" not in usage:
                 usage["output_discarded_tokens"] = usage["output_tokens"]
         code = error.code if isinstance(error, provider.ProviderError) else (
             str(error) if isinstance(error, ContractError) else error.envelope["code"])
@@ -1383,7 +1475,7 @@ def process_run(run_id, generation):
                         stored.save(update_fields=["usage"])
                 # A schema or grounding failure may be repaired once. Do not
                 # automatically repeat uncertain network calls or quota errors.
-                if isinstance(error, ContractError) and region and region.attempts == 0:
+                if isinstance(error, ContractError) and region and region.attempts == 0 and "direct_draft_pipeline" not in active.report:
                     state = "queued"
                 pause_code = code
                 if state == "queued":

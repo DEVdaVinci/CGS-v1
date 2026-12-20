@@ -114,13 +114,16 @@ def run_public(run, include_proposals=False):
               "source_revision": run.source_revision, "workspace_revision": run.workspace_revision,
               "review_workspace_revision": run.review_workspace_revision,
               "wiki_revision": run.wiki_revision, "regions": regions, "created_at": run.created_at}
+    if run.state == "paused" and "direct_draft_pipeline" in run.report:
+        from .direct_pipeline import can_resume
+        result["direct_resume_available"] = can_resume(run)
     if include_proposals:
         from .semantic_review import proposal_order_questions
         proposals = list(run.proposals.order_by("created_at", "id").prefetch_related("decisions"))
         individual_review = {finding["owner"] for finding in proposal_order_questions(proposals, set(run.source_ids))}
         result["proposals"] = [proposal_public(p) for p in proposals]
         for row in result["proposals"]:
-            if row["record_id"] in individual_review:
+            if row["record_id"] in individual_review or "direct_draft_pipeline" in run.report:
                 row["routine_eligible"] = False
     return result
 
@@ -386,7 +389,7 @@ def permitted_context(workspace, include_wiki, include_workspace, scope=None, se
 
 def analysis_inputs(data):
     method = data.get("method", "selective")
-    if method not in ("direct", "staged", "selective"):
+    if method not in ("direct", "staged", "selective", "direct_draft"):
         raise invalid("Choose an interpretation method.")
     reuse = data.get("reuse_completed_reads", False)
     if type(reuse) is not bool:
@@ -410,6 +413,12 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     from .analysis_preflight import completed_candidates, preflight_summary, select_base, select_readings
 
     compare = preview or "preflight_token" in data
+    if method == "direct_draft":
+        from .direct_pipeline import enabled
+        if not enabled():
+            raise CgsError(409, "DIRECT_STRATEGY_DISABLED", "Experimental direct drafting is currently disabled.")
+        if reuse:
+            raise invalid("Experimental direct drafting must start with a fresh independent reading.")
     candidates = completed_candidates(session, {str(source.pk) for source in sources},
                                       compare_context=bool(model)) if reuse or compare else []
     if not model:
@@ -427,7 +436,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     read_basis = source_read_basis()
     report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
               "context_followup_policy": 2}
-    transport = data.get("synthesis_transport", os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
+    transport = data.get("synthesis_transport", "standard" if method == "direct_draft" else os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
+    if method == "direct_draft" and transport != "standard":
+        raise invalid("Experimental direct drafting currently uses Standard global reconciliation.")
     if transport not in ("standard", "schema", "packed"):
         if "synthesis_transport" in data:
             raise invalid("Choose a supported interpretation transport.")
@@ -436,8 +447,13 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         report["synthesis_transport"] = transport
     reusable, summary = {}, None
     if reuse or compare:
-        base = select_base(candidates, model, method, context, report)
-        readings, windows = select_readings(session, sources, model, method, context, read_basis, base)
+        if method == "direct_draft":
+            from .direct_pipeline import WINDOW_CHARS, WINDOW_OVERLAP
+            readings, base = {}, None
+            windows = sum(len(list(region_spans(source.text, size=WINDOW_CHARS, overlap=WINDOW_OVERLAP))) for source in sources)
+        else:
+            base = select_base(candidates, model, method, context, report)
+            readings, windows = select_readings(session, sources, model, method, context, read_basis, base)
         if compare:
             summary = preflight_summary(session, sources, model, method, context, report, candidates, base, readings, windows)
         if reuse and not preview:
@@ -475,6 +491,11 @@ def start_run(owner, session_id, key, data):
         old, digest = check_receipt(workspace, key, "start_run", {**data, "session_id": str(session.id)})
         if old:
             return old.result
+        if method == "direct_draft":
+            if data.get("approve_direct_draft") is not True or limit is None or "preflight_token" not in data:
+                raise invalid("Check the analysis preview, confirm the experimental direct strategy and set a cumulative token budget.")
+            if data.get("synthesis_transport", "standard") != "standard":
+                raise invalid("Choose Standard global reconciliation for this experimental strategy.")
         sources = analysis_sources(session, source_ids)
         connection = AuthoringConnection.objects.select_for_update().filter(
             id=uuid_value(data.get("connection_id")), owner=owner, enabled=True, plan_enabled=True, spending_confirmed=True).first()
@@ -504,33 +525,37 @@ def start_run(owner, session_id, key, data):
             wiki_revision=wiki_revision(workspace.world_id),
             authority=authority(owner.pk, workspace.world_id, capability={"delegate_draft", "read_source"}),
             source_ids=[str(s.id) for s in sources], context=context, report=report)
-        ordinal = 0
-        regions = []
-        for stage in ("extract", "audit", "recheck"):
-            for source in sources:
-                for start, end in region_spans(source.text):
-                    priors = reusable.get((source.pk, start, end, stage), [])
-                    if not priors and (stage == "recheck" or (stage == "audit" and method == "selective")):
-                        continue
-                    for prior in priors or [None]:
-                        reused = {}
-                        if prior:
-                            from django.utils import timezone
-                            origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
-                            reused = {"result": {**prior.result, "reused_from": origin,
-                                                 "read_basis": prior.result.get("read_basis", prior.basis)},
-                                      "completed_at": timezone.now()}
-                        regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
-                        ordinal += 1
-        if method == "selective":
-            regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_audit"))
+        if method == "direct_draft":
+            from .direct_pipeline import plan_regions
+            plan_regions(run, sources, public_enabled=True)
         else:
-            if method == "staged":
-                regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="interpret"))
-                ordinal += 1
-            regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_synthesis"))
-        AuthoringRegion.objects.bulk_create(regions)
-        preflight_initial_request(run)
+            ordinal = 0
+            regions = []
+            for stage in ("extract", "audit", "recheck"):
+                for source in sources:
+                    for start, end in region_spans(source.text):
+                        priors = reusable.get((source.pk, start, end, stage), [])
+                        if not priors and (stage == "recheck" or (stage == "audit" and method == "selective")):
+                            continue
+                        for prior in priors or [None]:
+                            reused = {}
+                            if prior:
+                                from django.utils import timezone
+                                origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
+                                reused = {"result": {**prior.result, "reused_from": origin,
+                                                     "read_basis": prior.result.get("read_basis", prior.basis)},
+                                          "completed_at": timezone.now()}
+                            regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
+                            ordinal += 1
+            if method == "selective":
+                regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_audit"))
+            else:
+                if method == "staged":
+                    regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="interpret"))
+                    ordinal += 1
+                regions.append(AuthoringRegion(run=run, ordinal=ordinal, stage="plan_synthesis"))
+            AuthoringRegion.objects.bulk_create(regions)
+            preflight_initial_request(run)
         result = {"run_id": str(run.id)}
         AuthoringReceipt.objects.create(workspace=workspace, key=key, operation="start_run", digest=digest, result=result)
         return result
@@ -614,7 +639,10 @@ def review(owner, session_id, run_id, proposal_id, data):
         record_decision(proposal, "author_review_polarity_confirmed" if polarity_review else "author_review")
         if changed:
             invalidate_dependents(run, {str(proposal.record_id)}, {old_group, proposal.group} - {""}, {proposal.id})
-        return proposal_public(proposal)
+        result = proposal_public(proposal)
+        if "direct_draft_pipeline" in run.report:
+            result["routine_eligible"] = False
+        return result
 
 
 def routine_eligible(proposal):
@@ -640,6 +668,8 @@ def bulk_review(owner, session_id, run_id, selection):
         if not run:
             raise resource_unavailable()
         current_run_basis(run)
+        if "direct_draft_pipeline" in run.report:
+            raise conflict("Review experimental direct-draft proposals individually.")
         revisions = {}
         for item in selection:
             if not isinstance(item, dict) or set(item) != {"id", "revision"} or type(item["revision"]) is not int:

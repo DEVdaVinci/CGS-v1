@@ -87,7 +87,9 @@ class SessionDetailView(CgsView):
     def get(self, request, session_id):
         session = session_for(request.user, session_id, capability={"read_source"})
         workspace = session.workspace
+        from .direct_pipeline import enabled
         return Response({"session": session_public(session), "workspace": workspace_public(workspace),
+                         "direct_draft_enabled": enabled(),
                          "sources": [source_public(s) for s in session.sources.all()],
                          "runs": [run_public(r) for r in session.runs.order_by("-created_at")],
                          "records": [record_public(r) for r in workspace.records.filter(active=True).order_by("kind", "id")]})
@@ -129,7 +131,8 @@ class AnalysisPreflightView(CgsView):
 
 class RunsView(CgsView):
     def post(self, request, session_id):
-        data = require_object(request.data, ANALYSIS_OPTIONS | {"connection_id", "allow_provider", "token_budget", "preflight_token"})
+        data = require_object(request.data, ANALYSIS_OPTIONS | {"connection_id", "allow_provider", "token_budget", "preflight_token",
+                                                                "approve_direct_draft"})
         return Response(start_run(request.user, session_id, key(request), data), status=202)
 
 
@@ -210,6 +213,10 @@ class RunView(CgsView):
                 run.state = "cancelled"
             elif operation == "resume" and run.state == "paused":
                 current_run_basis(run)
+                if "direct_draft_pipeline" in run.report:
+                    from .direct_pipeline import can_resume
+                    if not can_resume(run):
+                        raise invalid("The provisional direct analysis requires review before further processing.")
                 budget = budget_public(run)
                 if budget is not None and budget["lineage_active"]:
                     from .services import conflict
@@ -252,6 +259,16 @@ class GraphRepairView(CgsView):
         if request.query_params:
             raise invalid()
         return Response(graph_review(request.user, session_id, run_id))
+
+
+class DirectReviewView(CgsView):
+    def get(self, request, session_id, run_id):
+        from .direct_review import direct_review
+        if request.query_params:
+            raise invalid()
+        response = Response(direct_review(request.user, session_id, run_id))
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class RepairProposalView(CgsView):

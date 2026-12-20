@@ -19,15 +19,21 @@ def valid_limit(value):
     return type(value) is int and 0 < value <= MAX_BUDGET_TOKENS
 
 
-def request_reservation(model, instructions, data):
+def valid_output_limit(value):
+    return type(value) is int and 0 < value <= OUTPUT_LIMIT_TOKENS
+
+
+def request_reservation(model, instructions, data, *, output_limit_tokens=OUTPUT_LIMIT_TOKENS):
+    if not valid_output_limit(output_limit_tokens):
+        raise ValueError("invalid_inference_output_limit")
     text_bytes = sum(len(value.encode("utf-8")) for value in (model, instructions, data))
     # The provider parses JSON before tokenization. Counting outer transport
     # escaping twice would overstate the input. Raw UTF-8 bytes and a fixed
     # allowance are deliberately conservative, but not a provider guarantee.
-    return text_bytes + PROVIDER_ENVELOPE_ALLOWANCE + OUTPUT_LIMIT_TOKENS
+    return text_bytes + PROVIDER_ENVELOPE_ALLOWANCE + output_limit_tokens
 
 
-def preflight_initial_request(run):
+def preflight_initial_request(run, *, output_limit_tokens=OUTPUT_LIMIT_TOKENS):
     """Expose first known request's reserve before any initial provider call."""
     if not run.budget_id:
         return
@@ -37,7 +43,7 @@ def preflight_initial_request(run):
     from .analysis import region_request
 
     instructions, data = region_request(region, run)
-    reservation = request_reservation(run.model, instructions, data)
+    reservation = request_reservation(run.model, instructions, data, output_limit_tokens=output_limit_tokens)
     budget = _locked_budget(run)
     budget.next_reservation_tokens = reservation
     budget.save(update_fields=["next_reservation_tokens"])
@@ -116,8 +122,10 @@ def budget_pause_required(run):
     return status is not None and not status["can_resume"]
 
 
-def reserve_attempt(run, region, generation, reservation):
+def reserve_attempt(run, region, generation, reservation, *, output_limit_tokens=OUTPUT_LIMIT_TOKENS):
     """Called inside the existing current-run/authority transaction before I/O."""
+    if not valid_output_limit(output_limit_tokens) or not valid_limit(reservation) or reservation < output_limit_tokens:
+        raise ValueError("invalid_inference_reservation")
     budget = _locked_budget(run)
     _reconcile_stale(budget)
     charged, reserved, _ = _counts(budget)
@@ -127,7 +135,7 @@ def reserve_attempt(run, region, generation, reservation):
         budget.save(update_fields=["next_reservation_tokens"])
         return None
     attempt = AuthoringBudgetAttempt.objects.create(budget=budget, region=region, generation=generation,
-        reservation_tokens=reservation, output_limit_tokens=OUTPUT_LIMIT_TOKENS)
+        reservation_tokens=reservation, output_limit_tokens=output_limit_tokens)
     # Keep a pending denied sibling's required reservation until it is admitted.
     if budget.next_reservation_tokens and reservation >= budget.next_reservation_tokens:
         budget.next_reservation_tokens = 0

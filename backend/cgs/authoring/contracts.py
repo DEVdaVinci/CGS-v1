@@ -489,11 +489,17 @@ def validate_confirmations(items, reading_map, existing):
 
 def grounded_synthesis(run, output, readings, existing, catalog=(), *, confirmations=()):
     value = decode(SYNTHESIS, output)
-    evidence = {e["id"]: e for reading in readings for e in reading["evidence"]}
-    if hasattr(run, "source_ids"):
-        selected_sources = {str(identifier) for identifier in run.source_ids}
-        if any(str(anchor.get("source_id")) not in selected_sources for anchor in evidence.values()):
-            raise ContractError("unselected_synthesis_evidence_source")
+    evidence = {}
+    selected_sources = {str(identifier) for identifier in run.source_ids} if hasattr(run, "source_ids") else None
+    for reading in readings:
+        for anchor in reading["evidence"]:
+            if selected_sources is not None and str(anchor.get("source_id")) not in selected_sources:
+                raise ContractError("unselected_synthesis_evidence_source")
+            prior = evidence.get(anchor["id"])
+            if prior is not None and any(prior.get(field) != anchor.get(field)
+                                         for field in ("source_id", "start", "end", "quote", "relation")):
+                raise ContractError("conflicting_synthesis_evidence_identity")
+            evidence[anchor["id"]] = anchor
     reading_map = {r["key"]: {e["id"] for e in r["evidence"]} for r in readings}
     known = {r["id"]: r for r in existing}
     wiki = {r["id"]: r for r in catalog}

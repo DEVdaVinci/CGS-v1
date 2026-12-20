@@ -40,6 +40,7 @@ urlpatterns = [
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>", authoring.RunView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/proposals/<uuid:proposal_id>", authoring.ProposalView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/graph-repair", authoring.GraphRepairView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/direct-review", authoring.DirectReviewView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/repair-proposals", authoring.RepairProposalView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/save", authoring.SaveView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/bulk-review", authoring.BulkReviewView.as_view()),

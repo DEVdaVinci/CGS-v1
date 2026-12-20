@@ -6,6 +6,7 @@ import { ContextScopePanel, restrictContextScope, type ContextScope } from './au
 import { GraphRepairPanel, type GraphReview, type SupportSelection } from './authoring-graph-repair'
 import { LegacyImportPanel } from './authoring-legacy'
 import { AnalysisPreflight, useAnalysisPreflight } from './authoring-preflight'
+import { DirectReviewPanel, type DirectInventorySummary } from './authoring-direct-review'
 
 type Connection = {
   id: string; label: string; enabled: boolean; plan_enabled: boolean; spending_confirmed: boolean
@@ -49,6 +50,7 @@ type RunBudget = {
 type Run = {
   id: string; state: string; model: string; method: string; error_code: string; report: RecordReport
   created_at: string; source_ids: string[]
+  direct_resume_available?: boolean
   regions: { ordinal: number; source_id: string | null; stage: string; start: number; end: number; completed_at: string | null }[]
   proposals?: Proposal[]; usage: RunUsage; budget?: RunBudget | null; refresh_token?: string
 }
@@ -96,6 +98,9 @@ type BroaderMappingHold = {
 }
 type RecordReport = {
   synthesis_transport?: 'standard' | 'schema' | 'packed'
+  direct_inventory?: DirectInventorySummary
+  direct_stage_progress?: { [stage: string]: number }
+  direct_draft_pipeline?: { version: number; phase: string; admission: string }
   pause_requested?: boolean
   broader_mapping_hold?: BroaderMappingHold
   feedback?: InterpretationFeedback[]
@@ -124,7 +129,7 @@ type RecordReport = {
   failed_attempts?: { at: string; code: string; state: string; ordinal?: number; stage?: string; attempt?: number; usage?: { [key: string]: number } }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
-type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[] }
+type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[]; direct_draft_enabled?: boolean }
 
 const feedbackActionLabels: { [action in NonNullable<InterpretationFeedback['action']>]: string } = {
   resolved: 'Resolved during interpretation', context_review: 'Context review',
@@ -488,6 +493,7 @@ function failure(error: unknown) {
   if (error instanceof ApiError) {
     if (error.code === 'AUTHORING_CHANGED') return 'The source, proposal, permissions or saved project changed. Reload and review the current version.'
     if (error.code === 'ANALYSIS_PREFLIGHT_CHANGED') return 'Previous work or comparison context changed. No analysis started. Check the refreshed preview and confirm again.'
+    if (error.code === 'DIRECT_STRATEGY_DISABLED') return 'Experimental direct drafting is currently disabled. Choose an available interpretation method.'
     if (error.code === 'PLAN_NOT_READY') return 'Connect an eligible ChatGPT plan and confirm your usage settings.'
     if (error.code === 'KEY_REUSED') return 'This request already has a different result. Reload before retrying.'
     if (error.code === 'AUTHORING_RETRY_STORAGE_UNAVAILABLE') return 'Browser session storage is unavailable. Enable it before retrying this authoring action.'
@@ -1138,6 +1144,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [connectionId, setConnectionId] = useState('')
   const [model, setModel] = useState('')
   const [method, setMethod] = useState('selective')
+  const [approveDirectDraft, setApproveDirectDraft] = useState(false)
   const [includeWorkspace, setIncludeWorkspace] = useState(true)
   const [includeWiki, setIncludeWiki] = useState(false)
   const [contextScope, setContextScope] = useState<ContextScope>()
@@ -1297,7 +1304,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   }, [reloadConnections, report])
   useEffect(() => {
     setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false); setTokenBudgetInput('')
-    setSynthesisTransport('standard'); setApprovePacked(false)
+    setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false)
     setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false); setContextScope(undefined)
     const params = new URLSearchParams(window.location.search)
     if (!sessionId || !validAuthoringId.test(sessionId)) {
@@ -1594,6 +1601,13 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const connected = connections.connections.find(c => c.id === connectionId)
   const activeModel = connected?.enabled && connected.plan_enabled && connected.spending_confirmed &&
     connected.models.some(m => m.id === model) ? model : ''
+  const directDraft = method === 'direct_draft'
+  const directReady = !directDraft || Boolean(detail?.direct_draft_enabled && approveDirectDraft && tokenBudget)
+  useEffect(() => {
+    if (detail && method === 'direct_draft' && !detail.direct_draft_enabled) {
+      setMethod('selective'); setApproveDirectDraft(false); setAllow(false)
+    }
+  }, [detail?.direct_draft_enabled, method])
   const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
     include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
@@ -1733,34 +1747,42 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <option value="">Choose account</option>{connections.connections.filter(c => c.enabled && c.plan_enabled && c.spending_confirmed).map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select></label>
             <label className="field">Model<select value={model} onChange={e => { setModel(e.target.value); setAllow(false) }}><option value="">Choose model</option>
               {connected?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
-            <label className="field">Interpretation method<select value={method} onChange={e => { setMethod(e.target.value); setAllow(false) }}>
-              <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option></select></label>
+            <label className="field">Interpretation method<select value={method} onChange={e => {
+              const next = e.target.value
+              setMethod(next); setAllow(false); setApproveDirectDraft(false)
+              if (next === 'direct_draft') { setReuseReads(false); setSynthesisTransport('standard'); setApprovePacked(false) }
+            }}>
+              <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option>
+              {detail.direct_draft_enabled && <option value="direct_draft">Experimental direct draft + independent audit</option>}</select></label>
+            {directDraft && <p className="muted">Drafts typed material directly from source windows, audits independently, compares both readings and reconciles across windows. Live full-session fidelity and performance are unverified. This strategy uses Standard global reconciliation and a fresh reading.</p>}
             <label className="authoring-check"><input type="checkbox" checked={includeWorkspace} onChange={e => { const checked = e.target.checked; setIncludeWorkspace(checked); setContextScope(old => restrictContextScope(old, checked, includeWiki)); setAllow(false) }} />Include current saved authoring records and their reviewed field changes as comparison context</label>
             <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { const checked = e.target.checked; setIncludeWiki(checked); setContextScope(old => restrictContextScope(old, includeWorkspace, checked)); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
             <ContextScopePanel key={sessionId} sessionId={sessionId} includeWorkspace={includeWorkspace} includeWiki={includeWiki}
               value={contextScope} onChange={value => { setContextScope(value); setAllow(false) }} report={report} />
-            {detail.runs.length > 0 && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
-            <label className="field">Synthesis transport<select value={synthesisTransport} aria-describedby="authoring-transport-help"
+            {detail.runs.length > 0 && !directDraft && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
+            <label className="field">Synthesis transport<select value={synthesisTransport} disabled={directDraft} aria-describedby="authoring-transport-help"
               onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setAllow(false) }}>
               <option value="standard">Standard</option><option value="packed">Packed (experimental)</option></select></label>
             <p id="authoring-transport-help" className="muted">Packed uses a smaller reversible representation with exact reconstruction verified offline. Actual token savings for your sources are unmeasured. Equivalent live quality remains unverified. Changing transport may require fresh mapping even when completed source readings are reused. Checkpoint recovery is currently available only from a Standard analysis checkpoint.</p>
             {synthesisTransport === 'packed' && <label className="authoring-check"><input type="checkbox" checked={approvePacked}
               onChange={e => { setApprovePacked(e.target.checked); setAllow(false) }} />Approve experimental packed transport for this analysis.</label>}
-            <label className="field">Token budget (optional)<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
+            {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
+              onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
+            <label className="field">Token budget ({directDraft ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
               aria-describedby="authoring-token-budget-help" onChange={e => { setTokenBudgetInput(e.target.value); setAllow(false) }} /></label>
             <p id="authoring-token-budget-help" className={tokenBudgetInvalid ? 'error-message' : 'muted'}>{tokenBudgetInvalid ? 'Enter a positive whole-number token limit.' : 'Set an optional cumulative token limit for this analysis and checkpoint recoveries. A first-request preflight pauses before inference if its conservative reservation exceeds the limit.'}</p>
             {showPreview && <AnalysisPreflight session={sessionId} preview={preview} reuse={reuseReads} retry={preview.refresh} />}
-            <label className="authoring-check"><input type="checkbox" disabled={!previewToken} checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
-            <button className="button primary" disabled={busy || !allow || !activeModel || !previewToken || !selectedSources.length || tokenBudgetInvalid || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
+            <label className="authoring-check"><input type="checkbox" disabled={!previewToken || !directReady} checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
+            <button className="button primary" disabled={busy || !allow || !activeModel || !previewToken || !selectedSources.length || tokenBudgetInvalid || !directReady || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
                 { ...options, connection_id: connectionId, allow_provider: true, token_budget: tokenBudget,
-                  preflight_token: previewToken }, crypto.randomUUID()).catch(err => {
+                  preflight_token: previewToken, approve_direct_draft: directDraft ? approveDirectDraft : undefined }, crypto.randomUUID()).catch(err => {
                   if (err instanceof ApiError && err.code === 'ANALYSIS_PREFLIGHT_CHANGED') {
                     setAllow(false); preview.refresh()
                   }
                   throw err
                 })
-              setRunId(value.run_id); setAllow(false); setTokenBudgetInput(''); setSynthesisTransport('standard'); setApprovePacked(false); setTab('review'); await reloadSession(sessionId)
+              setRunId(value.run_id); setAllow(false); setTokenBudgetInput(''); setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false); setTab('review'); await reloadSession(sessionId)
             })}>Analyze selected sources</button>
           </section>}
           {tab === 'review' && <section className="authoring-panel">
@@ -1794,7 +1816,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {run.report.broader_mapping_hold && <BroaderMappingReview hold={run.report.broader_mapping_hold} state={run.state} />}
               {run.error_code && !['paused_by_author', 'broader_mapping_review_required', 'token_budget_review_required'].includes(run.error_code) && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
               {run.state === 'running' && run.report.pause_requested && <p className="muted" role="status">Pause requested. Current analysis work can finish before the analysis pauses.</p>}
-              <div className="authoring-actions">{run.state === 'paused' && <button className="button secondary" disabled={busy || run.budget?.can_resume === false} onClick={() => void act(async () => {
+              {run.state === 'paused' && run.direct_resume_available === false &&
+                <p className="notice">A retained experimental interpretation requires repair or review before resuming.</p>}
+              <div className="authoring-actions">{run.state === 'paused' && <button className="button secondary" disabled={busy || run.budget?.can_resume === false || run.direct_resume_available === false} onClick={() => void act(async () => {
                 await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'resume' }); await reloadRun(sessionId, runId)
               })}>Resume</button>}
               {['queued', 'running'].includes(run.state) && <button className="button secondary" disabled={busy || run.report.pause_requested} onClick={() => void act(async () => {
@@ -1803,6 +1827,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {['queued', 'running', 'paused'].includes(run.state) && <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
                 await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'cancel' }); await reloadRun(sessionId, runId)
               })}>Cancel</button>}</div>
+              {(run.report.direct_inventory || run.report.direct_draft_pipeline && ['paused', 'cancelled', 'failed', 'superseded'].includes(run.state)) && <DirectReviewPanel key={run.id} session={sessionId} run={run.id}
+                inventory={run.report.direct_inventory} focusProposal={focusRepairProposal} report={report} />}
               {run.state === 'complete' && <>
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
                 {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions remain unresolved or proposed revisions were held for review. Inspect the recorded limitations and evidence before approving affected material.</p>}

@@ -397,6 +397,37 @@ class InferenceBudgetWorkflowTests(BudgetFixture, TestCase):
         self.assertFalse(AuthoringBudget.objects.exists())
         self.assertFalse(AuthoringBudgetAttempt.objects.exists())
 
+    def test_bounded_region_admission_pins_smaller_provider_cap(self):
+        from .analysis import perform_region_inference
+
+        session, source = self.session(self.world_id)
+        run = self.start_budget(session, [source], 100_000)
+        run_id, generation = claim_run()
+        self.assertEqual(run_id, run.pk)
+        region = run.regions.get(stage="extract")
+        seen = []
+
+        def infer(token, model, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            receipt = AuthoringBudgetAttempt.objects.get(region=region)
+            seen.append((max_output_tokens, receipt.reservation_tokens, receipt.output_limit_tokens, receipt.state))
+            self.assertEqual(receipt.reservation_tokens, request_reservation(model, instructions, data, output_limit_tokens=3072))
+            return "synthetic", {"input_tokens": 60, "output_tokens": 20, "total_tokens": 80}
+
+        with patch("cgs.authoring.analysis.provider.infer", side_effect=infer):
+            result, usage = perform_region_inference(run, region, generation, "synthetic", output_limit_tokens=3072)
+        self.assertEqual(result, "synthetic")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual((seen[0][0], seen[0][2], seen[0][3]), (3072, 3072, "reserved"))
+        receipt = AuthoringBudgetAttempt.objects.get(region=region)
+        self.assertEqual((receipt.state, receipt.charged_tokens), ("settled", 80))
+        self.assertEqual(usage["total_tokens"], 80)
+        for invalid in (True, 0, OUTPUT_LIMIT_TOKENS + 1):
+            with self.assertRaises(ValueError):
+                request_reservation(run.model, "", "", output_limit_tokens=invalid)
+        with patch("cgs.authoring.analysis.provider.infer", side_effect=AssertionError):
+            with self.assertRaises(provider.ProviderError):
+                perform_region_inference(run, region, generation, "synthetic", output_limit_tokens=0)
+
     def test_exact_provider_payload_cap_and_conservative_utf8_reservation(self):
         instructions, data = "Keep exact source references.", '{"text":"an invented café"}'
         capped = provider.inference_payload("test-model", instructions, data, OUTPUT_LIMIT_TOKENS)

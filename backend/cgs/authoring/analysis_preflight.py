@@ -9,7 +9,7 @@ def completed_candidates(session, selected, *, compare_context):
     # Keep reports, evidence and proposal payloads out of this query.
     rows = session.runs.filter(state="complete").annotate(
         transport=F("report__synthesis_transport"), basis=F("report__read_basis"),
-        contract=F("report__synthesis_contract"),
+        contract=F("report__synthesis_contract"), direct_strategy=F("report__direct_draft_pipeline__version"),
     ).defer("report", "authority").order_by("-created_at", "-id")
     if not compare_context:
         rows = rows.defer("context")
@@ -18,7 +18,7 @@ def completed_candidates(session, selected, *, compare_context):
 
 def select_base(candidates, model, method, context, report):
     for run in candidates:
-        if (run.model != model or run.method != method or run.contract != report["synthesis_contract"]
+        if (run.direct_strategy is not None or run.model != model or run.method != method or run.contract != report["synthesis_contract"]
                 or run.basis != report["read_basis"] or run.context != context
                 or (run.transport or "standard") != report.get("synthesis_transport", "standard")):
             continue
@@ -49,7 +49,8 @@ def select_readings(session, sources, model, method, context, basis, base):
         run__report__read_basis__in=(basis, expanded_source_read_basis(), legacy_source_read_basis()),
         source_id__in=[source.pk for source in sources], stage__in=["extract", "audit", "recheck"],
         completed_at__isnull=False, result__coverage__in=("checked", "partial"),
-    ).order_by("-completed_at", "id").values("id", "run_id", "source_id", "start", "end", "stage", "ordinal")
+    ).exclude(run__report__has_key="direct_draft_pipeline").order_by("-completed_at", "id").values(
+        "id", "run_id", "source_id", "start", "end", "stage", "ordinal")
     rows = list(rows)
     # Reread challenges can rely on other sources and previously selected context.
     rereads = {row["run_id"] for row in rows if row["stage"] == "recheck"}
@@ -96,6 +97,8 @@ def preflight_summary(session, sources, model, method, context, report, candidat
                 differences.append("context")
             if run.basis != report["read_basis"] or run.contract != report["synthesis_contract"]:
                 differences.append("interpretation version")
+            if run.direct_strategy is not None:
+                differences.append("interpretation strategy")
         reviews.append({"id": str(run.pk), "created_at": run.created_at.isoformat(),
                         "model": run.model, "method": run.method, "transport": run.transport or "standard",
                         "differences": differences, "reviewed": run.pk in decisions})
@@ -105,6 +108,8 @@ def preflight_summary(session, sources, model, method, context, report, candidat
     result.update(windows=windows, eligible={stage: sum(len(ids) for key, ids in readings.items() if key[-1] == stage)
                   for stage in ("extract", "audit", "recheck")}, base=base,
                   base_reviewed=bool(base and base["run_id"] in {str(pk) for pk in decisions}))
+    if method == "direct_draft":
+        result["direct_plan"] = {"windows": windows, "source_operations": 3 * windows, "initial_global_checks": 1}
     # Reject changes between display and submission, including a new review decision
     # that leaves the number of eligible regions unchanged.
     result["token"] = digest_json([str(session.pk), sorted(selected), model, method, context, report,

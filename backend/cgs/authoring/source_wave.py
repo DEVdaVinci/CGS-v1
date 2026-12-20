@@ -92,7 +92,7 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
     claim = str(generation)
     with transaction.atomic():
         run = lock_current(run_id, generation)
-        if run.report.get("synthesis_contract") != 5:
+        if run.report.get("synthesis_contract") != 5 or "direct_draft_pipeline" in run.report:
             return False
         if run.report.get(CLAIM_KEY) == claim:
             return True

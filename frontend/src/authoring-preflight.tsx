@@ -12,6 +12,7 @@ type Preview = {
   eligible?: { extract: number; audit: number; recheck: number }
   base?: { run_id: string; ordinal: number } | null
   base_reviewed?: boolean
+  direct_plan?: { windows: number; source_operations: number; initial_global_checks: number }
 }
 type Snapshot = { key: string; data?: Preview; error?: string }
 
@@ -70,7 +71,12 @@ export function AnalysisPreflight({ session, preview, reuse, retry }: {
           </details>}
           <span>Reopening uses no model calls. Access and editing permissions are checked again.</span>
         </>}
-        {!eligible ? <span>Choose a model to check what a new analysis can reuse.</span> : <>
+        {data.direct_plan ? <>
+          <strong>Experimental direct drafting</strong>
+          <span>{data.direct_plan.windows} source windows · {data.direct_plan.source_operations} initial source operations · {data.direct_plan.initial_global_checks} initial global comparison</span>
+          <span>Drafting, independent audit and alignment each use a bounded request. Additional reconciliation or author review may be required. The prior review is preserved and prior mapping reuse is unavailable for this strategy.</span>
+          <span>Full-session quality and token savings are unverified. Your cumulative budget controls admission.</span>
+        </> : !eligible ? <span>Choose a model to check what a new analysis can reuse.</span> : <>
           <strong>New analysis · Reuse {reuse ? 'requested' : 'off'}</strong>
           <span>Eligible readings · {eligible.extract} of {data.windows} source regions · {eligible.audit} audits · {eligible.recheck} follow-up readings</span>
           {data.base ? <span>Eligible mapping checkpoint from {data.reviews.some(r => r.id === data.base?.run_id)
