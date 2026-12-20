@@ -4,16 +4,18 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TransactionTestCase
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from . import provider
 from .access import authority
-from .analysis import claim_run, lock_current
+from .analysis import claim_run, lock_current, region_request
 from .contracts import ContractError
+from .inference_budget import OUTPUT_LIMIT_TOKENS, budget_public, request_reservation
 from .models import AuthoringConnection, AuthoringRegion, AuthoringRun, AuthoringSession, AuthoringSource, AuthoringWorkspace
 from .source_wave import CLAIM_KEY, configured_source_workers, process_source_wave
+from .test_inference_budget import BudgetFixture
 
 
 class SourceWorkerConfigurationTests(SimpleTestCase):
@@ -25,6 +27,56 @@ class SourceWorkerConfigurationTests(SimpleTestCase):
                 self.assertEqual(configured_source_workers(), 1)
         with patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "2"}):
             self.assertEqual(configured_source_workers(), 2)
+
+
+@override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
+@patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "2", "CGS_AUTHORING_SYNTHESIS_TRANSPORT": "standard"})
+class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
+    def test_two_sources_with_serial_budget_complete_without_unnecessary_pause(self):
+        session, source = self.session(self.world_id)
+        other = self.post(f"/sessions/{session}/sources", {"label": "Second transcript", "kind": "transcript",
+                          "text": "Ada visits Jo. A scene depicts the visit."})
+        self.assertEqual(other.status_code, 201)
+        limit, charge = 90000, 5728
+        run = self.start_budget(session, [source, other.data["id"]], limit)
+        extracts = list(run.regions.filter(stage="extract").order_by("ordinal"))
+        self.assertEqual(len(extracts), 2)
+        reservations = [request_reservation(run.model, *region_request(region, run)) for region in extracts]
+        self.assertLess(limit, sum(reservations))
+        self.assertLessEqual(max(reservations) + charge, limit)
+        observed = []
+
+        def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            receipt = run.budget.attempts.filter(state="reserved").get()
+            self.assertEqual(max_output_tokens, OUTPUT_LIMIT_TOKENS)
+            self.assertEqual(receipt.reservation_tokens, request_reservation(name, instructions, data))
+            self.assertEqual(receipt.output_limit_tokens, OUTPUT_LIMIT_TOKENS)
+            self.assertNotIn("A preceding attempt", instructions)
+            observed.append((receipt.region_id, receipt.reservation_tokens))
+            output, _ = self.synthetic_model(token, name, instructions, data, heartbeat=heartbeat)
+            return output, {"input_tokens": 5000, "output_tokens": 728, "total_tokens": charge}
+
+        for index in range(2):
+            self.one_step(run, model).assert_called_once()
+            self.assertEqual((run.state, run.error_code), ("queued", ""))
+            self.assertIsNone(run.lease_until)
+            self.assertNotIn(CLAIM_KEY, run.report)
+            self.assertFalse(run.report.get("failed_attempts"))
+            for region in extracts:
+                region.refresh_from_db()
+            self.assertEqual([region.attempts for region in extracts], [1, index])
+            self.assertEqual([region.completed_at is not None for region in extracts], [True, index == 1])
+            receipts = list(run.budget.attempts.order_by("region__ordinal"))
+            self.assertEqual([(receipt.region_id, receipt.state, receipt.reservation_tokens, receipt.charged_tokens)
+                              for receipt in receipts],
+                             [(region.pk, "settled", reservations[i], charge) for i, region in enumerate(extracts[:index + 1])])
+            public = budget_public(run)
+            self.assertEqual((public["charged_tokens"], public["reserved_tokens"], public["unknown_attempts"]),
+                             (charge * (index + 1), 0, 0))
+        self.assertEqual(observed, [(region.pk, reservation) for region, reservation in zip(extracts, reservations)])
+        run.budget.refresh_from_db()
+        self.assertEqual([entry["limit_tokens"] for entry in run.budget.approvals], [limit])
+        self.assertFalse(run.proposals.exists())
 
 
 class SourceWaveTests(TransactionTestCase):

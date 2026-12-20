@@ -968,10 +968,8 @@ def schedule_rechecks(run, region, report):
     return True
 
 
-def perform_region_inference(run, region, generation, token, *, context_delivery=None, output_limit_tokens=None,
-                             admission_guard=None):
-    run_id = run.id
-    prepared = monotonic()
+def prepare_region_inference_request(run, region, *, context_delivery=None):
+    """Build the exact request, including existing attempt-specific guidance."""
     instructions, data = region_request(region, run, context_delivery=context_delivery)
     if region.attempts:
         instructions += "\nA preceding attempt did not yield usable output. Check the complete schema, exact evidence and references before returning JSON."
@@ -986,6 +984,14 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
                              "verifiable quotation only as unresolved, never as a grounded reading.")
         if run.error_code in ("invalid_partition_support", "invalid_partition_reading", "invalid_partition_evidence", "unverified_synthesis_support"):
             instructions += " The previous attempt had invalid support: select reading handles supplied in the detailed readings and leave evidence_ids empty so CGS inherits their exact anchors."
+    return instructions, data
+
+
+def perform_region_inference(run, region, generation, token, *, context_delivery=None, output_limit_tokens=None,
+                             admission_guard=None):
+    run_id = run.id
+    prepared = monotonic()
+    instructions, data = prepare_region_inference_request(run, region, context_delivery=context_delivery)
     from .inference_budget import (BUDGET_REVIEW_REQUIRED, OUTPUT_LIMIT_TOKENS, request_reservation,
                                   reserve_attempt, settle_attempt, valid_output_limit)
     if output_limit_tokens is not None and (not run.budget_id or not valid_output_limit(output_limit_tokens)):

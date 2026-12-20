@@ -429,7 +429,7 @@ class InferenceBudgetWorkflowTests(BudgetFixture, TestCase):
                 perform_region_inference(run, region, generation, "synthetic", output_limit_tokens=0)
 
     def test_exact_provider_payload_cap_and_conservative_utf8_reservation(self):
-        instructions, data = "Keep exact source references.", '{"text":"an invented café"}'
+        instructions, data = "Keep exact source references.", '{"text":"an invented cafÃ©"}'
         capped = provider.inference_payload("test-model", instructions, data, OUTPUT_LIMIT_TOKENS)
         legacy = provider.inference_payload("test-model", instructions, data)
         self.assertEqual(capped, {**legacy, "max_output_tokens": OUTPUT_LIMIT_TOKENS})
@@ -470,7 +470,11 @@ class InferenceBudgetConcurrentTests(BudgetFixture, TransactionTestCase):
             self.assertTrue(denied.wait(timeout=10), "Sibling admission did not reach the serialized budget check.")
             return self.synthetic_model(token, name, instructions, data, heartbeat=heartbeat)
 
+        # Keep the admission race regression independent of the newly added
+        # predictive wave sizing. Even a stale optimistic scheduling result
+        # cannot authorize a second request above the real cumulative cap.
         with patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "2"}), \
+                patch("cgs.authoring.source_wave.affordable_source_regions", side_effect=lambda run, regions: regions), \
                 patch("cgs.authoring.inference_budget.reserve_attempt", side_effect=reserve):
             self.one_step(run, model).assert_called_once()
         self.assertEqual(observations, [OUTPUT_LIMIT_TOKENS])

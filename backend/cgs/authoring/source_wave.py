@@ -79,6 +79,25 @@ def finish_wave(run_id, generation, claim, state, code, connection_id, connectio
             enabled=False, plan_enabled=False, spending_confirmed=False, catalog=[], generation=uuid4())
 
 
+def affordable_source_regions(run, ordered_regions):
+    """Predict the longest ordinal prefix that fits the current budget."""
+    from .analysis import prepare_region_inference_request
+    from .inference_budget import budget_public, request_reservation
+    status = budget_public(run)
+    if not status["can_resume"]:
+        return []
+    available = status["remaining_tokens"]
+    admissible = []
+    for region in ordered_regions:
+        instructions, data = prepare_region_inference_request(run, region)
+        reservation = request_reservation(run.model, instructions, data)
+        if reservation > available:
+            break
+        admissible.append(region)
+        available -= reservation
+    return admissible
+
+
 def process_source_wave(run_id, generation, *, max_workers, lock_current, perform_region_inference, ground_source):
     """Process a ready source wave, returning false for the serial path.
 
@@ -105,6 +124,13 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
         selected = ready_regions(pending, max_workers)
         if len(selected) < 2 or any(region.stage not in INDEPENDENT_STAGES for region in selected):
             return False
+        if run.budget_id:
+            selected = affordable_source_regions(run, selected)
+            # Two requests that fit individually may not fit simultaneously.
+            # Let the ordinary serial path settle the earliest one before
+            # reserving another; every actual dispatch still uses admission.
+            if len(selected) < 2:
+                return False
         run.report[CLAIM_KEY] = claim
         run.save(update_fields=["report"])
         connection_id, connection_generation = run.connection_id, run.connection_generation
