@@ -124,7 +124,7 @@ type RecordReport = {
   recovery_global_mapping_requested?: string
   recovery_reconciliation_held?: RecoveryReconciliationAction[]
   audit_scope?: { extract_ordinal: number; audit: 'selected' | 'reused' | 'not_selected'; reasons: string[] }[]
-  scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number }[]
+  scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number; changed_reading_fields?: { [key: string]: string[] } }[]
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
@@ -223,6 +223,7 @@ function MappingHistory({ history }: { history: NonNullable<RecordReport['scope_
   return <div><h4>Mapping scope by pass</h4><ol>{history.map((pass, index) => <li key={index}>
     {pass.mode === 'incremental' ? 'Incremental mapping' : 'Full mapping'} · {pass.selected.toLocaleString()} of {pass.total.toLocaleString()} readings selected
     {pass.affected_targets > 0 && ` · ${pass.affected_targets.toLocaleString()} earlier candidates affected`}
+    {pass.changed_reading_fields && ` · ${Object.keys(pass.changed_reading_fields).length} changed reading versions (${[...new Set(Object.values(pass.changed_reading_fields).flat())].sort().join(', ')})`}
     {pass.reason && ` · ${pass.reason.replaceAll('_', ' ')}`}
   </li>)}</ol></div>
 }
@@ -320,7 +321,7 @@ function RecoveryReconciliationDetails({ actions, names }: { actions: RecoveryRe
     checkpoint_confirmation_outside_scope: 'Supporting reading is outside the selected recovery scope',
   }
   return <details><summary>Reconciliation actions held for review ({actions.length})</summary>
-    <p>These additional actions remain subject to author review outside the bounded recovery.</p>
+    <p>These additional actions remain subject to author review outside the selected mapping scope.</p>
     <ul>{actions.map((action, index) => {
       const request = action.request
       const known = new Map([...names, ...Object.entries(action.reference_titles || {})])
@@ -1836,6 +1837,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 })} />}
               {run.report.audit_scope && <AuditSummary scope={run.report.audit_scope} />}
               <CheckpointRecoveryDetails report={run.report} runs={detail.runs} names={names} />
+              {!run.report.checkpoint_recovery && !!run.report.recovery_reconciliation_held?.length &&
+                <RecoveryReconciliationDetails actions={run.report.recovery_reconciliation_held} names={names} />}
+
               {run.state !== 'complete' && run.report.scope_history && run.report.scope_history.length > 0 &&
                 <details><summary>Mapping scope history</summary><MappingHistory history={run.report.scope_history} /></details>}
               {run.state !== 'complete' && <ContextFollowupDetails report={run.report} runId={run.id} names={names} />}

@@ -31,7 +31,7 @@ from .compact import (compact_reading_batch, compact_readings_index, plan_compac
 from .compact_output import compact_content_schema, expand_reading, expand_record, COMPACT_OUTPUT_INSTRUCTIONS
 from .compact_transport import mapping_request, transport_output_schema, unpack_output
 from .candidate_references import CandidateReferences, CANDIDATE_REFERENCE_INSTRUCTIONS
-from .incremental import followup_scope
+from .incremental import followup_scope, reading_basis
 from .audit_plan import plan_selective_audits
 from .metrics import request_metrics, elapsed_ms
 
@@ -866,7 +866,8 @@ def plan_synthesis(run, region):
         run.report["synthesis_scope_ids"] = scope["reading_ids"]
         run.report["affected_targets"] = scope["affected_targets"]
         run.report.setdefault("scope_history", []).append({"mode": scope["mode"], "reason": scope["reason"],
-            "selected": len(scope["reading_ids"]), "total": len(raw), "affected_targets": len(scope["affected_targets"])})
+            "selected": len(scope["reading_ids"]), "total": len(raw), "affected_targets": len(scope["affected_targets"]),
+            **({"changed_reading_fields": scope["changed_reading_fields"]} if "changed_reading_fields" in scope else {})})
     readings, _, _, _ = reading_references(raw)
     ordinal = region.ordinal + 1
     if optimized:
@@ -1164,6 +1165,7 @@ def process_run(run_id, generation):
         final = region.stage in ("synthesize", "reconcile")
         optimized = run.report.get("synthesis_contract") == 5
         bounded_recovery = run.report.get("checkpoint_recovery", {}).get("bounded_context_only") is True
+        scoped_reconciliation = bounded_recovery or optimized and run.report.get("incremental_active", False)
         resynthesis_reason = ""
         context_requests = []
         context_recovery = None
@@ -1277,7 +1279,7 @@ def process_run(run_id, generation):
                 if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
                     from .direct_pipeline import guard_global_merges
                     result, direct_merge_held = guard_global_merges(run, parts, result, support)
-                if bounded_recovery:
+                if scoped_reconciliation:
                     recovered = reconcile_checkpoint(parts, result, base=candidate_base(run),
                         affected_targets=run.report["affected_targets"], evidence_support=support, existing=run.context["records"])
                     result, update_merge_log = recovered.result, recovered.update_merge_log
@@ -1306,7 +1308,7 @@ def process_run(run_id, generation):
                 for record in result["records"]:
                     record["evidence_ids"] = record_evidence_ids(record, reading_map, "unverified_synthesis_support")
                 confirmations = validate_confirmations(confirmations, reading_map, run.context["records"])
-                if bounded_recovery:
+                if scoped_reconciliation:
                     inherited = {canonical(item) for item in (base or {}).get("confirmations", [])}
                     selected = set(run.report["synthesis_scope_ids"])
                     retained_confirmations = []
@@ -1318,7 +1320,8 @@ def process_run(run_id, generation):
                             recovery_reconciliation_held.append({"status": "held", "code": "checkpoint_confirmation_outside_scope",
                                 "operation": "confirmation", "request": item, "reference_titles": names})
                     confirmations = retained_confirmations
-                checkpoint = {**result, "reading_ids": [row["key"] for row in readings], "confirmations": confirmations}
+                checkpoint = {**result, "reading_ids": [row["key"] for row in readings],
+                              "reading_basis": reading_basis(readings), "confirmations": confirmations}
                 if base:
                     checkpoint["feedback"] = list({canonical(item): item for item in [*base["feedback"], *result["feedback"]]}.values())
             proposals, report = grounded_synthesis(run, canonical(result), readings, run.context["records"],
@@ -1454,12 +1457,13 @@ def process_run(run_id, generation):
                                 "Some grounded-context questions require review after exact detail delivery, repetition, or the bounded mapping allowance. No resolution is assumed."]))
                         checkpoint["context_followup_trace"] = trace
                         checkpoint["remaining_context_requests"] = remaining
+                    if scoped_reconciliation and recovery_reconciliation_held:
+                        report["recovery_reconciliation_held"] = recovery_reconciliation_held
+                        checkpoint["recovery_reconciliation_held"] = recovery_reconciliation_held
+                        report["limitations"].append("Reconciliation actions outside the selected mapping scope remain held; unrelated candidates retain their exact earlier meaning and support.")
+                        report["mapping_coverage_status"] = "requires_review"
                     if bounded_recovery:
                         report["checkpoint_recovery"] = run.report["checkpoint_recovery"]
-                        if recovery_reconciliation_held:
-                            report["recovery_reconciliation_held"] = recovery_reconciliation_held
-                            report["limitations"].append("Reconciliation actions outside the reviewed checkpoint scope remain held; unrelated candidates retain their exact earlier meaning and support.")
-                            report["mapping_coverage_status"] = "requires_review"
                         if run.report["checkpoint_recovery"].get("historical_context_requests"):
                             report["limitations"].append("Earlier context questions are retained as historical review information without assuming their resolution.")
                             report["mapping_coverage_status"] = "requires_review"
