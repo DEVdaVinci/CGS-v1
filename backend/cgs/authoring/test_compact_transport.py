@@ -225,3 +225,27 @@ class GlobalTransportTests(unittest.TestCase):
         self.assertIn("Reconciliation proposals use the same compact record rows", instructions)
         self.assertEqual(json.loads(transmitted), packed)
         self.assertEqual(references.decode_context(unpack_partition_context(json.loads(transmitted))), original)
+
+    def test_direct_review_preserves_every_issue_and_candidate_alias(self):
+        known = "long-current-candidate-key"
+        earlier = "superseded-candidate-key"
+        issue = {"category": "order_questions", "reason": "Timing remains open",
+                 "subtype": None, "relation": "before", "qualifier": None,
+                 "limits": ["Date unknown"], "unresolved": ["Which event first?"],
+                 "source_id": "source-id", "range": [0, 12], "candidate_ids": [known, earlier],
+                 "reading_ids": ["R1"], "evidence_ids": ["E1"]}
+        context = {"proposals": [{**record(), "key": known}],
+                   "direct_review": {"issues": [issue], "unresolved": ["Question"], "limitations": []}}
+        references = CandidateReferences(context["proposals"])
+        aliased = references.encode_context(context)
+        packed = pack_partition_context(aliased)
+        table = packed["direct_review"]["issues"]
+        self.assertEqual(table["rows"][0][table["columns"].index("candidate_ids")], ["P1", earlier])
+        self.assertEqual(references.decode_context(unpack_partition_context(packed)), context)
+        instructions, transmitted = mapping_request("Audit. ", contracts.RECONCILIATION_V5, aliased, "packed")
+        self.assertIn("Direct review issues use a table", instructions)
+        self.assertEqual(json.loads(transmitted), packed)
+        damaged = deepcopy(packed)
+        damaged["direct_review"]["issues"]["rows"][0].pop()
+        with self.assertRaises(ValueError):
+            unpack_partition_context(damaged)

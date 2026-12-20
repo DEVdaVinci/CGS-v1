@@ -12,7 +12,7 @@ type Preview = {
   eligible?: { extract: number; audit: number; recheck: number }
   base?: { run_id: string; ordinal: number } | null
   base_reviewed?: boolean
-  direct_plan?: { windows: number; source_operations: number; initial_global_checks: number }
+  direct_plan?: { windows: number; source_operations: number; initial_global_checks: number; protocol?: 'compact' }
 }
 type Snapshot = { key: string; data?: Preview; error?: string }
 
@@ -74,6 +74,7 @@ export function AnalysisPreflight({ session, preview, reuse, retry }: {
         {data.direct_plan ? <>
           <strong>Experimental direct drafting</strong>
           <span>{data.direct_plan.windows} source windows · {data.direct_plan.source_operations} initial source operations · {data.direct_plan.initial_global_checks} initial global comparison</span>
+          {data.direct_plan.protocol === 'compact' && <span>Compact experimental audit, alignment and global review are selected. Some small requests may have additional instruction overhead.</span>}
           <span>Drafting, independent audit and alignment each use a bounded request. Additional reconciliation or author review may be required. The prior review is preserved and prior mapping reuse is unavailable for this strategy.</span>
           <span>Full-session quality and token savings are unverified. Your cumulative budget controls admission.</span>
         </> : !eligible ? <span>Choose a model to check what a new analysis can reuse.</span> : <>

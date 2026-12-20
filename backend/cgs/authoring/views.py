@@ -87,9 +87,10 @@ class SessionDetailView(CgsView):
     def get(self, request, session_id):
         session = session_for(request.user, session_id, capability={"read_source"})
         workspace = session.workspace
-        from .direct_pipeline import enabled
+        from .direct_pipeline import compact_enabled, enabled
         return Response({"session": session_public(session), "workspace": workspace_public(workspace),
                          "direct_draft_enabled": enabled(),
+                         "direct_compact_enabled": compact_enabled(),
                          "sources": [source_public(s) for s in session.sources.all()],
                          "runs": [run_public(r) for r in session.runs.order_by("-created_at")],
                          "records": [record_public(r) for r in workspace.records.filter(active=True).order_by("kind", "id")]})
@@ -132,7 +133,7 @@ class AnalysisPreflightView(CgsView):
 class RunsView(CgsView):
     def post(self, request, session_id):
         data = require_object(request.data, ANALYSIS_OPTIONS | {"connection_id", "allow_provider", "token_budget", "preflight_token",
-                                                                "approve_direct_draft"})
+                                                                "approve_direct_draft", "approve_direct_compact"})
         return Response(start_run(request.user, session_id, key(request), data), status=202)
 
 

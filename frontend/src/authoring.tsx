@@ -129,7 +129,7 @@ type RecordReport = {
   failed_attempts?: { at: string; code: string; state: string; ordinal?: number; stage?: string; attempt?: number; usage?: { [key: string]: number } }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
-type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[]; direct_draft_enabled?: boolean }
+type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[]; direct_draft_enabled?: boolean; direct_compact_enabled?: boolean }
 
 const feedbackActionLabels: { [action in NonNullable<InterpretationFeedback['action']>]: string } = {
   resolved: 'Resolved during interpretation', context_review: 'Context review',
@@ -1602,12 +1602,18 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const activeModel = connected?.enabled && connected.plan_enabled && connected.spending_confirmed &&
     connected.models.some(m => m.id === model) ? model : ''
   const directDraft = method === 'direct_draft'
-  const directReady = !directDraft || Boolean(detail?.direct_draft_enabled && approveDirectDraft && tokenBudget)
+  const directReady = !directDraft || Boolean(detail?.direct_draft_enabled && approveDirectDraft && tokenBudget &&
+    (synthesisTransport !== 'packed' || detail.direct_compact_enabled && approvePacked))
   useEffect(() => {
     if (detail && method === 'direct_draft' && !detail.direct_draft_enabled) {
       setMethod('selective'); setApproveDirectDraft(false); setAllow(false)
     }
   }, [detail?.direct_draft_enabled, method])
+  useEffect(() => {
+    if (detail && directDraft && synthesisTransport === 'packed' && !detail.direct_compact_enabled) {
+      setSynthesisTransport('standard'); setApprovePacked(false); setAllow(false)
+    }
+  }, [detail?.direct_compact_enabled, directDraft, synthesisTransport])
   const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
     include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
@@ -1754,13 +1760,13 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             }}>
               <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option>
               {detail.direct_draft_enabled && <option value="direct_draft">Experimental direct draft + independent audit</option>}</select></label>
-            {directDraft && <p className="muted">Drafts typed material directly from source windows, audits independently, compares both readings and reconciles across windows. Live full-session fidelity and performance are unverified. This strategy uses Standard global reconciliation and a fresh reading.</p>}
+            {directDraft && <p className="muted">Drafts typed material directly from source windows, audits independently, compares both readings and reconciles across windows. Live full-session fidelity and performance are unverified. This strategy starts with a fresh reading.{detail.direct_compact_enabled && ' Packed also condenses the independent audit, alignment and global review inputs.'}</p>}
             <label className="authoring-check"><input type="checkbox" checked={includeWorkspace} onChange={e => { const checked = e.target.checked; setIncludeWorkspace(checked); setContextScope(old => restrictContextScope(old, checked, includeWiki)); setAllow(false) }} />Include current saved authoring records and their reviewed field changes as comparison context</label>
             <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { const checked = e.target.checked; setIncludeWiki(checked); setContextScope(old => restrictContextScope(old, includeWorkspace, checked)); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
             <ContextScopePanel key={sessionId} sessionId={sessionId} includeWorkspace={includeWorkspace} includeWiki={includeWiki}
               value={contextScope} onChange={value => { setContextScope(value); setAllow(false) }} report={report} />
             {detail.runs.length > 0 && !directDraft && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
-            <label className="field">Synthesis transport<select value={synthesisTransport} disabled={directDraft} aria-describedby="authoring-transport-help"
+            <label className="field">Synthesis transport<select value={synthesisTransport} disabled={directDraft && !detail.direct_compact_enabled} aria-describedby="authoring-transport-help"
               onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setAllow(false) }}>
               <option value="standard">Standard</option><option value="packed">Packed (experimental)</option></select></label>
             <p id="authoring-transport-help" className="muted">Packed uses a smaller reversible representation with exact reconstruction verified offline. Actual token savings for your sources are unmeasured. Equivalent live quality remains unverified. Changing transport may require fresh mapping even when completed source readings are reused. Checkpoint recovery is currently available only from a Standard analysis checkpoint.</p>
@@ -1776,7 +1782,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <button className="button primary" disabled={busy || !allow || !activeModel || !previewToken || !selectedSources.length || tokenBudgetInvalid || !directReady || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
                 { ...options, connection_id: connectionId, allow_provider: true, token_budget: tokenBudget,
-                  preflight_token: previewToken, approve_direct_draft: directDraft ? approveDirectDraft : undefined }, crypto.randomUUID()).catch(err => {
+                  preflight_token: previewToken, approve_direct_draft: directDraft ? approveDirectDraft : undefined,
+                  approve_direct_compact: directDraft && synthesisTransport === 'packed' ? approvePacked : undefined }, crypto.randomUUID()).catch(err => {
                   if (err instanceof ApiError && err.code === 'ANALYSIS_PREFLIGHT_CHANGED') {
                     setAllow(false); preview.refresh()
                   }

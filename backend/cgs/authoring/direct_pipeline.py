@@ -39,9 +39,15 @@ def enabled():
     return os.environ.get("CGS_AUTHORING_DIRECT_DRAFT_ENABLED") == "1"
 
 
+def compact_enabled():
+    return enabled() and os.environ.get("CGS_AUTHORING_DIRECT_COMPACT_ENABLED") == "1"
+
+
 def can_resume(run):
-    if run.report.get(PLAN_KEY, {}).get("admission") == "public" and not enabled():
-        return False
+    plan = run.report.get(PLAN_KEY, {})
+    if plan.get("admission") == "public":
+        if not enabled() or (plan.get("protocol") == "compact" and not compact_enabled()):
+            return False
     pending = run.regions.filter(completed_at__isnull=True)
     return (pending.exists() and not pending.filter(attempts__gt=0).exists()
             and not pending.exclude(result__isnull=True).exists()
@@ -58,8 +64,12 @@ def config(run):
     _require(isinstance(caps, dict) and set(caps) == set(STAGES)
              and all(valid_output_limit(value) for value in caps.values()), "direct_pipeline_invalid_caps")
     _require(plan.get("admission") in ("internal", "public"), "direct_pipeline_not_admitted")
-    if plan["admission"] == "public" and not enabled():
-        raise provider.ProviderError("direct_strategy_disabled")
+    protocol = plan.get("protocol", "standard")
+    _require(protocol in ("standard", "compact") and run.report.get("synthesis_transport", "standard") ==
+             ("packed" if protocol == "compact" else "standard"), "direct_pipeline_invalid_transport")
+    if plan["admission"] == "public":
+        if not enabled() or (protocol == "compact" and not compact_enabled()):
+            raise provider.ProviderError("direct_strategy_disabled")
     return plan
 
 
@@ -70,16 +80,19 @@ def plan_regions(run, sources, *, window_chars=WINDOW_CHARS, overlap=WINDOW_OVER
     The caller must have validated permissions and pinned the selected sources.
     """
     caps = output_caps if output_caps is not None else {"direct_draft": 3072, "audit": 4096, "direct_alignment": 3072}
+    transport = run.report.get("synthesis_transport", "standard")
     sources = list(sources)
     _require(run.state == "queued" and run.budget_id is not None and run.report.get("synthesis_contract") == 5
              and not run.regions.exists() and type(assemble_global) is bool and type(public_enabled) is bool
              and (not public_enabled or enabled()) and isinstance(caps, dict) and set(caps) == set(STAGES)
+             and transport in ("standard", "packed") and (not public_enabled or transport != "packed" or compact_enabled())
              and all(valid_output_limit(value) for value in caps.values())
              and type(window_chars) is int and type(overlap) is int and 0 <= overlap < window_chars <= 12000
              and len(sources) == len(run.source_ids) and {str(source.pk) for source in sources} == set(run.source_ids)
              and all(source.session_id == run.session_id for source in sources), "direct_pipeline_invalid_plan")
     run.report[PLAN_KEY] = {"version": 1, "phase": "windows", "assemble_global": assemble_global,
                            "admission": "public" if public_enabled else "internal",
+                           "protocol": "compact" if transport == "packed" else "standard",
                            "window_chars": window_chars, "overlap": overlap,
                            "output_caps": dict(caps)}
     regions = []
@@ -123,9 +136,13 @@ def _grounded_audit(region):
 
 def request_for_stage(run, region):
     limit = output_cap(run, region)
+    compact = config(run).get("protocol") == "compact"
     if region.stage == "direct_draft":
         return prepare_direct_window(region.source, region.start, region.end, permitted_source_ids=run.source_ids,
                                      model=run.model, output_cap=limit)
+    if region.stage == "audit" and compact:
+        from .direct_audit_transport import prepare_independent_audit
+        return prepare_independent_audit(region, permitted_source_ids=run.source_ids, model=run.model, output_cap=limit)
     _require(region.stage == "direct_alignment", "direct_pipeline_wrong_stage")
     draft, audit = _predecessors(run, region)
     _require(isinstance(draft.result, dict) and isinstance(audit.result, dict)
@@ -133,14 +150,50 @@ def request_for_stage(run, region):
     packet = draft.result["direct_packet"]
     grounded = _grounded_audit(audit)
     _require("quote_recovery" not in grounded, "direct_audit_review_required")
-    return prepare_audit_comparison(packet, region.source, audit, grounded,
+    prepare = prepare_audit_comparison
+    if compact:
+        from .direct_audit_transport import decode_independent_audit, prepare_independent_audit
+        from .direct_alignment_transport import prepare_alignment_transport
+        audit_cap = output_cap(run, audit)
+        audit_request = prepare_independent_audit(audit, permitted_source_ids=run.source_ids,
+                                                 model=run.model, output_cap=audit_cap)
+        receipt = audit.result["direct_receipt"]
+        _require(receipt.get("request_key") == audit_request["key"], "direct_pipeline_changed_audit_request")
+        checked = decode_independent_audit(audit_request, audit, audit.result["direct_raw_response"],
+            permitted_source_ids=run.source_ids, model=run.model, output_cap=audit_cap,
+            status=receipt["status"], output_tokens=receipt["output_tokens"], read_basis=run.report.get("read_basis"))
+        _require(checked == grounded, "direct_pipeline_changed_audit")
+        prepare = prepare_alignment_transport
+    return prepare(packet, region.source, audit, grounded,
         expected_packet_digest=packet["packet_digest"], expected_audit_digest=audit_result_digest(grounded),
         permitted_source_ids=run.source_ids, audit_receipt=audit.result["direct_receipt"],
         model=run.model, output_cap=limit)
 
 
+def decode_alignment(run, request, raw, actual, *, packet_digest, audit_digest):
+    compact = config(run).get("protocol") == "compact"
+    decode = decode_audit_comparison
+    if compact:
+        from .direct_alignment_transport import decode_alignment_transport
+        decode = decode_alignment_transport
+    aligned = decode(request, raw, status="completed", output_tokens=actual,
+                     expected_packet_digest=packet_digest, expected_audit_digest=audit_digest,
+                     expected_request_key=request["key"])
+    if compact:
+        # The ordinary inventory validator uses the normalized legacy contract.
+        # Pin both identities so the validation copy cannot masquerade as the
+        # actual provider receipt; assembly repeats the compact decoder first.
+        transport = aligned["transport"]
+        transport["request_key"] = aligned["request_key"]
+        transport["response_digest"] = aligned["response_digest"]
+        aligned["request_key"] = transport["legacy_request_key"]
+        aligned["response_digest"] = transport["legacy_response_digest"]
+    return aligned
+
+
 def decode_stage(run, region, raw, usage, request, ground_source):
     limit = output_cap(run, region)
+    compact = config(run).get("protocol") == "compact"
     actual = usage.get("output_tokens")
     _require(type(actual) is int and 0 < actual <= limit, "direct_pipeline_incomplete_receipt")
     receipt = {"status": "completed", "output_tokens": actual, "output_cap": limit,
@@ -150,12 +203,19 @@ def decode_stage(run, region, raw, usage, request, ground_source):
                                       status="completed", output_tokens=actual)
         return {"direct_packet": packet, "direct_receipt": receipt, "direct_raw_response": raw}
     if region.stage == "audit":
-        return {**ground_source(run, region, raw), "direct_receipt": receipt, "direct_raw_response": raw}
+        if compact:
+            from .direct_audit_transport import decode_independent_audit
+            grounded = decode_independent_audit(request, region, raw, permitted_source_ids=run.source_ids,
+                         model=run.model, output_cap=limit, status="completed", output_tokens=actual,
+                         read_basis=run.report.get("read_basis"))
+            receipt["request_key"] = request["key"]
+        else:
+            grounded = ground_source(run, region, raw)
+        return {**grounded, "direct_receipt": receipt, "direct_raw_response": raw}
     draft, audit = _predecessors(run, region)
-    aligned = decode_audit_comparison(request, raw, status="completed", output_tokens=actual,
-        expected_packet_digest=draft.result["direct_packet"]["packet_digest"],
-        expected_audit_digest=audit_result_digest(_grounded_audit(audit)),
-        expected_request_key=request["key"])
+    aligned = decode_alignment(run, request, raw, actual,
+        packet_digest=draft.result["direct_packet"]["packet_digest"],
+        audit_digest=audit_result_digest(_grounded_audit(audit)))
     # Both immutable inventories already live in their own completed regions.
     # Keep the exact digests and ordinals rather than storing copies for every comparison.
     aligned.pop("packet")
@@ -224,16 +284,15 @@ def assemble(run, region):
                  "direct_pipeline_changed_alignment")
         packet, grounded = draft.result["direct_packet"], _grounded_audit(audit)
         request = request_for_stage(run, comparison)
-        alignment = decode_audit_comparison(request, result["direct_raw_response"], status="completed",
-            output_tokens=result["direct_receipt"]["output_tokens"], expected_packet_digest=packet["packet_digest"],
-            expected_audit_digest=audit_result_digest(grounded), expected_request_key=request["key"])
+        alignment = decode_alignment(run, request, result["direct_raw_response"], result["direct_receipt"]["output_tokens"],
+                                     packet_digest=packet["packet_digest"], audit_digest=audit_result_digest(grounded))
         checked = {**alignment, "draft_ordinal": draft.ordinal, "audit_ordinal": audit.ordinal}
         checked.pop("packet")
         checked.pop("audit")
         _require(checked == result["direct_alignment"], "direct_pipeline_changed_alignment")
         inventory = build_direct_inventory(packet, grounded, alignment,
             expected_packet_digest=packet["packet_digest"], expected_audit_digest=audit_result_digest(grounded),
-            expected_request_key=request["key"], draft_region=draft.ordinal, audit_region=audit.ordinal)
+            expected_request_key=alignment["request_key"], draft_region=draft.ordinal, audit_region=audit.ordinal)
         rows.extend(inventory["readings"])
         records.extend(inventory["part"]["records"])
         for issue in inventory["issues"]:

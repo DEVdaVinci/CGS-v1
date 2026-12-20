@@ -110,6 +110,8 @@ def preflight_summary(session, sources, model, method, context, report, candidat
                   base_reviewed=bool(base and base["run_id"] in {str(pk) for pk in decisions}))
     if method == "direct_draft":
         result["direct_plan"] = {"windows": windows, "source_operations": 3 * windows, "initial_global_checks": 1}
+        if report.get("synthesis_transport") == "packed":
+            result["direct_plan"]["protocol"] = "compact"
     # Reject changes between display and submission, including a new review decision
     # that leaves the number of eligible regions unchanged.
     result["token"] = digest_json([str(session.pk), sorted(selected), model, method, context, report,

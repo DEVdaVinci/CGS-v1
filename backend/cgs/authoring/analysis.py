@@ -521,7 +521,8 @@ def translate_reading_result(result, reading_keys, evidence_ids):
 
 
 def region_request(region, run, *, context_delivery=None):
-    if region.stage in ("direct_draft", "direct_alignment"):
+    if (region.stage in ("direct_draft", "direct_alignment") or
+            region.stage == "audit" and run.report.get("direct_draft_pipeline", {}).get("protocol") == "compact"):
         from .direct_pipeline import request_for_stage
         prepared = request_for_stage(run, region)
         if context_delivery is not None:

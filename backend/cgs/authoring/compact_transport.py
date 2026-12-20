@@ -14,6 +14,12 @@ from .compact_output import _CONTENT_DEFAULTS, _RECORD_DEFAULTS
 
 
 PROMPT_SCHEMA_INSTRUCTIONS = "Resolve every standard JSON Schema $ref against the local $defs before producing the exact required response.\n"
+DIRECT_REVIEW_COLUMNS = ("category", "reason", "subtype", "relation", "qualifier", "limits", "unresolved",
+                         "source_id", "range", "candidate_ids", "reading_ids", "evidence_ids")
+DIRECT_REVIEW_INSTRUCTIONS = ("Direct review issues use a table: each row follows the supplied columns exactly. "
+    "Keep every issue in scope, including uncertain source ranges, limits, unresolved meanings and typed links. "
+    "The current candidates use the same P handles as proposals; an older unaliased key may identify a retained "
+    "finding whose candidate was superseded. Preserve that unresolved finding without inventing a current endpoint.\n")
 
 
 def _canonical(value):
@@ -435,6 +441,13 @@ def pack_partition_context(context):
         earlier["details"] = [pack_record(row) for row in earlier["details"]]
     if "proposals" in result:
         result["proposals"] = [pack_record(row) for row in result["proposals"]]
+    if "direct_review" in result:
+        review = result["direct_review"]
+        issues = review["issues"]
+        if any(set(row) != set(DIRECT_REVIEW_COLUMNS) for row in issues):
+            raise ValueError("invalid_direct_review_transport")
+        review["issues"] = {"columns": list(DIRECT_REVIEW_COLUMNS),
+                            "rows": [[row[key] for key in DIRECT_REVIEW_COLUMNS] for row in issues]}
     return result
 
 
@@ -452,6 +465,12 @@ def unpack_partition_context(context):
         earlier["details"] = [unpack_record(row) for row in earlier["details"]]
     if "proposals" in result:
         result["proposals"] = [unpack_record(row) for row in result["proposals"]]
+    if "direct_review" in result:
+        review = result["direct_review"]
+        table = review["issues"]
+        if table["columns"] != list(DIRECT_REVIEW_COLUMNS):
+            raise ValueError("invalid_direct_review_transport")
+        review["issues"] = [dict(zip(DIRECT_REVIEW_COLUMNS, row, strict=True)) for row in table["rows"]]
     return result
 
 
@@ -545,5 +564,7 @@ def mapping_request(instructions, schema, context, mode):
     if packed:
         context = pack_partition_context(context)
         instructions += TRANSPORT_ROW_INSTRUCTIONS + GLOBAL_INDEX_INSTRUCTIONS
+        if "direct_review" in context:
+            instructions += DIRECT_REVIEW_INSTRUCTIONS
     schema_text = _cached_prompt_schema(_canonical(schema), packed)
     return instructions + PROMPT_SCHEMA_INSTRUCTIONS + schema_text, _canonical(context)

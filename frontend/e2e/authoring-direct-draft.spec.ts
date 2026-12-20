@@ -60,12 +60,16 @@ print(json.dumps({'session':str(session['id']), 'world':str(world_id), 'workspac
   return ids
 }
 
-async function startAnalysis(page: Page, ids: SessionFixture, limit: number) {
+async function startAnalysis(page: Page, ids: SessionFixture, limit: number, compact = false) {
   const preflight = page.getByRole('region', { name: 'Before analysis' })
   const approval = page.getByLabel('Approve experimental direct drafting for this analysis.')
   const budget = page.getByLabel('Token budget (required)')
   const providerConsent = page.getByLabel('Send the selected sources and context to OpenAI')
   const analyze = page.getByRole('button', { name: 'Analyze selected sources', exact: true })
+  if (compact) {
+    await page.getByLabel('Synthesis transport').selectOption('packed')
+    await expect(preflight).toContainText('Compact experimental audit, alignment and global review are selected.')
+  }
   await expect(preflight).toContainText(/1 source windows? · 3 initial source operations · 1 initial global comparison/)
   await expect(approval).not.toBeChecked()
   await expect(providerConsent).toBeDisabled()
@@ -76,6 +80,12 @@ async function startAnalysis(page: Page, ids: SessionFixture, limit: number) {
   await expect(providerConsent).toBeDisabled()
   await expect(analyze).toBeDisabled()
   await budget.fill(String(limit))
+  if (compact) {
+    const packedApproval = page.getByLabel('Approve experimental packed transport for this analysis.')
+    await expect(packedApproval).not.toBeChecked()
+    await expect(providerConsent).toBeDisabled()
+    await packedApproval.check()
+  }
   await expect(providerConsent).toBeEnabled()
   await expect(analyze).toBeDisabled()
   await providerConsent.check()
@@ -87,6 +97,7 @@ async function startAnalysis(page: Page, ids: SessionFixture, limit: number) {
   expect(created.status()).toBe(202)
   const request = created.request().postDataJSON()
   expect(request).toMatchObject({ method: 'direct_draft', token_budget: limit, approve_direct_draft: true, allow_provider: true })
+  if (compact) expect(request).toMatchObject({ synthesis_transport: 'packed', approve_direct_compact: true })
   expect(typeof request.preflight_token).toBe('string')
   const run = (await created.json()).run_id as string
   return { run, path: `/api/v1/authoring/sessions/${ids.session}/runs/${run}` }
@@ -271,4 +282,30 @@ assert region.completed_at is None and region.result['status'] == 'held_for_repa
 print(json.dumps({'state':run.state,'receipts':run.budget.attempts.count(),'raw':region.result['raw_response'],'proposals':run.proposals.count()}))
 `))
   expect(retained).toEqual({ state: 'cancelled', receipts: 1, raw: '["invalid stale key",[],[],[],[],[]]', proposals: 0 })
+})
+
+test('compact direct drafting is separately consented and retains linked review evidence', async ({ page }) => {
+  test.skip(!apiContainer || process.env.CGS_E2E_DIRECT_COMPACT !== '1', 'Set the disposable compact strategy gate.')
+  test.setTimeout(150_000)
+  page.setDefaultTimeout(25_000)
+  const ids = await openSource(page)
+  const { run, path } = await startAnalysis(page, ids, 200000, true)
+  expect(processSynthetic(run, 5)).toMatchObject({ state: 'complete', receipts: 4,
+    stages: [['draft', 3072], ['compact_audit', 4096], ['compact_alignment', 3072], ['compact_reconcile', 32768]] })
+  const snapshot = await readRun(page, path)
+  expect(snapshot.budget).toMatchObject({ charged_tokens: 800, reserved_tokens: 0 })
+  expect(snapshot.proposals).toHaveLength(2)
+  const event = snapshot.proposals.find(row => row.kind === 'event')!
+  const scene = snapshot.proposals.find(row => row.kind === 'scene')!
+  expect(scene.payload.links).toContainEqual(expect.objectContaining({ relation: 'depicts', target: event.record_id }))
+  expect(scene.evidence).toContainEqual(expect.objectContaining({ quote: 'A scene depicts the visit.' }))
+  await page.reload()
+  await page.getByRole('tab', { name: 'Review' }).click()
+  await expect(page.getByText('Pinned synthesis transport · Packed (experimental)', { exact: true })).toBeVisible()
+  const findings = page.getByRole('region', { name: 'Experimental direct interpretation review' })
+  await findings.getByRole('button', { name: 'Inspect retained findings' }).click()
+  const omission = findings.locator('.authoring-proposal').filter({ has: page.getByRole('heading', { name: 'audit risk · omission', exact: true }) })
+  await omission.locator('summary').filter({ hasText: /^Exact evidence \(/ }).click()
+  await expect(omission.locator('blockquote')).toContainText('A scene depicts the visit.')
+  await expect(omission.getByRole('button', { name: 'Review ' + scene.payload.title, exact: true })).toBeVisible()
 })

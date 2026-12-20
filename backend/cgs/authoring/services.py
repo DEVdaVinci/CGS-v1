@@ -414,11 +414,15 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
 
     compare = preview or "preflight_token" in data
     if method == "direct_draft":
-        from .direct_pipeline import enabled
+        from .direct_pipeline import compact_enabled, enabled
         if not enabled():
             raise CgsError(409, "DIRECT_STRATEGY_DISABLED", "Experimental direct drafting is currently disabled.")
         if reuse:
             raise invalid("Experimental direct drafting must start with a fresh independent reading.")
+        if data.get("synthesis_transport", "standard") not in ("standard", "packed"):
+            raise invalid("Choose an enabled direct drafting protocol.")
+        if data.get("synthesis_transport") == "packed" and not compact_enabled():
+            raise CgsError(409, "DIRECT_COMPACT_DISABLED", "The compact direct drafting protocol is currently disabled.")
     candidates = completed_candidates(session, {str(source.pk) for source in sources},
                                       compare_context=bool(model)) if reuse or compare else []
     if not model:
@@ -437,8 +441,6 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
               "context_followup_policy": 2}
     transport = data.get("synthesis_transport", "standard" if method == "direct_draft" else os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
-    if method == "direct_draft" and transport != "standard":
-        raise invalid("Experimental direct drafting currently uses Standard global reconciliation.")
     if transport not in ("standard", "schema", "packed"):
         if "synthesis_transport" in data:
             raise invalid("Choose a supported interpretation transport.")
@@ -494,8 +496,8 @@ def start_run(owner, session_id, key, data):
         if method == "direct_draft":
             if data.get("approve_direct_draft") is not True or limit is None or "preflight_token" not in data:
                 raise invalid("Check the analysis preview, confirm the experimental direct strategy and set a cumulative token budget.")
-            if data.get("synthesis_transport", "standard") != "standard":
-                raise invalid("Choose Standard global reconciliation for this experimental strategy.")
+            if data.get("synthesis_transport") == "packed" and data.get("approve_direct_compact") is not True:
+                raise invalid("Confirm the experimental compact direct drafting protocol.")
         sources = analysis_sources(session, source_ids)
         connection = AuthoringConnection.objects.select_for_update().filter(
             id=uuid_value(data.get("connection_id")), owner=owner, enabled=True, plan_enabled=True, spending_confirmed=True).first()

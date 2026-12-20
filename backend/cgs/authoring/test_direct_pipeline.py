@@ -29,7 +29,20 @@ class DirectPipelineTests(BudgetFixture, TestCase):
 
     def synthetic_infer(self, stages, token, model, instructions, data, *, heartbeat=None, max_output_tokens=None):
         body = json.loads(data)
-        if "cells" in body:
+        if "tables" in body and "source_context" in body:
+            stages.append(("compact_audit", max_output_tokens))
+            self.assertEqual(set(body), {"key", "cells", "tables", "source_context"})
+            self.assertEqual("".join(cell[1] for cell in body["cells"]), "Ada visits Jo. A scene depicts the visit.")
+            tables = body["tables"]
+            index = lambda field, value: tables[field].index(value)
+            flags = "".join(str(index(field, value)) for field, value in (
+                ("commitment", "asserted"), ("basis", "expressed"), ("confidence", "strong"), ("domain", "unknown")))
+            output = [body["key"], [[index("evidence", "supports"), "Ada visits Jo."],
+                       [index("evidence", "supports"), "A scene depicts the visit."]],
+                      [["visit", index("kind", "event"), "Visit", "Ada visits Jo.", flags, [0], {}],
+                       ["scene", index("kind", "scene"), "Scene", "A scene depicts the visit.", flags, [1], {}]],
+                      index("coverage", "checked"), [], []]
+        elif "cells" in body:
             stages.append(("draft", max_output_tokens))
             self.assertEqual("".join(cell[1] for cell in body["cells"]), "Ada visits Jo. A scene depicts the visit.")
             output = [body["key"], [["supports", "Ada visits Jo."]],
@@ -45,7 +58,11 @@ class DirectPipelineTests(BudgetFixture, TestCase):
                  "evidence": [{"quote": "A scene depicts the visit.", "relation": "supports"}]}],
                 "coverage": "checked", "limits": [], "unresolved": []}
         elif "proposals" in body:
-            stages.append(("reconcile", max_output_tokens))
+            packed = isinstance(body.get("direct_review", {}).get("issues"), dict)
+            if packed:
+                from .compact_transport import unpack_partition_context
+                body = unpack_partition_context(body)
+            stages.append(("compact_reconcile" if packed else "reconcile", max_output_tokens))
             visit = next(row for row in body["proposals"] if row["kind"] == "event")
             scene = next(row for row in body["proposals"] if row["kind"] == "scene")
             self.assertIn("direct_review", body)
@@ -54,11 +71,14 @@ class DirectPipelineTests(BudgetFixture, TestCase):
                 "joint_groups": [], "feedback": [], "unresolved": [], "limitations": [],
                 "resynthesis_required": False, "resynthesis_reason": ""}
         else:
-            stages.append(("alignment", max_output_tokens))
+            compact = "proofs" in body
+            stages.append(("compact_alignment" if compact else "alignment", max_output_tokens))
             self.assertEqual(len(body["drafts"]), 1)
             self.assertEqual(len(body["audits"]), 2)
             direct = body["drafts"][0][4]
             visit, scene = (row[1] for row in body["audits"])
+            if compact:
+                direct, visit, scene = (body["proofs"][ref] for ref in (direct, visit, scene))
             shared = sorted(set(direct + visit))
             output = [body["key"], [[0, "matched", [0], shared, "Same supported visit"]],
                       [[0, "matched", [0], shared, "Same supported visit"],
@@ -196,3 +216,44 @@ class DirectPipelineTests(BudgetFixture, TestCase):
             self.assertEqual(AuthoringRun.objects.count(), 1)
         with patch.dict("os.environ", {"CGS_AUTHORING_DIRECT_DRAFT_ENABLED": "0"}):
             self.assertEqual(self.action(run, "resume").status_code, 400)
+
+    def test_compact_direct_is_separately_admitted_and_preserves_grounded_review(self):
+        session, source = self.session(self.world_id)
+        path = f"/sessions/{session}"
+        options = {"source_ids": [source], "model": "test-model", "method": "direct_draft",
+                   "include_workspace": True, "include_wiki": False, "synthesis_transport": "packed",
+                   "reuse_completed_reads": False}
+        start = {**options, "connection_id": str(self.connection.pk), "allow_provider": True,
+                 "approve_direct_draft": True, "token_budget": 200000}
+        with patch.dict("os.environ", {"CGS_AUTHORING_DIRECT_DRAFT_ENABLED": "1", "CGS_AUTHORING_DIRECT_COMPACT_ENABLED": "0"}):
+            self.assertEqual(self.post(path + "/analysis-preflight", options).status_code, 409)
+        with patch.dict("os.environ", {"CGS_AUTHORING_DIRECT_DRAFT_ENABLED": "1", "CGS_AUTHORING_DIRECT_COMPACT_ENABLED": "1"}):
+            preview = self.post(path + "/analysis-preflight", options)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            self.assertEqual(preview.data["direct_plan"]["protocol"], "compact")
+            start["preflight_token"] = preview.data["token"]
+            self.assertEqual(self.post(path + "/runs", start).status_code, 400)
+            created = self.post(path + "/runs", {**start, "approve_direct_compact": True})
+            self.assertEqual(created.status_code, 202, created.data)
+            run = AuthoringRun.objects.get(pk=created.data["run_id"])
+            self.assertEqual(run.report["direct_draft_pipeline"]["protocol"], "compact")
+            self.assertEqual(run.report["synthesis_transport"], "packed")
+            stages = []
+            self.steps(run, stages, 3)
+            draft, audit, alignment, assembly = list(run.regions.order_by("ordinal"))
+            self.assertIn("request_key", audit.result["direct_receipt"])
+            receipt = alignment.result["direct_alignment"]
+            self.assertNotEqual(receipt["transport"]["request_key"], receipt["request_key"])
+            self.assertEqual(receipt["transport"]["response_digest"], alignment.result["direct_receipt"]["response_digest"])
+            self.assertEqual(receipt["transport"]["legacy_response_digest"], receipt["response_digest"])
+            self.assertFalse(run.proposals.exists())
+            self.steps(run, stages, 2)
+        self.assertEqual(run.state, "complete", (run.error_code, run.report.get("failed_attempts")))
+        self.assertEqual([stage for stage, _ in stages], ["draft", "compact_audit", "compact_alignment", "compact_reconcile"])
+        self.assertEqual(run.proposals.count(), 2)
+        event, scene = run.proposals.get(kind="event"), run.proposals.get(kind="scene")
+        self.assertEqual(scene.payload["links"][0]["target"], str(event.record_id))
+        self.assertTrue(any(anchor["quote"] == "Ada visits Jo." for anchor in event.evidence))
+        self.assertTrue(any(anchor["quote"] == "A scene depicts the visit." for anchor in scene.evidence))
+        self.assertFalse(run.session.workspace.records.exists())
+        self.assertEqual(run.budget.attempts.count(), 4)
