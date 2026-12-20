@@ -90,6 +90,18 @@ def create_repair_proposal(owner, session_id, run_id, key, data):
             validate_content(payload)
         except ContractError:
             raise invalid("Check the supporting proposal's fields.") from None
+        origin = data.get("feedback_origin")
+        if "feedback_origin" in data:
+            if (not isinstance(origin, dict) or set(origin) != {"index", "digest"}
+                    or type(origin["index"]) is not int or not isinstance(origin["digest"], str)
+                    or len(origin["digest"]) != 64 or kind != "question" or payload["commitment"] != "open"):
+                raise invalid("Create an open question from the current unresolved feedback.")
+            from .feedback_review import feedback_question_preview
+            preview = feedback_question_preview(owner, session.pk, run.pk, origin["index"])
+            if (not preview["available"] or preview.get("feedback_origin") != origin
+                    or preview["snapshot_token"] != data["snapshot_token"]
+                    or preview["support"] != data.get("support")):
+                raise conflict("The feedback question or supporting evidence has changed. Reopen its current review.")
         sources = {str(source.pk): source for source in session.sources.filter(pk__in=run.source_ids)}
         anchors, selections = _selected_evidence(data.get("support"), proposals, sources)
         existing = {str(record.pk) for record in records}
@@ -97,8 +109,11 @@ def create_repair_proposal(owner, session_id, run_id, key, data):
         references = {link["target"] for link in payload["links"]}
         if references - (existing | possible):
             raise invalid("Choose linked existing records or proposals within this analysis.")
-        evidence = [*anchors, {"relation": "author_revision", "author_id": str(owner.pk), "review_revision": 0,
-                               "purpose": "repair_supporting_proposal", "source_proposals": selections}]
+        marker = {"relation": "author_revision", "author_id": str(owner.pk), "review_revision": 0,
+                  "purpose": "repair_supporting_proposal", "source_proposals": selections}
+        if origin is not None:
+            marker["feedback_origin"] = origin
+        evidence = [*anchors, marker]
         proposal = AuthoringProposal.objects.create(run=run, kind=kind, operation="create", payload=payload,
             original=payload, evidence=evidence, dependencies=sorted(references & possible))
         record_decision(proposal, "author_supporting_proposal")

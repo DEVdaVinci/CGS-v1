@@ -57,6 +57,9 @@ type Run = {
   proposals?: Proposal[]; usage: RunUsage; budget?: RunBudget | null; refresh_token?: string
 }
 type RunRefresh = Run | { unchanged: true; refresh_token: string }
+type FeedbackOrigin = { index: number; digest: string }
+type FeedbackQuestionPreview = { available: false; reason: string } |
+  { available: true; snapshot_token: string; support: SupportSelection[]; kind: 'question'; payload: Content; evidence: Evidence[]; feedback_origin: FeedbackOrigin }
 type InterpretationFeedback = {
   route: string; trigger: string; resolution: string; requires_recheck?: boolean
   reading_ids?: string[]
@@ -765,12 +768,13 @@ function ManualRecord({ names, busy, create }: { names: Map<string, string>; bus
   </details>
 }
 
-function SupportingProposalForm({ names, busy, stale, support, create, cancel }: {
+function SupportingProposalForm({ names, busy, stale, support, create, cancel, initialKind, initial, initialEvidence, sources, sourceSessionId, feedbackOrigin }: {
   names: Map<string, string>; busy: boolean; stale: boolean; support: SupportSelection[]
   create: (kind: string, value: Content) => Promise<boolean>; cancel: () => void
+  initialKind?: string; initial?: Content; initialEvidence?: Evidence[]; sources: Source[]; sourceSessionId: string; feedbackOrigin?: FeedbackOrigin
 }) {
-  const [kind, setKind] = useState('placement')
-  const [value, setValue] = useState<Content>(() => ({ ...blankContent(), time: { ...unknownTime(), domain: 'presentation' } }))
+  const [kind, setKind] = useState(initialKind ?? 'placement')
+  const [value, setValue] = useState<Content>(() => initial || ({ ...blankContent(), time: { ...unknownTime(), domain: 'presentation' } }))
   const count = new Set(support.flatMap(item => item.evidence_ids)).size
   useEffect(() => {
     const section = document.getElementById('supporting-repair-proposal')
@@ -779,15 +783,17 @@ function SupportingProposalForm({ names, busy, stale, support, create, cancel }:
   return <section className="authoring-proposal" aria-label="Supporting proposal" id="supporting-repair-proposal" tabIndex={-1}>
     <h3>Supporting proposal</h3>
     <p className="muted">Create pending author-authored material using {count} selected source {count === 1 ? 'excerpt' : 'excerpts'}. Review the new proposal and its links before saving anything to your draft.</p>
+    {initialEvidence && <EvidenceList evidence={initialEvidence} sources={sources} sourceSessionId={sourceSessionId} expanded hideRawSourceId />}
+    {feedbackOrigin && value.commitment !== 'open' && <p role="status">Keep the unresolved review question open until it is clarified.</p>}
     {stale && <p role="status" className="notice">The relationship review has changed. Select evidence from the current check before creating a supporting proposal.</p>}
     <form onSubmit={event => {
       event.preventDefault()
       if (busy || stale) return
       void create(kind, { ...value, qualifiers: value.qualifiers.filter(Boolean), classifications: value.classifications.filter(Boolean), alternatives: value.alternatives.filter(Boolean) })
     }}>
-      <label className="field">Material kind<select value={kind} onChange={event => setKind(event.target.value)}>{manualKinds.map(k => <option key={k}>{k}</option>)}</select></label>
+      <label className="field">Material kind<select value={kind} disabled={!!feedbackOrigin} onChange={event => setKind(event.target.value)}>{manualKinds.map(k => <option key={k}>{k}</option>)}</select></label>
       <ContentFields value={value} setValue={setValue} names={names} />
-      <div className="authoring-actions"><button className="button primary" disabled={busy || stale || !value.title.trim() || !value.description.trim()}>Create supporting proposal</button>
+      <div className="authoring-actions"><button className="button primary" disabled={busy || stale || !value.title.trim() || !value.description.trim() || !!feedbackOrigin && value.commitment !== 'open'}>Create supporting proposal</button>
         <button type="button" className="button secondary" disabled={busy} onClick={cancel}>Cancel supporting proposal</button></div>
     </form>
   </section>
@@ -825,6 +831,10 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
       {!editing && <label className="authoring-check"><input type="checkbox" checked={confirmPolarity} onChange={e => setConfirmPolarity(e.target.checked)} />I reviewed the evidence and confirm the stated property and denial mean what I intend.</label>}</div>}
     {proposal.payload.alternatives.length > 0 && <><strong>Alternatives</strong><ul>{proposal.payload.alternatives.map((q, i) => <li key={i}>{q}</li>)}</ul></>}
     {proposal.payload.links.length > 0 && <ul>{proposal.payload.links.map((l, i) => <li key={i}>{l.relation.replaceAll('_', ' ')} → {names.get(l.target) || l.target}{l.role && ' · ' + l.role}{l.qualifier && ' · ' + l.qualifier}</li>)}</ul>}
+    {proposal.kind === 'relationship' && proposal.decision !== 'saved' && proposal.decision !== 'reject' && proposal.payload.links.some(link => link.relation === 'subject') !==
+      proposal.payload.links.some(link => link.relation === 'object') && <p className="muted" role="note">
+        This relationship has only one linked endpoint. Review the evidence and add the other party if supported, or leave the identity open.
+      </p>}
     {(proposal.group || proposal.dependencies.length > 0) && <p className="muted">
       {proposal.group && <>Joint group {proposal.group}. </>}{proposal.dependencies.length > 0 && <>Requires {proposal.dependencies.map(id => names.get(id) || id).join(', ')}.</>}</p>}
     <EvidenceList evidence={proposal.evidence} sources={sources} expanded={focused} hideRawSourceId={focused} />
@@ -1167,7 +1177,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [reviewGroup, setReviewGroup] = useState<string | null>(null)
   const [reviewRisk, setReviewRisk] = useState('all')
   const [reviewPage, setReviewPage] = useState(1)
-  const [repairSupport, setRepairSupport] = useState<{ snapshotToken: string; revisionKey: string; support: SupportSelection[] }>()
+  const [repairSupport, setRepairSupport] = useState<{ snapshotToken: string; revisionKey: string; support: SupportSelection[]; initialKind?: string; initial?: Content; initialEvidence?: Evidence[]; feedbackOrigin?: FeedbackOrigin }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -1877,7 +1887,18 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                         {window.reasons.length > 0 && ` · ${window.reasons.map(reason => reason.replaceAll('_', ' ')).join(' · ')}`}</li>
                     })}</ul></details>}
                   {[...(run.report.limitations || []), ...(run.report.unresolved || [])].map((s, i) => <p key={i}>{s}</p>)}
-                  {(run.report.feedback || []).map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
+                  {(run.report.feedback || []).map((f, i) => <div key={i}>
+                    <FeedbackEntry feedback={f} />
+                    {run.state === 'complete' && ['author_clarification', 'context_review', 'outside_source'].includes(f.action || '')
+                      && !!f.reading_ids?.length && <button className="button secondary" disabled={busy || !!repairSupport}
+                        onClick={() => void act(async () => {
+                          const preview = await request<FeedbackQuestionPreview>(ROOT + '/sessions/' + sessionId + '/runs/' + runId + '/feedback/' + i + '/question-preview')
+                          if (!preview.available) { setNotice(preview.reason); return }
+                          setRepairSupport({ snapshotToken: preview.snapshot_token, revisionKey: repairRevisionKey,
+                            support: preview.support, initialKind: preview.kind, initial: preview.payload, initialEvidence: preview.evidence, feedbackOrigin: preview.feedback_origin })
+                          clearProposalFocus()
+                        })}>Prepare review question</button>}
+                  </div>)}
                   {run.report.previous_candidate_feedback && run.report.previous_candidate_feedback.length > 0 && <details><summary>Prior candidate feedback</summary>
                     {run.report.previous_candidate_feedback.map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
                   </details>}
@@ -1894,14 +1915,17 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <GraphRepairPanel key={run.id} revisionKey={repairRevisionKey} busy={busy} report={report}
                   load={signal => request<GraphReview>(ROOT + '/sessions/' + sessionId + '/runs/' + runId + '/graph-repair', { signal })}
                   focusProposal={focusRepairProposal} beginSupport={(snapshotToken, support) => {
+                    if (repairSupport) { setNotice('Cancel the current supporting proposal before selecting new evidence.'); return }
                     setRepairSupport({ snapshotToken, revisionKey: repairRevisionKey, support }); clearProposalFocus()
                   }} />
                 {repairSupport && <SupportingProposalForm names={repairNames} busy={busy} support={repairSupport.support}
-                  stale={repairSupport.revisionKey !== repairRevisionKey} cancel={() => setRepairSupport(undefined)}
+                  initialKind={repairSupport.initialKind} initial={repairSupport.initial} initialEvidence={repairSupport.initialEvidence}
+                  sources={detail.sources} sourceSessionId={sessionId} feedbackOrigin={repairSupport.feedbackOrigin} stale={repairSupport.revisionKey !== repairRevisionKey} cancel={() => setRepairSupport(undefined)}
                   create={(kind, payload) => act(async () => {
                     if (repairSupport.revisionKey !== repairRevisionKey) throw new ApiError(409, 'AUTHORING_CHANGED')
                     const result = await post<{ proposal_id: string }>('/sessions/' + sessionId + '/runs/' + runId + '/repair-proposals', account,
-                      { snapshot_token: repairSupport.snapshotToken, kind, payload, support: repairSupport.support }, crypto.randomUUID())
+                      { snapshot_token: repairSupport.snapshotToken, kind, payload, support: repairSupport.support,
+                        ...(repairSupport.feedbackOrigin ? { feedback_origin: repairSupport.feedbackOrigin } : {}) }, crypto.randomUUID())
                     await reloadRun(sessionId, runId); setRepairSupport(undefined); focusRepairProposal(result.proposal_id)
                     setNotice('Supporting proposal created for review.')
                   })} />}

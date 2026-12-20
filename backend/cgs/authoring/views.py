@@ -272,10 +272,20 @@ class DirectReviewView(CgsView):
         return response
 
 
+class FeedbackQuestionPreviewView(CgsView):
+    def get(self, request, session_id, run_id, feedback_index):
+        from .feedback_review import feedback_question_preview
+        if request.query_params:
+            raise invalid()
+        response = Response(feedback_question_preview(request.user, session_id, run_id, feedback_index))
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 class RepairProposalView(CgsView):
     def post(self, request, session_id, run_id):
         from .repair_proposal import create_repair_proposal
-        data = require_object(request.data, {"snapshot_token", "kind", "payload", "support"})
+        data = require_object(request.data, {"snapshot_token", "kind", "payload", "support", "feedback_origin"})
         return Response(create_repair_proposal(request.user, session_id, run_id, key(request), data), status=201)
 
 
