@@ -67,6 +67,9 @@ def config(run):
     protocol = plan.get("protocol", "standard")
     _require(protocol in ("standard", "compact") and run.report.get("synthesis_transport", "standard") ==
              ("packed" if protocol == "compact" else "standard"), "direct_pipeline_invalid_transport")
+    if protocol == "compact":
+        audit_version = plan.get("audit_wire_version", 1)
+        _require(type(audit_version) is int and audit_version in (1, 2), "direct_pipeline_invalid_audit_version")
     if plan["admission"] == "public":
         if not enabled() or (protocol == "compact" and not compact_enabled()):
             raise provider.ProviderError("direct_strategy_disabled")
@@ -95,6 +98,8 @@ def plan_regions(run, sources, *, window_chars=WINDOW_CHARS, overlap=WINDOW_OVER
                            "protocol": "compact" if transport == "packed" else "standard",
                            "window_chars": window_chars, "overlap": overlap,
                            "output_caps": dict(caps)}
+    if transport == "packed":
+        run.report[PLAN_KEY]["audit_wire_version"] = 2
     regions = []
     for source in sources:
         for start, end in region_spans(source.text, size=window_chars, overlap=overlap):
@@ -136,13 +141,15 @@ def _grounded_audit(region):
 
 def request_for_stage(run, region):
     limit = output_cap(run, region)
-    compact = config(run).get("protocol") == "compact"
+    plan = config(run)
+    compact = plan.get("protocol") == "compact"
     if region.stage == "direct_draft":
         return prepare_direct_window(region.source, region.start, region.end, permitted_source_ids=run.source_ids,
                                      model=run.model, output_cap=limit)
     if region.stage == "audit" and compact:
         from .direct_audit_transport import prepare_independent_audit
-        return prepare_independent_audit(region, permitted_source_ids=run.source_ids, model=run.model, output_cap=limit)
+        return prepare_independent_audit(region, permitted_source_ids=run.source_ids, model=run.model, output_cap=limit,
+                                         wire_version=plan.get("audit_wire_version", 1))
     _require(region.stage == "direct_alignment", "direct_pipeline_wrong_stage")
     draft, audit = _predecessors(run, region)
     _require(isinstance(draft.result, dict) and isinstance(audit.result, dict)
@@ -156,7 +163,8 @@ def request_for_stage(run, region):
         from .direct_alignment_transport import prepare_alignment_transport
         audit_cap = output_cap(run, audit)
         audit_request = prepare_independent_audit(audit, permitted_source_ids=run.source_ids,
-                                                 model=run.model, output_cap=audit_cap)
+                                                 model=run.model, output_cap=audit_cap,
+                                                 wire_version=plan.get("audit_wire_version", 1))
         receipt = audit.result["direct_receipt"]
         _require(receipt.get("request_key") == audit_request["key"], "direct_pipeline_changed_audit_request")
         checked = decode_independent_audit(audit_request, audit, audit.result["direct_raw_response"],
@@ -193,7 +201,8 @@ def decode_alignment(run, request, raw, actual, *, packet_digest, audit_digest):
 
 def decode_stage(run, region, raw, usage, request, ground_source):
     limit = output_cap(run, region)
-    compact = config(run).get("protocol") == "compact"
+    plan = config(run)
+    compact = plan.get("protocol") == "compact"
     actual = usage.get("output_tokens")
     _require(type(actual) is int and 0 < actual <= limit, "direct_pipeline_incomplete_receipt")
     receipt = {"status": "completed", "output_tokens": actual, "output_cap": limit,
@@ -205,6 +214,8 @@ def decode_stage(run, region, raw, usage, request, ground_source):
     if region.stage == "audit":
         if compact:
             from .direct_audit_transport import decode_independent_audit
+            _require(request["basis"].get("wire_version", 1) == plan.get("audit_wire_version", 1),
+                     "direct_pipeline_changed_audit_request")
             grounded = decode_independent_audit(request, region, raw, permitted_source_ids=run.source_ids,
                          model=run.model, output_cap=limit, status="completed", output_tokens=actual,
                          read_basis=run.report.get("read_basis"))

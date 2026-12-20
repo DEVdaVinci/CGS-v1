@@ -15,7 +15,7 @@ from .test_inference_budget import BudgetFixture
 @override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
 @patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "2", "CGS_AUTHORING_SYNTHESIS_TRANSPORT": "standard"})
 class DirectPipelineTests(BudgetFixture, TestCase):
-    def prepare(self, *, assemble_global=False):
+    def prepare(self, *, assemble_global=False, transport="standard"):
         session, source_id = self.session(self.world_id)
         run = self.start_budget(session, [source_id], 200000)
         with transaction.atomic():
@@ -24,24 +24,34 @@ class DirectPipelineTests(BudgetFixture, TestCase):
             # any provider claim or receipt exists. No public start option yet.
             run.regions.all().delete()
             source = AuthoringSource.objects.get(pk=source_id)
+            run.report["synthesis_transport"] = transport
             plan_regions(run, [source], assemble_global=assemble_global)
         return run
 
     def synthetic_infer(self, stages, token, model, instructions, data, *, heartbeat=None, max_output_tokens=None):
         body = json.loads(data)
         if "tables" in body and "source_context" in body:
-            stages.append(("compact_audit", max_output_tokens))
             self.assertEqual(set(body), {"key", "cells", "tables", "source_context"})
             self.assertEqual("".join(cell[1] for cell in body["cells"]), "Ada visits Jo. A scene depicts the visit.")
-            tables = body["tables"]
-            index = lambda field, value: tables[field].index(value)
-            flags = "".join(str(index(field, value)) for field, value in (
-                ("commitment", "asserted"), ("basis", "expressed"), ("confidence", "strong"), ("domain", "unknown")))
-            output = [body["key"], [[index("evidence", "supports"), "Ada visits Jo."],
-                       [index("evidence", "supports"), "A scene depicts the visit."]],
-                      [["visit", index("kind", "event"), "Visit", "Ada visits Jo.", flags, [0], {}],
-                       ["scene", index("kind", "scene"), "Scene", "A scene depicts the visit.", flags, [1], {}]],
-                      index("coverage", "checked"), [], []]
+            flags = ["asserted", "expressed", "strong", "unknown"]
+            if "never numeric enum codes" in instructions:
+                stages.append(("compact_audit", max_output_tokens))
+                output = [body["key"], [["supports", "Ada visits Jo."],
+                           ["supports", "A scene depicts the visit."]],
+                          [["visit", "event", "Visit", "Ada visits Jo.", flags, [0], {}],
+                           ["scene", "scene", "Scene", "A scene depicts the visit.", flags, [1], {}]],
+                          "checked", [], []]
+            else:
+                stages.append(("legacy_compact_audit", max_output_tokens))
+                tables = body["tables"]
+                index = lambda field, value: tables[field].index(value)
+                legacy_flags = "".join(str(index(field, value)) for field, value in zip(
+                    ("commitment", "basis", "confidence", "domain"), flags))
+                output = [body["key"], [[index("evidence", "supports"), "Ada visits Jo."],
+                           [index("evidence", "supports"), "A scene depicts the visit."]],
+                          [["visit", index("kind", "event"), "Visit", "Ada visits Jo.", legacy_flags, [0], {}],
+                           ["scene", index("kind", "scene"), "Scene", "A scene depicts the visit.", legacy_flags, [1], {}]],
+                          index("coverage", "checked"), [], []]
         elif "cells" in body:
             stages.append(("draft", max_output_tokens))
             self.assertEqual("".join(cell[1] for cell in body["cells"]), "Ada visits Jo. A scene depicts the visit.")
@@ -237,6 +247,7 @@ class DirectPipelineTests(BudgetFixture, TestCase):
             self.assertEqual(created.status_code, 202, created.data)
             run = AuthoringRun.objects.get(pk=created.data["run_id"])
             self.assertEqual(run.report["direct_draft_pipeline"]["protocol"], "compact")
+            self.assertEqual(run.report["direct_draft_pipeline"]["audit_wire_version"], 2)
             self.assertEqual(run.report["synthesis_transport"], "packed")
             stages = []
             self.steps(run, stages, 3)
@@ -257,3 +268,19 @@ class DirectPipelineTests(BudgetFixture, TestCase):
         self.assertTrue(any(anchor["quote"] == "A scene depicts the visit." for anchor in scene.evidence))
         self.assertFalse(run.session.workspace.records.exists())
         self.assertEqual(run.budget.attempts.count(), 4)
+
+    def test_legacy_compact_plan_resumes_with_original_audit_wire(self):
+        run = self.prepare(transport="packed")
+        with transaction.atomic():
+            run = AuthoringRun.objects.select_for_update().get(pk=run.pk)
+            run.report["direct_draft_pipeline"].pop("audit_wire_version")
+            run.save(update_fields=["report"])
+        stages = []
+        self.steps(run, stages, 1)
+        self.steps(run, stages, 2)
+        self.assertEqual(stages, [("draft", 3072), ("legacy_compact_audit", 4096), ("compact_alignment", 3072)])
+        self.assertEqual((run.state, run.error_code), ("paused", GLOBAL_REVIEW_REQUIRED))
+        self.assertNotIn("audit_wire_version", run.report["direct_draft_pipeline"])
+        audit = run.regions.get(stage="audit")
+        self.assertEqual([row["kind"] for row in audit.result["readings"]], ["event", "scene"])
+        self.assertEqual(run.budget.attempts.count(), 3)

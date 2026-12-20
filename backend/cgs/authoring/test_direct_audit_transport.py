@@ -62,6 +62,22 @@ class IndependentAuditTransportTests(TestCase):
                        code("commitment", "hypothetical"), "alternative", "operator"]]}],
              ["signal", code("kind", "event"), "Signal", "Signal wording recurs.", "5122", [2, 3], {}]],
             code("coverage", "partial"), ["Sequence is unclear"], ["Which occurrence?"]]
+        self.named_request = prepare_independent_audit(self.region, wire_version=2, **self.kw)
+        self.named_output = [self.named_request["key"], [
+            ["supports", [0, 3]], ["qualifies", "A later plan asks whether backup could start."],
+            ["opposes", "Signal flashes."], ["supersedes", "Signal flashes."]],
+            [["absence", "claim", "Absence", "There is a reported absence.",
+              ["reported", "expressed", "mixed", "world"], [0, 1], {
+                  "h": "Mira", "q": ["during inspection"], "c": ["condition"], "u": ["Backup might start"],
+                  "r": "Later plan remains open.", "t": ["at initiation", 0, 0, 0],
+                  "l": [["related_to", 1, "other event", "no cause implied"]],
+                  "a": [["ignition", "boolean", True, "", "denied", "asserted", "during inspection", "Mira",
+                         ["world", "at initiation", 0, 0, 0]],
+                        ["activated", "boolean", False, "", "affirmed", "reported"],
+                        ["quantity", "decimal", "0", "litre", "affirmed", "hypothetical", "alternative", "operator"]]}],
+             ["signal", "event", "Signal", "Signal wording recurs.",
+              ["open", "contextual", "weak", "unknown"], [2, 3], {}]],
+            "partial", ["Sequence is unclear"], ["Which occurrence?"]]
 
     def decode(self, output=None, *, request=None, region=None, **overrides):
         value = self.output if output is None else output
@@ -93,6 +109,62 @@ class IndependentAuditTransportTests(TestCase):
         self.assertEqual(_audit(self.source, self.region, actual, 0, len(self.source.text)), "")
         self.assertEqual(actual["limits"], ["Sequence is unclear"])
         self.assertEqual(actual["unresolved"], ["Which occurrence?"])
+
+    def test_named_wire_preserves_complete_grounded_parity_and_pins_version(self):
+        self.assertNotIn("wire_version", self.request["basis"])
+        self.assertEqual(self.named_request["basis"]["wire_version"], 2)
+        self.assertNotEqual(self.request["key"], self.named_request["key"])
+        self.assertEqual(self.named_request, prepare_independent_audit(self.region, wire_version=2, **self.kw))
+        self.assertEqual(self.named_request["reservation"], request_reservation(
+            self.kw["model"], self.named_request["instructions"], self.named_request["input"],
+            output_limit_tokens=self.kw["output_cap"]))
+        self.assertIn("never numeric enum codes", self.named_request["instructions"])
+        self.assertEqual(self.decode(self.named_output, request=self.named_request), self.decode())
+
+    def test_named_wire_rejects_numeric_mixed_and_malformed_enums(self):
+        mutations = (
+            lambda d: d[1][0].__setitem__(0, 0),
+            lambda d: d[1][0].__setitem__(0, 999),
+            lambda d: d[2][0].__setitem__(1, 0),
+            lambda d: d[2][0].__setitem__(4, "6010"),
+            lambda d: d[2][0][4].__setitem__(0, 6),
+            lambda d: d[2][0][4].__setitem__(3, "unknown domain"),
+            lambda d: d[2][0][6]["l"][0].__setitem__(0, 0),
+            lambda d: d[2][0][6]["a"][0].__setitem__(1, 999),
+            lambda d: d[2][0][6]["a"][0].__setitem__(4, 0),
+            lambda d: d[2][0][6]["a"][0].__setitem__(5, "unknown commitment"),
+            lambda d: d[2][0][6]["a"][0][8].__setitem__(0, 0),
+            lambda d: d.__setitem__(3, 0),
+            lambda d: d.__setitem__(3, ["partial", "Sequence is unclear"]),
+            lambda d: d.__setitem__(3, "partial: Sequence is unclear"),
+            lambda d: d.__setitem__(4, "Sequence is unclear"),
+        )
+        for index, mutate in enumerate(mutations):
+            output = deepcopy(self.named_output)
+            mutate(output)
+            with self.subTest(mutation=index), self.assertRaises(ContractError):
+                self.decode(output, request=self.named_request)
+        output = deepcopy(self.output)
+        output[2][0][1] = "claim"
+        with self.assertRaisesRegex(ContractError, "independent_audit_invalid_enum"):
+            self.decode(output)
+
+    def test_named_wire_rejects_stale_version_and_cross_wire_receipts(self):
+        for version in (0, 3, True, "2"):
+            with self.subTest(version=version), self.assertRaisesRegex(ContractError, "independent_audit_wire_version"):
+                prepare_independent_audit(self.region, wire_version=version, **self.kw)
+        for original, changed in ((self.request, {"wire_version": 2}), (self.named_request, {"wire_version": 1})):
+            request = deepcopy(original)
+            request["basis"].update(changed)
+            with self.assertRaisesRegex(ContractError, "independent_audit_stale_basis"):
+                self.decode(request=request)
+        for output, request in ((self.output, self.named_request), (self.named_output, self.request)):
+            with self.assertRaisesRegex(ContractError, "independent_audit_wrong_response"):
+                self.decode(output, request=request)
+            copied = deepcopy(output)
+            copied[0] = request["key"]
+            with self.assertRaisesRegex(ContractError, "independent_audit_invalid_enum"):
+                self.decode(copied, request=request)
 
     def test_ordinary_invalid_graph_is_preserved_for_existing_alignment_hold(self):
         output = deepcopy(self.output)
