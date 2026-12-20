@@ -43,6 +43,7 @@ urlpatterns = [
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/direct-review", authoring.DirectReviewView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/repair-proposals", authoring.RepairProposalView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/save", authoring.SaveView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/save-dependencies", authoring.ReviewDependencyPreviewView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>/bulk-review", authoring.BulkReviewView.as_view()),
     path("api/v1/authoring/workspaces/<uuid:workspace_id>", authoring.WorkspaceView.as_view()),
     path("api/v1/authoring/workspaces/<uuid:workspace_id>/records/<uuid:record_id>", authoring.SavedRecordView.as_view()),

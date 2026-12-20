@@ -250,7 +250,7 @@ class RunView(CgsView):
 
 class ProposalView(CgsView):
     def post(self, request, session_id, run_id, proposal_id):
-        data = require_object(request.data, {"decision", "payload", "expected_revision", "explicit_dependencies", "group", "confirm_polarity"})
+        data = require_object(request.data, {"decision", "payload", "expected_revision", "explicit_dependencies", "group", "confirm_polarity", "clarification"})
         return Response(review(request.user, session_id, run_id, proposal_id, data))
 
 
@@ -283,6 +283,15 @@ class SaveView(CgsView):
     def post(self, request, session_id, run_id):
         data = require_object(request.data, {"selection"})
         return Response(save_selection(request.user, session_id, run_id, key(request), data))
+
+
+class ReviewDependencyPreviewView(CgsView):
+    def post(self, request, session_id, run_id):
+        from .services import review_dependency_preview
+        data = require_object(request.data, {"proposal_ids"})
+        response = Response(review_dependency_preview(request.user, session_id, run_id, data.get("proposal_ids")))
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class BulkReviewView(CgsView):

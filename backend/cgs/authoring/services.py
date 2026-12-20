@@ -613,6 +613,10 @@ def review(owner, session_id, run_id, proposal_id, data):
         edited = payload != proposal.payload or structure_changed
         if edited and decision != "pending":
             raise invalid("Review your revised proposal before deciding.")
+        clarification = data.get("clarification")
+        if "clarification" in data and (not isinstance(clarification, str) or not clarification.strip()
+                                        or len(clarification) > 2000 or not edited or decision != "pending"):
+            raise invalid("Attach a nonempty author clarification to a pending correction.")
         if decision == "open":
             payload = {**payload, "commitment": "open"}
         changed = payload != proposal.payload or structure_changed
@@ -635,8 +639,11 @@ def review(owner, session_id, run_id, proposal_id, data):
         proposal.decision = decision
         proposal.review_revision += 1
         if changed:
-            proposal.evidence = [*proposal.evidence, {"relation": "author_review_structure" if structure_changed else "author_revision", "author_id": str(owner.pk),
-                                                    "review_revision": proposal.review_revision}]
+            marker = {"relation": "author_review_structure" if structure_changed else "author_revision",
+                      "author_id": str(owner.pk), "review_revision": proposal.review_revision}
+            if clarification is not None:
+                marker.update(purpose="author_clarification", quote=clarification)
+            proposal.evidence = [*proposal.evidence, marker]
         proposal.save()
         record_decision(proposal, "author_review_polarity_confirmed" if polarity_review else "author_review")
         if changed:
@@ -717,6 +724,31 @@ def invalidate_dependents(run, targets, groups, excluded_ids):
         proposal.evidence = [*proposal.evidence, {"relation": "changed_prerequisite"}]
         proposal.save(update_fields=["decision", "review_revision", "evidence"])
         record_decision(proposal, "linked_review_changed")
+
+
+def review_dependency_preview(owner, session_id, run_id, proposal_ids):
+    """Explain the current additional prerequisite set without approving or saving it."""
+    from .review_dependencies import preview_save_dependencies
+
+    if not isinstance(proposal_ids, list) or not proposal_ids or len(proposal_ids) > 1000:
+        raise invalid("Select exact proposals to inspect their save requirements.")
+    selected = [str(uuid_value(value)) for value in proposal_ids]
+    if len(set(selected)) != len(selected):
+        raise invalid("Select each proposal once.")
+    with transaction.atomic():
+        session = session_for(owner, session_id, capability={"read_source"}, lock=True)
+        run = session.runs.select_for_update().filter(pk=run_id, state=AuthoringRun.State.COMPLETE).first()
+        if not run:
+            raise resource_unavailable()
+        current_run_basis(run)
+        proposals = list(run.proposals.only("id", "record_id", "decision", "review_revision", "group", "dependencies", "payload"))
+        if set(selected) - {str(proposal.id) for proposal in proposals}:
+            raise resource_unavailable()
+        active = list(session.workspace.records.filter(active=True).values_list("id", flat=True))
+        try:
+            return preview_save_dependencies(proposals, active, selected)
+        except ContractError:
+            raise conflict("The current dependency inventory could not be read consistently.") from None
 
 
 def save_selection(owner, session_id, run_id, key, data):
