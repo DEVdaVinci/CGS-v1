@@ -19,7 +19,7 @@ from .pause_control import PAUSE_FLAG, request_pause
 from .provenance import authoring_origins
 from .receipts import recovered_receipt
 from .services import (
-    add_source, context_options, create_session, current_run_basis, record_public, review, run_public,
+    add_source, analysis_preflight, context_options, create_session, current_run_basis, record_public, review, run_public,
     save_selection, session_public, source_public, start_run, uuid_value, workspace_public, invalid,
     edit_saved, revision_public, propose_reversal,
     assign_session,
@@ -115,11 +115,21 @@ class SourceDownloadView(CgsView):
         return response
 
 
+ANALYSIS_OPTIONS = {"model", "method", "source_ids", "include_workspace", "include_wiki",
+                    "reuse_completed_reads", "context_scope", "synthesis_transport"}
+
+
+class AnalysisPreflightView(CgsView):
+    def post(self, request, session_id):
+        data = require_object(request.data, ANALYSIS_OPTIONS)
+        response = Response(analysis_preflight(request.user, session_id, data))
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 class RunsView(CgsView):
     def post(self, request, session_id):
-        data = require_object(request.data, {"connection_id", "model", "method", "source_ids",
-                                             "allow_provider", "include_workspace", "include_wiki", "reuse_completed_reads", "context_scope", "token_budget",
-                                             "synthesis_transport"})
+        data = require_object(request.data, ANALYSIS_OPTIONS | {"connection_id", "allow_provider", "token_budget", "preflight_token"})
         return Response(start_run(request.user, session_id, key(request), data), status=202)
 
 

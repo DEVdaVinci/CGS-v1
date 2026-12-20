@@ -291,3 +291,146 @@ WorldAccess.objects.filter(world_id='${ids.world}',account=owner).update(enabled
   await expect(bell).toHaveCount(0)
   await expect(page.getByRole('alert')).toBeVisible()
 })
+
+test('checks analysis reuse and reopens the exact review without dispatch or losing edits', async ({ page }, info) => {
+  test.skip(!apiContainer, 'Requires the disposable authoring fixture.')
+  // Include two separate cold Docker fixture calls in the overall budget.
+  test.setTimeout(240_000)
+  page.setDefaultTimeout(25_000)
+  let previous = Date.now()
+  function elapsed(stage: string) {
+    const now = Date.now()
+    console.log('Analysis preflight', stage, now - previous, 'ms')
+    previous = now
+  }
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import quote_anchors
+from cgs.authoring.models import AuthoringConnection, AuthoringProposal, AuthoringRun, AuthoringSource, AuthoringRecord
+from cgs.authoring.services import review
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-preflight', defaults=dict(
+    client_id='synthetic-preflight', label='Preflight account', enabled=True, plan_enabled=True, spending_confirmed=True,
+    catalog=[{'id':'model-a','label':'Model A'},{'id':'model-b','label':'Model B'}]))
+_, world = create_world(owner.pk, uuid4(), 'Preflight world ${suffix}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected):
+    result = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert result.status_code == expected, result.status_code
+    return result.data
+session = post('/sessions', {'title':'Preflight ${suffix}', 'world_id':world['world']['id']}, 201)
+path = '/sessions/' + session['id']
+text = 'The bell rings once.'
+source_id = post(path + '/sources', {'label':'Bell recording','kind':'transcript','text':text}, 201)['id']
+source = AuthoringSource.objects.get(pk=source_id)
+run_id = post(path + '/runs', {'connection_id':str(connection.pk),'model':'model-a','method':'selective',
+    'source_ids':[source_id],'allow_provider':True}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+run.regions.filter(stage='extract').update(result={'coverage':'checked'}, completed_at=timezone.now())
+run.regions.create(stage='reconcile', ordinal=2, result={'candidate_checkpoint':{'synthetic':True}}, completed_at=timezone.now())
+payload = content('Clock bell', kind='event'); payload.pop('kind')
+proposal = AuthoringProposal.objects.create(run=run, kind='event', payload=payload, original=payload, evidence=quote_anchors(source,0,len(text),text,'supports'))
+run.state = 'complete'; run.save(update_fields=['state','updated_at'])
+review(owner, session['id'], run.pk, proposal.pk, {'decision':'defer','expected_revision':0})
+AuthoringRecord.objects.create(workspace=run.session.workspace, kind='event', payload={**payload,'title':'Later comparison'})
+print(json.dumps({'session':session['id'],'run':str(run.pk),'world':world['world']['id']}))`)
+  const ids = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; run: string; world: string }
+  const path = '/api/v1/authoring/sessions/' + ids.session
+  elapsed('fixture')
+  expect((await page.request.get('/authoring/')).ok()).toBeTruthy()
+  elapsed('relay health')
+  let previews = 0, submissions = 0
+  page.context().on('request', req => {
+    if (req.url().endsWith(path + '/analysis-preflight')) previews++
+    if (req.method() === 'POST' && req.url().endsWith(path + '/runs')) submissions++
+  })
+  await page.goto('/authoring/?session=' + ids.session)
+  elapsed('page load')
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('tab', { name: 'Sources & analysis' }).click()
+  const panel = page.getByRole('region', { name: 'Before analysis' })
+  const link = panel.getByRole('link', { name: 'Reopen review in a new tab' })
+  await expect(link).toHaveAttribute('href', '/authoring/?session=' + ids.session + '&run=' + ids.run)
+  await expect(panel).toContainText('Includes author decisions')
+  const draft = page.getByLabel('Exact source text')
+  await draft.fill('Unsaved clarification')
+  const next = page.context().waitForEvent('page')
+  await link.click()
+  const reopened = await next
+  await expect(reopened.getByRole('combobox', { name: 'Analysis', exact: true })).toHaveValue(ids.run)
+  const bell = reopened.locator('article').filter({ hasText: 'Clock bell' })
+  await expect(bell.locator('.authoring-status')).toHaveText('defer')
+  elapsed('sign in and reopen')
+  await page.bringToFront()
+  await expect(draft).toHaveValue('Unsaved clarification')
+  const workspace = page.getByLabel('Include current saved authoring records')
+  const reuse = page.getByLabel('Reuse completed readings')
+  const consent = page.getByLabel('Send the selected sources and context')
+  await expect(workspace).toBeChecked()
+  await expect(reuse).not.toBeChecked()
+  await page.getByLabel('Connected account').selectOption({ label: 'Preflight account' })
+  const model = page.getByRole('combobox', { name: 'Model', exact: true })
+  await model.selectOption('model-a')
+  await expect(panel).toContainText('1 of 1 source regions')
+  await expect(panel).toContainText('comparison context has changed')
+  await expect(panel).toContainText('No eligible mapping checkpoint')
+  await expect(panel).toContainText('With reuse off')
+  await panel.screenshot({ path: info.outputPath('changed-context.png') })
+  await consent.check()
+  await workspace.uncheck()
+  await expect(consent).not.toBeChecked()
+  await reuse.check()
+  await expect(panel).toContainText('Eligible mapping checkpoint')
+  await expect(panel).toContainText('reconciliation')
+  await expect(panel).toContainText('predates review')
+  await model.selectOption('model-b')
+  await expect(panel).toContainText('Different model')
+  await expect(panel).toContainText('0 of 1 source regions')
+  const source = page.getByRole('checkbox', { name: 'Bell recording', exact: true })
+  await source.uncheck()
+  await expect(panel).toHaveCount(0)
+  await source.check()
+  await model.selectOption('model-a')
+  await expect(panel).toContainText('Eligible mapping checkpoint')
+  const count = previews
+  await page.waitForTimeout(3200)
+  expect(previews).toBe(count)
+  await expect(consent).not.toBeChecked()
+  await expect(draft).toHaveValue('Unsaved clarification')
+  expect(submissions).toBe(0)
+  const beforeStart = await (await page.request.get(path)).json()
+  expect(beforeStart.runs.map((run: { id: string }) => run.id)).toEqual([ids.run])
+  await consent.check()
+  await reopened.bringToFront()
+  await bell.getByRole('button', { name: 'Reject', exact: true }).click()
+  await expect(bell.locator('.authoring-status')).toHaveText('reject')
+  await reopened.close()
+  const stale = page.waitForResponse(response => response.url().endsWith(path + '/runs') && response.status() === 409)
+  await page.getByRole('button', { name: 'Analyze selected sources' }).click()
+  await stale
+  await expect(page.getByText(/No analysis started/)).toBeVisible()
+  await expect(consent).not.toBeChecked()
+  await expect(panel).toContainText('Eligible mapping checkpoint')
+  await expect(draft).toHaveValue('Unsaved clarification')
+  elapsed('selection and stale consent checks')
+  const afterStart = syntheticFixture(`from cgs.authoring.models import AuthoringRun
+from cgs.worlds.models import WorldAccess
+print(*AuthoringRun.objects.filter(session_id='${ids.session}').values_list('id', flat=True))
+WorldAccess.objects.filter(world_id='${ids.world}').update(enabled=False)`)
+  expect(afterStart.trim().split(/\r?\n/).at(-1)).toBe(ids.run)
+  elapsed('database verification and access revocation')
+  await expect(link).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Analyze selected sources', exact: true })).toHaveCount(0)
+  elapsed('revocation visible')
+})

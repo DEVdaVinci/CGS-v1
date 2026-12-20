@@ -5,6 +5,7 @@ import { clearAuthoringRequest, pendingAuthoringRequests, recoverAuthoringReques
 import { ContextScopePanel, restrictContextScope, type ContextScope } from './authoring-context'
 import { GraphRepairPanel, type GraphReview, type SupportSelection } from './authoring-graph-repair'
 import { LegacyImportPanel } from './authoring-legacy'
+import { AnalysisPreflight, useAnalysisPreflight } from './authoring-preflight'
 
 type Connection = {
   id: string; label: string; enabled: boolean; plan_enabled: boolean; spending_confirmed: boolean
@@ -486,6 +487,7 @@ const validAuthoringId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 function failure(error: unknown) {
   if (error instanceof ApiError) {
     if (error.code === 'AUTHORING_CHANGED') return 'The source, proposal, permissions or saved project changed. Reload and review the current version.'
+    if (error.code === 'ANALYSIS_PREFLIGHT_CHANGED') return 'Previous work or comparison context changed. No analysis started. Check the refreshed preview and confirm again.'
     if (error.code === 'PLAN_NOT_READY') return 'Connect an eligible ChatGPT plan and confirm your usage settings.'
     if (error.code === 'KEY_REUSED') return 'This request already has a different result. Reload before retrying.'
     if (error.code === 'AUTHORING_RETRY_STORAGE_UNAVAILABLE') return 'Browser session storage is unavailable. Enable it before retrying this authoring action.'
@@ -1590,6 +1592,14 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     })
   }
   const connected = connections.connections.find(c => c.id === connectionId)
+  const activeModel = connected?.enabled && connected.plan_enabled && connected.spending_confirmed &&
+    connected.models.some(m => m.id === model) ? model : ''
+  const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
+    include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport }
+  const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
+  const preview = useAnalysisPreflight(account, sessionId, showPreview ? JSON.stringify(options) : '')
+  const previewToken = preview.data?.token
+  useEffect(() => { setAllow(false) }, [previewToken])
   const names = new Map([...(detail?.records || []).map(r => [r.id, r.payload.title] as const),
     ...(tab === 'review' ? run?.proposals || [] : []).map(p => [p.record_id, p.payload.title] as const)])
   const proposals = run?.proposals || []
@@ -1739,12 +1749,17 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <label className="field">Token budget (optional)<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
               aria-describedby="authoring-token-budget-help" onChange={e => { setTokenBudgetInput(e.target.value); setAllow(false) }} /></label>
             <p id="authoring-token-budget-help" className={tokenBudgetInvalid ? 'error-message' : 'muted'}>{tokenBudgetInvalid ? 'Enter a positive whole-number token limit.' : 'Set an optional cumulative token limit for this analysis and checkpoint recoveries. A first-request preflight pauses before inference if its conservative reservation exceeds the limit.'}</p>
-            <label className="authoring-check"><input type="checkbox" checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
-            <button className="button primary" disabled={busy || !allow || !model || !selectedSources.length || tokenBudgetInvalid || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
+            {showPreview && <AnalysisPreflight session={sessionId} preview={preview} reuse={reuseReads} retry={preview.refresh} />}
+            <label className="authoring-check"><input type="checkbox" disabled={!previewToken} checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
+            <button className="button primary" disabled={busy || !allow || !activeModel || !previewToken || !selectedSources.length || tokenBudgetInvalid || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
-                { connection_id: connectionId, model, method, source_ids: selectedSources, allow_provider: true, include_workspace: includeWorkspace, include_wiki: includeWiki, reuse_completed_reads: reuseReads,
-                  ...(contextScope !== undefined ? { context_scope: contextScope } : {}), ...(tokenBudget !== undefined ? { token_budget: tokenBudget } : {}),
-                  synthesis_transport: synthesisTransport }, crypto.randomUUID())
+                { ...options, connection_id: connectionId, allow_provider: true, token_budget: tokenBudget,
+                  preflight_token: previewToken }, crypto.randomUUID()).catch(err => {
+                  if (err instanceof ApiError && err.code === 'ANALYSIS_PREFLIGHT_CHANGED') {
+                    setAllow(false); preview.refresh()
+                  }
+                  throw err
+                })
               setRunId(value.run_id); setAllow(false); setTokenBudgetInput(''); setSynthesisTransport('standard'); setApprovePacked(false); setTab('review'); await reloadSession(sessionId)
             })}>Analyze selected sources</button>
           </section>}

@@ -34,6 +34,7 @@ urlpatterns = [
     path("api/v1/authoring/sessions/<uuid:session_id>/context-options", authoring.ContextOptionsView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/sources", authoring.SourcesView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/sources/<uuid:source_id>/original", authoring.SourceDownloadView.as_view()),
+    path("api/v1/authoring/sessions/<uuid:session_id>/analysis-preflight", authoring.AnalysisPreflightView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs", authoring.RunsView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/recover-checkpoint", authoring.CheckpointRecoveryView.as_view()),
     path("api/v1/authoring/sessions/<uuid:session_id>/runs/<uuid:run_id>", authoring.RunView.as_view()),

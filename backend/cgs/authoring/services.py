@@ -6,7 +6,7 @@ import os
 from uuid import UUID, uuid4
 
 from django.db import transaction
-from django.db.models import Max, Prefetch
+from django.db.models import F, Max, Prefetch
 
 from cgs.api import CgsError, resource_unavailable
 from cgs.worlds.models import WikiEntry, WikiEvent
@@ -378,6 +378,81 @@ def permitted_context(workspace, include_wiki, include_workspace, scope=None, se
     return result
 
 
+def analysis_inputs(data):
+    method = data.get("method", "selective")
+    if method not in ("direct", "staged", "selective"):
+        raise invalid("Choose an interpretation method.")
+    reuse = data.get("reuse_completed_reads", False)
+    if type(reuse) is not bool:
+        raise invalid("Choose whether to reuse previous completed source readings.")
+    source_ids = data.get("source_ids")
+    if not isinstance(source_ids, list) or len(source_ids) != len(set(map(str, source_ids))) or not source_ids:
+        raise invalid("Select the source material.")
+    return method, reuse, source_ids
+
+
+def analysis_sources(session, source_ids, *, with_text=True):
+    fields = ("id", "text") if with_text else ("id",)
+    sources = list(session.sources.filter(id__in=[uuid_value(i) for i in source_ids]).only(*fields).order_by("ordinal"))
+    if len(sources) != len(source_ids):
+        raise resource_unavailable()
+    return sources
+
+
+def analysis_plan(session, sources, data, method, model, reuse, *, preview=False):
+    from .analysis import source_read_basis
+    from .analysis_preflight import completed_candidates, preflight_summary, select_base, select_readings
+
+    compare = preview or "preflight_token" in data
+    candidates = completed_candidates(session, {str(source.pk) for source in sources},
+                                      compare_context=bool(model)) if reuse or compare else []
+    if not model:
+        # Reopen a completed review without a connected account or any project comparison.
+        return None, None, {}, preflight_summary(session, sources, "", method, None, {}, candidates, None, {}, 0)
+    workspace = session.workspace
+    include_wiki, include_workspace = data.get("include_wiki") is True, data.get("include_workspace") is True
+    scope = explicit_context_scope(data.get("context_scope"), include_wiki, include_workspace)
+    context = permitted_context(workspace, include_wiki, include_workspace, scope,
+                                selected_source_ids=[str(source.pk) for source in sources])
+    if data.get("include_wiki") is True and session.focus:
+        candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
+        if candidate:
+            context["browsing_context"] = {**candidate, "meaning": "Selected record is context only, not a new fact or asserted date."}
+    read_basis = source_read_basis()
+    report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
+              "context_followup_policy": 2}
+    transport = data.get("synthesis_transport", os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
+    if transport not in ("standard", "schema", "packed"):
+        if "synthesis_transport" in data:
+            raise invalid("Choose a supported interpretation transport.")
+        raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
+    if transport != "standard":
+        report["synthesis_transport"] = transport
+    reusable, summary = {}, None
+    if reuse or compare:
+        base = select_base(candidates, model, method, context, report)
+        readings, windows = select_readings(session, sources, model, method, context, read_basis, base)
+        if compare:
+            summary = preflight_summary(session, sources, model, method, context, report, candidates, base, readings, windows)
+        if reuse and not preview:
+            if base:
+                report.update(incremental_base=base, previous_candidate_basis=base.copy())
+            # Only a real, opted-in run needs the selected payloads.
+            by_id = AuthoringRegion.objects.annotate(basis=F("run__report__read_basis")).only(
+                "ordinal", "result", "run_id").in_bulk([pk for group in readings.values() for pk in group])
+            reusable = {span: [by_id[pk] for pk in group] for span, group in readings.items()}
+    return context, report, reusable, summary
+
+
+def analysis_preflight(owner, session_id, data):
+    method, reuse, source_ids = analysis_inputs(data)
+    model = text_value(data.get("model", ""), 150, empty=True)
+    capability = {"read_source", "delegate_draft"} if model else {"read_source"}
+    session = session_for(owner, session_id, capability=capability)
+    sources = analysis_sources(session, source_ids, with_text=bool(model))
+    return analysis_plan(session, sources, data, method, model, reuse, preview=True)[3]
+
+
 def start_run(owner, session_id, key, data):
     from .inference_budget import valid_limit, preflight_initial_request
     from .models import AuthoringBudget
@@ -385,26 +460,16 @@ def start_run(owner, session_id, key, data):
     limit = data.get("token_budget")
     if "token_budget" in data and not valid_limit(limit):
         raise invalid("Choose a positive whole-number cumulative token budget.")
-    method = data.get("method", "selective")
-    if method not in ("direct", "staged", "selective"):
-        raise invalid("Choose an interpretation method.")
     if data.get("allow_provider") is not True:
         raise invalid("Confirm the selected material may be processed by the connected model.")
-    reuse = data.get("reuse_completed_reads", False)
-    if type(reuse) is not bool:
-        raise invalid("Choose whether to reuse previous completed source readings.")
-    source_ids = data.get("source_ids")
-    if not isinstance(source_ids, list) or len(source_ids) != len(set(map(str, source_ids))) or not source_ids:
-        raise invalid("Select the source material.")
+    method, reuse, source_ids = analysis_inputs(data)
     with transaction.atomic():
         session = session_for(owner, session_id, capability={"delegate_draft", "read_source"}, lock=True)
         workspace = session.workspace
         old, digest = check_receipt(workspace, key, "start_run", {**data, "session_id": str(session.id)})
         if old:
             return old.result
-        sources = list(session.sources.filter(id__in=[uuid_value(i) for i in source_ids]).order_by("ordinal"))
-        if len(sources) != len(source_ids):
-            raise resource_unavailable()
+        sources = analysis_sources(session, source_ids)
         connection = AuthoringConnection.objects.select_for_update().filter(
             id=uuid_value(data.get("connection_id")), owner=owner, enabled=True, plan_enabled=True, spending_confirmed=True).first()
         if not connection:
@@ -415,65 +480,9 @@ def start_run(owner, session_id, key, data):
         model = text_value(data.get("model"), 150)
         if model not in {m["id"] for m in connection.catalog}:
             raise invalid("Select a model from your connected account.")
-        include_wiki, include_workspace = data.get("include_wiki") is True, data.get("include_workspace") is True
-        scope = explicit_context_scope(data.get("context_scope"), include_wiki, include_workspace)
-        context = permitted_context(workspace, include_wiki, include_workspace, scope,
-                                    selected_source_ids=[str(source.pk) for source in sources])
-        if data.get("include_wiki") is True and session.focus:
-            candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
-            if candidate:
-                context["browsing_context"] = {**candidate, "meaning": "Selected record is context only, not a new fact or asserted date."}
-        from .analysis import expanded_source_read_basis, legacy_source_read_basis, source_read_basis
-        read_basis = source_read_basis()
-        reusable = {}
-        selected_source_ids = {str(source.pk) for source in sources}
-        report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
-                  "context_followup_policy": 2}
-        transport = data.get("synthesis_transport", os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
-        if transport not in ("standard", "schema", "packed"):
-            if "synthesis_transport" in data:
-                raise invalid("Choose a supported interpretation transport.")
-            raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
-        if transport != "standard":
-            report["synthesis_transport"] = transport
-        preferred_run = None
-        if reuse:
-            candidates = AuthoringRun.objects.filter(session=session, model=model, method=method,
-                state="complete", report__synthesis_contract=5, report__read_basis=read_basis).order_by("-created_at")
-            for prior_run in candidates:
-                if (not set(prior_run.source_ids) <= selected_source_ids or prior_run.context != context or
-                        prior_run.report.get("synthesis_transport", "standard") != transport):
-                    continue
-                prior_final = prior_run.regions.filter(stage__in=["synthesize", "reconcile"],
-                    completed_at__isnull=False).order_by("-ordinal").first()
-                if prior_final and prior_final.result.get("candidate_checkpoint"):
-                    preferred_run = prior_run
-                    report["incremental_base"] = {"run_id": str(prior_run.id), "ordinal": prior_final.ordinal}
-                    report["previous_candidate_basis"] = report["incremental_base"].copy()
-                    break
-            previous = AuthoringRegion.objects.filter(run__session=session, run__model=model, run__method=method,
-                run__report__read_basis__in=(read_basis, expanded_source_read_basis(), legacy_source_read_basis()), source_id__in=[s.pk for s in sources],
-                stage__in=["extract", "audit", "recheck"], completed_at__isnull=False).select_related("run")
-            from itertools import chain
-            preferred = previous.filter(run=preferred_run).order_by("ordinal") if preferred_run else ()
-            other = previous.exclude(run=preferred_run) if preferred_run else previous
-            for region in chain(preferred, other.order_by("-completed_at")):
-                if not region.result or region.result.get("coverage") not in ("checked", "partial"):
-                    continue
-                if region.stage == "recheck":
-                    # Reread challenges can depend on previously selected context. Reuse
-                    # only compatible context, with all prior selected sources retained.
-                    context_used = region.run.context
-                    if (region.run.state != "complete" or not set(region.run.source_ids) <= selected_source_ids or
-                            (context_used != context and any(context_used.get(key) for key in ("records", "wiki_catalog", "rejected", "browsing_context")))):
-                        continue
-                span = (region.source_id, region.start, region.end, region.stage)
-                if span not in reusable:
-                    reusable[span] = [region]
-                elif region.stage == "recheck" and preferred_run and region.run_id == preferred_run.pk:
-                    # Keep every independently verified reread used by the compatible
-                    # checkpoint, including a distinct second challenge of one window.
-                    reusable[span].append(region)
+        context, report, reusable, summary = analysis_plan(session, sources, data, method, model, reuse)
+        if "preflight_token" in data and data["preflight_token"] != summary["token"]:
+            raise CgsError(409, "ANALYSIS_PREFLIGHT_CHANGED", "Analysis options changed. Check the updated preview before starting.")
         # Pin context, sources, and authority to the submitted run.
         budget = None
         if limit is not None:
@@ -503,7 +512,7 @@ def start_run(owner, session_id, key, data):
                             from django.utils import timezone
                             origin = prior.result.get("reused_from") or {"run_id": str(prior.run_id), "ordinal": prior.ordinal}
                             reused = {"result": {**prior.result, "reused_from": origin,
-                                                 "read_basis": prior.result.get("read_basis", prior.run.report.get("read_basis"))},
+                                                 "read_basis": prior.result.get("read_basis", prior.basis)},
                                       "completed_at": timezone.now()}
                         regions.append(AuthoringRegion(run=run, ordinal=ordinal, source=source, start=start, end=end, stage=stage, **reused))
                         ordinal += 1

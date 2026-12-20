@@ -739,6 +739,91 @@ class AuthoringWorkflowTests(TestCase):
         self.assertEqual(sum(bool(row["reused_from"]) for row in second.report["regions"]), 2)
         self.assertEqual(second.proposals.count(), 2)
 
+    def test_analysis_preflight_distinguishes_exact_review_reads_and_checkpoint_without_writes(self):
+        session, source = self.session(self.world_id)
+        path = f"/sessions/{session}"
+        first = self.complete(self.start(session, source))
+        options = {"model": "test-model", "method": "selective", "source_ids": [source],
+                   "include_workspace": True, "include_wiki": True}
+        def preview(**changes):
+            result = self.post(path + "/analysis-preflight", {**options, **changes})
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertIn("no-store", result["Cache-Control"])
+            return result.data
+
+        def counts():
+            return (AuthoringRun.objects.count(), AuthoringReceipt.objects.count(), first.regions.count())
+
+        before = counts()
+        with patch("cgs.authoring.analysis.provider.infer", side_effect=AssertionError):
+            same = preview()
+            self.assertEqual(same["base"]["run_id"], str(first.pk))
+            self.assertEqual(same["eligible"]["extract"], same["windows"])
+            self.assertEqual(same["reviews"][0]["differences"], [])
+            self.assertFalse(same["reviews"][0]["reviewed"])
+            self.assertEqual(preview(model=""), {"reviews": same["reviews"]})
+            for change in ({"model": "other"}, {"method": "direct"}, {"synthesis_transport": "packed"}):
+                different = preview(**change)
+                self.assertIsNone(different["base"])
+                self.assertEqual(different["eligible"]["extract"], int("synthesis_transport" in change))
+                self.assertEqual(different["reviews"][0]["id"], str(first.pk))
+                self.assertEqual(different["reviews"][0]["differences"], [next(iter(change)).replace("synthesis_", "")])
+            content_row = content("New reference", kind="event")
+            AuthoringRecord.objects.create(workspace=first.session.workspace, kind=content_row.pop("kind"), payload=content_row)
+            changed = preview()
+            self.assertEqual(changed["reviews"][0]["differences"], ["context"])
+            self.assertIsNone(changed["base"])
+            self.assertEqual(changed["eligible"]["extract"], 1)
+            self.assertEqual(counts(), before)
+        start = {**options, "allow_provider": True, "connection_id": str(self.connection.pk)}
+        self.assertEqual(self.post(path + "/runs", {**start, "preflight_token": same["token"]}).status_code, 409)
+        self.assertEqual(counts(), before)
+        requested = preview(reuse_completed_reads=True)
+        result = self.post(path + "/runs", {**start, "reuse_completed_reads": True, "preflight_token": requested["token"]})
+        self.assertEqual(result.status_code, 202, result.data)
+        run = AuthoringRun.objects.get(pk=result.data["run_id"])
+        self.assertNotIn("incremental_base", run.report)
+        self.assertEqual(run.regions.filter(completed_at__isnull=False).count(), sum(requested["eligible"].values()))
+
+    def test_analysis_preflight_pins_review_and_checks_selection_and_authority(self):
+        session, source = self.session(self.world_id)
+        path = f"/sessions/{session}"
+        first = self.complete(self.start(session, source))
+        options = {"model": "test-model", "method": "selective", "source_ids": [source],
+                   "include_workspace": True, "include_wiki": True}
+        url = path + "/analysis-preflight"
+        token = self.post(url, options).data["token"]
+        proposal = first.proposals.first()
+        from .services import review
+        review(self.owner, session, first.pk, proposal.pk, {"decision": "defer", "expected_revision": 0})
+        fresh = self.post(url, options).data
+        self.assertTrue(fresh["reviews"][0]["reviewed"])
+        self.assertTrue(fresh["base_reviewed"])
+        start = {**options, "allow_provider": True, "connection_id": str(self.connection.pk)}
+        stale = self.post(path + "/runs", {**start, "preflight_token": token})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.data["code"], "ANALYSIS_PREFLIGHT_CHANGED")
+        self.assertEqual(AuthoringRun.objects.count(), 1)
+        result = self.post(path + "/runs", {**start, "preflight_token": fresh["token"]})
+        self.assertEqual(result.status_code, 202, result.data)
+        run = AuthoringRun.objects.get(pk=result.data["run_id"])
+        self.assertNotIn("incremental_base", run.report)
+        self.assertFalse(run.regions.filter(completed_at__isnull=False).exists())
+        extra = self.post(path + "/sources", {"label": "More", "kind": "transcript", "text": "Later."}).data["id"]
+        extended = self.post(url, {**options, "source_ids": [extra, source]}).data
+        self.assertEqual(extended["reviews"], [])
+        self.assertEqual(extended["base"]["run_id"], str(first.pk))
+        self.assertEqual((extended["windows"], extended["eligible"]["extract"]), (2, 1))
+        self.assertIsNone(self.post(url, {**options, "source_ids": [extra]}).data["base"])
+        self.assertEqual(self.post(url, {**options, "source_ids": [str(uuid4())]}).status_code, 404)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.post(url, options).status_code, 404)
+        self.client.force_authenticate(self.owner)
+        WorldAccess.objects.filter(account_id=self.owner.pk, world_id=self.world_id).update(enabled=False)
+        self.assertEqual(self.post(url, options).status_code, 404)
+        self.assertEqual(self.post(url, {"source_ids": [source]}).status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/authoring" + path + "/runs/" + str(first.pk)).status_code, 404)
+
     def test_unchanged_candidate_inventory_reuses_mapping_and_original_support(self):
         session, source = self.session(self.world_id)
         first = self.complete(self.start(session, source))
