@@ -148,8 +148,9 @@ def prepare_alignment_transport(packet, source, region, audit_result, *, reserva
     field evidence. Its complete local request is retained for decoder validation.
     """
     _require(type(reservation_cap) is int and 0 < reservation_cap <= 40000, "reservation_cap")
-    legacy = comparison.prepare_audit_comparison(packet, source, region, audit_result,
-                                                  reservation_cap=40000, **kwargs)
+    # Pack a locally bounded snapshot before applying provider admission to
+    # the actual transmitted wire. The larger snapshot is never dispatched.
+    legacy = comparison._prepare_audit_snapshot(packet, source, region, audit_result, **kwargs)
     body = comparison._json(legacy["input"])
     packed = _encode(body)
     body_digest = _digest(body)

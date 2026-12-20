@@ -158,11 +158,27 @@ def _rank(reading, drafts):
 def prepare_audit_comparison(packet, source, region, audit_result, *, expected_packet_digest,
                              expected_audit_digest, permitted_source_ids, audit_receipt, model,
                              output_cap, reservation_cap=40000):
-    """Pin local snapshots and build a bounded, lossless model-facing directory.
+    """Create a directly dispatchable Standard request within its existing cap."""
+    _require(type(reservation_cap) is int and 0 < reservation_cap <= 40000, "direct_audit_request_scope")
+    return _prepare_audit_snapshot(packet, source, region, audit_result,
+        expected_packet_digest=expected_packet_digest, expected_audit_digest=expected_audit_digest,
+        permitted_source_ids=permitted_source_ids, audit_receipt=audit_receipt,
+        model=model, output_cap=output_cap, snapshot_cap=reservation_cap)
 
-    The caller supplies an independently executed audit region and trusted
-    fingerprints/receipt. This is not an access check or proof of independence;
-    the caller remains responsible for those and for confirming permissions.
+
+# Local validation snapshots may be larger than the actual packed request.
+# This cap bounds encoding work; it is never a provider admission allowance.
+MAX_ALIGNMENT_SNAPSHOT_BYTES = 160000
+
+
+def _prepare_audit_snapshot(packet, source, region, audit_result, *, expected_packet_digest,
+                            expected_audit_digest, permitted_source_ids, audit_receipt, model,
+                            output_cap, snapshot_cap=MAX_ALIGNMENT_SNAPSHOT_BYTES):
+    """Pin the complete local comparison snapshot for ordinary decoding.
+
+    The caller supplies independently executed audit evidence and receipts and
+    remains responsible for access and proof of independence. Only the Standard
+    wrapper or the packed wire may be admitted to inference.
     """
     _require(str(source.id) in set(permitted_source_ids)
              and verify_staged_window(packet, source) == expected_packet_digest
@@ -170,7 +186,7 @@ def prepare_audit_comparison(packet, source, region, audit_result, *, expected_p
              "direct_audit_stale_basis")
     _receipt(audit_receipt)
     _require(_text(model, 150) and type(output_cap) is int and 0 < output_cap <= 32768
-             and type(reservation_cap) is int and 0 < reservation_cap <= 40000, "direct_audit_request_scope")
+             and type(snapshot_cap) is int and 0 < snapshot_cap <= MAX_ALIGNMENT_SNAPSHOT_BYTES, "direct_audit_request_scope")
     start, end = packet["basis"]["window"]
     graph_issue = _audit(source, region, audit_result, start, end)
     evidence, citation_indices, draft_ids, audit_ids = [], {}, list(packet["drafts"]), [
@@ -218,7 +234,7 @@ def prepare_audit_comparison(packet, source, region, audit_result, *, expected_p
             "audit_notices": {field: deepcopy(audit_result[field]) for field in ("coverage", "limits", "unresolved")},
             "audit_graph_issue": graph_issue, "order_questions": order_questions, "order_domains": order_domains}
     overhead = len(INSTRUCTIONS.encode("utf-8")) + len(model.encode("utf-8")) + 7000 + output_cap
-    _require(len(canonical(body).encode("utf-8")) + overhead <= reservation_cap,
+    _require(len(canonical(body).encode("utf-8")) + overhead <= snapshot_cap,
              "direct_audit_reservation_exceeded")
     body["rank"] = [_rank(row, rank_data) for row in audit_result["readings"]]
     basis = {"packet_digest": expected_packet_digest, "audit_digest": expected_audit_digest,
@@ -230,7 +246,7 @@ def prepare_audit_comparison(packet, source, region, audit_result, *, expected_p
     key = _digest([VERSION, INSTRUCTIONS, basis])
     wire = canonical({"key": key, **body})
     reserve = len(wire.encode("utf-8")) + overhead
-    _require(reserve <= reservation_cap, "direct_audit_reservation_exceeded")
+    _require(reserve <= snapshot_cap, "direct_audit_reservation_exceeded")
     return {"key": key, "basis": basis, "instructions": INSTRUCTIONS, "input": wire, "reservation": reserve,
             "packet": deepcopy(packet), "audit": deepcopy(audit_result)}
 

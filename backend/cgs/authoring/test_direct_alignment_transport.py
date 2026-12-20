@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from . import test_direct_audit as fixtures
 from .contracts import ContractError, canonical
-from .direct_audit import audit_result_digest
+from .direct_audit import MAX_ALIGNMENT_SNAPSHOT_BYTES, audit_result_digest
 from .direct_alignment_transport import (
     _expand, prepare_alignment_transport, decode_alignment_transport,
 )
@@ -124,3 +124,55 @@ class AlignmentTransportTests(TestCase):
         self.request["reservation"] -= 1
         with self.assertRaises(ContractError):
             self.decode()
+
+    def expand_audit(self, count, *, description=None):
+        """Produce a large synthetic inventory with shared facets and exact evidence."""
+        f = self.fixture
+        template = f.audit["readings"][1]
+        shared_holder = "A repeated shared holder label for a synthetic report. " * 8
+        for i in range(count):
+            row = deepcopy(template)
+            row.update(key=f"synthetic-{i}", title=f"Uncertain reading {i}", holder=shared_holder)
+            if description is not None:
+                row["description"] = description
+            f.audit["readings"].append(row)
+        self.options["expected_audit_digest"] = audit_result_digest(f.audit)
+
+    def test_large_local_snapshot_can_fit_exact_packed_dispatch(self):
+        self.expand_audit(80)
+        with self.assertRaisesRegex(ContractError, "direct_audit_reservation_exceeded"):
+            self.fixture.prepare()
+        with self.assertRaisesRegex(ContractError, "direct_audit_request_scope"):
+            self.fixture.prepare(reservation_cap=MAX_ALIGNMENT_SNAPSHOT_BYTES)
+
+        self.request = self.prepare()
+        legacy = self.request["legacy"]
+        self.assertGreater(legacy["reservation"], 40000)
+        self.assertLessEqual(legacy["reservation"], MAX_ALIGNMENT_SNAPSHOT_BYTES)
+        self.assertLessEqual(self.request["reservation"], 40000)
+        self.assertEqual(self.prepare(reservation_cap=self.request["reservation"])["reservation"],
+                         self.request["reservation"])
+        with self.assertRaisesRegex(ContractError, "alignment_input_reservation_exceeded"):
+            self.prepare(reservation_cap=self.request["reservation"] - 1)
+
+        packed = json.loads(self.request["input"])
+        packed["key"] = legacy["key"]
+        restored = _expand(packed, expected_body_digest=self.request["transport_basis"]["legacy_body_digest"])
+        self.assertEqual(canonical(restored), legacy["input"])
+        self.assertEqual(len(restored["audits"]), len(self.fixture.audit["readings"]))
+        # Require independent decisions for every draft and audit, still held for review.
+        drafts = [[i, "open", [], row[4], "Unresolved draft"] for i, row in enumerate(restored["drafts"])]
+        audits = [[i, "add", [], row[1], "Additional grounded reading"] for i, row in enumerate(restored["audits"])]
+        risks = [[[i], [], "scope", row[4], "Unresolved draft"] for i, row in enumerate(restored["drafts"])]
+        risks += [[[], [i], "omission", row[1], "Additional reading"] for i, row in enumerate(restored["audits"])]
+        expected = self.fixture.decode(legacy, [legacy["key"], drafts, audits, risks])
+        actual = self.decode([self.request["key"], drafts, audits, risks])
+        for field in ("packet", "audit", "draft_decisions", "audit_decisions", "risks", "basis", "receipt", "status"):
+            self.assertEqual(actual[field], expected[field])
+        self.assertEqual(actual["status"], "held")
+        self.assertEqual(len(actual["audit_decisions"]), len(self.fixture.audit["readings"]))
+
+    def test_oversized_local_snapshot_is_rejected_before_packing(self):
+        self.expand_audit(180, description="Synthetic unresolved detail. " * 40)
+        with self.assertRaisesRegex(ContractError, "direct_audit_reservation_exceeded"):
+            self.prepare()
