@@ -115,7 +115,13 @@ def run_public(run, include_proposals=False):
               "review_workspace_revision": run.review_workspace_revision,
               "wiki_revision": run.wiki_revision, "regions": regions, "created_at": run.created_at}
     if include_proposals:
-        result["proposals"] = [proposal_public(p) for p in run.proposals.order_by("created_at", "id").prefetch_related("decisions")]
+        from .semantic_review import proposal_order_questions
+        proposals = list(run.proposals.order_by("created_at", "id").prefetch_related("decisions"))
+        individual_review = {finding["owner"] for finding in proposal_order_questions(proposals, set(run.source_ids))}
+        result["proposals"] = [proposal_public(p) for p in proposals]
+        for row in result["proposals"]:
+            if row["record_id"] in individual_review:
+                row["routine_eligible"] = False
     return result
 
 
@@ -645,6 +651,11 @@ def bulk_review(owner, session_id, run_id, selection):
         chosen = list(run.proposals.select_for_update().filter(pk__in=revisions))
         if len(chosen) != len(revisions) or any(not routine_eligible(p) or p.review_revision != revisions[p.id] for p in chosen):
             raise conflict("A selected proposal requires individual review or has changed.")
+        from .semantic_review import ORDER_RELATIONS, proposal_order_questions
+        ordering = {str(p.record_id) for p in chosen if any(link["relation"] in ORDER_RELATIONS for link in p.payload["links"])}
+        if ordering and any(finding["owner"] in ordering
+                            for finding in proposal_order_questions(run.proposals.all(), set(run.source_ids))):
+            raise conflict("A selected ordering has an open source-backed question. Review it individually.")
         for proposal in chosen:
             if proposal.review_revision == 0 and not proposal.decisions.exists():
                 record_decision(proposal, "initial_proposal")
@@ -663,30 +674,17 @@ def record_decision(proposal, reason):
 
 
 def invalidate_dependents(run, targets, groups, excluded_ids):
+    from .semantic_review import affected_proposals
+
     pending = list(run.proposals.select_for_update().exclude(pk__in=excluded_ids).exclude(decision="saved"))
-    visited = set()
-    changed = True
-    while changed:
-        changed = False
-        for proposal in pending:
-            if proposal.id in visited:
-                continue
-            references = set(proposal.dependencies) | {link["target"] for link in proposal.payload["links"]}
-            affected = targets & references or proposal.group and proposal.group in groups
-            if not affected:
-                continue
-            visited.add(proposal.id)
-            targets.add(str(proposal.record_id))
-            if proposal.group:
-                groups.add(proposal.group)
-            changed = True
-            if proposal.decision not in ("accept", "open"):
-                continue
-            proposal.decision = "pending"
-            proposal.review_revision += 1
-            proposal.evidence = [*proposal.evidence, {"relation": "changed_prerequisite"}]
-            proposal.save(update_fields=["decision", "review_revision", "evidence"])
-            record_decision(proposal, "linked_review_changed")
+    for proposal in affected_proposals(pending, targets, groups):
+        if proposal.decision not in ("accept", "open"):
+            continue
+        proposal.decision = "pending"
+        proposal.review_revision += 1
+        proposal.evidence = [*proposal.evidence, {"relation": "changed_prerequisite"}]
+        proposal.save(update_fields=["decision", "review_revision", "evidence"])
+        record_decision(proposal, "linked_review_changed")
 
 
 def save_selection(owner, session_id, run_id, key, data):

@@ -12,11 +12,13 @@ type GraphRoot = {
   link_index: number | null; link: GraphLink | null; target: GraphTarget | null; reason_codes: string[]; evidence: GraphEvidence[]
 }
 type GraphHeld = { proposal_id: string; record_id: string; title: string; reasons: GraphReason[] }
+type OrderQuestion = GraphRoot & { question: GraphTarget; question_evidence: GraphEvidence[]; target_evidence: GraphEvidence[];
+  review_again: { proposal_id: string; title: string }[] }
 
 export type GraphReview = {
   snapshot_token: string; workspace_revision: number; candidate_count: number; existing_count: number
   root_count: number; held_count: number; admissible_count: number; status: string; issue: GraphReason | null; graph_checks: number
-  roots: GraphRoot[]; held: GraphHeld[]; admissible_proposal_ids: string[]
+  roots: GraphRoot[]; held: GraphHeld[]; admissible_proposal_ids: string[]; order_questions?: OrderQuestion[]
 }
 export type SupportSelection = { proposal_id: string; review_revision: number; evidence_ids: string[] }
 
@@ -146,6 +148,33 @@ export function GraphRepairPanel({ revisionKey, load, focusProposal, beginSuppor
       <p role="status"><strong>{review.root_count} root issues · {review.held_count} held proposals · {review.admissible_count} structurally admissible proposals</strong></p>
       <p className="muted">Checked {review.candidate_count} proposals against {review.existing_count} saved records. Structurally admissible proposals are an analysis result and still require normal author review and save checks.</p>
       {review.issue && <p className="error-message" role="alert">{reasonLabel(review.issue)}</p>}
+      {!!review.order_questions?.length && <><h4>Ordering questions ({review.order_questions.length})</h4>
+        <p>An open relationship question shares distinct source evidence with both ends of a proposed ordering. Inspect the excerpts before deciding whether the order is established.</p>
+        {review.order_questions.map(item => <div className="authoring-proposal" key={`${item.proposal_id}:${item.link_index}:${item.question.id}`}>
+          <strong>{item.title} · {item.link && relationshipLabel(item.link)} → {item.target?.title}</strong>
+          <p>Open question · {item.question.title}</p>
+          <p>{item.review_again.length} previously approved or open proposals would return to pending if this proposal is edited without changing its joint group.</p>
+          {!!item.review_again.length && <details><summary>Dependent reviews to revisit ({item.review_again.length})</summary><ul>
+            {item.review_again.map(dependent => <li key={dependent.proposal_id}>
+              <button type="button" className="button secondary" disabled={busy || loading}
+                onClick={() => focusProposal(dependent.proposal_id)}>{dependent.title}</button>
+            </li>)}
+          </ul></details>}
+          <div className="authoring-actions">
+            <button type="button" className="button secondary" disabled={busy || loading} onClick={() => focusProposal(item.proposal_id)}>Review ordering</button>
+            {item.question.proposal_id && <button type="button" className="button secondary" disabled={busy || loading}
+              onClick={() => focusProposal(item.question.proposal_id!)}>Review open question</button>}
+            {item.target?.proposal_id && <button type="button" className="button secondary" disabled={busy || loading}
+              onClick={() => focusProposal(item.target!.proposal_id!)}>Review linked proposal</button>}
+          </div>
+          {[[item.title, item.evidence], [item.target?.title, item.target_evidence], [item.question.title, item.question_evidence]].map(([title, evidence], index) =>
+            <details key={index}><summary>Evidence · {title as string}</summary>
+              {(evidence as GraphEvidence[]).filter(exactAnchor).map((anchor, i) => <blockquote key={i}>
+                <p>{anchor.quote}</p>{passageHref(anchor) && <a href={passageHref(anchor)}>Open original passage</a>}
+              </blockquote>)}
+            </details>)}
+        </div>)}
+      </>}
       {review.roots.length > 0 && <><h4>Root issues ({review.roots.length})</h4>
         {review.roots.map((root, index) => <div className="authoring-proposal" role="group" aria-label={`Root issue — ${root.title || 'Untitled proposal'}${root.link ? ` — ${relationshipLabel(root.link)}` : ''}`}
           key={`${root.proposal_id}:${root.link_index ?? 'content'}:${index}`}>

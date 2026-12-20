@@ -14,6 +14,166 @@ function syntheticFixture(code: string) {
   })
 }
 
+test('reviews an open ordering question and corrects only the affected proposals', async ({ page }, info) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for the disposable ordering review fixture.')
+  test.setTimeout(180_000)
+  page.setDefaultTimeout(25_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const firstQuote = 'The lantern is lit.'
+  const secondQuote = 'The bell rings; their order is open.'
+  const qualifier = 'The relative order remains unresolved.'
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import quote_anchors
+from cgs.authoring.models import AuthoringConnection, AuthoringProposal, AuthoringRun, AuthoringSource
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-order-review', defaults=dict(client_id='synthetic-order-review', label='Offline ordering model', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+_, world = create_world(owner.pk, uuid4(), 'Ordering question world ${suffix}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected):
+    result = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert result.status_code == expected, f'Ordering fixture returned HTTP {result.status_code}, expected {expected}'
+    return result.data
+def link(relation, target):
+    return {'relation':relation,'target':str(target),'role':'','qualifier':''}
+session = post('/sessions', {'title':'Ordering question ${suffix}','world_id':world['world']['id']}, 201)
+session_path = '/sessions/' + session['id']
+text = '${firstQuote} ${secondQuote} A witness responds. A separate flower blooms.'
+source_id = post(session_path + '/sources', {'label':'Ordering evidence','kind':'transcript','text':text}, 201)['id']
+source = AuthoringSource.objects.get(pk=source_id)
+run_id = post(session_path + '/runs', {'connection_id':str(connection.pk),'model':'test-model','method':'direct','source_ids':[source_id],'allow_provider':True,'synthesis_transport':'standard'}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+def anchors(quote):
+    return quote_anchors(source,0,len(text),quote,'supports')
+def proposal(title, kind, evidence, *, links=None, commitment='asserted', decision='pending'):
+    payload = content(title, kind=kind)
+    payload.pop('kind')
+    payload['description'] = title
+    payload['time'] = {'domain':'world','description':'','lower':None,'upper':None,'exact':None}
+    payload['commitment'] = commitment
+    payload['links'] = links or []
+    return AuthoringProposal.objects.create(run=run, kind=kind, payload=payload, original=payload,
+        evidence=evidence, dependencies=[row['target'] for row in payload['links']], decision=decision)
+first = anchors('${firstQuote}')
+second = anchors('${secondQuote}')
+lantern = proposal('Lantern lighting','event',first)
+bell = proposal('Bell ringing','event',second,links=[link('after',lantern.record_id)])
+question = proposal('Which event comes first?','question',first+second,links=[link('related_to',lantern.record_id)],commitment='open')
+dependent = proposal('Witness response','event',anchors('A witness responds.'),links=[link('depends_on',bell.record_id)],decision='accept')
+unrelated = proposal('Separate flowering','event',anchors('A separate flower blooms.'),decision='accept')
+run.regions.update(completed_at=timezone.now())
+run.state = 'complete'
+run.report['coverage_status'] = 'reported_checked'
+run.save(update_fields=['state','report'])
+print(json.dumps({'session':session['id'],'run':str(run.pk),'bell':str(bell.pk),'lantern':str(lantern.pk),
+                  'question':str(question.pk),'dependent':str(dependent.pk),'unrelated':str(unrelated.pk)}))
+`)
+  const ids = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as {
+    session: string; run: string; bell: string; lantern: string; question: string; dependent: string; unrelated: string
+  }
+  const sessionPath = `/api/v1/authoring/sessions/${ids.session}`
+  const runPath = sessionPath + '/runs/' + ids.run
+  const card = (title: string) => page.locator('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  const panel = page.getByRole('region', { name: 'Relationship structure review' })
+  const check = () => panel.getByRole('button', { name: 'Check relationship structure', exact: true })
+  const showAll = () => page.getByRole('button', { name: 'Show all proposals', exact: true }).click()
+  type ProposalSnapshot = {
+    id: string; original: unknown; evidence: { source_id?: string }[]
+  }
+  const loadRun = async (): Promise<{ proposals: ProposalSnapshot[] }> => {
+    const result = await page.request.get(runPath)
+    expect(result.ok()).toBeTruthy()
+    return result.json()
+  }
+  const row = (run: { proposals: ProposalSnapshot[] }, id: string) => run.proposals.find(proposal => proposal.id === id)!
+  const sessionSnapshot = async () => {
+    const result = await page.request.get(sessionPath)
+    expect(result.ok()).toBeTruthy()
+    return result.json()
+  }
+  let writes = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes(sessionPath)) writes++
+  })
+  await page.goto(`/authoring/?session=${ids.session}&run=${ids.run}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '5 proposals · 2 selected' })).toBeVisible()
+  const before = await loadRun()
+  const initialSession = await sessionSnapshot()
+
+  await check().click()
+  await expect(panel.getByText('0 root issues · 0 held proposals · 5 structurally admissible proposals', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('heading', { name: 'Ordering questions (1)' })).toBeVisible()
+  await expect(panel.getByText('Bell ringing · after → Lantern lighting', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Open question · Which event comes first?', { exact: true })).toBeVisible()
+  const evidence = panel.locator('details').filter({ hasText: 'Evidence · Which event comes first?' })
+  await evidence.locator('summary').click()
+  await expect(evidence.locator('blockquote').getByText(firstQuote, { exact: true })).toBeVisible()
+  await expect(evidence.locator('blockquote').getByText(secondQuote, { exact: true })).toBeVisible()
+  await expect(evidence.getByRole('link', { name: 'Open original passage', exact: true })).toHaveCount(2)
+  await expect(panel.getByText('1 previously approved or open proposals would return to pending if this proposal is edited without changing its joint group.')).toBeVisible()
+  await panel.getByText('Dependent reviews to revisit (1)', { exact: true }).click()
+  await expect(panel.getByRole('button', { name: 'Witness response', exact: true })).toBeVisible()
+  await panel.screenshot({ path: info.outputPath('ordering-question-evidence.png') })
+  expect(writes).toBe(0)
+
+  await panel.getByRole('button', { name: 'Review open question', exact: true }).click()
+  await expect(card('Which event comes first?')).toBeFocused()
+  await showAll()
+  await panel.getByRole('button', { name: 'Review linked proposal', exact: true }).click()
+  await expect(card('Lantern lighting')).toBeFocused()
+  await showAll()
+  await panel.getByRole('button', { name: 'Review ordering', exact: true }).click()
+  const bellCard = card('Bell ringing')
+  await expect(bellCard).toBeFocused()
+  await bellCard.getByRole('button', { name: 'Edit proposal', exact: true }).click()
+  await bellCard.getByRole('button', { name: 'Remove link', exact: true }).click()
+  await bellCard.getByLabel('Qualifiers (one per line)', { exact: true }).fill(qualifier)
+  await bellCard.getByRole('button', { name: 'Apply correction for review', exact: true }).click()
+  await expect(bellCard.locator(':scope > ul').getByText(qualifier, { exact: true })).toBeVisible()
+  await showAll()
+  await panel.getByRole('button', { name: 'Recheck relationship structure', exact: true }).click()
+  await expect(panel.getByText('0 root issues · 0 held proposals · 5 structurally admissible proposals', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('heading', { name: /^Ordering questions/ })).toHaveCount(0)
+  await expect(card('Witness response').locator('.authoring-status')).toHaveText('pending')
+  await expect(card('Separate flowering').locator('.authoring-status')).toHaveText('accept')
+  await expect(page.getByRole('heading', { name: '5 proposals · 1 selected' })).toBeVisible()
+
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '5 proposals · 1 selected' })).toBeVisible()
+  await expect(card('Bell ringing').locator(':scope > ul').getByText(qualifier, { exact: true })).toBeVisible()
+  await check().click()
+  await expect(panel.getByText('0 root issues · 0 held proposals · 5 structurally admissible proposals', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('heading', { name: /^Ordering questions/ })).toHaveCount(0)
+  const after = await loadRun()
+  expect(row(after, ids.bell)).toMatchObject({
+    decision: 'pending', review_revision: 1, dependencies: [],
+    original: row(before, ids.bell).original,
+    payload: { links: [], qualifiers: [qualifier] },
+  })
+  const exactCitations = (value: ProposalSnapshot) => value.evidence.filter(entry => entry.source_id)
+  expect(exactCitations(row(after, ids.bell))).toEqual(exactCitations(row(before, ids.bell)))
+  expect(row(after, ids.dependent)).toMatchObject({ decision: 'pending', review_revision: 1 })
+  expect(row(after, ids.lantern)).toEqual(row(before, ids.lantern))
+  expect(row(after, ids.question)).toEqual(row(before, ids.question))
+  expect(row(after, ids.unrelated)).toEqual(row(before, ids.unrelated))
+  const reopenedSession = await sessionSnapshot()
+  expect(reopenedSession.workspace).toEqual(initialSession.workspace)
+  expect(reopenedSession.records).toEqual(initialSession.records)
+  expect(reopenedSession.runs.map((run: { id: string }) => run.id)).toEqual(initialSession.runs.map((run: { id: string }) => run.id))
+  expect(writes).toBe(1)
+})
+
 test('reviews exact graph issues, creates an evidenced placement, repairs relationships and reopens the saved draft', async ({ page }, info) => {
   test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for the disposable graph repair fixture.')
   test.setTimeout(180_000)

@@ -118,6 +118,49 @@ class RepairProposalTests(TestCase):
         self.assertEqual(response.status_code, expected, response.data)
         self.assertEqual(self.snapshot(), before)
 
+    def test_open_order_question_targets_one_link_and_preserves_other_records(self):
+        first = quote_anchors(self.source, 0, len(self.source.text), "Ada visits Jo.", "supports")
+        second = quote_anchors(self.source, 0, len(self.source.text), "A scene depicts the visit.", "supports")
+        timeline = {"domain": "world", "description": "", "lower": None, "upper": None, "exact": None}
+
+        def add(kind, title, evidence, links=(), commitment="asserted", decision="pending", group=""):
+            fields = {**payload(title, title), "commitment": commitment, "time": timeline, "links": list(links)}
+            return AuthoringProposal.objects.create(run=self.run, kind=kind, payload=fields, original=fields,
+                evidence=evidence, dependencies=[row["target"] for row in links], decision=decision, group=group)
+
+        peer = add("event", "Possible earlier event", first)
+        owner = add("event", "Possible later event", second, [link("after", peer.record_id)])
+        question = add("question", "Which event happens first?", first + second,
+                       [link("related_to", peer.record_id)], commitment="open")
+        dependent = add("event", "Dependent consequence", second, [link("depends_on", owner.record_id)],
+                        decision="accept")
+        unrelated = add("event", "Other event", first, decision="accept")
+        before = self.snapshot()
+        findings = self.graph()["order_questions"]
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["proposal_id"], str(owner.pk))
+        self.assertEqual(findings[0]["question"]["proposal_id"], str(question.pk))
+        self.assertEqual(findings[0]["target"]["proposal_id"], str(peer.pk))
+        self.assertEqual(findings[0]["question_evidence"], first + second)
+        self.assertEqual(findings[0]["review_again"], [{"proposal_id": str(dependent.pk), "title": "Dependent consequence"}])
+        published = self.get(self.path)["proposals"]
+        self.assertFalse(next(row for row in published if row["id"] == str(owner.pk))["routine_eligible"])
+        bulk = self.post(self.path + "/bulk-review", {"selection": [{"id": str(owner.pk), "revision": 0}]})
+        self.assertEqual(bulk.status_code, 409)
+        self.assertEqual(self.snapshot(), before)
+        owner_original = deepcopy(owner.original)
+        self.review(owner, "pending", payload={**owner.payload, "links": [],
+                    "qualifiers": ["Ordering remains unresolved."]})
+        self.assertFalse(self.graph()["order_questions"])
+        dependent.refresh_from_db()
+        unrelated.refresh_from_db()
+        question.refresh_from_db()
+        self.assertEqual((dependent.decision, dependent.review_revision), ("pending", 1))
+        self.assertEqual((unrelated.decision, unrelated.review_revision), ("accept", 0))
+        self.assertEqual((question.decision, question.review_revision, question.evidence), ("pending", 0, first + second))
+        self.assertEqual(owner.original, owner_original)
+        self.assertEqual(owner.decisions.get(revision=0).payload, owner_original)
+
     def test_exact_selected_support_idempotent_review_save_reopen(self):
         initial = self.graph()
         root = next(row for row in initial["roots"] if row["proposal_id"] == str(self.event.pk))

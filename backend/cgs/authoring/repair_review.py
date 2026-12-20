@@ -6,6 +6,7 @@ from .access import session_for
 from .claim_shadow import claim_basis_digest
 from .graph_repair_queue import build_graph_repair_queue
 from .models import AuthoringProposal, AuthoringRun
+from .semantic_review import affected_proposals, proposal_order_questions
 from .services import current_run_basis
 
 
@@ -88,6 +89,30 @@ def _root(proposal, reason_codes, *, link_index=None, link=None, target=None):
             "evidence": proposal.evidence}
 
 
+def _order_review(active, sources, proposals):
+    by_id = {str(proposal.record_id): proposal for proposal in active}
+
+    result = []
+    impacts = {}
+    for finding in proposal_order_questions(active, sources):
+        owner, target, question = (by_id[finding[field]] for field in ("owner", "target", "question"))
+        index = finding["link_index"]
+        root = _root(owner, ["open_order_question"], link_index=index, link=owner.payload["links"][index],
+                     target=_target_summary(str(target.record_id), by_id, {}))
+        root["question"] = _target_summary(str(question.record_id), by_id, {})
+        root["question_evidence"] = question.evidence
+        root["target_evidence"] = target.evidence
+        if owner.pk not in impacts:
+            pending = [proposal for proposal in proposals
+                       if proposal.pk != owner.pk and proposal.decision != AuthoringProposal.Decision.SAVED]
+            affected = affected_proposals(pending, {str(owner.record_id)}, {owner.group} - {""})
+            impacts[owner.pk] = [{"proposal_id": str(proposal.pk), "title": _label(proposal)[0]}
+                                 for proposal in affected if proposal.decision in ("accept", "open")]
+        root["review_again"] = impacts[owner.pk]
+        result.append(root)
+    return result
+
+
 def _compact_review(run, workspace, proposals, records):
     active = [p for p in proposals if p.decision not in (AuthoringProposal.Decision.SAVED,
                                                           AuthoringProposal.Decision.REJECT)]
@@ -120,6 +145,7 @@ def _compact_review(run, workspace, proposals, records):
             "root_count": len(roots), "held_count": len(held),
             "admissible_count": len(receipt["projection"]["candidate_ids"]), "status": receipt["status"],
             "issue": receipt["issue"], "graph_checks": receipt["graph_checks"], "roots": roots, "held": held,
+            "order_questions": _order_review(active, set(run.source_ids), proposals),
             "admissible_proposal_ids": [str(by_record[key].pk) for key in receipt["projection"]["candidate_ids"]]}
 
 
