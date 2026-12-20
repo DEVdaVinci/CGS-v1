@@ -5,6 +5,7 @@ from django.test import TestCase, override_settings
 
 from . import analysis, test_workflow
 from .candidate_references import CandidateReferences
+from .incremental import reading_basis
 from .models import AuthoringRun
 from .compact_transport import (
     PROMPT_SCHEMA_INSTRUCTIONS, TRANSPORT_ROW_INSTRUCTIONS,
@@ -127,8 +128,16 @@ class TransportWorkflowTests(TestCase):
             "kind", "operation", "payload", "original", "evidence", "dependencies", "explicit_dependencies",
             "group", "expected_revision", "before", "canonical_id", "canonical_kind", "decision"))
         final = run.regions.filter(stage__in=("synthesize", "reconcile"), completed_at__isnull=False).get()
-        return self.normalized(run, {"readings": analysis.run_readings(run), "proposals": proposals,
-                                    "checkpoint": final.result["candidate_checkpoint"]})
+        readings = analysis.run_readings(run)
+        checkpoint = final.result["candidate_checkpoint"]
+        # Fingerprints deliberately include exact run-local reading identities.
+        # Verify the persisted basis before translating identities for comparison
+        # across independent transport runs.
+        self.assertEqual(checkpoint["reading_basis"], reading_basis(readings))
+        meaning = self.normalized(run, {"readings": readings, "proposals": proposals,
+                                        "checkpoint": checkpoint})
+        meaning["checkpoint"]["reading_basis"] = reading_basis(meaning["readings"])
+        return meaning
 
     def comparable_requests(self, run, requests):
         return self.normalized(run, [{"stage": request["stage"], "input": request["decoded"],
