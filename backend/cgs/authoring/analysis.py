@@ -558,6 +558,10 @@ def translate_reading_result(result, reading_keys, evidence_ids):
         translated["feedback"] = [{**row, "reading_ids": remap(row["reading_ids"], reading_keys),
                                    **({"reread_reading_ids": remap(row["reread_reading_ids"], reading_keys)}
                                       if "reread_reading_ids" in row else {})} for row in result["feedback"]]
+    if "resynthesis_scope" in result:
+        scope = result["resynthesis_scope"]
+        translated["resynthesis_scope"] = {**scope, "reading_ids": remap(scope["reading_ids"], reading_keys),
+            "origin_reading_ids": remap(scope["origin_reading_ids"], reading_keys)}
     return translated
 
 
@@ -786,7 +790,12 @@ def region_request(region, run, *, context_delivery=None):
             if mode == "packed":
                 context = CandidateReferences(index).encode_context(context)
                 instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
-            return mapping_request(instructions, RECONCILIATION_V5, context, mode)
+            schema = RECONCILIATION_V5
+            if run.report.get("scoped_resynthesis_contract") == 1:
+                from .resynthesis_scope import SCOPED_RESYNTHESIS_INSTRUCTIONS, scoped_reconciliation_schema
+                schema = scoped_reconciliation_schema(schema)
+                instructions += SCOPED_RESYNTHESIS_INSTRUCTIONS
+            return mapping_request(instructions, schema, context, mode)
         return instructions + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION), canonical(context)
     common["source_read_limits"] = reading_limits(run)
     if optimized:
@@ -1167,6 +1176,7 @@ def process_run(run_id, generation):
         bounded_recovery = run.report.get("checkpoint_recovery", {}).get("bounded_context_only") is True
         scoped_reconciliation = bounded_recovery or optimized and run.report.get("incremental_active", False)
         resynthesis_reason = ""
+        resynthesis_routing = None
         context_requests = []
         context_recovery = None
         revision_recovery = None
@@ -1190,6 +1200,9 @@ def process_run(run_id, generation):
             if optimized:
                 schema = {"interpret": INTERMEDIATE_V4, "reconcile": RECONCILIATION_V5,
                           "partition": COMPACT_PARTITION_V5, "synthesize": SYNTHESIS_V5}[region.stage]
+            if optimized and region.stage == "reconcile" and run.report.get("scoped_resynthesis_contract") == 1:
+                from .resynthesis_scope import scoped_reconciliation_schema
+                schema = scoped_reconciliation_schema(schema)
             if optimized and region.stage != "interpret" and run.report.get("synthesis_transport") == "packed":
                 packed = decode(transport_output_schema(schema), output)
                 try:
@@ -1261,6 +1274,15 @@ def process_run(run_id, generation):
                     parts = current_parts(run)
                     context_requests.extend(request for part in parts for request in part.get("context_requests", []))
                     confirmations.extend(item for part in parts for item in part.get("confirmations", []))
+                    if run.report.get("scoped_resynthesis_contract") == 1:
+                        from .resynthesis_scope import route_resynthesis_scope
+                        resynthesis_routing = route_resynthesis_scope(result, [row["key"] for row in readings],
+                                                                     fold_partition_records(parts))
+                        result.pop("resynthesis_scope")
+                        result["resynthesis_required"] = bool(resynthesis_routing["global_reason"])
+                        result["resynthesis_reason"] = resynthesis_routing["global_reason"]
+                        if resynthesis_routing["request"]:
+                            context_requests.append(resynthesis_routing["request"])
                 known = [row["key"] for row in readings]
                 context_recovery = recover_context_requests(context_requests, known_reading_ids=known,
                     allowed_workspace_ids=[row["id"] for key in ("records", "wiki_catalog", "rejected") for row in run.context.get(key, [])],
@@ -1299,6 +1321,8 @@ def process_run(run_id, generation):
                         existing=run.context["records"] if optimized else (), update_merge_log=update_merge_log if optimized else None)
             if optimized:
                 base = candidate_base(run)
+                if resynthesis_routing and resynthesis_routing.get("held"):
+                    result["limitations"].append("A targeted mapping question exceeded its bounded context allowance and remains held for review.")
                 if resynthesis_reason and (not run.report.get("incremental_active") or
                         (bounded_context and run.report.get("context_global_exhausted"))):
                     result["limitations"].append("Global reconciliation identified a remaining mapping limit: " + resynthesis_reason[:1200])
@@ -1333,6 +1357,8 @@ def process_run(run_id, generation):
             result["context_request_recovery"] = {"diagnostics": context_recovery.diagnostics,
                                                   "limitations": context_recovery.limitations,
                                                   "metrics": context_recovery.metrics}
+        if resynthesis_routing and resynthesis_routing["declared"]["mode"] != "none":
+            result["resynthesis_scope_routing"] = resynthesis_routing
         if context_delivery is not None:
             result["context_delivery"] = context_delivery
         if final and optimized:
@@ -1351,6 +1377,8 @@ def process_run(run_id, generation):
             region.completed_at = timezone.now()
             region.save(update_fields=["result", "usage", "completed_at"])
             run.lease_until = None
+            if resynthesis_routing and resynthesis_routing["declared"]["mode"] != "none":
+                run.report.setdefault("resynthesis_scope_trace", []).append({"ordinal": region.ordinal, **resynthesis_routing})
             if direct_merge_held:
                 run.report.setdefault("direct_merge_held", []).extend({**item, "ordinal": region.ordinal} for item in direct_merge_held)
             rechecks_scheduled = final and not bounded_recovery and schedule_rechecks(run, region, report)
@@ -1420,6 +1448,14 @@ def process_run(run_id, generation):
                 if run.report.get("mapping_index_first"):
                     report["mapping_index_first"] = True
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
+                if run.report.get("scoped_resynthesis_contract") == 1:
+                    report["scoped_resynthesis_contract"] = 1
+                    trace = run.report.get("resynthesis_scope_trace", [])
+                    if trace:
+                        report["resynthesis_scope_trace"] = trace
+                        checkpoint["resynthesis_scope_trace"] = trace
+                        if any(entry.get("held") for entry in trace):
+                            report["mapping_coverage_status"] = "requires_review"
                 if "direct_draft_pipeline" in run.report:
                     for field in ("direct_draft_pipeline", "direct_stage_progress", "direct_inventory"):
                         report[field] = run.report[field]

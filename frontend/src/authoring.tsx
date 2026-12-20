@@ -125,6 +125,8 @@ type RecordReport = {
   recovery_reconciliation_held?: RecoveryReconciliationAction[]
   audit_scope?: { extract_ordinal: number; audit: 'selected' | 'reused' | 'not_selected'; reasons: string[] }[]
   scope_history?: { mode: 'full' | 'incremental'; reason: string; selected: number; total: number; affected_targets: number; changed_reading_fields?: { [key: string]: string[] } }[]
+  resynthesis_scope_trace?: { ordinal: number; reason: string; global_reason: string; held?: string;
+    declared: { mode: 'none' | 'targeted' | 'global'; origin_reading_ids: string[]; reading_ids: string[]; candidate_ids: string[] } }[]
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
@@ -226,6 +228,17 @@ function MappingHistory({ history }: { history: NonNullable<RecordReport['scope_
     {pass.changed_reading_fields && ` · ${Object.keys(pass.changed_reading_fields).length} changed reading versions (${[...new Set(Object.values(pass.changed_reading_fields).flat())].sort().join(', ')})`}
     {pass.reason && ` · ${pass.reason.replaceAll('_', ' ')}`}
   </li>)}</ol></div>
+}
+
+function ResynthesisScopeDetails({ trace }: { trace: NonNullable<RecordReport['resynthesis_scope_trace']> }) {
+  return <details><summary>Declared mapping scope ({trace.length})</summary>
+    <ol>{trace.map((entry, index) => <li key={index}>
+      <strong>{entry.declared.mode === 'global' ? 'Global remapping requested' : 'Targeted mapping requested'}</strong>
+      {' · '}Region {entry.ordinal + 1} · {entry.declared.origin_reading_ids.length} originating readings · {entry.declared.reading_ids.length} referenced readings · {entry.declared.candidate_ids.length} candidates
+      <p>{entry.reason}</p>
+      {entry.held && <p className="muted">The complete targeted question exceeded the bounded context allowance and remains held for review.</p>}
+    </li>)}</ol>
+  </details>
 }
 
 function BroaderMappingReview({ hold, state }: { hold: BroaderMappingHold; state: string }) {
@@ -1870,6 +1883,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   <p className="muted">Source extent reviewed; unresolved questions or source limitations remain.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
+                  {!!run.report.resynthesis_scope_trace?.length && <ResynthesisScopeDetails trace={run.report.resynthesis_scope_trace} />}
                   {run.report.broader_mapping_reason && <p>Broader mapping reason — {run.report.broader_mapping_reason}</p>}
                   {run.report.context_request_recovery_metrics && <p>Context request recovery · {run.report.context_request_recovery_metrics.context_requests_recovered || 0} repaired · {run.report.context_request_recovery_metrics.context_requests_unroutable || 0} held unresolved. See the interpretation limitations for the original questions.</p>}
                   <ContextFollowupDetails report={run.report} runId={run.id} names={names} />

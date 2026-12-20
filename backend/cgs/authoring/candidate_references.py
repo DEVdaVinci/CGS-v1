@@ -141,4 +141,7 @@ class CandidateReferences:
             item["link"]["target"] = _remap(item["link"]["target"], self._decode)
         for item in result.get("joint_groups", []):
             item["members"] = [_remap(key, self._decode) for key in item["members"]]
+        if "resynthesis_scope" in result:
+            scope = result["resynthesis_scope"]
+            scope["candidate_ids"] = [_remap(key, self._decode) for key in scope["candidate_ids"]]
         return result

@@ -449,6 +449,8 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         report["synthesis_transport"] = transport
     if transport == "packed" and method != "direct_draft":
         report["mapping_index_first"] = True
+    if method != "direct_draft" and os.environ.get("CGS_AUTHORING_SCOPED_RESYNTHESIS_ENABLED") == "1":
+        report["scoped_resynthesis_contract"] = 1
     reusable, summary = {}, None
     if reuse or compare:
         if method == "direct_draft":
