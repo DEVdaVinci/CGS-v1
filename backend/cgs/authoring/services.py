@@ -489,6 +489,7 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         report["optimization_profile"] = "packed-v1"
         report["structural_reconciliation_precheck"] = True
         report["source_worker_limit"] = parallel_workers
+        report["source_schedule"] = "work-conserving-v1"
         if compact_source:
             report["compact_source_responses"] = True
             report["compact_source_protocol"] = 2

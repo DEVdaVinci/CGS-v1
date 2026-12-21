@@ -1,5 +1,5 @@
 from datetime import timedelta
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -159,6 +159,7 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
             self.assertEqual(response.status_code, 202, response.data)
             run = AuthoringRun.objects.get(pk=response.data["run_id"])
             self.assertEqual(run.report["source_worker_limit"], 3)
+            self.assertEqual(run.report["source_schedule"], "work-conserving-v1")
             self.assertEqual(configured_source_workers(run.pk), 3)
             barrier = Barrier(3, timeout=15)
             def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
@@ -214,6 +215,44 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
         run.budget.refresh_from_db()
         self.assertEqual([entry["limit_tokens"] for entry in run.budget.approvals], [limit])
         self.assertFalse(run.proposals.exists())
+
+    def test_pinned_source_queue_refills_after_a_settlement_with_same_cap(self):
+        session, source = self.session(self.world_id)
+        ids = [source]
+        for index in range(2):
+            added = self.post(f"/sessions/{session}/sources", {"label": f"Source {index}", "kind": "transcript",
+                "text": "Ada visits Jo. A scene depicts the visit."})
+            self.assertEqual(added.status_code, 201)
+            ids.append(added.data["id"])
+        run = self.start_budget(session, ids, 300000)
+        run.report.update(source_worker_limit=2, source_schedule="work-conserving-v1")
+        run.save(update_fields=["report"])
+        first_pair = Barrier(2, timeout=15)
+        third_started = Event()
+        lock = Lock()
+        claims = []
+
+        def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            with lock:
+                index = len(claims)
+                claims.append(index)
+            if index < 2:
+                first_pair.wait()
+            if index == 0:
+                self.assertTrue(third_started.wait(15))
+            if index == 2:
+                self.assertEqual(run.budget.attempts.filter(state="settled").count(), 1)
+                self.assertLessEqual(run.budget.attempts.filter(state="reserved").count(), 2)
+                third_started.set()
+            output, _ = self.synthetic_model(token, name, instructions, data, heartbeat=heartbeat)
+            return output, {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        self.assertEqual(self.one_step(run, model).call_count, 3)
+        self.assertEqual(run.regions.filter(stage="extract", completed_at__isnull=False).count(), 3)
+        self.assertEqual(run.budget.attempts.filter(state="settled").count(), 3)
+        self.assertEqual(budget_public(run)["charged_tokens"], 63)
+        self.assertEqual(run.report["source_wave_metrics"]["peak_active_inference_callbacks"], 2)
+        self.assertEqual(run.regions.filter(stage="plan_audit", completed_at__isnull=True).count(), 1)
 
 
 class SourceWaveTests(TransactionTestCase):
@@ -312,6 +351,8 @@ class SourceWaveTests(TransactionTestCase):
         self.assertEqual(failure["usage"], {"provider_attempts": 1, "input_bytes": 50})
 
     def test_author_pause_lets_admitted_wave_siblings_settle_without_admitting_another_wave(self):
+        self.run.report["source_schedule"] = "work-conserving-v1"
+        self.run.save(update_fields=["report"])
         pair = Barrier(2, timeout=10)
 
         def infer(run, region, generation, token):

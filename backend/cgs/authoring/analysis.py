@@ -1940,7 +1940,7 @@ def process_run(run_id, generation):
                 if optimized:
                     if base:
                         report["previous_candidate_feedback"] = base["feedback"]
-                    for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds",
+                    for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "source_schedule", "context_requests", "reread_rounds",
                                 "deferred_source_rereads", "source_receipt_recovery", "source_audit_receipt_recoveries", "approved_targeted_context_recovery",
                                 "targeted_link_detail_policy", "targeted_context_candidate_details", "held_author_context_questions",
                                 "source_copy_provenance"):

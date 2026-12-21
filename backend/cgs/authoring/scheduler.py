@@ -20,14 +20,18 @@ def validate_worker_count(max_workers):
     return max_workers
 
 
-def ready_regions(regions, max_workers=DEFAULT_WORKERS, *, independent_stages=INDEPENDENT_STAGES):
+def ready_regions(regions, max_workers=DEFAULT_WORKERS, *, independent_stages=INDEPENDENT_STAGES,
+                  queue_limit=None):
     """Select one bounded wave from the persisted, single-run region snapshot.
 
     Completed regions are never selected. A pending non-source stage is an
     ordering barrier, even if independent regions appear later in the snapshot.
     Extraction and audit of the same source span are distinct operations.
     """
-    limit = validate_worker_count(max_workers)
+    workers = validate_worker_count(max_workers)
+    limit = workers if queue_limit is None else queue_limit
+    if type(limit) is not int or not workers <= limit <= workers * 3:
+        raise ValueError("Invalid bounded authoring operation queue.")
     ordered = sorted(regions, key=lambda region: region.ordinal)
     if len({region.pk for region in ordered}) != len(ordered) or len({region.ordinal for region in ordered}) != len(ordered):
         raise ValueError("Duplicate authoring regions or ordinals in the scheduling snapshot.")
@@ -54,7 +58,8 @@ class RegionOutcome:
     error: Exception | None = None
 
 
-def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None, independent_stages=INDEPENDENT_STAGES):
+def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None, independent_stages=INDEPENDENT_STAGES,
+             queue_limit=None):
     """Call ``process(region_id)`` at most once for every region in a ready wave.
 
     A failed or cancelled start prevents further starts in the wave. Operations
@@ -69,7 +74,7 @@ def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None, i
     a Django object, so a parallel process can use its own database connection.
     With the default of one worker it runs inline, using the caller's context.
     """
-    ready = ready_regions(regions, max_workers, independent_stages=independent_stages)
+    ready = ready_regions(regions, max_workers, independent_stages=independent_stages, queue_limit=queue_limit)
     if not ready:
         return []
     stopped = Event()
@@ -88,8 +93,8 @@ def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None, i
             stopped.set()
             return RegionOutcome(region_id, "failed", error=error)
 
-    if len(ready) == 1:
-        return [execute(ready[0].pk)]
-    with ThreadPoolExecutor(max_workers=len(ready), thread_name_prefix="authoring-source") as executor:
+    if max_workers == 1 or len(ready) == 1:
+        return [execute(region.pk) for region in ready]
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(ready)), thread_name_prefix="authoring-source") as executor:
         futures = [executor.submit(execute, region.pk) for region in ready]
         return [future.result() for future in futures]

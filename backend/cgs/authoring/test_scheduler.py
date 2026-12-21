@@ -100,6 +100,56 @@ class AuthoringSchedulerTests(TestCase):
         self.assertEqual((successful.region_id, successful.status, successful.result),
                          ("region-1", "completed", "successful audit"))
 
+    def test_bounded_queue_refills_a_slot_without_crossing_mapping_barrier(self):
+        first_pair = Barrier(2, timeout=5)
+        third_started = Event()
+        lock = Lock()
+        active, peak = 0, 0
+        calls = []
+        regions = [region(0, "extract"), region(1, "audit"), region(2, "extract"),
+                   region(3, "plan_synthesis"), region(4, "extract")]
+
+        def process(region_id):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                calls.append(region_id)
+            if region_id in ("region-0", "region-1"):
+                first_pair.wait()
+            if region_id == "region-0":
+                self.assertTrue(third_started.wait(5))
+            if region_id == "region-2":
+                third_started.set()
+            with lock:
+                active -= 1
+            return region_id
+
+        outcomes = run_wave(regions, process, max_workers=2, queue_limit=6)
+        self.assertEqual(peak, 2)
+        self.assertCountEqual(calls, ["region-0", "region-1", "region-2"])
+        self.assertEqual([row.status for row in outcomes], ["completed"] * 3)
+
+    def test_queued_remaining_operations_do_not_start_after_failure(self):
+        started = Barrier(2, timeout=5)
+        failed = Event()
+        calls = []
+
+        def process(region_id):
+            calls.append(region_id)
+            started.wait()
+            if region_id == "region-0":
+                failed.set()
+                raise RuntimeError("synthetic failure")
+            self.assertTrue(failed.wait(5))
+
+        # Keep both claimed operations in flight until the failure gate has
+        # been observed by the scheduler; the buffered regions stay untouched.
+        outcomes = run_wave([region(index, "extract") for index in range(4)], process,
+                            max_workers=2, queue_limit=6, cancelled=failed.is_set)
+        self.assertCountEqual(calls, ["region-0", "region-1"])
+        self.assertEqual([row.status for row in outcomes], ["failed", "completed", "skipped", "skipped"])
+
     def test_external_cancellation_prevents_all_dispatch(self):
         calls = []
         outcomes = run_wave([region(0, "extract"), region(1, "audit")], calls.append,

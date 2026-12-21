@@ -131,8 +131,15 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
             settle_pause_request(run)
             run.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
             return True
-        pending = list(run.regions.filter(completed_at__isnull=True).order_by("ordinal")[:max_workers])
-        selected = ready_regions(pending, max_workers, independent_stages=independent_stages)
+        # New explicitly selected optimized source runs may keep the existing
+        # worker slots occupied across a bounded queue of independent reads.
+        # Seeded mapping and historical/legacy runs retain their wave boundary.
+        continuous = (run.report.get("source_schedule") == "work-conserving-v1" and
+                      independent_stages == INDEPENDENT_STAGES)
+        queue_limit = max_workers * 3 if continuous else max_workers
+        pending = list(run.regions.filter(completed_at__isnull=True).order_by("ordinal")[:queue_limit])
+        selected = ready_regions(pending, max_workers, independent_stages=independent_stages,
+                                 queue_limit=queue_limit)
         if len(selected) < 2 or any(region.stage not in independent_stages for region in selected):
             return False
         if not retry_contract_failure and any(region.attempts for region in selected):
@@ -245,7 +252,7 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
             connections.close_all()
 
     outcomes = run_wave(selected, process, max_workers=max_workers, cancelled=stopped.is_set,
-                        independent_stages=independent_stages)
+                        independent_stages=independent_stages, queue_limit=queue_limit)
     metrics["elapsed_ms"] = elapsed_ms(wave_started)
     failures = [(outcome.region_id, outcome.error) for outcome in outcomes if outcome.status == "failed"]
     state, code = "queued", ""
