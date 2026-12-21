@@ -204,6 +204,66 @@ class SourceCompactTransportTests(unittest.TestCase):
                 self.assertTrue(type(locator) is str or len(locator) == 2)
         self.assertEqual(result.ordinary_grounding_input(self.extent), canonical(self.output))
 
+    def test_v2_recovers_only_unique_missing_reading_array_delimiters(self):
+        request = prepare_request(self.extent, context_basis=self.request.context_basis, protocol=2)
+        value = json.loads(encode_response(request, self.output, self.spans))
+        rows = [canonical(row) for row in value.pop("readings")]
+        # Missing closure of the links optional pair before the alternatives
+        # pair, as opposed to missing or changed source content.
+        links = canonical(next(pair for pair in json.loads(rows[0])[-1] if pair[0] == 7))
+        self.assertTrue(links.endswith(']]]'))
+        broken = rows[0].replace(links, links[:-1], 1)
+        self.assertNotEqual(broken, rows[0])
+        envelope = canonical(value)
+        raw = envelope[:-1] + ',\n"readings": [\n' + broken + ',\n' + rows[1] + '\n]\n}'
+        with self.assertRaises(ContractError):
+            self.decode(raw, request=request, protocol=2)
+        recovered = decode_response(request, raw, current_extent=self.extent,
+            current_context_basis=request.context_basis, current_protocol=2, recover_delimiters=True)
+        self.assertEqual(recovered.output, self.output)
+        self.assertEqual(recovered.spans, self.spans)
+        self.assertEqual(recovered.syntax_recovery['original'], raw)
+        self.assertEqual(len(recovered.syntax_recovery['inserted_closing_array_offsets']), 1)
+        # Neither a missing comma nor a truncated envelope can be repaired.
+        for invalid in (raw[:-1], raw.replace('"readings": [', '"readings" [', 1), raw.replace(broken, broken[:-2], 1)):
+            with self.assertRaises(ContractError):
+                decode_response(request, invalid, current_extent=self.extent,
+                    current_context_basis=request.context_basis, current_protocol=2, recover_delimiters=True)
+
+    def test_v2_locator_recovery_corrects_unique_exact_quote_and_holds_unverified_reading(self):
+        text = "Bell rang. " + "word " * 20 + "The device stopped. Bell rang."
+        extent = SourceExtent.from_source("source", text, 0, len(text))
+        request = prepare_request(extent, context_basis="fixture", protocol=2)
+        first, second = deepcopy(self.reading), deepcopy(self.second)
+        first['evidence'] = [{"quote": "The device stopped.", "relation": "supports"}]
+        second['evidence'] = [{"quote": "Bell rang.", "relation": "supports"}]
+        a = text.index(first['evidence'][0]['quote'])
+        b = text.rfind(second['evidence'][0]['quote'])
+        output = {**self.output, "coverage": "checked", "readings": [first, second]}
+        wire = json.loads(encode_response(request, output, {
+            'r1': ((a, a + 19, 'supports'),), 'r2': ((b, b + 10, 'supports'),)}))
+        wire['readings'][0][5][0][1] = [0, "The device stopped."]
+        wire['readings'][1][5][0][1] = "Bell rang."
+        raw = canonical(wire)
+        with self.assertRaises(ContractError):
+            self.decode(raw, request=request, extent=extent, basis="fixture", protocol=2)
+        recovered = decode_response(request, raw, current_extent=extent, current_context_basis="fixture",
+            current_protocol=2, recover_locators=True)
+        self.assertEqual(recovered.spans, {'r1': ((a, a + 19, 'supports'),)})
+        self.assertEqual(recovered.output['coverage'], 'partial')
+        self.assertEqual([row['key'] for row in recovered.output['readings']], ['r1'])
+        self.assertEqual(recovered.output['readings'][0]['links'], [])
+        self.assertEqual(set(recovered.locator_recovery['held']), {'r2'})
+        self.assertEqual(set(recovered.locator_recovery['corrected']), {'r1'})
+        self.assertEqual(len(recovered.locator_recovery['removed_links']), 1)
+        self.assertIn('held for recovery', recovered.output['unresolved'][-1])
+        self.assertEqual(recovered.locator_recovery['original'], raw)
+        # A quote that differs in case is still unverified; no fuzzy correction.
+        wire['readings'][0][5][0][1] = "the device stopped."
+        with self.assertRaisesRegex(ContractError, "source_compact_unverified_readings"):
+            decode_response(request, canonical(wire), current_extent=extent, current_context_basis="fixture",
+                current_protocol=2, recover_locators=True)
+
         text = "The " + "word " * 14 + "The important complete phrase."
         extent = SourceExtent.from_source("cross", text, 0, len(text))
         start = text.rindex("The ")

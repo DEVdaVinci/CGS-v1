@@ -78,6 +78,10 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
                        "evidence": [{"quote": quote, "relation": "supports"}]}
             output = {"readings": [reading], "coverage": "partial", "limits": ["Open sequence."], "unresolved": []}
             wire = encode_response(request, output, {"bell": [(start, start + len(quote), "supports")]})
+            if stage == "extract":
+                envelope = json.loads(wire)
+                row = json.dumps(envelope.pop("readings")[0], separators=(",", ":"))
+                wire = json.dumps(envelope)[:-1] + ',\n"readings": [\n' + row[:-1] + '\n]\n}'
             return wire, {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
 
         self.one_step(run, compact_model).assert_called_once()
@@ -91,6 +95,14 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
             self.assertEqual((anchors[0]["start"], anchors[0]["end"], anchors[0]["quote"]),
                              (offset, offset + len("Bell rang."), "Bell rang."))
             self.assertEqual(result["read_basis"], compact_source_read_basis(2))
+            if stage == "extract":
+                recovery = result["source_wire_recovery"]
+                self.assertEqual(len(recovery["syntax"]["inserted_closing_array_offsets"]), 1)
+                self.assertNotIn("locators", recovery)
+                with self.assertRaises(json.JSONDecodeError):
+                    json.loads(recovery["original"])
+            else:
+                self.assertNotIn("source_wire_recovery", result)
         self.assertEqual(run.budget.attempts.filter(state="settled").count(), 2)
 
     def test_pinned_profile_workers_override_serial_environment_and_commit_independent_sources(self):

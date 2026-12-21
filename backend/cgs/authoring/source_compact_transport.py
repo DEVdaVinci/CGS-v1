@@ -13,7 +13,7 @@ import re
 from .compact_output import compact_reading, expand_reading
 from .contracts import (
     ATTRIBUTE, EXTRACT, EVIDENCE_QUOTE, LINK, READING_FIELDS, ContractError,
-    canonical, content_from, validate,
+    canonical, content_from, recovery_notice, validate,
 )
 
 VERSION = "cgs.source-compact.v1"
@@ -123,6 +123,97 @@ def _strict_json(raw):
         return json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
     except (ValueError, RecursionError) as error:
         raise ContractError("source_compact_invalid_json") from error
+
+
+def _missing_array_close(line):
+    """Return the one schema-constrained row repair, if it is unambiguous.
+
+    The only permitted edit is inserting a missing closing array delimiter
+    outside a JSON string. Do not change a value, key, comma or quote.
+    """
+    try:
+        json.loads(line)
+    except json.JSONDecodeError as error:
+        _require(error.pos == len(line), "source_compact_invalid_json")
+    else:
+        raise ContractError("source_compact_invalid_json")
+    boundaries = []
+    stack = []
+    in_string = escaped = False
+    for offset, char in enumerate(line):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            stack.append(char)
+        elif char in "]}":
+            _require(stack and stack.pop() == ("[" if char == "]" else "{"),
+                     "source_compact_invalid_json")
+        elif char == "," and stack and stack[-1] == "[":
+            boundaries.append(offset)
+    _require(not in_string and stack == ["["] and len(boundaries) <= 2000,
+             "source_compact_invalid_json")
+    alternatives = {}
+    for offset in [*boundaries, len(line)]:
+        repaired = line[:offset] + "]" + line[offset:]
+        try:
+            row = _strict_json(repaired)
+            validate(_READING_V2, row)
+            slots = [pair[0] for pair in row[-1]]
+            _require(len(set(slots)) == len(slots), "source_compact_duplicate_field")
+        except ContractError:
+            continue
+        alternatives.setdefault(canonical(row), offset)
+        _require(len(alternatives) == 1, "source_compact_ambiguous_syntax_repair")
+    _require(len(alternatives) == 1, "source_compact_invalid_json")
+    return next(iter(alternatives.values()))
+
+
+def repair_v2_reading_delimiters(raw):
+    """Recover isolated complete reading lines with one missing `]` each.
+
+    An entire ordinary envelope and every row must still pass strict decoding.
+    This intentionally excludes arbitrary JSON repair and truncated responses.
+    Positions refer to the original unmodified response.
+    """
+    _require(isinstance(raw, str) and 0 < len(raw) <= 2 * 1024 * 1024,
+             "source_compact_invalid_json")
+    lines = raw.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if re.fullmatch(r'\s*"readings"\s*:\s*\[\s*', line)]
+    _require(len(starts) == 1, "source_compact_invalid_json")
+    first = starts[0] + 1
+    last = next((i for i in range(first, len(lines)) if re.fullmatch(r"\s*\]\s*,?\s*", lines[i])), None)
+    _require(last is not None and 0 < last - first <= 250, "source_compact_invalid_json")
+    positions = []
+    absolute = sum(map(len, lines[:first]))
+    for index in range(first, last):
+        line = lines[index]
+        stripped = line.strip()
+        _require(stripped.startswith("[") and len(stripped) <= 65536 and
+                 stripped.endswith(",") == (index < last - 1), "source_compact_invalid_json")
+        row = stripped.removesuffix(",")
+        try:
+            _strict_json(row)
+        except ContractError as error:
+            _require(str(error) == "source_compact_invalid_json" and len(positions) < 8,
+                     "source_compact_invalid_json")
+            positions.append(absolute + len(line) - len(line.lstrip()) + _missing_array_close(row))
+        absolute += len(line)
+    _require(bool(positions), "source_compact_invalid_json")
+    repaired = raw
+    for position in reversed(positions):
+        repaired = repaired[:position] + "]" + repaired[position:]
+    value = _strict_json(repaired)
+    validate(SCHEMA_V2, value)
+    return value, {"raw_sha256": sha256(raw.encode("utf-8")).hexdigest(),
+                   "repaired_sha256": sha256(repaired.encode("utf-8")).hexdigest(),
+                   "inserted_closing_array_offsets": positions, "original": raw}
 
 
 def _unique_location(text, fragment):
@@ -255,7 +346,7 @@ def prepare_request(extent, *, context_basis, known_ids=(), protocol=1):
     return SourceRequest(extent, context_basis, ids, key, canonical({**body, "key": key}), protocol)
 
 
-def _unpack_reading(row, extent, protocol):
+def _unpack_reading(row, extent, protocol, *, recover_locators=False):
     reading = dict(zip(READING_KEYS, row[:-1]))
     seen = set()
     for index, value in row[-1]:
@@ -266,20 +357,38 @@ def _unpack_reading(row, extent, protocol):
             keys = ATTRIBUTE_KEYS if name == "attributes" else LINK_KEYS
             value = [dict(zip(keys, entry)) for entry in value]
         reading[name] = value
-    quotes = []
-    spans = []
+    # Validate the semantic fields independently of evidence resolution. Invalid
+    # content must not be accepted simply because its citation also failed.
+    expanded = expand_reading(reading)
+    content_from(expanded)
+    quotes, spans, corrected, rejected = [], [], [], []
     for relation, locator in reading["evidence"]:
-        first, last = extent.resolve(locator, protocol=protocol)
+        try:
+            first, last = extent.resolve(locator, protocol=protocol)
+        except ContractError as error:
+            if not recover_locators or str(error) not in ("source_compact_ambiguous_locator", "source_compact_invalid_locator"):
+                raise
+            # A globally unique, exact full quote determines its position
+            # without choosing between occurrences or editing any characters.
+            if isinstance(locator, list) and len(locator) == 2:
+                try:
+                    first, last = extent.resolve(locator[1], protocol=protocol)
+                except ContractError:
+                    rejected.append({"relation": relation, "locator": locator, "reason": str(error)})
+                    continue
+                corrected.append({"relation": relation, "locator": locator,
+                                  "start": extent.start + first, "end": extent.start + last})
+            else:
+                rejected.append({"relation": relation, "locator": locator, "reason": str(error)})
+                continue
         quote = extent.text[first:last]
         _require(len(quote) <= 2000, "source_compact_quote_limit")
         span = (extent.start + first, extent.start + last, relation)
         _require(span not in spans, "source_compact_duplicate_evidence")
         quotes.append({"quote": quote, "relation": relation})
         spans.append(span)
-    reading["evidence"] = quotes
-    expanded = expand_reading(reading)
-    content_from(expanded)
-    return expanded, tuple(spans)
+    expanded["evidence"] = quotes
+    return expanded, tuple(spans), corrected, rejected
 
 
 @dataclass(frozen=True)
@@ -287,6 +396,8 @@ class DecodedSource:
     output: dict
     spans: dict
     extent: SourceExtent
+    syntax_recovery: dict | None = None
+    locator_recovery: dict | None = None
 
     def ordinary_grounding_input(self, extent):
         """Fail closed if the legacy quote matcher would add extra occurrences."""
@@ -300,28 +411,76 @@ class DecodedSource:
         return canonical(self.output)
 
 
-def decode_response(request, raw, *, current_extent, current_context_basis, current_known_ids=(), current_protocol=1):
+def decode_response(request, raw, *, current_extent, current_context_basis, current_known_ids=(), current_protocol=1,
+                    recover_delimiters=False, recover_locators=False):
     """Strictly decode to the ordinary EXTRACT schema and exact absolute spans."""
     expected = prepare_request(current_extent, context_basis=current_context_basis, known_ids=current_known_ids,
                                protocol=current_protocol)
     _require(request == expected, "source_compact_stale_request")
-    value = _strict_json(raw)
+    syntax_recovery = None
+    try:
+        value = _strict_json(raw)
+    except ContractError as error:
+        if not recover_delimiters or current_protocol != 2 or str(error) != "source_compact_invalid_json":
+            raise
+        value, syntax_recovery = repair_v2_reading_delimiters(raw)
     validate(_protocol_contract(current_protocol)[2], value)
     _require(value["key"] == request.key, "source_compact_wrong_request")
     output = {name: value[name] for name in ("unresolved", "coverage", "limits")}
     output["readings"] = []
     spans = {}
+    keys, rejected, corrected, removed_links = set(), {}, {}, []
+    all_readings = []
     for row in value["readings"]:
-        reading, coordinates = _unpack_reading(row, current_extent, current_protocol)
+        reading, coordinates, corrections, failures = _unpack_reading(row, current_extent, current_protocol,
+            recover_locators=recover_locators and current_protocol == 2)
         key = reading["key"]
-        _require(key not in spans and key not in request.known_ids, "source_compact_duplicate_reading")
+        _require(key not in keys and key not in request.known_ids, "source_compact_duplicate_reading")
+        keys.add(key)
+        all_readings.append(reading)
+        if corrections:
+            corrected[key] = corrections
+        if failures:
+            # A reading can express several linked meanings. Do not retain its
+            # claims merely because some of its evidence verified. Quarantine
+            # the entire row, including the original locators and all content.
+            rejected[key] = {"title": reading["title"], "locators": failures, "row": row}
+            continue
         spans[key] = coordinates
         output["readings"].append(reading)
-    allowed = set(spans) | set(request.known_ids)
-    _require(all(link["target"] in allowed for reading in output["readings"] for link in reading["links"]),
+    allowed = keys | set(request.known_ids)
+    _require(all(link["target"] in allowed for reading in all_readings for link in reading["links"]),
              "source_compact_unknown_link_target")
+    if rejected:
+        _require(bool(output["readings"]), "source_compact_unverified_readings")
+        output["coverage"] = "partial"
+        for reading in output["readings"]:
+            retained = []
+            removed = 0
+            for link in reading["links"]:
+                if link["target"] in rejected:
+                    removed_links.append({"reading": reading["key"], "link": link})
+                    removed += 1
+                else:
+                    retained.append(link)
+            reading["links"] = retained
+            if removed:
+                reading["qualifiers"] = recovery_notice(reading["qualifiers"],
+                    f"{removed} relationship(s) to readings with unresolved exact source evidence are held for recovery.",
+                    READING_FIELDS["qualifiers"])
+        notice = (f"Exact source evidence could not be located for {len(rejected)} reading(s); their claims and "
+                  f"{len(removed_links)} link(s) to them remain unresolved. Retained readings have exact evidence.")
+        output["limits"] = recovery_notice(output["limits"], notice, EXTRACT["properties"]["limits"])
+        for key, item in rejected.items():
+            output["unresolved"] = recovery_notice(output["unresolved"],
+                f"Source evidence unresolved for {item['title']} ({key}); the reading is held for recovery.",
+                EXTRACT["properties"]["unresolved"])
     validate(EXTRACT, output)
-    return DecodedSource(output, spans, current_extent)
+    locator_recovery = None
+    if corrected or rejected:
+        locator_recovery = {"corrected": corrected, "held": rejected, "removed_links": removed_links,
+                            "original_sha256": sha256(raw.encode("utf-8")).hexdigest(), "original": raw}
+    return DecodedSource(output, spans, current_extent, syntax_recovery, locator_recovery)
 
 
 def encode_response(request, output, spans):
