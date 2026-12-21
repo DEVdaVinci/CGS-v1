@@ -109,7 +109,7 @@ def affordable_source_regions(run, ordered_regions, *, output_limit=None):
 
 def process_source_wave(run_id, generation, *, max_workers, lock_current, perform_region_inference, ground_source,
                         independent_stages=INDEPENDENT_STAGES, output_limit=None, metric_key="source_wave_metrics",
-                        retry_contract_failure=True):
+                        retry_contract_failure=True, capture_delivery=False):
     """Process a ready source wave, returning false for the serial path.
 
     The generation marker admits only one coordinator for a run claim. Each
@@ -196,13 +196,15 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
                 metrics["started_inference_callbacks"] += 1
                 metrics["peak_active_inference_callbacks"] = max(metrics["peak_active_inference_callbacks"], active_callbacks)
             try:
+                delivery = {} if capture_delivery else None
                 output, usage = perform_region_inference(current, region, generation, token,
-                    **({"output_limit_tokens": output_limit(current, region)} if output_limit else {}))
+                    **({"output_limit_tokens": output_limit(current, region)} if output_limit else {}),
+                    **({"context_delivery": delivery} if capture_delivery else {}))
                 inferred = True
             finally:
                 with metrics_lock:
                     active_callbacks -= 1
-            result = ground_source(current, region, output)
+            result = ground_source(current, region, output, **({"context_delivery": delivery} if capture_delivery else {}))
             with transaction.atomic():
                 current = lock_current(run_id, generation)
                 region = current.regions.select_for_update(of=("self",)).get(pk=region_id)

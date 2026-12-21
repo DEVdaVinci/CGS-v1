@@ -47,7 +47,7 @@ def verify_coverage(part, open_readings, reading_ids):
     return len(covered)
 
 
-def ground(run, region, output, detail):
+def ground(run, region, output, detail, *, context_delivery):
     from .analysis import COMPACT_PARTITION_V5, reading_references, run_readings, translate_reading_result
     from .context_recovery import recover_context_requests
 
@@ -72,6 +72,9 @@ def ground(run, region, output, detail):
     result.update(augmentations=[], revisions=[], confirmations=[])
     keys = {row["key"] for row in readings}
     detailed_keys = [row["key"] for row in detail]
+    if (not isinstance(context_delivery, dict) or set(context_delivery.get("origin_reading_ids", [])) != set(detailed_keys) or
+            not set(detailed_keys) <= set(context_delivery.get("reading_ids", [])) <= keys or context_delivery.get("workspace_ids")):
+        raise ContractError("grouped_mapping_missing_delivery_proof")
     validate_feedback_actions(result["feedback"], keys)
     recovery = recover_context_requests(result["context_requests"], known_reading_ids=keys,
         allowed_workspace_ids=[], detailed_origin_ids=detailed_keys)
@@ -81,6 +84,7 @@ def ground(run, region, output, detail):
         all_reading_ids=keys, previous=[], existing=[], catalog=[], allow_augmentations=True, allow_revisions=True)
     covered = verify_coverage(result, opened, detailed_keys)
     receipt = {"part": result, "open_readings": opened, "reading_ids": detailed_keys, "covered": covered,
+               "context_delivery": context_delivery,
                "context_request_recovery": {"diagnostics": recovery.diagnostics, "metrics": recovery.metrics,
                                             "limitations": recovery.limitations}}
     return {**receipt, "receipt_digest": digest(receipt)}

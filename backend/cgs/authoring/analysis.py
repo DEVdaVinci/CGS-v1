@@ -162,10 +162,11 @@ def source_read_basis():
     return sha256((expanded_source_read_basis() + COMPACT_OUTPUT_INSTRUCTIONS + canonical(EXTRACT_V5)).encode()).hexdigest()
 
 
-def compact_source_read_basis():
+def compact_source_read_basis(protocol=1):
     from hashlib import sha256
-    from .source_compact_transport import INSTRUCTIONS, SCHEMA, VERSION
-    return sha256(canonical([source_read_basis(), VERSION, INSTRUCTIONS, SCHEMA]).encode()).hexdigest()
+    from .source_compact_transport import INSTRUCTIONS, SCHEMA, VERSION, INSTRUCTIONS_V2, SCHEMA_V2, VERSION_V2
+    versions = {1: (VERSION, INSTRUCTIONS, SCHEMA), 2: (VERSION_V2, INSTRUCTIONS_V2, SCHEMA_V2)}
+    return sha256(canonical([source_read_basis(), *versions[protocol]]).encode()).hexdigest()
 
 
 def expanded_source_read_basis():
@@ -302,7 +303,7 @@ READ_STAGES = ("extract", "audit", "recheck")
 
 def run_readings(run):
     readings = []
-    modern_bases = {source_read_basis(), expanded_source_read_basis(), compact_source_read_basis()}
+    modern_bases = {source_read_basis(), expanded_source_read_basis(), compact_source_read_basis(), compact_source_read_basis(2)}
     parts = list(run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False).order_by("ordinal"))
     rereads = {(part.source_id, part.start, part.end): part.ordinal for part in parts if part.stage == "recheck"}
     if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
@@ -395,7 +396,7 @@ def unchanged_context_proof(run, requests):
 
     if list(read_basis(prior)) != list(read_basis(run)):
         return (), ()
-    deliveries = prior.regions.filter(stage__in=("partition", "synthesize"), completed_at__isnull=False,
+    deliveries = prior.regions.filter(stage__in=("partition", "synthesize", "seed_partition"), completed_at__isnull=False,
         ordinal__lte=reference["ordinal"], result__has_key="context_delivery").values_list("result__context_delivery", flat=True)
     return questions, deliveries
 
@@ -405,7 +406,7 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason, *, mater
     """Keep exact local questions local unless global reconsideration is substantiated."""
     previous = run.report.get("routed_context_requests", [])
     deliveries = [part.result["context_delivery"] for part in run.regions.filter(
-        stage__in=("partition", "synthesize"), completed_at__isnull=False).order_by("ordinal")
+        stage__in=("partition", "synthesize", "seed_partition"), completed_at__isnull=False).order_by("ordinal")
         if part.result.get("context_delivery")]
     rounds = run.report.get("context_followup_rounds", 0)
     global_exhausted = run.report.get("context_global_exhausted", False)
@@ -602,7 +603,7 @@ def translate_reading_result(result, reading_keys, evidence_ids):
 
 def source_read_request(region, run):
     instructions = EXTRACT_INSTRUCTIONS
-    if run.report.get("read_basis") in (source_read_basis(), expanded_source_read_basis(), compact_source_read_basis()):
+    if run.report.get("read_basis") in (source_read_basis(), expanded_source_read_basis(), compact_source_read_basis(), compact_source_read_basis(2)):
         instructions = ATTRIBUTE_POLARITY_INSTRUCTIONS + instructions.replace(LEGACY_COVERAGE_SENTENCE, SOURCE_COVERAGE_INSTRUCTIONS)
     if region.stage == "audit":
         instructions = AUDIT_INSTRUCTIONS + instructions
@@ -633,7 +634,7 @@ def compact_source_request(region, run, instructions, data):
         raise ContractError("source_compact_stale_extent")
     basis = sha256(canonical([run.model, run.method, region.stage, region.ordinal, region.attempts,
                               run.error_code, instructions, metadata]).encode()).hexdigest()
-    return prepare_request(extent, context_basis=basis), metadata
+    return prepare_request(extent, context_basis=basis, protocol=run.report.get("compact_source_protocol", 1)), metadata
 
 
 def region_request(region, run, *, context_delivery=None):
@@ -654,12 +655,13 @@ def region_request(region, run, *, context_delivery=None):
     if region.stage in READ_STAGES:
         instructions, data = source_read_request(region, run)
         if run.report.get("compact_source_responses") and region.stage in ("extract", "audit"):
-            from .source_compact_transport import INSTRUCTIONS, SCHEMA
+            from .source_compact_transport import INSTRUCTIONS, SCHEMA, INSTRUCTIONS_V2, SCHEMA_V2
             request, metadata = compact_source_request(region, run, instructions, data)
             # The full source exists exactly once in the labelled cells. The
             # original semantic instructions and source metadata are retained.
             from json import loads
-            return instructions + INSTRUCTIONS + canonical(SCHEMA), canonical({"source_metadata": metadata, **loads(request.input)})
+            source_instructions, source_schema = (INSTRUCTIONS_V2, SCHEMA_V2) if request.protocol == 2 else (INSTRUCTIONS, SCHEMA)
+            return instructions + source_instructions + canonical(source_schema), canonical({"source_metadata": metadata, **loads(request.input)})
         if optimized:
             return instructions + COMPACT_OUTPUT_INSTRUCTIONS + canonical(EXTRACT_V5), canonical(data)
         return instructions + canonical(EXTRACT), canonical(data)
@@ -1257,7 +1259,7 @@ def ground_source(run, region, output):
         instructions, data = source_read_request(region, run)
         request, _ = compact_source_request(region, run, instructions, data)
         decoded = decode_response(request, output, current_extent=request.extent,
-                                  current_context_basis=request.context_basis)
+                                  current_context_basis=request.context_basis, current_protocol=request.protocol)
         result = grounded_region(region, canonical(decoded.output), exact_spans=decoded.spans)
         result["read_basis"] = run.report.get("read_basis")
         return result
@@ -1282,11 +1284,14 @@ def process_run(run_id, generation):
             return
         from .source_wave import configured_source_workers, process_source_wave
         from . import seeded_pipeline
-        phase = AuthoringRun.objects.filter(pk=run_id).values_list("report__seeded_mapping_pipeline__phase", flat=True).first()
-        if phase == "partitions" and process_source_wave(run_id, generation, max_workers=seeded_pipeline.WORKERS,
+        phase, seed_version, mapping_workers = AuthoringRun.objects.filter(pk=run_id).values_list(
+            "report__seeded_mapping_pipeline__phase", "report__seeded_mapping_pipeline__version",
+            "report__seeded_mapping_pipeline__workers").first() or (None, None, None)
+        if phase == "partitions" and process_source_wave(run_id, generation, max_workers=mapping_workers,
                 lock_current=lock_current, perform_region_inference=perform_region_inference,
                 ground_source=seeded_pipeline.ground_partition, independent_stages=frozenset({seeded_pipeline.PARTITION}),
-                output_limit=seeded_pipeline.output_cap, metric_key="seed_mapping_wave_metrics", retry_contract_failure=False):
+                output_limit=seeded_pipeline.output_cap, metric_key="seed_mapping_wave_metrics", retry_contract_failure=False,
+                capture_delivery=seed_version == 2):
             return
         if process_source_wave(run_id, generation, max_workers=configured_source_workers(run_id), lock_current=lock_current,
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
@@ -1307,9 +1312,11 @@ def process_run(run_id, generation):
         if region.stage == seeded_pipeline.PARTITION:
             if region.attempts or region.result is not None:
                 raise provider.ProviderError("seed_mapping_review_required")
+            grouped = seeded_pipeline.grouped_active(run)
+            delivery = {} if grouped else None
             output, usage = perform_region_inference(run, region, generation, token,
-                output_limit_tokens=seeded_pipeline.output_cap(run, region))
-            result = seeded_pipeline.ground_partition(run, region, output)
+                output_limit_tokens=seeded_pipeline.output_cap(run, region), **({"context_delivery": delivery} if grouped else {}))
+            result = seeded_pipeline.ground_partition(run, region, output, context_delivery=delivery)
             with transaction.atomic():
                 current = lock_current(run_id, generation)
                 stored = current.regions.select_for_update().get(pk=region.pk)
@@ -1792,6 +1799,8 @@ def process_run(run_id, generation):
                             report[key] = run.report[key]
                     if run.report.get("compact_source_responses"):
                         report["compact_source_responses"] = True
+                        if "compact_source_protocol" in run.report:
+                            report["compact_source_protocol"] = run.report["compact_source_protocol"]
                     if run.report.get("seeded_parallel_mapping"):
                         for key in ("seeded_parallel_mapping", "seeded_mapping_protocol", "seeded_mapping_pipeline", "seeded_inventory",
                                     "seed_mapping_wave_metrics", "seeded_review", "grouped_mapping_coverage"):

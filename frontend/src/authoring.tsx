@@ -106,6 +106,7 @@ type RecordReport = {
   optimization_profile?: 'packed-v1'
   source_worker_limit?: number
   compact_source_responses?: boolean
+  compact_source_protocol?: number
   seeded_parallel_mapping?: boolean
   seeded_mapping_protocol?: number
   seeded_review?: { remaining: number; dispositions: Array<{ hold_id: string; candidate_titles: string[]; resolved: boolean;
@@ -1192,6 +1193,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [approvePacked, setApprovePacked] = useState(false)
   const [experimentalOptimizations, setExperimentalOptimizations] = useState(false)
   const [compactSourceResponses, setCompactSourceResponses] = useState(false)
+  const [parallelWorkers, setParallelWorkers] = useState(2)
   const [seededParallelMapping, setSeededParallelMapping] = useState(false)
   const [tokenBudgetInput, setTokenBudgetInput] = useState('')
   const tokenBudget = positiveTokenLimit(tokenBudgetInput)
@@ -1661,6 +1663,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
     include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport,
     experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined,
+    parallel_workers: optimizationChoice && experimentalOptimizations ? parallelWorkers : undefined,
     compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined,
     seeded_parallel_mapping: optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null &&
       (!includeWorkspace || !detail?.records.length) ? seededParallelMapping : undefined }
@@ -1827,10 +1830,13 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               onChange={e => { setApprovePacked(e.target.checked); setAllow(false) }} />Approve experimental packed transport for this analysis.</label>}
             {optimizationChoice && <><label className="authoring-check"><input type="checkbox" checked={experimentalOptimizations}
               onChange={e => { setExperimentalOptimizations(e.target.checked); setAllow(false) }} />Use experimental interpretation optimizations for this analysis.</label>
-              <p className="muted">Includes up to two concurrent independent source reads, support-aware batching, compact support updates, scoped repairs, typed graph checks and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p>
+              <p className="muted">Includes concurrent independent source reads, support-aware batching, compact support updates, scoped repairs, typed graph checks and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p>
+              {experimentalOptimizations && <label className="field">Parallel provider requests<select value={parallelWorkers} onChange={e => {setParallelWorkers(Number(e.target.value));setAllow(false)}}>
+                <option value={2}>2 concurrent requests</option><option value={3}>3 concurrent requests (experimental)</option>
+              </select></label>}
               {experimentalOptimizations && <><label className="authoring-check"><input type="checkbox" checked={compactSourceResponses}
                 onChange={e => { setCompactSourceResponses(e.target.checked); setAllow(false) }} />Use experimental compact source responses.</label>
-                <p className="muted">Extraction and independent audit use exact source cell locators and a smaller response format. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
+                <p className="muted">Extraction and independent audit use a smaller response format with complete exact quotations. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
             {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && (!includeWorkspace || !detail?.records.length) &&
               <><label className="authoring-check"><input type="checkbox" checked={seededParallelMapping}
                 onChange={e => { setSeededParallelMapping(e.target.checked); setAllow(false) }} />Use experimental parallel mapping of grouped source readings.</label>
@@ -1869,7 +1875,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
               <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
-              {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations{run.report.source_worker_limit === 2 ? ' · up to two independent source reads at once' : ''}</p>}
+              {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations{run.report.source_worker_limit ? ` · up to ${run.report.source_worker_limit} independent provider requests at once` : ''}</p>}
               {run.report.compact_source_responses && <p className="muted">Pinned experimental compact source responses</p>}
               {run.report.seeded_parallel_mapping && <p className="muted">Pinned experimental independent mapping batches</p>}
               {run.budget && <RunBudgetPanel key={run.id} budget={run.budget} state={run.state} errorCode={run.error_code} busy={busy}

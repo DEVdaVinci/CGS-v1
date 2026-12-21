@@ -55,7 +55,7 @@ def select_readings(session, sources, model, method, context, basis, base):
     selected = {str(source.pk) for source in sources}
     preferred = base and base["run_id"]
     # Source-only extraction and audit are independent of project context.
-    compatible_bases = (basis,) if basis == compact_source_read_basis() else (basis, expanded_source_read_basis(), legacy_source_read_basis())
+    compatible_bases = (basis,) if basis in (compact_source_read_basis(), compact_source_read_basis(2)) else (basis, expanded_source_read_basis(), legacy_source_read_basis())
     rows = AuthoringRegion.objects.filter(
         run__session=session, run__model=model, run__method=method,
         run__report__read_basis__in=compatible_bases,

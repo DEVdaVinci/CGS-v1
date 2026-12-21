@@ -55,7 +55,9 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
                 "allow_provider": True, "preflight_token": preview.data["token"], "token_budget": 200000})
         self.assertEqual(response.status_code, 202, response.data)
         run = AuthoringRun.objects.get(pk=response.data["run_id"])
-        self.assertEqual(run.report["read_basis"], compact_source_read_basis())
+        self.assertEqual(run.report["compact_source_protocol"], 2)
+        self.assertEqual(run.report["read_basis"], compact_source_read_basis(2))
+        self.assertNotEqual(run.report["read_basis"], compact_source_read_basis())
         self.assertNotEqual(run.report["read_basis"], source_read_basis())
         stages = []
 
@@ -67,7 +69,7 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
             stage = "audit" if "Independently inventory" in instructions else "extract"
             stages.append(stage)
             extent = SourceExtent.from_source(body["source_id"], text, body["start"], body["end"])
-            request = prepare_request(extent, context_basis=body["context_basis"])
+            request = prepare_request(extent, context_basis=body["context_basis"], protocol=2)
             self.assertEqual(request.key, body["key"])
             self.assertEqual("".join(cell[1] for cell in body["cells"]), text)
             quote = "Bell rang."
@@ -88,7 +90,7 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
             self.assertEqual(len(anchors), 1)
             self.assertEqual((anchors[0]["start"], anchors[0]["end"], anchors[0]["quote"]),
                              (offset, offset + len("Bell rang."), "Bell rang."))
-            self.assertEqual(result["read_basis"], compact_source_read_basis())
+            self.assertEqual(result["read_basis"], compact_source_read_basis(2))
         self.assertEqual(run.budget.attempts.filter(state="settled").count(), 2)
 
     def test_pinned_profile_workers_override_serial_environment_and_commit_independent_sources(self):
@@ -115,6 +117,38 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
         self.assertEqual(run.report["source_wave_metrics"]["peak_active_inference_callbacks"], 2)
         self.assertEqual(run.budget.attempts.filter(state="settled").count(), 2)
         self.assertEqual(run.report["source_worker_limit"], 2)
+
+    def test_explicit_three_worker_profile_reserves_and_finishes_three_sources(self):
+        session, source = self.session(self.world_id)
+        ids = [source]
+        for name in ("Second", "Third"):
+            response = self.post(f"/sessions/{session}/sources", {"label": name, "kind": "transcript",
+                "text": "Ada visits Jo. A scene depicts the visit."})
+            self.assertEqual(response.status_code, 201)
+            ids.append(response.data["id"])
+        path = f"/sessions/{session}"
+        options = {"model": "test-model", "method": "selective", "source_ids": ids, "include_workspace": False,
+                   "include_wiki": False, "synthesis_transport": "packed", "experimental_optimizations": True,
+                   "parallel_workers": 3}
+        with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1", "CGS_AUTHORING_SOURCE_WORKERS": "1"}):
+            for invalid in (0, 4, True, "3"):
+                self.assertEqual(self.post(path + "/analysis-preflight", {**options, "parallel_workers": invalid}).status_code, 400)
+            preview = self.post(path + "/analysis-preflight", options)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            response = self.post(path + "/runs", {**options, "connection_id": str(self.connection.pk),
+                "allow_provider": True, "preflight_token": preview.data["token"], "token_budget": 250000})
+            self.assertEqual(response.status_code, 202, response.data)
+            run = AuthoringRun.objects.get(pk=response.data["run_id"])
+            self.assertEqual(run.report["source_worker_limit"], 3)
+            self.assertEqual(configured_source_workers(run.pk), 3)
+            barrier = Barrier(3, timeout=15)
+            def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+                barrier.wait()
+                return self.synthetic_model(token, name, instructions, data, heartbeat=heartbeat)
+            self.assertEqual(self.one_step(run, model).call_count, 3)
+        self.assertEqual(run.regions.filter(stage="extract", completed_at__isnull=False).count(), 3)
+        self.assertEqual(run.report["source_wave_metrics"]["peak_active_inference_callbacks"], 3)
+        self.assertEqual(run.budget.attempts.filter(state="settled").count(), 3)
 
     def test_two_sources_with_serial_budget_complete_without_unnecessary_pause(self):
         session, source = self.session(self.world_id)

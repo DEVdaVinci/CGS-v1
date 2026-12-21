@@ -426,6 +426,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         raise invalid("Seeded parallel mapping requires the explicit experimental optimization profile.")
     if "experimental_optimizations" in data and type(explicit_profile) is not bool:
         raise invalid("Choose whether to enable experimental optimizations.")
+    parallel_workers = data.get("parallel_workers", 2)
+    if type(parallel_workers) is not int or parallel_workers not in (2, 3) or ("parallel_workers" in data and explicit_profile is not True):
+        raise invalid("Choose two or three concurrent requests under the explicit experimental optimization profile.")
     if explicit_profile:
         if not experimental_optimizations_enabled():
             raise CgsError(409, "AUTHORING_OPTIMIZATIONS_DISABLED", "Experimental optimizations are currently disabled.")
@@ -458,7 +461,7 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
         if candidate:
             context["browsing_context"] = {**candidate, "meaning": "Selected record is context only, not a new fact or asserted date."}
-    read_basis = compact_source_read_basis() if compact_source else source_read_basis()
+    read_basis = compact_source_read_basis(2) if compact_source else source_read_basis()
     report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
               "context_followup_policy": 2}
     transport = data.get("synthesis_transport", "standard" if method == "direct_draft" else os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
@@ -471,9 +474,10 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     if explicit_profile:
         report["optimization_profile"] = "packed-v1"
         report["structural_reconciliation_precheck"] = True
-        report["source_worker_limit"] = 2
+        report["source_worker_limit"] = parallel_workers
         if compact_source:
             report["compact_source_responses"] = True
+            report["compact_source_protocol"] = 2
         if seeded_mapping:
             report["seeded_parallel_mapping"] = True
             report["seeded_mapping_protocol"] = 2

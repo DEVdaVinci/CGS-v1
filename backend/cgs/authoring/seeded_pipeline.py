@@ -51,7 +51,7 @@ def plan(run, region, readings, ranges):
     assembly_ordinal = floor + len(batches)
     run.report[PLAN_KEY] = {"version": version, "phase": "partitions", "inventory_digest": inventory_digest,
         "ranges": [list(pair) for pair in ranges], "floor": floor, "assembly_ordinal": assembly_ordinal,
-        "output_cap": OUTPUT_CAP, "global_output_cap": GLOBAL_OUTPUT_CAP, "workers": WORKERS}
+        "output_cap": OUTPUT_CAP, "global_output_cap": GLOBAL_OUTPUT_CAP, "workers": run.report.get("source_worker_limit", WORKERS)}
     if version == 2:
         run.report[PLAN_KEY]["batches"] = batches
     run.report["scope_history"] = [{"mode": "full", "reason": "seeded_independent_mapping", "selected": len(readings),
@@ -67,7 +67,8 @@ def plan(run, region, readings, ranges):
 def config(run):
     plan = run.report.get(PLAN_KEY)
     _require(isinstance(plan, dict) and plan.get("version") in (1, 2) and run.budget_id and
-             plan.get("output_cap") == OUTPUT_CAP and plan.get("global_output_cap") == GLOBAL_OUTPUT_CAP and plan.get("workers") == WORKERS,
+             plan.get("output_cap") == OUTPUT_CAP and plan.get("global_output_cap") == GLOBAL_OUTPUT_CAP and plan.get("workers") in (2, 3) and
+             plan.get("workers") == run.report.get("source_worker_limit", WORKERS),
              "seed_mapping_invalid_plan")
     return plan
 
@@ -128,10 +129,10 @@ def output_cap(run, region):
     return config(run)["output_cap"]
 
 
-def ground_partition(run, region, output):
+def ground_partition(run, region, output, *, context_delivery=None):
     if grouped_active(run):
         from .grouped_mapping import ground
-        return ground(run, region, output, grouped_details(run, region))
+        return ground(run, region, output, grouped_details(run, region), context_delivery=context_delivery)
     def unique_pairs(pairs):
         value = dict(pairs)
         _require(len(value) == len(pairs), "seed_mapping_duplicate_json_key")

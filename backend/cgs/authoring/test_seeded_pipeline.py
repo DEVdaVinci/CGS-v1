@@ -147,11 +147,16 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
                         "description": rows[0]["description"], "reading_ids": [row["key"] for row in rows],
                         "evidence_ids": [], "operation": "create", "target": "", "group": "", "requires": []}))
                 result = {"records": records, "feedback": [],
-                          "unresolved": [], "limitations": [], "context_requests": [], "open_readings": []}
+                          "unresolved": [], "limitations": [], "context_requests": [{
+                              "reading_ids": [context["readings"][0]["key"]],
+                              "origin_reading_ids": [context["readings"][0]["key"]], "workspace_ids": [],
+                              "reason": "Reconsider the already supplied reading."}], "open_readings": []}
             return json.dumps(pack_output(result)), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
 
         self.assertEqual(self.one_step(run, model).call_count, 2)
         self.assertEqual(run.state, "queued", run.error_code)
+        for region in run.regions.filter(stage=PARTITION):
+            self.assertEqual(set(region.result["context_delivery"]["origin_reading_ids"]), set(region.result["reading_ids"]))
         self.one_step(run, model).assert_not_called()
         self.assertEqual(run.report["grouped_mapping_coverage"], {"mapped": 4, "open": 0})
         self.one_step(run, model).assert_called_once()
@@ -160,6 +165,7 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         self.assertEqual(run.report["grouped_mapping_coverage"], {"mapped": 4, "open": 0})
         self.prior.refresh_from_db()
         self.assertEqual(self.prior.payload, prior_payload)
+        self.assertEqual(run.report["context_followup_metrics"]["context_followup_already_supplied"], 2)
 
     def test_grouped_mapping_rejects_omitted_reading_and_preserves_valid_sibling(self):
         run = self.admit()

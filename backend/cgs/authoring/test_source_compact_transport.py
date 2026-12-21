@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from hashlib import sha256
 from types import SimpleNamespace
 import unittest
 from uuid import uuid4
@@ -7,6 +8,7 @@ from uuid import uuid4
 from .compact_output import expand_reading
 from .contracts import ContractError, canonical, grounded_region
 from .source_compact_transport import (
+    INSTRUCTIONS, INSTRUCTIONS_V2, SCHEMA, SCHEMA_V2, VERSION, VERSION_V2,
     SourceExtent, decode_response, encode_response, prepare_request,
 )
 
@@ -49,9 +51,10 @@ class SourceCompactTransportTests(unittest.TestCase):
         self.output = {"readings": [self.reading, self.second], "coverage": "partial", "limits": ["One open issue."],
                        "unresolved": ["Cause remains open."]}
 
-    def decode(self, raw, request=None, extent=None, basis=None, ids=()):
+    def decode(self, raw, request=None, extent=None, basis=None, ids=(), protocol=1):
         return decode_response(request or self.request, raw, current_extent=extent or self.extent,
-                               current_context_basis=basis or self.request.context_basis, current_known_ids=ids)
+                               current_context_basis=basis or self.request.context_basis, current_known_ids=ids,
+                               current_protocol=protocol)
 
     def wire(self):
         return encode_response(self.request, self.output, self.spans)
@@ -173,3 +176,87 @@ class SourceCompactTransportTests(unittest.TestCase):
         spans["r1"] = ((1, self.span[1], "supports"),)
         with self.assertRaises(ContractError):
             encode_response(self.request, self.output, spans)
+
+    def test_v1_exact_pinned_schema_instructions_and_request_key_are_unchanged(self):
+        extent = SourceExtent.from_source("source", "before Alpha beta gamma after", 7, 23)
+        request = prepare_request(extent, context_basis="fixture-v1", known_ids=("external",))
+        self.assertEqual(request, prepare_request(extent, context_basis="fixture-v1", known_ids=("external",), protocol=1))
+        self.assertEqual(request.key, "aa5f23812a621a9b2c3f75823e3fab501ee6ae33d85f8b8dd9549673967adc72")
+        self.assertEqual(json.loads(request.input)["schema"], VERSION)
+        self.assertEqual(sha256(canonical(SCHEMA).encode()).hexdigest(),
+                         "c6f40e63d070334c2d86fe41fb948266636244b9b36d23d4caa7814291be422c")
+        self.assertEqual(sha256(INSTRUCTIONS.encode()).hexdigest(),
+                         "1a137e90797f87a542e5a18784a008c002f1c9f0f5e345f5360b53aa02d8ebb7")
+        self.assertNotEqual(INSTRUCTIONS_V2, INSTRUCTIONS)
+        self.assertNotEqual(SCHEMA_V2, SCHEMA)
+        self.assertNotIn("exactStartFragment", INSTRUCTIONS_V2)
+
+    def test_v2_roundtrip_full_literal_and_cross_cell_quote_preserves_nested_fields(self):
+        request = prepare_request(self.extent, context_basis=self.request.context_basis, protocol=2)
+        self.assertEqual(json.loads(request.input)["schema"], VERSION_V2)
+        self.assertNotEqual(request.key, self.request.key)
+        wire = encode_response(request, self.output, self.spans)
+        result = self.decode(wire, request=request, protocol=2)
+        self.assertEqual(result.output, self.output)
+        self.assertEqual(result.spans, self.spans)
+        for row in json.loads(wire)["readings"]:
+            for _, locator in row[5]:
+                self.assertTrue(type(locator) is str or len(locator) == 2)
+        self.assertEqual(result.ordinary_grounding_input(self.extent), canonical(self.output))
+
+        text = "The " + "word " * 14 + "The important complete phrase."
+        extent = SourceExtent.from_source("cross", text, 0, len(text))
+        start = text.rindex("The ")
+        quote = text[start:]
+        self.assertEqual(extent.resolve([0, quote], protocol=2), (start, len(text)))
+        self.assertEqual(extent.resolve(quote, protocol=2), (start, len(text)))
+        with self.assertRaises(ContractError):
+            extent.resolve([0, "The "], protocol=2)
+        with self.assertRaises(ContractError):
+            extent.resolve([0, "The ", 1, "phrase."], protocol=2)
+
+    def test_v2_repeated_between_cells_is_selected_exactly_but_repeated_in_cell_holds(self):
+        text = "echo " + "one " * 16 + "echo tail"
+        extent = SourceExtent.from_source("repeat", text, 0, len(text))
+        start = text.rindex("echo")
+        req = prepare_request(extent, context_basis="repeat", protocol=2)
+        row = expand_reading({"key": "x", "kind": "event", "title": "Echo", "description": "One echo.",
+                              "commitment": "tentative", "evidence": [{"quote": "echo", "relation": "supports"}]})
+        output = {"readings": [row], "coverage": "checked", "unresolved": [], "limits": []}
+        spans = {"x": ((start, start + 4, "supports"),)}
+        wire = encode_response(req, output, spans)
+        decoded = self.decode(wire, req, extent, "repeat", protocol=2)
+        self.assertEqual(decoded.spans, spans)
+        source = SimpleNamespace(id="repeat", text=text)
+        region = SimpleNamespace(source=source, run_id=uuid4(), ordinal=0, start=0, end=len(text))
+        persisted = grounded_region(region, canonical(decoded.output), exact_spans=decoded.spans)
+        self.assertEqual([(e["start"], e["end"]) for e in persisted["readings"][0]["evidence"]], [(start, start + 4)])
+        value = json.loads(wire)
+        value["readings"][0][5][0][1] = "echo"
+        with self.assertRaises(ContractError):
+            self.decode(canonical(value), req, extent, "repeat", protocol=2)
+        value["readings"][0][5][0][1] = [0, "one"]
+        with self.assertRaises(ContractError):
+            self.decode(canonical(value), req, extent, "repeat", protocol=2)
+        duplicate = SourceExtent.from_source("same", "aaaa", 0, 4)
+        with self.assertRaises(ContractError):
+            duplicate.encode(0, 2, protocol=2)
+
+    def test_v2_rejects_boundary_wire_and_cross_protocol_or_stale_basis(self):
+        request = prepare_request(self.extent, context_basis=self.request.context_basis, protocol=2)
+        wire = encode_response(request, self.output, self.spans)
+        for version in (True, 0, 3):
+            with self.assertRaises(ContractError):
+                prepare_request(self.extent, context_basis=self.request.context_basis, protocol=version)
+        with self.assertRaises(ContractError):
+            self.decode(wire, request=request)
+        with self.assertRaises(ContractError):
+            self.decode(wire, request=request, basis="new-context", protocol=2)
+        with self.assertRaises(ContractError):
+            self.decode(self.wire(), request=request, protocol=2)
+        mutated = json.loads(wire)
+        mutated["readings"][0][5][0][1] = [0, "The device", 0, "operator waited."]
+        with self.assertRaises(ContractError):
+            self.decode(canonical(mutated), request=request, protocol=2)
+        mutated["key"] = self.request.key
+        self.assertEqual(self.decode(canonical(mutated)).spans["r1"], (self.span,))
