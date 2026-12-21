@@ -30,9 +30,9 @@ def recovered_receipt(owner, request_key):
         references["session_id"] = result.get("id")
     elif receipt.operation == "add_source":
         references["source_id"] = result.get("id")
-    elif receipt.operation in ("start_run", "checkpoint_recovery", "create_repair_proposal"):
+    elif receipt.operation in ("start_run", "checkpoint_recovery", "checkpoint_review", "create_repair_proposal"):
         references["run_id"] = result.get("run_id")
-        if receipt.operation in ("checkpoint_recovery", "create_repair_proposal"):
+        if receipt.operation in ("checkpoint_recovery", "checkpoint_review", "create_repair_proposal"):
             references["session_id"] = result.get("session_id")
         if receipt.operation == "create_repair_proposal":
             references["proposal_id"] = result.get("proposal_id")

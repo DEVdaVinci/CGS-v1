@@ -53,6 +53,7 @@ type Run = {
   id: string; state: string; model: string; method: string; error_code: string; report: RecordReport
   created_at: string; source_ids: string[]
   direct_resume_available?: boolean
+  checkpoint_review_available?: { ordinal: number; digest: string } | null
   regions: { ordinal: number; source_id: string | null; stage: string; start: number; end: number; completed_at: string | null }[]
   proposals?: Proposal[]; usage: RunUsage; budget?: RunBudget | null; refresh_token?: string
 }
@@ -126,6 +127,7 @@ type RecordReport = {
   unresolved?: string[]; limitations?: string[]; unmapped_readings?: string[]
   coverage_status?: string
   mapping_coverage_status?: string
+  provisional_checkpoint_review?: { source_run_id: string; ordinal: number; digest: string }
   context_request_recovery_metrics?: { context_requests_recovered?: number; context_requests_unroutable?: number;
     context_request_invalid_reading_handles?: number; context_request_invalid_workspace_handles?: number }
   context_followup_rounds?: number
@@ -1627,7 +1629,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
           setError('The recovered source reference is unavailable.'); return
         }
         params.set('source', receipt.references.source_id)
-      } else if (receipt.operation === 'start_run' || receipt.operation === 'create_repair_proposal') {
+      } else if (['start_run', 'checkpoint_review', 'create_repair_proposal'].includes(receipt.operation)) {
         if (!receipt.references.run_id || !validAuthoringId.test(receipt.references.run_id)) {
           setError('The recovered analysis reference is unavailable.'); return
         }
@@ -1917,8 +1919,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               if (id) url.searchParams.set('run', id); else url.searchParams.delete('run')
               window.history.replaceState(null, '', url)
             }}><option value="">Choose analysis</option>
-              {detail.runs.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.model} · {r.method} · {r.id === run?.id ? run.state : r.state} · {r.source_ids.map(id => detail.sources.find(source => source.id === id)?.label || 'source').join(', ')}</option>)}</select></label>
-            {run && <><div className="authoring-heading"><strong role="status">{run.state} · {run.regions.filter(r => r.completed_at).length}/{run.regions.length} regions</strong>
+              {detail.runs.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.model} · {r.method} · {r.report.provisional_checkpoint_review ? 'partial review' : r.id === run?.id ? run.state : r.state} · {r.source_ids.map(id => detail.sources.find(source => source.id === id)?.label || 'source').join(', ')}</option>)}</select></label>
+            {run && <><div className="authoring-heading"><strong role="status">{run.report.provisional_checkpoint_review ? 'partial review' : run.state} · {run.regions.filter(r => r.completed_at).length}/{run.regions.length} regions</strong>
               <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
               <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
@@ -1943,6 +1945,17 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <details><summary>Mapping scope history</summary><MappingHistory history={run.report.scope_history} /></details>}
               {run.state !== 'complete' && <ContextFollowupDetails report={run.report} runId={run.id} names={names} />}
               {run.state === 'paused' && run.error_code === 'paused_by_author' && <p className="notice" role="status">Analysis paused. Completed work is retained and can be resumed.</p>}
+              {run.checkpoint_review_available && <div className="notice">
+                <p>Open a separate partial review of the latest reconciled checkpoint without using the model. Outstanding work remains unresolved. Saving from either analysis may require the other to be refreshed.</p>
+                <button className="button secondary" disabled={busy} onClick={() => void act(async () => {
+                  const checkpoint = run.checkpoint_review_available!
+                  const result = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs/' + runId, account,
+                    { operation: 'review_checkpoint', ordinal: checkpoint.ordinal, expected_checkpoint_digest: checkpoint.digest }, crypto.randomUUID())
+                  setRunId(result.run_id)
+                  const url = new URL(window.location.href); url.searchParams.set('run', result.run_id)
+                  window.history.replaceState(null, '', url); await reloadSession(sessionId)
+                })}>Review completed checkpoint without inference</button>
+              </div>}
               {run.report.broader_mapping_hold && <BroaderMappingReview hold={run.report.broader_mapping_hold} state={run.state} />}
               {run.error_code && !['paused_by_author', 'broader_mapping_review_required', 'token_budget_review_required'].includes(run.error_code) && <p className="error-message">{run.error_code.replaceAll('_', ' ')}. <a href={usageUrl} target="_blank" rel="noreferrer">Manage usage</a></p>}
               {run.state === 'running' && run.report.pause_requested && <p className="muted" role="status">Pause requested. Current analysis work can finish before the analysis pauses.</p>}
@@ -1960,6 +1973,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {(run.report.direct_inventory || run.report.direct_draft_pipeline && ['paused', 'cancelled', 'failed', 'superseded'].includes(run.state)) && <DirectReviewPanel key={run.id} session={sessionId} run={run.id}
                 inventory={run.report.direct_inventory} focusProposal={focusRepairProposal} report={report} />}
               {run.state === 'complete' && <>
+                {run.report.provisional_checkpoint_review && <p className="notice" role="status">Partial checkpoint review. The original analysis remains paused or separately controlled. Review the unresolved evidence before accepting material. This copy is not a completed interpretation or an automatic reuse basis.</p>}
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
                 {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions remain unresolved or proposed revisions were held for review. Inspect the recorded limitations and evidence before approving affected material.</p>}
                 {run.report.structural_review && <p className="error-message" role="alert">Typed graph verification identified {run.report.structural_review.findings.length} relationship {run.report.structural_review.findings.length === 1 ? 'issue' : 'issues'}{run.report.structural_review.issue ? ' and an incomplete validation result' : ''}. Review the structural repair details before saving affected records.</p>}

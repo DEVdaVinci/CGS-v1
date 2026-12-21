@@ -17,7 +17,7 @@ def mapping_experiments_match(run, report):
 
 def completed_candidates(session, selected, *, compare_context):
     # Keep reports, evidence and proposal payloads out of this query.
-    rows = session.runs.filter(state="complete").annotate(
+    rows = session.runs.filter(state="complete").exclude(report__has_key="provisional_checkpoint_review").annotate(
         transport=F("report__synthesis_transport"), basis=F("report__read_basis"),
         contract=F("report__synthesis_contract"), direct_strategy=F("report__direct_draft_pipeline__version"),
         **{"pinned_" + field: F("report__" + field) for field in MAPPING_EXPERIMENTS},
@@ -62,7 +62,8 @@ def select_readings(session, sources, model, method, context, basis, base):
         run__report__read_basis__in=compatible_bases,
         source_id__in=[source.pk for source in sources], stage__in=["extract", "audit", "recheck"],
         completed_at__isnull=False, result__coverage__in=("checked", "partial"),
-    ).exclude(run__report__has_key="direct_draft_pipeline").order_by("-completed_at", "id").values(
+    ).exclude(run__report__has_key="direct_draft_pipeline").exclude(
+        run__report__has_key="provisional_checkpoint_review").order_by("-completed_at", "id").values(
         "id", "run_id", "source_id", "start", "end", "stage", "ordinal")
     rows = list(rows)
     # Reread challenges can rely on other sources and previously selected context.

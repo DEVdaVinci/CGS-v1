@@ -118,6 +118,9 @@ def run_public(run, include_proposals=False):
         from .direct_pipeline import can_resume
         result["direct_resume_available"] = can_resume(run)
     if include_proposals:
+        if run.state == "paused":
+            from .checkpoint_review import checkpoint_review_info
+            result["checkpoint_review_available"] = checkpoint_review_info(run)
         from .semantic_review import proposal_order_questions
         proposals = list(run.proposals.order_by("created_at", "id").prefetch_related("decisions"))
         individual_review = {finding["owner"] for finding in proposal_order_questions(proposals, set(run.source_ids))}

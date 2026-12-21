@@ -116,6 +116,90 @@ class CheckpointRecoveryTests(TestCase):
         return (AuthoringRun.objects.filter(pk=self.original.pk).values().get(),
                 list(self.original.regions.order_by("ordinal").values()))
 
+    def test_paused_reconciled_review_is_separate_recoverable_and_saveable(self):
+        from .analysis_preflight import completed_candidates, select_readings
+        path = f"/sessions/{self.session_id}/runs/{self.original.pk}"
+        before = self.original_snapshot()
+        original_records = AuthoringRecord.objects.count()
+        info = self.client.get("/api/v1/authoring" + path).data["checkpoint_review_available"]
+        self.assertEqual(info, {"ordinal": self.ordinal, "digest": self.checkpoint_hash})
+        data = {"operation": "review_checkpoint", "ordinal": info["ordinal"],
+                "expected_checkpoint_digest": info["digest"]}
+        self.connection.enabled = False
+        self.connection.save(update_fields=["enabled"])
+        key = uuid4()
+        result = self.post(path, data, key)
+        self.assertEqual(result.status_code, 201, result.data)
+        receipt = self.client.get(f"/api/v1/authoring/receipts/{key}")
+        self.assertEqual(receipt.data["references"], result.data)
+        self.assertEqual(self.post(path, data, key).data, result.data)
+        self.assertEqual(self.post(path, data).data, result.data)
+        copied = AuthoringRun.objects.get(pk=result.data["run_id"])
+        self.assertEqual(copied.state, "complete")
+        self.assertEqual(copied.report["coverage_status"], "reported_checked")
+        self.assertEqual(copied.report["mapping_coverage_status"], "requires_review")
+        self.assertEqual(len(copied.report["unmapped_readings"]), 1)
+        self.assertEqual(copied.proposals.count(), 6)
+        self.assertTrue(all(row["decision"] == "pending" for row in copied.proposals.values("decision")))
+        self.assertIsNone(copied.budget_id)
+        self.assertEqual(list(copied.regions.values_list("usage", flat=True)), [{}, {}, {}])
+        self.assertEqual(completed_candidates(copied.session, set(copied.source_ids), compare_context=True), [])
+        reusable, _ = select_readings(copied.session, list(copied.session.sources.all()), copied.model,
+            copied.method, copied.context, copied.report["read_basis"], None)
+        self.assertTrue(reusable)
+        self.assertFalse(set(copied.regions.values_list("id", flat=True)) & {identifier for ids in reusable.values() for identifier in ids})
+        self.assertEqual(self.original_snapshot(), before)
+        self.assertEqual(AuthoringRecord.objects.count(), original_records)
+        copy_path = f"/sessions/{self.session_id}/runs/{copied.pk}"
+        reopened = self.client.get("/api/v1/authoring" + copy_path)
+        self.assertEqual(len(reopened.data["proposals"]), 6)
+        selected = copied.proposals.filter(payload__title="Visit 0").get()
+        exact_evidence = selected.evidence
+        self.assertEqual(self.post(copy_path + "/proposals/" + str(selected.pk),
+            {"decision": "accept", "expected_revision": 0}).status_code, 200)
+        saved = self.post(copy_path + "/save", {"selection": [{"id": str(selected.pk), "revision": 1}]})
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(AuthoringRecord.objects.get(pk=selected.record_id).evidence, exact_evidence)
+        self.assertEqual(AuthoringRecord.objects.filter(pk=self.saved_id).values().get(), self.saved_snapshot)
+        self.assertEqual(self.original_snapshot(), before)
+
+    def test_paused_review_rejects_stale_checkpoint_and_completed_later_work(self):
+        path = f"/sessions/{self.session_id}/runs/{self.original.pk}"
+        data = {"operation": "review_checkpoint", "ordinal": self.ordinal,
+                "expected_checkpoint_digest": "0" * 64}
+        self.assertEqual(self.post(path, data).status_code, 409)
+        self.original.regions.filter(ordinal=9).update(completed_at=timezone.now(), result={"reading_count": 6})
+        self.assertIsNone(self.client.get("/api/v1/authoring" + path).data["checkpoint_review_available"])
+        self.assertEqual(self.post(path, {**data, "expected_checkpoint_digest": self.checkpoint_hash}).status_code, 409)
+        self.assertEqual(self.original.session.runs.count(), 1)
+
+    def test_paused_review_rejects_revoked_authority_and_invalid_evidence(self):
+        from .analysis import run_readings
+        from .incremental import reading_basis
+        path = f"/sessions/{self.session_id}/runs/{self.original.pk}"
+        final = self.original.regions.get(ordinal=self.ordinal)
+        final.result["candidate_checkpoint"]["reading_basis"] = reading_basis(run_readings(self.original))
+        final.save(update_fields=["result"])
+        data = {"operation": "review_checkpoint", "ordinal": self.ordinal,
+                "expected_checkpoint_digest": checkpoint_digest(final.result["candidate_checkpoint"])}
+        self.client.force_authenticate(self.other)
+        self.assertIn(self.post(path, data).status_code, (403, 404))
+        self.client.force_authenticate(self.owner)
+        old = deepcopy(self.extract.result)
+        self.extract.result["readings"][0]["evidence"][0]["quote"] = "Unsupported quotation"
+        self.extract.save(update_fields=["result"])
+        self.assertEqual(self.post(path, data).status_code, 409)
+        self.extract.result = deepcopy(old)
+        self.extract.result["readings"][0]["description"] = "Altered supported meaning"
+        self.extract.save(update_fields=["result"])
+        self.assertEqual(self.post(path, data).status_code, 409)
+        self.extract.result = old
+        self.extract.save(update_fields=["result"])
+        grant = WorldAccess.objects.get(world_id=self.world_id, account=self.owner)
+        WorldAccess.objects.filter(pk=grant.pk).update(enabled=False)
+        self.assertIn(self.post(path, data).status_code, (403, 404, 409))
+        self.assertEqual(self.original.session.runs.count(), 1)
+
     def packed_fixture(self):
         from .analysis import run_readings
         from .incremental import reading_basis

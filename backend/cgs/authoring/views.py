@@ -189,8 +189,15 @@ class RunView(CgsView):
         return response
 
     def post(self, request, session_id, run_id):
-        data = require_object(request.data, {"operation", "expected_limit_tokens", "limit_tokens", "expected_review_token"})
+        data = require_object(request.data, {"operation", "expected_limit_tokens", "limit_tokens", "expected_review_token",
+                                             "ordinal", "expected_checkpoint_digest"})
         operation = data.get("operation")
+        if operation == "review_checkpoint":
+            from .checkpoint_review import open_checkpoint_review
+            if set(data) != {"operation", "ordinal", "expected_checkpoint_digest"}:
+                raise invalid()
+            return Response(open_checkpoint_review(request.user, session_id, run_id, key(request),
+                data["ordinal"], data["expected_checkpoint_digest"]), status=201)
         capability = {"read_source", "delegate_draft"} if operation in ("expand_budget", "acknowledge_budget") else {"read_source"}
         with transaction.atomic():
             session = session_for(request.user, session_id, capability=capability, lock=True)
