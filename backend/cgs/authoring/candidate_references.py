@@ -105,6 +105,10 @@ class CandidateReferences:
         if "direct_review" in context:
             for issue in context["direct_review"]["issues"]:
                 issue["candidate_ids"] = [_remap(key, mapping) for key in issue["candidate_ids"]]
+        if "structural_review" in context:
+            for finding in context["structural_review"]["findings"]:
+                finding["owner_key"] = _remap(finding["owner_key"], mapping)
+                finding["target_key"] = _remap(finding["target_key"], mapping)
         scope = context.get("incremental_scope", {})
         if "affected_targets" in scope:
             scope["affected_targets"] = [_remap(key, mapping) for key in scope["affected_targets"]]

@@ -173,7 +173,8 @@ class TransportWorkflowTests(TestCase):
             optimized, requests = self.run_with_transport(session, source, "packed", support_tuples=True, profile=True)
         self.assertEqual(optimized.state, "complete", optimized.error_code)
         self.assertEqual(optimized.report["optimization_profile"], "packed-v1")
-        for flag in ("endpoint_narrow_context", "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples"):
+        for flag in ("endpoint_narrow_context", "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples",
+                     "structural_reconciliation_precheck"):
             self.assertTrue(optimized.report[flag])
         self.assertEqual(optimized.report["scoped_resynthesis_contract"], 2)
         self.assertTrue(any(request.get("support_tuple_count") for request in requests))

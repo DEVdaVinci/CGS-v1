@@ -1,5 +1,8 @@
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 from .context_followup import capture_mapping_delivery, route_context_followup
 
@@ -14,6 +17,24 @@ def delivery(origins, readings, workspace=()):
 
 
 class ContextFollowupTests(TestCase):
+    def test_structural_repair_has_separate_history_and_no_repeated_pass(self):
+        from .analysis import bounded_context_schedule
+        request_row = request(["r1", "r2"], ["r1"], reason="Repair incompatible order domains.")
+        run = SimpleNamespace(pk=uuid4(), report={}, regions=MagicMock())
+        run.regions.filter.return_value.order_by.return_value = [SimpleNamespace(result={
+            "context_delivery": delivery(["r1"], ["r1", "r2"])})]
+        region = SimpleNamespace(ordinal=5)
+        with patch("cgs.authoring.analysis.unchanged_context_proof", return_value=([], [])):
+            self.assertEqual(bounded_context_schedule(run, region, [request_row], "",
+                structural_materialization_requests=[request_row]), (False, True))
+            self.assertEqual(run.report["structural_repair_requests"], [request_row])
+            self.assertNotIn("endpoint_repair_requests", run.report)
+            repeated = {**request_row, "reason": "Review the same invalid ordering relation."}
+            self.assertEqual(bounded_context_schedule(run, region, [repeated], "",
+                structural_materialization_requests=[repeated]), (False, False))
+        self.assertEqual(run.report["context_followup_trace"][-1]["held"][0]["status"], "repeated_request")
+        self.assertEqual(run.report["context_followup_rounds"], 1)
+
     def test_server_materialization_repair_gets_one_pass_despite_co_delivery(self):
         question = request(["r1"], ["r1"], reason="Repair the grounded missing object link.")
         supplied = [delivery(["r1"], ["r1"])]

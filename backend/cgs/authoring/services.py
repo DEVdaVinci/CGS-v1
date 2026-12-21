@@ -461,6 +461,7 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         report["synthesis_transport"] = transport
     if explicit_profile:
         report["optimization_profile"] = "packed-v1"
+        report["structural_reconciliation_precheck"] = True
 
     def enabled_flag(name):
         # Explicit browser choices take precedence over legacy deployment flags.

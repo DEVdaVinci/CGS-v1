@@ -104,6 +104,7 @@ type BroaderMappingHold = {
 type RecordReport = {
   synthesis_transport?: 'standard' | 'schema' | 'packed'
   optimization_profile?: 'packed-v1'
+  structural_review?: { findings: unknown[]; issue: { code: string } | null }
   direct_inventory?: DirectInventorySummary
   direct_stage_progress?: { [stage: string]: number }
   direct_draft_pipeline?: { version: number; phase: string; admission: string }
@@ -1815,7 +1816,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               onChange={e => { setApprovePacked(e.target.checked); setAllow(false) }} />Approve experimental packed transport for this analysis.</label>}
             {optimizationChoice && <><label className="authoring-check"><input type="checkbox" checked={experimentalOptimizations}
               onChange={e => { setExperimentalOptimizations(e.target.checked); setAllow(false) }} />Use experimental interpretation optimizations for this analysis.</label>
-              <p className="muted">Includes support-aware batching, compact support updates, scoped repairs and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p></>}
+              <p className="muted">Includes support-aware batching, compact support updates, scoped repairs, typed graph checks and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
             <label className="field">Token budget ({directDraft || optimizationChoice && experimentalOptimizations ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
@@ -1887,6 +1888,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {run.state === 'complete' && <>
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
                 {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions remain unresolved or proposed revisions were held for review. Inspect the recorded limitations and evidence before approving affected material.</p>}
+                {run.report.structural_review && <p className="error-message" role="alert">Typed graph verification identified {run.report.structural_review.findings.length} relationship {run.report.structural_review.findings.length === 1 ? 'issue' : 'issues'}{run.report.structural_review.issue ? ' and an incomplete validation result' : ''}. Review the structural repair details before saving affected records.</p>}
                 {['reported_checked', 'checked'].includes(run.report.coverage_status || '') &&
                   Boolean(run.report.unresolved?.length || run.report.limitations?.length || run.report.unmapped_readings?.length ||
                     run.report.remaining_context_requests?.length ||

@@ -394,7 +394,8 @@ def unchanged_context_proof(run, requests):
     return questions, deliveries
 
 
-def bounded_context_schedule(run, region, requests, resynthesis_reason, *, materialization_requests=()):
+def bounded_context_schedule(run, region, requests, resynthesis_reason, *, materialization_requests=(),
+                             structural_materialization_requests=()):
     """Keep exact local questions local unless global reconsideration is substantiated."""
     previous = run.report.get("routed_context_requests", [])
     deliveries = [part.result["context_delivery"] for part in run.regions.filter(
@@ -404,15 +405,21 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason, *, mater
     global_exhausted = run.report.get("context_global_exhausted", False)
     questions, earlier = unchanged_context_proof(run, requests)
     previous_repairs = run.report.get("endpoint_repair_requests", [])
+    previous_structural = run.report.get("structural_repair_requests", [])
     if questions and materialization_requests:
         previous_repairs = list({canonical(item): item for item in [*previous_repairs,
             *(item for item in (candidate_base(run) or {}).get("endpoint_repair_requests", []) if item in questions)]}.values())
         if previous_repairs:
             run.report["endpoint_repair_requests"] = previous_repairs
+    if questions and structural_materialization_requests:
+        previous_structural = list({canonical(item): item for item in [*previous_structural,
+            *(item for item in (candidate_base(run) or {}).get("structural_repair_requests", []) if item in questions)]}.values())
+        if previous_structural:
+            run.report["structural_repair_requests"] = previous_structural
     routing = route_context_followup(requests, previous_routed_requests=previous, successful_deliveries=deliveries,
         inherited_questions=questions, inherited_deliveries=earlier,
-        materialization_requests=materialization_requests,
-        previous_materialization_requests=previous_repairs,
+        materialization_requests=[*materialization_requests, *structural_materialization_requests],
+        previous_materialization_requests=[*previous_repairs, *previous_structural],
         targeted_pass_count=rounds, global_exhausted=global_exhausted)
     broader = bool(resynthesis_reason and run.report.get("incremental_active") and not global_exhausted)
     followup = bool(routing.eligible_requests and not broader)
@@ -432,6 +439,10 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason, *, mater
         if repairs:
             run.report["endpoint_repair_requests"] = list({canonical(item): item for item in
                 [*run.report.get("endpoint_repair_requests", []), *repairs]}.values())
+        structural_repairs = [item for item in scheduled if item in structural_materialization_requests]
+        if structural_repairs:
+            run.report["structural_repair_requests"] = list({canonical(item): item for item in
+                [*run.report.get("structural_repair_requests", []), *structural_repairs]}.values())
     if followup:
         run.report["broaden_context"] = True
         run.report["context_followup_rounds"] = rounds + 1
@@ -770,6 +781,21 @@ def region_request(region, run, *, context_delivery=None):
             common["incremental_scope"] = {"active": run.report.get("incremental_active", False),
                                            "context_only": run.report.get("context_only_mapping", False),
                                            "affected_targets": run.report.get("affected_targets", [])}
+            if run.report.get("structural_reconciliation_precheck"):
+                from .structural_reconciliation import structural_review_requests
+                _, findings, issue = structural_review_requests(run, index, original_readings)
+                if findings or issue:
+                    common["structural_review"] = {"issue": issue, "findings": [
+                        {**{field: finding[field] for field in ("owner_key", "target_key", "relation", "role",
+                            "qualifier", "contract_errors", "eligible")},
+                         "reading_ids": [reading_keys[key] for key in finding["reading_ids"]],
+                         "origin_reading_ids": [reading_keys[key] for key in finding["origin_reading_ids"]],
+                         "workspace_ids": finding["workspace_ids"]} for finding in findings]}
+                    relationship_guidance += ("The structural review lists deterministically identified invalid typed "
+                        "relationships in the provisional graph. Preserve each linked meaning and exact support. "
+                        "Request a precise targeted revision when structural repair is necessary; do not remove a "
+                        "relationship or invent an endpoint to satisfy a rule. An incomplete authorized graph "
+                        "requires explicit uncertainty rather than an assumed structural correction. ")
             relationship_guidance += ("Inspect the entire global reading index and proposal identities/links. "
                 "Several candidates may name the exact same saved update target. Use identity_merges for genuinely compatible "
                 "append-only supported additions to that one saved identity, with a reason explaining compatibility. "
@@ -1215,6 +1241,9 @@ def process_run(run_id, generation):
         resynthesis_routing = None
         endpoint_findings = []
         endpoint_requests = []
+        structural_findings = []
+        structural_requests = []
+        structural_issue = None
         current_feedback = []
         context_requests = []
         context_recovery = None
@@ -1390,6 +1419,19 @@ def process_run(run_id, generation):
                             finding["eligible"] = False
                     if endpoint_findings:
                         result["limitations"].append("Some relationship proposals have an incomplete linked endpoint. Review exact grounding and preserve unresolved identities.")
+                if run.report.get("structural_reconciliation_precheck"):
+                    from .structural_reconciliation import structural_review_requests
+                    structural_requests, structural_findings, structural_issue = structural_review_requests(
+                        run, result["records"], readings, other_requests=context_requests)
+                    if bounded_context and not bounded_recovery:
+                        context_requests = list({canonical(item): item for item in
+                            [*context_requests, *structural_requests]}.values())
+                    else:
+                        structural_requests = []
+                        for finding in structural_findings:
+                            finding["eligible"] = False
+                    if structural_findings or structural_issue:
+                        result["limitations"].append("Typed graph validation identified unresolved structural review issues. Preserve original evidence and review the affected links before saving.")
                 confirmations = validate_confirmations(confirmations, reading_map, run.context["records"])
                 if scoped_reconciliation:
                     inherited = {canonical(item) for item in (base or {}).get("confirmations", [])}
@@ -1413,6 +1455,9 @@ def process_run(run_id, generation):
             if endpoint_findings:
                 result["endpoint_review_findings"] = endpoint_findings
                 checkpoint["endpoint_review_findings"] = endpoint_findings
+            if structural_findings or structural_issue:
+                result["structural_review"] = {"findings": structural_findings, "issue": structural_issue}
+                checkpoint["structural_review"] = result["structural_review"]
             if direct_merge_held:
                 result["direct_merge_held"] = direct_merge_held
         if context_recovery and context_recovery.diagnostics:
@@ -1449,7 +1494,8 @@ def process_run(run_id, generation):
             if final and optimized:
                 if bounded_context:
                     broader, context_followup = bounded_context_schedule(run, region, context_requests, resynthesis_reason,
-                        materialization_requests=endpoint_requests if not bounded_recovery else ())
+                        materialization_requests=endpoint_requests if not bounded_recovery else (),
+                        structural_materialization_requests=structural_requests if not bounded_recovery else ())
                 else:
                     broader = bool(run.report.get("incremental_active") and (
                         resynthesis_reason or (run.report.get("broaden_context") and context_requests)))
@@ -1554,6 +1600,14 @@ def process_run(run_id, generation):
                     report["support_augmentation_tuples"] = True
                 if run.report.get("optimization_profile"):
                     report["optimization_profile"] = run.report["optimization_profile"]
+                if run.report.get("structural_reconciliation_precheck"):
+                    report["structural_reconciliation_precheck"] = True
+                    if structural_findings or structural_issue:
+                        report["structural_review"] = {"findings": structural_findings, "issue": structural_issue}
+                        report["mapping_coverage_status"] = "requires_review"
+                    if run.report.get("structural_repair_requests"):
+                        report["structural_repair_requests"] = run.report["structural_repair_requests"]
+                        checkpoint["structural_repair_requests"] = run.report["structural_repair_requests"]
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
                 if run.report.get("scoped_resynthesis_contract") in (1, 2):
                     report["scoped_resynthesis_contract"] = run.report["scoped_resynthesis_contract"]

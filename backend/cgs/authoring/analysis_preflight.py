@@ -6,7 +6,8 @@ from .models import AuthoringDecision, AuthoringRegion, AuthoringRun
 
 
 MAPPING_EXPERIMENTS = ("optimization_profile", "scoped_resynthesis_contract", "endpoint_narrow_context",
-                       "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples")
+                       "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples",
+                       "structural_reconciliation_precheck")
 
 
 def mapping_experiments_match(run, report):

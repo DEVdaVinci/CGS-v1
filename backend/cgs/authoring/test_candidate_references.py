@@ -87,6 +87,15 @@ class CandidateReferenceTests(unittest.TestCase):
         self.assertEqual(aliases.encode_context(original_reconcile), encoded_reconcile)
         self.assertEqual(aliases.decode_context(encoded_reconcile), original_reconcile)
 
+        original_reconcile["structural_review"] = {"issue": None, "findings": [
+            {"owner_key": keys[0], "target_key": keys[1], "relation": "before", "role": "P1 is literal",
+             "reading_ids": ["R1", "R2"]}, {"owner_key": keys[1], "target_key": SAVED}]}
+        encoded_reconcile["structural_review"] = {"issue": None, "findings": [
+            {**original_reconcile["structural_review"]["findings"][0], "owner_key": "P1", "target_key": "P2"},
+            {"owner_key": "P2", "target_key": SAVED}]}
+        self.assertEqual(aliases.encode_context(original_reconcile), encoded_reconcile)
+        self.assertEqual(aliases.decode_context(encoded_reconcile), original_reconcile)
+
     def test_packed_partition_expanded_response_retains_new_keys_and_exact_earlier_references(self):
         prior = prior_parts()
         folded = fold_partition_records(prior)
