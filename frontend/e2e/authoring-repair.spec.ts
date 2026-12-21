@@ -14,6 +14,131 @@ function syntheticFixture(code: string) {
   })
 }
 
+test('creates a pending supporting proposal from a structurally valid donor with selected exact evidence', async ({ page }) => {
+  test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for the disposable supporting proposal fixture.')
+  test.setTimeout(180_000)
+  page.setDefaultTimeout(25_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const selectedQuote = 'A traveler offers help to an unnamed recipient.'
+  const unselectedQuote = 'The traveler also carries a lantern.'
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import quote_anchors
+from cgs.authoring.models import AuthoringConnection, AuthoringProposal, AuthoringRun, AuthoringSource
+from cgs.authoring.test_contracts import content
+from cgs.worlds.services import create_world
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-support-donor', defaults=dict(client_id='synthetic-support-donor', label='Offline support fixture', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Synthetic model'}]))
+_, world = create_world(owner.pk, uuid4(), 'Supporting donor world ${suffix}')
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == expected, response.status_code
+    return response.data
+session = post('/sessions', {'title':'Supporting donor ${suffix}','world_id':world['world']['id']}, 201)
+path = '/sessions/' + session['id']
+text = '${selectedQuote} ${unselectedQuote} A separate flower blooms.'
+source_id = post(path + '/sources', {'label':'Original evidence','kind':'transcript','text':text}, 201)['id']
+source = AuthoringSource.objects.get(pk=source_id)
+run_id = post(path + '/runs', {'connection_id':str(connection.pk),'model':'test-model','method':'direct','source_ids':[source_id],'allow_provider':True,'synthesis_transport':'standard'}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+def anchor(quote):
+    return quote_anchors(source,0,len(text),quote,'supports')
+def proposal(title, kind, evidence, decision='pending'):
+    payload = content(title, kind=kind)
+    payload.pop('kind')
+    return AuthoringProposal.objects.create(run=run, kind=kind, payload=payload, original=payload, evidence=evidence, decision=decision)
+selected = anchor('${selectedQuote}')
+donor = proposal('An offer of help','event',selected + anchor('${unselectedQuote}'),decision='defer')
+other = proposal('Unrelated flowering','event',anchor('A separate flower blooms.'),decision='accept')
+run.regions.update(completed_at=timezone.now())
+run.state = 'complete'
+run.report['coverage_status'] = 'reported_checked'
+run.save(update_fields=['state','report'])
+print(json.dumps({'session':session['id'],'run':str(run.pk),'donor':str(donor.pk),'selected':selected[0]['id'],'other':str(other.pk)}))
+`)
+  const ids = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as {
+    session: string; run: string; donor: string; selected: string; other: string
+  }
+  const sessionPath = `/api/v1/authoring/sessions/${ids.session}`
+  const runPath = sessionPath + '/runs/' + ids.run
+  const card = (title: string) => page.locator('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  const donor = card('An offer of help')
+  const supporting = page.getByRole('region', { name: 'Supporting proposal', exact: true })
+  const select = donor.getByRole('region', { name: 'Select source support' })
+  const load = async (path: string) => {
+    const result = await page.request.get(path)
+    expect(result.ok()).toBeTruthy()
+    return result.json()
+  }
+  let writes = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes(sessionPath)) writes++
+  })
+  await page.goto(`/authoring/?session=${ids.session}&run=${ids.run}`)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '2 proposals · 1 selected' })).toBeVisible()
+  const prior = await load(runPath)
+  const priorSession = await load(sessionPath)
+  const graph = await load(runPath + '/graph-repair')
+  expect(graph).toMatchObject({ root_count: 0, held_count: 0, admissible_count: 2 })
+  await donor.getByRole('button', { name: 'Add supporting proposal', exact: true }).click()
+  await expect(select.getByRole('checkbox')).toHaveCount(2)
+  for (const checkbox of await select.getByRole('checkbox').all()) await expect(checkbox).not.toBeChecked()
+  const prepare = select.getByRole('button', { name: 'Prepare supporting proposal', exact: true })
+  await expect(prepare).toBeDisabled()
+  await select.getByRole('button', { name: 'Cancel evidence selection' }).click()
+  expect(writes).toBe(0)
+  await donor.getByRole('button', { name: 'Add supporting proposal', exact: true }).click()
+  const chosen = select.locator('blockquote').filter({ hasText: selectedQuote })
+  const excluded = select.locator('blockquote').filter({ hasText: unselectedQuote })
+  await chosen.getByRole('checkbox', { name: 'Use this evidence as support' }).check()
+  await expect(excluded.getByRole('checkbox')).not.toBeChecked()
+  await prepare.click()
+  await expect(supporting).toBeFocused()
+  await expect(supporting.getByText(selectedQuote, { exact: true })).toBeVisible()
+  await expect(supporting.getByText(unselectedQuote, { exact: true })).toHaveCount(0)
+  await supporting.getByRole('button', { name: 'Cancel supporting proposal' }).click()
+  expect(writes).toBe(0)
+  await donor.getByRole('button', { name: 'Add supporting proposal', exact: true }).click()
+  await chosen.getByRole('checkbox', { name: 'Use this evidence as support' }).check()
+  await prepare.click()
+  await expect(supporting).toBeFocused()
+  await supporting.getByRole('combobox', { name: 'Material kind' }).selectOption('person')
+  await supporting.getByRole('textbox', { name: 'Title', exact: true }).fill('Unidentified recipient')
+  await supporting.getByRole('textbox', { name: 'Description', exact: true }).fill('The offer is addressed to a person whose identity is unknown.')
+  const creation = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(runPath + '/repair-proposals'))
+  await supporting.getByRole('button', { name: 'Create supporting proposal', exact: true }).click()
+  expect((await creation).postDataJSON()).toMatchObject({ kind: 'person', support: [
+    { proposal_id: ids.donor, review_revision: 0, evidence_ids: [ids.selected] },
+  ] })
+  const created = card('Unidentified recipient')
+  await expect(created).toBeFocused()
+  await expect(created.locator('.authoring-status')).toHaveText('pending')
+  const after = await load(runPath)
+  expect(after.proposals).toHaveLength(3)
+  for (const original of prior.proposals) expect(after.proposals.find((row: { id: string }) => row.id === original.id)).toEqual(original)
+  const newRow = after.proposals.find((row: { id: string }) => !prior.proposals.some((original: { id: string }) => original.id === row.id))
+  expect(newRow).toMatchObject({ kind: 'person', decision: 'pending', payload: { commitment: 'open' } })
+  expect(newRow.evidence.filter((item: { source_id?: string }) => item.source_id)).toHaveLength(1)
+  expect(newRow.evidence[0]).toMatchObject({ id: ids.selected, quote: selectedQuote })
+  const afterSession = await load(sessionPath)
+  expect(afterSession.records).toEqual(priorSession.records)
+  expect(writes).toBe(1)
+  await page.reload()
+  await expect(created).toBeVisible()
+  await expect(created.locator('.authoring-status')).toHaveText('pending')
+  expect((await load(runPath)).proposals).toEqual(after.proposals)
+})
+
 test('reviews an open ordering question and corrects only the affected proposals', async ({ page }, info) => {
   test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for the disposable ordering review fixture.')
   test.setTimeout(180_000)

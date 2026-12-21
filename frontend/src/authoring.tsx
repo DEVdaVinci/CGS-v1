@@ -29,7 +29,7 @@ type Content = {
   alternatives: string[]; reason: string
   basis?: string; confidence?: string
 }
-type Evidence = { source_id?: string; source_session_id?: string; source_label?: string; start?: number; end?: number; quote?: string; relation: string;
+type Evidence = { id?: string; source_id?: string; source_session_id?: string; source_label?: string; start?: number; end?: number; quote?: string; relation: string;
   world_id?: string; draft_id?: string; revision?: number; digest?: string; collection?: string; record_id?: string; pointer?: string; purpose?: string }
 type Record = { id: string; kind: string; revision: number; payload: Content; evidence: Evidence[]; canonical_id: string | null; canonical_kind: string; active?: boolean }
 type Proposal = {
@@ -825,8 +825,10 @@ function SupportingProposalForm({ names, busy, stale, support, create, cancel, i
   </section>
 }
 
-function ProposalCard({ proposal, sources, names, candidateNames, decide, working, focused }: {
+function ProposalCard({ proposal, sources, names, candidateNames, decide, working, focused, sourceIds, sourceSessionId, supportingBusy, beginSupport }: {
   proposal: Proposal; sources: Source[]; names: Map<string, string>; candidateNames: Map<string, string>; working: boolean; focused?: boolean
+  sourceIds: string[]; sourceSessionId: string; supportingBusy: boolean
+  beginSupport: (proposal: Proposal, evidence: Evidence[]) => Promise<boolean>
   decide: (proposal: Proposal, decision: string, content?: Content, structure?: ReviewStructure, confirmPolarity?: boolean, clarification?: string) => Promise<boolean>
 }) {
   const [editing, setEditing] = useState(false)
@@ -836,10 +838,19 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
   const [nextRequirement, setNextRequirement] = useState('')
   const [confirmPolarity, setConfirmPolarity] = useState(false)
   const [clarification, setClarification] = useState('')
+  const [selectingSupport, setSelectingSupport] = useState(false)
+  const [selectedSupport, setSelectedSupport] = useState<string[]>([])
   function resetEdit() { setContent(proposal.payload); setGroup(proposal.group); setRequires(proposal.explicit_dependencies); setNextRequirement(''); setConfirmPolarity(false); setClarification('') }
   useEffect(resetEdit, [proposal.review_revision])
+  useEffect(() => { setSelectingSupport(false); setSelectedSupport([]) }, [proposal.review_revision, proposal.decision])
   const chosen = proposal.decision === 'saved'
   const authorCreated = proposal.decision_history?.some(decision => decision.reason === 'author_supporting_proposal')
+  const supportAnchors = [...new Map(proposal.evidence.filter((item): item is Evidence & { id: string } =>
+    typeof item.id === 'string' && /^[0-9a-f]{64}$/.test(item.id) && !!item.source_id && sourceIds.includes(item.source_id) &&
+    typeof item.quote === 'string' && !!item.quote && typeof item.start === 'number' && Number.isSafeInteger(item.start) && item.start >= 0 &&
+    typeof item.end === 'number' && Number.isSafeInteger(item.end) && item.end > item.start
+  ).map(item => [item.id, item])).values()]
+  const canSupport = ['pending', 'defer'].includes(proposal.decision) && supportAnchors.length > 0
   return <article className="authoring-proposal" id={'proposal-' + proposal.id} tabIndex={focused ? -1 : undefined}>
     <div className="authoring-heading"><div><span className="muted">{proposal.kind.replaceAll('_', ' ')} · {proposal.operation}{authorCreated && ' · Author-created supporting proposal'}</span>
       <h3>{proposal.payload.title}</h3></div><span className={'authoring-status status-' + proposal.decision}>{proposal.decision}</span></div>
@@ -864,6 +875,28 @@ function ProposalCard({ proposal, sources, names, candidateNames, decide, workin
     {(proposal.group || proposal.dependencies.length > 0) && <p className="muted">
       {proposal.group && <>Joint group {proposal.group}. </>}{proposal.dependencies.length > 0 && <>Requires {proposal.dependencies.map(id => names.get(id) || id).join(', ')}.</>}</p>}
     <EvidenceList evidence={proposal.evidence} sources={sources} expanded={focused} hideRawSourceId={focused} />
+    {canSupport && (selectingSupport ? <section className="authoring-fields" aria-label="Select source support">
+      <p>Select the exact excerpts that support the new proposal.</p>
+      {supportAnchors.map(item => {
+        const source = sources.find(value => value.id === item.source_id)
+        const href = originalPassageHref(item, source, sourceSessionId)
+        return <blockquote key={item.id}>
+          <strong>{source?.label || item.source_label || 'Original source'}</strong> · Characters {item.start}–{item.end} · {item.relation}
+          <p>{item.quote}</p>{href && <a href={href}>Open original passage</a>}
+          <label className="authoring-check"><input type="checkbox" checked={selectedSupport.includes(item.id)}
+            disabled={working || supportingBusy} onChange={event => setSelectedSupport(old =>
+              event.target.checked ? [...old, item.id] : old.filter(id => id !== item.id))} />Use this evidence as support</label>
+        </blockquote>
+      })}
+      <div className="authoring-actions"><button className="button primary"
+        disabled={working || supportingBusy || editing || !selectedSupport.length} onClick={() => void beginSupport(proposal,
+          supportAnchors.filter(item => selectedSupport.includes(item.id))).then(opened => {
+            if (opened) { setSelectingSupport(false); setSelectedSupport([]) }
+          })}>Prepare supporting proposal</button>
+        <button className="button secondary" disabled={working} onClick={() => { setSelectingSupport(false); setSelectedSupport([]) }}>Cancel evidence selection</button>
+      </div>
+    </section> : <button className="button secondary" disabled={working || supportingBusy || editing}
+      onClick={() => { setSelectingSupport(true); setSelectedSupport([]) }}>Add supporting proposal</button>)}
     {JSON.stringify(proposal.original) !== JSON.stringify(proposal.payload) && <details><summary>Original proposal</summary>
       <h4>{authorCreated ? 'Original author values' : 'Original model values'}</h4><PublicationValues value={proposal.original} names={names} />
       <h4>Current reviewed values</h4><PublicationValues value={proposal.payload} names={names} /></details>}
@@ -2062,7 +2095,17 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 {visibleProposals.map(p => <div key={p.id}>{['accept', 'open'].includes(p.decision) &&
                   <label className="authoring-check"><input type="checkbox" checked={!excludedIds.has(p.id)} onChange={e =>
                     setExcluded(old => e.target.checked ? old.filter(id => id !== p.id) : [...old, p.id])} />Include {p.payload.title} in this save</label>}
-                  <ProposalCard proposal={p} sources={detail.sources} names={names} candidateNames={candidateNames} decide={decide} working={busy} focused={p.id === focusedProposalId} /></div>)}
+                  <ProposalCard proposal={p} sources={detail.sources} names={names} candidateNames={candidateNames} decide={decide} working={busy} focused={p.id === focusedProposalId}
+                    sourceIds={run.source_ids} sourceSessionId={sessionId} supportingBusy={!!repairSupport}
+                    beginSupport={(proposal, evidence) => act(async () => {
+                      if (repairSupport || !['pending', 'defer'].includes(proposal.decision) || !evidence.length) return
+                      const snapshot = await request<GraphReview>(ROOT + '/sessions/' + sessionId + '/runs/' + runId + '/graph-repair')
+                      setRepairSupport({ snapshotToken: snapshot.snapshot_token, revisionKey: repairRevisionKey,
+                        support: [{ proposal_id: proposal.id, review_revision: proposal.review_revision,
+                          evidence_ids: evidence.map(item => item.id!) }],
+                        initialKind: 'note', initial: blankContent(), initialEvidence: evidence })
+                      clearProposalFocus()
+                    })} /></div>)}
                 {reviewNavigation('bottom')}
               </>}
             </>}
