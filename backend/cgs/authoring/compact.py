@@ -103,7 +103,8 @@ def compact_readings_index(readings, *, excerpt_chars=100, source_ids=None):
     return index
 
 
-def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_chars=60000, tail_slack=0, packed=False):
+def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_chars=60000, tail_slack=0, packed=False,
+                         support_aware=False):
     """Bound generation by actual compact detail size and a normal reading limit."""
     if max_readings < 1 or max_chars < 1 or tail_slack < 0 or tail_slack > 5:
         raise ValueError("invalid_compact_batch_limits")
@@ -141,13 +142,32 @@ def plan_compact_batches(readings, source_manifest, *, max_readings=30, max_char
             yield size
 
     ranges = []
-    start = 0
-    while start < len(readings):
+    prior_support = set()
+    expanded_readings = max_readings + min(10, max_readings // 3)
+    expanded_chars = max_chars + max_chars * 5 // 12
+
+    def shares_prior_support(start, end):
+        # A sizing hint only: every distinct reading remains in the mapping
+        # inventory, even when its exact support appeared in an earlier batch.
+        return 4 * sum(any(anchor["support_id"] in prior_support for anchor in row["evidence"])
+                       for row in readings[start:end]) >= 3 * (end - start)
+
+    def bounded_end(start, limit, chars):
         end = start + 1
-        for stop, size in enumerate(sizes_from(start, min(len(readings), start + max_readings)), start + 1):
-            if size > max_chars:
+        for stop, size in enumerate(sizes_from(start, min(len(readings), start + limit)), start + 1):
+            if size > chars:
                 break
             end = stop
+        return end
+
+    start = 0
+    while start < len(readings):
+        end = bounded_end(start, max_readings, max_chars)
+        if support_aware:
+            extended_end = bounded_end(start, expanded_readings, expanded_chars)
+            if extended_end > end and shares_prior_support(start, extended_end):
+                end = extended_end
+            prior_support.update(anchor["support_id"] for row in readings[start:end] for anchor in row["evidence"])
         ranges.append((start, end))
         start = end
     # A tiny extra partition can repeat the whole global index and candidate
@@ -303,7 +323,7 @@ def _bounded_details(candidates, budget, *, required=()):
     return selected
 
 
-def _earlier_context(earlier, selected, detailed_ids, *, broaden):
+def _earlier_context(earlier, selected, detailed_ids, *, broaden, required_candidate_ids=()):
     selected_ids = {row["key"] for row in selected} | detailed_ids
     selected_titles = {row["title"].casefold() for row in selected}
     detail_terms = set().union(*(_reading_terms(row) for row in selected if row["key"] in detailed_ids))
@@ -317,6 +337,9 @@ def _earlier_context(earlier, selected, detailed_ids, *, broaden):
     rows = []
     candidates = []
     required = set()
+    required_keys = set(required_candidate_ids)
+    if required_keys - {row["key"] for row in earlier}:
+        raise ValueError("unknown_required_candidate_detail")
     for index, row in enumerate(earlier):
         ids = row.get("reading_ids", [])
         time = row.get("time", {})
@@ -331,11 +354,11 @@ def _earlier_context(earlier, selected, detailed_ids, *, broaden):
         score = (50 * len(detailed_ids.intersection(ids)) + 25 * (row["title"].casefold() in primary_titles)
                  + 10 * len(selected_ids.intersection(ids)) + 8 * (row["title"].casefold() in selected_titles)
                  + min(len(_terms(row["title"]) & detail_terms), 6) + 4 * connected)
-        if row["key"] in directly_related or connected:
+        if row["key"] in directly_related or connected or row["key"] in required_keys:
             # No earlier raw anchors are eligible evidence for this partition.
             detail = {key: value for key, value in row.items() if key != "evidence_ids"}
             candidates.append((score, index, detail))
-        if detailed_ids.intersection(ids) or row["title"].casefold() in primary_titles:
+        if detailed_ids.intersection(ids) or row["title"].casefold() in primary_titles or row["key"] in required_keys:
             required.add(index)
     details = _bounded_details(candidates, 40000 if broaden else 14000, required=required)
     return {"index": {"columns": ["key", "kind", "title", "commitment", "holder", "reading_ids",
@@ -345,7 +368,7 @@ def _earlier_context(earlier, selected, detailed_ids, *, broaden):
 
 
 def compact_partition_context(readings, detailed, source_manifest, earlier_proposals=(), intermediate=None,
-                              previous_feedback=(), *, broaden=False, required_related_ids=()):
+                              previous_feedback=(), *, broaden=False, required_related_ids=(), required_candidate_ids=()):
     """Keep complete global identities while selecting detail for one partition."""
     related = _related_readings(readings, detailed, source_manifest, broaden=broaden, required_related_ids=required_related_ids)
     data = compact_reading_batch([*detailed, *related], source_manifest)
@@ -356,7 +379,8 @@ def compact_partition_context(readings, detailed, source_manifest, earlier_propo
     selected = [*detailed, *related]
     detail_ids = {row["key"] for row in detailed}
     selected_ids = {row["key"] for row in selected}
-    data["earlier_proposals"] = _earlier_context(earlier_proposals, selected, detail_ids, broaden=broaden)
+    data["earlier_proposals"] = _earlier_context(earlier_proposals, selected, detail_ids, broaden=broaden,
+                                                required_candidate_ids=required_candidate_ids)
     if intermediate is not None:
         data["intermediate_interpretation"] = {**intermediate,
             "connections": _scoped_findings(intermediate.get("connections", []), detail_ids, selected_ids,

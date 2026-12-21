@@ -1,10 +1,25 @@
 from copy import deepcopy
 from unittest import TestCase
 
-from .relationship_coverage import endpoint_review_requests
+from .relationship_coverage import endpoint_review_requests, required_endpoint_context
 
 
 class RelationshipCoverageTests(TestCase):
+    def test_exact_affected_and_immediate_linked_context(self):
+        records = [
+            {"key": "r", "reading_ids": ["a", "b"], "group": "joint", "links": [{"target": "p"}], "requires": ["q"]},
+            {"key": "p", "reading_ids": ["c"], "links": [{"target": "distant"}]},
+            {"key": "q", "reading_ids": ["d"], "links": []},
+            {"key": "g", "reading_ids": ["e"], "group": "joint", "links": []},
+            {"key": "incoming", "reading_ids": ["f"], "links": [{"target": "r"}]},
+            {"key": "distant", "reading_ids": ["g"], "links": []},
+        ]
+        records[0]["links"].append({"target": "saved-party"})
+        candidates, support, workspace = required_endpoint_context(records, ["a"], ["r", "distant"])
+        self.assertEqual(candidates, {"r", "p", "q", "g", "incoming"})
+        self.assertEqual(support, {"a", "b"})
+        self.assertEqual(workspace, {"saved-party"})
+
     def test_one_ended_relationship_requests_exact_grounded_materialization(self):
         record = {"key": "association", "title": "Guild association", "kind": "relationship",
                   "links": [{"relation": "subject", "target": "guild"}], "reading_ids": ["r1", "r2"]}

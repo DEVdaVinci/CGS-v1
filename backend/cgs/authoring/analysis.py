@@ -645,10 +645,25 @@ def region_request(region, run, *, context_delivery=None):
         mandatory_readings = {reading_keys[key] for request in requests
                               for key in [*request["reading_ids"], *request.get("origin_reading_ids", [])] if key in reading_keys}
         mandatory_workspace = {key for request in requests for key in request.get("workspace_ids", [])}
+        broaden = run.report.get("broaden_context", False) or run.report.get("force_full_synthesis", False)
+        required_candidates = set()
+        endpoint_only = (run.report.get("endpoint_narrow_context") and run.report.get("context_only_mapping") and
+                         not run.report.get("force_full_synthesis") and requests and
+                         all(item in run.report.get("endpoint_repair_requests", []) for item in
+                             run.report.get("active_context_requests", [])))
+        if endpoint_only:
+            from .relationship_coverage import required_endpoint_context
+            candidate_ids, support_reading_ids, workspace_ids = required_endpoint_context(prior_rows,
+                {key for item in requests for key in [*item["reading_ids"], *item["origin_reading_ids"]]},
+                run.report.get("affected_targets", []))
+            if candidate_ids and support_reading_ids <= reading_keys.keys():
+                required_candidates = candidate_ids
+                mandatory_readings.update(reading_keys[key] for key in support_reading_ids)
+                mandatory_workspace.update(workspace_ids)
+                broaden = False
         context = compact_partition_context(readings, detailed, manifest, earlier,
                     common.get("intermediate_interpretation"), common.get("previous_feedback", []),
-                    broaden=run.report.get("broaden_context", False) or run.report.get("force_full_synthesis", False),
-                    required_related_ids=mandatory_readings)
+                    broaden=broaden, required_related_ids=mandatory_readings, required_candidate_ids=required_candidates)
         context["source_manifest"] = manifest
         related_ids = {row["key"] for row in context["related_readings"]}
         prior_confirmations = translate_reading_result({"confirmations": [row for part in prior_parts
@@ -659,7 +674,7 @@ def region_request(region, run, *, context_delivery=None):
                                                 for row in prior_confirmations if relevant_ids.intersection(row["reading_ids"])]
         context["permitted_context"] = compact_workspace_context(run.context, detailed,
                     [r for r in readings if r["key"] in related_ids],
-                    broaden=run.report.get("broaden_context", False) or run.report.get("force_full_synthesis", False),
+                    broaden=broaden,
                     required_ids=mandatory_workspace)
         limit_regions = {row["source_region"] for row in detailed}
         limit_regions.update(row["prior_recheck"] for row in detailed if row.get("prior_recheck") is not None)
@@ -897,7 +912,8 @@ def plan_synthesis(run, region):
         scoped = {row["key"] for row in synthesis_readings(run, raw)}
         selected = [aliased for row, aliased in zip(raw, readings) if row["key"] in scoped]
         ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
-                                      packed=run.report.get("synthesis_transport") == "packed")
+                                      packed=run.report.get("synthesis_transport") == "packed",
+                                      support_aware=bool(run.report.get("support_aware_batching") and not base))
         reconcile_count = 0 if not run.report.get("incremental_active") and len(ranges) <= 1 else 1
         mapping_count = len(ranges) if reconcile_count else 1
         hold = None
@@ -1479,6 +1495,10 @@ def process_run(run_id, generation):
                     report["synthesis_transport"] = run.report["synthesis_transport"]
                 if run.report.get("mapping_index_first"):
                     report["mapping_index_first"] = True
+                if run.report.get("support_aware_batching"):
+                    report["support_aware_batching"] = True
+                if run.report.get("endpoint_narrow_context"):
+                    report["endpoint_narrow_context"] = True
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
                 if run.report.get("scoped_resynthesis_contract") in (1, 2):
                     report["scoped_resynthesis_contract"] = run.report["scoped_resynthesis_contract"]

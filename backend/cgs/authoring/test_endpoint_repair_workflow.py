@@ -12,7 +12,9 @@ from .test_contracts import content
 @override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
 @patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "1",
                           "CGS_AUTHORING_SYNTHESIS_TRANSPORT": "standard",
-                          "CGS_AUTHORING_SCOPED_RESYNTHESIS_ENABLED": "1"})
+                          "CGS_AUTHORING_SCOPED_RESYNTHESIS_ENABLED": "1",
+                          "CGS_AUTHORING_ENDPOINT_NARROW_CONTEXT_ENABLED": "1",
+                          "CGS_AUTHORING_SUPPORT_AWARE_BATCHING_ENABLED": "1"})
 class EndpointRepairWorkflowTests(TestCase):
     setUp = test_workflow.AuthoringWorkflowTests.setUp
     post = test_workflow.AuthoringWorkflowTests.post
@@ -89,6 +91,9 @@ class EndpointRepairWorkflowTests(TestCase):
                     grounding = {"reading_ids": [row["key"] for row in readings],
                                  "evidence_ids": self.evidence_handles(readings, submitted)}
                     self.assertEqual(set(question["reading_ids"]), set(grounding["reading_ids"]))
+                    supplied_details = {row["title"] for row in submitted["earlier_proposals"]["details"]}
+                    self.assertTrue({"Rin", "Promise of help"} <= supplied_details)
+                    self.assertEqual(len(submitted["earlier_proposals"]["index"]["rows"]), len(observations) + 2)
                     if repair:
                         earlier = {row["title"]: row for row in self.earlier_rows(submitted)}
                         output["records"].append(compact_record({
@@ -108,8 +113,13 @@ class EndpointRepairWorkflowTests(TestCase):
                         })
             return json.dumps(output), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
 
-        run = self.complete(self.start(session, source.data["id"]), model)
+        run_id = self.start(session, source.data["id"])
+        with patch.dict("os.environ", {"CGS_AUTHORING_ENDPOINT_NARROW_CONTEXT_ENABLED": "0",
+                                      "CGS_AUTHORING_SUPPORT_AWARE_BATCHING_ENABLED": "0"}):
+            run = self.complete(run_id, model)
         self.assertEqual(run.report["scoped_resynthesis_contract"], 2)
+        self.assertTrue(run.report["endpoint_narrow_context"])
+        self.assertTrue(run.report["support_aware_batching"])
         self.assertEqual(requests, ["synthesize", "partition", "reconcile"])
         self.assertEqual([row["mode"] for row in run.report["scope_history"]], ["full", "incremental"])
         initial = run.regions.get(stage="synthesize").result["candidate_checkpoint"]

@@ -25,6 +25,20 @@ def reading(key, title, evidence, *, region=1, description=None, links=()):
 
 
 class CompactInputTests(unittest.TestCase):
+    def test_explicit_candidate_details_survive_narrow_budget_and_global_index(self):
+        earlier = [{"key": "P1", "kind": "person", "title": "First", "commitment": "open",
+                    "reading_ids": ["R1"], "description": "First supported meaning"},
+                   {"key": "P2", "kind": "person", "title": "Distant", "commitment": "open",
+                    "reading_ids": ["R99"], "description": "x" * 18000}]
+        data = compact_partition_context(self.readings, self.readings[:1], SOURCES, earlier,
+                                         required_candidate_ids=["P2"])
+        self.assertEqual([row[0] for row in data["earlier_proposals"]["index"]["rows"]], ["P1", "P2"])
+        self.assertEqual({row["key"]: row for row in data["earlier_proposals"]["details"]},
+                         {row["key"]: row for row in earlier})
+        with self.assertRaisesRegex(ValueError, "unknown_required_candidate_detail"):
+            compact_partition_context(self.readings, self.readings[:1], SOURCES, earlier,
+                                      required_candidate_ids=["unavailable"])
+
     def test_batch_limits_match_full_serialization_including_shared_and_escaped_evidence(self):
         from .compact_transport import pack_partition_context
         from .compact import _size
