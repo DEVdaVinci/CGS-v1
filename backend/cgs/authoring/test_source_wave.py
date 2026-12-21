@@ -82,6 +82,10 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
                 envelope = json.loads(wire)
                 row = json.dumps(envelope.pop("readings")[0], separators=(",", ":"))
                 wire = json.dumps(envelope)[:-1] + ',\n"readings": [\n' + row[:-1] + '\n]\n}'
+            else:
+                envelope = json.loads(wire)
+                envelope["readings"][0][-1].append([7, [["unknown_relation", "bell", "Open", ""]]])
+                wire = json.dumps(envelope)
             return wire, {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
 
         self.one_step(run, compact_model).assert_called_once()
@@ -102,7 +106,10 @@ class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
                 with self.assertRaises(json.JSONDecodeError):
                     json.loads(recovery["original"])
             else:
-                self.assertNotIn("source_wire_recovery", result)
+                self.assertEqual(result["coverage"], "partial")
+                self.assertEqual(result["readings"][0]["links"], [])
+                self.assertEqual(len(result["source_wire_recovery"]["structure"]["held_links"]), 1)
+                self.assertNotIn("syntax", result["source_wire_recovery"])
         self.assertEqual(run.budget.attempts.filter(state="settled").count(), 2)
 
     def test_pinned_profile_workers_override_serial_environment_and_commit_independent_sources(self):

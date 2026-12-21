@@ -264,6 +264,39 @@ class SourceCompactTransportTests(unittest.TestCase):
             decode_response(request, canonical(wire), current_extent=extent, current_context_basis="fixture",
                 current_protocol=2, recover_locators=True)
 
+    def test_v2_recovers_nested_optional_pair_and_holds_only_unknown_relation(self):
+        request = prepare_request(self.extent, context_basis=self.request.context_basis, protocol=2)
+        wire = json.loads(encode_response(request, self.output, self.spans))
+        first, second = wire["readings"]
+        first_options = first[-1]
+        links = next(pair for pair in first_options if pair[0] == 7)
+        alternatives = next(pair for pair in first_options if pair[0] == 8)
+        links.append(alternatives)
+        first_options.remove(alternatives)
+        second[-1].append([7, [["associated_with_placeholder", "r1", "Unclear relationship", "Open."]]])
+        raw = canonical(wire)
+        with self.assertRaises(ContractError):
+            self.decode(raw, request=request, protocol=2)
+        recovered = decode_response(request, raw, current_extent=self.extent,
+            current_context_basis=request.context_basis, current_protocol=2, recover_structure=True)
+        self.assertEqual(recovered.spans, self.spans)
+        self.assertEqual(recovered.output["readings"][0], self.reading)
+        self.assertEqual(recovered.output["readings"][1]["links"], [])
+        self.assertEqual(recovered.output["readings"][1]["title"], self.second["title"])
+        self.assertEqual(recovered.output["coverage"], "partial")
+        self.assertEqual(len(recovered.structure_recovery["split_optional_pairs"]), 1)
+        held = recovered.structure_recovery["held_links"]
+        self.assertEqual(held[0]["link"]["relation"], "associated_with_placeholder")
+        self.assertEqual(held[0]["link"]["target"], "r1")
+        self.assertEqual(recovered.structure_recovery["original"], raw)
+        self.assertIn("unrecognized type", recovered.output["readings"][1]["qualifiers"][-1])
+        self.assertIn("no substitute relation", recovered.output["unresolved"][-1])
+        # Unsupported targets and unknown optional pair shapes remain rejected.
+        wire["readings"][1][-1][-1][1][0][1] = "unknown"
+        with self.assertRaises(ContractError):
+            decode_response(request, canonical(wire), current_extent=self.extent,
+                current_context_basis=request.context_basis, current_protocol=2, recover_structure=True)
+
         text = "The " + "word " * 14 + "The important complete phrase."
         extent = SourceExtent.from_source("cross", text, 0, len(text))
         start = text.rindex("The ")

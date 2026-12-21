@@ -1278,9 +1278,10 @@ def ground_source(run, region, output):
         request, _ = compact_source_request(region, run, instructions, data)
         decoded = decode_response(request, output, current_extent=request.extent,
                                   current_context_basis=request.context_basis, current_protocol=request.protocol,
-                                  recover_delimiters=request.protocol == 2, recover_locators=request.protocol == 2)
+                                  recover_delimiters=request.protocol == 2, recover_locators=request.protocol == 2,
+                                  recover_structure=request.protocol == 2)
         result = grounded_region(region, canonical(decoded.output), exact_spans=decoded.spans)
-        if decoded.syntax_recovery or decoded.locator_recovery:
+        if decoded.syntax_recovery or decoded.locator_recovery or decoded.structure_recovery:
             result["source_wire_recovery"] = {"original": output}
             if decoded.syntax_recovery:
                 result["source_wire_recovery"]["syntax"] = {key: value for key, value in
@@ -1294,6 +1295,9 @@ def ground_source(run, region, output):
                         "affected_readings": len(locators["held"]), "omitted_readings": len(locators["held"]),
                         "removed_links": len(locators["removed_links"]), "retained_readings": len(result["readings"]),
                         "retained_anchors": sum(len(row["evidence"]) for row in result["readings"])}
+            if decoded.structure_recovery:
+                result["source_wire_recovery"]["structure"] = {key: value for key, value in
+                    decoded.structure_recovery.items() if key != "original"}
         result["read_basis"] = run.report.get("read_basis")
         return result
     optimized = run.report.get("synthesis_contract") == 5
@@ -1776,6 +1780,8 @@ def process_run(run_id, generation):
                                                      if r.result.get("quote_recovery")]
                 report["recovered_source_wire_regions"] = [{"ordinal": r.ordinal,
                     "syntax_insertions": len(r.result["source_wire_recovery"].get("syntax", {}).get("inserted_closing_array_offsets", [])),
+                    "split_optional_pairs": len(r.result["source_wire_recovery"].get("structure", {}).get("split_optional_pairs", [])),
+                    "held_relationships": len(r.result["source_wire_recovery"].get("structure", {}).get("held_links", [])),
                     "corrected_locations": sum(len(rows) for rows in r.result["source_wire_recovery"].get("locators", {}).get("corrected", {}).values()),
                     "held_readings": len(r.result["source_wire_recovery"].get("locators", {}).get("held", {}))}
                     for r in run.regions.filter(stage__in=READ_STAGES) if r.result.get("source_wire_recovery")]

@@ -216,6 +216,56 @@ def repair_v2_reading_delimiters(raw):
                    "inserted_closing_array_offsets": positions, "original": raw}
 
 
+def recover_v2_structured_options(value):
+    """Repair a uniquely nested optional pair; hold unknown relation values.
+
+    All other content and all valid links remain exact. Do not infer a relation
+    from its prose or strip an otherwise valid reading because one edge failed.
+    """
+    _require(isinstance(value, dict) and isinstance(value.get("readings"), list) and
+             0 < len(value["readings"]) <= 250, "invalid_structured_output")
+    validate(SCHEMA_V2, {**value, "readings": []})
+    rows, splits, held = [], [], []
+    for row in value["readings"]:
+        _require(isinstance(row, list) and len(row) == 7 and isinstance(row[-1], list), "invalid_structured_output")
+        validate(_READING_V2, [*row[:-1], []])
+        options = []
+        for pair in row[-1]:
+            _require(isinstance(pair, list) and len(pair) >= 2, "invalid_structured_output")
+            if len(pair) > 2:
+                separated = [pair[:2], *pair[2:]]
+                for option in separated:
+                    validate(_OPTIONAL["items"], option)
+                options.extend(separated)
+                splits.append({"reading": row[0], "original": pair, "separated": separated})
+                continue
+            if pair[0] == 7 and isinstance(pair[1], list):
+                links = []
+                for link in pair[1]:
+                    _require(isinstance(link, list) and len(link) == len(LINK_KEYS), "invalid_structured_output")
+                    relation = link[0]
+                    if relation not in LINK["properties"]["relation"]["enum"]:
+                        _require(type(relation) is str and 0 < len(relation) <= 150, "invalid_structured_output")
+                        for key, field_value in zip(LINK_KEYS[1:], link[1:], strict=True):
+                            validate(LINK["properties"][key], field_value)
+                        held.append({"reading": row[0], "link": dict(zip(LINK_KEYS, link)),
+                                     "reason": "unrecognized_relation"})
+                    else:
+                        links.append(link)
+                pair = [7, links]
+            validate(_OPTIONAL["items"], pair)
+            options.append(pair)
+        slots = [pair[0] for pair in options]
+        _require(len(set(slots)) == len(slots), "source_compact_duplicate_field")
+        repaired_row = [*row[:-1], options]
+        validate(_READING_V2, repaired_row)
+        rows.append(repaired_row)
+    _require(bool(splits or held), "invalid_structured_output")
+    repaired = {**value, "readings": rows}
+    validate(SCHEMA_V2, repaired)
+    return repaired, {"split_optional_pairs": splits, "held_links": held}
+
+
 def _unique_location(text, fragment):
     _require(type(fragment) is str and bool(fragment), "source_compact_invalid_locator")
     start = text.find(fragment)
@@ -398,6 +448,7 @@ class DecodedSource:
     extent: SourceExtent
     syntax_recovery: dict | None = None
     locator_recovery: dict | None = None
+    structure_recovery: dict | None = None
 
     def ordinary_grounding_input(self, extent):
         """Fail closed if the legacy quote matcher would add extra occurrences."""
@@ -412,7 +463,7 @@ class DecodedSource:
 
 
 def decode_response(request, raw, *, current_extent, current_context_basis, current_known_ids=(), current_protocol=1,
-                    recover_delimiters=False, recover_locators=False):
+                    recover_delimiters=False, recover_locators=False, recover_structure=False):
     """Strictly decode to the ordinary EXTRACT schema and exact absolute spans."""
     expected = prepare_request(current_extent, context_basis=current_context_basis, known_ids=current_known_ids,
                                protocol=current_protocol)
@@ -424,7 +475,14 @@ def decode_response(request, raw, *, current_extent, current_context_basis, curr
         if not recover_delimiters or current_protocol != 2 or str(error) != "source_compact_invalid_json":
             raise
         value, syntax_recovery = repair_v2_reading_delimiters(raw)
-    validate(_protocol_contract(current_protocol)[2], value)
+    structure_recovery = None
+    try:
+        validate(_protocol_contract(current_protocol)[2], value)
+    except ContractError:
+        if not recover_structure or current_protocol != 2:
+            raise
+        value, structure_recovery = recover_v2_structured_options(value)
+        structure_recovery.update(original_sha256=sha256(raw.encode("utf-8")).hexdigest(), original=raw)
     _require(value["key"] == request.key, "source_compact_wrong_request")
     output = {name: value[name] for name in ("unresolved", "coverage", "limits")}
     output["readings"] = []
@@ -451,6 +509,24 @@ def decode_response(request, raw, *, current_extent, current_context_basis, curr
     allowed = keys | set(request.known_ids)
     _require(all(link["target"] in allowed for reading in all_readings for link in reading["links"]),
              "source_compact_unknown_link_target")
+    if structure_recovery and structure_recovery["held_links"]:
+        held_links = structure_recovery["held_links"]
+        _require(all(item["link"]["target"] in allowed for item in held_links), "source_compact_unknown_link_target")
+        output["coverage"] = "partial"
+        by_key = {reading["key"]: reading for reading in output["readings"]}
+        for item in held_links:
+            if item["reading"] in by_key:
+                reading = by_key[item["reading"]]
+                reading["qualifiers"] = recovery_notice(reading["qualifiers"],
+                    "A relationship with an unrecognized type is held for independent review; this reading's verified content is retained.",
+                    READING_FIELDS["qualifiers"])
+            link = item["link"]
+            output["unresolved"] = recovery_notice(output["unresolved"],
+                f"Relationship type '{link['relation']}' from {item['reading']} to {link['target']} remains unresolved; no substitute relation was assigned.",
+                EXTRACT["properties"]["unresolved"])
+        output["limits"] = recovery_notice(output["limits"],
+            f"{len(held_links)} unrecognized relationship type(s) were held. All other verified relationships are retained.",
+            EXTRACT["properties"]["limits"])
     if rejected:
         _require(bool(output["readings"]), "source_compact_unverified_readings")
         output["coverage"] = "partial"
@@ -480,7 +556,7 @@ def decode_response(request, raw, *, current_extent, current_context_basis, curr
     if corrected or rejected:
         locator_recovery = {"corrected": corrected, "held": rejected, "removed_links": removed_links,
                             "original_sha256": sha256(raw.encode("utf-8")).hexdigest(), "original": raw}
-    return DecodedSource(output, spans, current_extent, syntax_recovery, locator_recovery)
+    return DecodedSource(output, spans, current_extent, syntax_recovery, locator_recovery, structure_recovery)
 
 
 def encode_response(request, output, spans):
