@@ -49,6 +49,10 @@ class TransportWorkflowTests(TestCase):
             else:
                 stage = "synthesize"
             mapping = stage in ("synthesize", "partition", "reconcile")
+            if mapping:
+                self.assertIn("Do not interpret or challenge those literal handles as current references", instructions)
+            elif stage == "source":
+                self.assertNotIn("Earlier prose may contain request-local handles", instructions)
             alternative = mapping and mode != "standard"
             packed = mapping and mode == "packed"
             requests.append({"stage": stage, "instructions": instructions, "input": context})

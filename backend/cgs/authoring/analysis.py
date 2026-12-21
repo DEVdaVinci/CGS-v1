@@ -677,6 +677,14 @@ def region_request(region, run, *, context_delivery=None):
     augment_enabled = run.report.get("synthesis_contract") in (3, 4, 5)
     targeted_feedback = run.report.get("synthesis_contract") in (4, 5)
     feedback_instructions = (FEEDBACK_ACTION_INSTRUCTIONS + CURRENT_MEANING_INSTRUCTIONS) if targeted_feedback else ""
+    if optimized:
+        feedback_instructions += (
+            "Request-local R, E and P handles belong in structured reference fields. In descriptions, qualifiers, "
+            "roles, reasons and feedback prose, use readable names and describe the actual supported meaning, "
+            "except when the literal handle is part of the source itself. Earlier prose may contain request-local "
+            "handles from a different request namespace. Do not interpret or challenge those literal handles as "
+            "current references; use the exact structured reading/evidence and relationship references supplied. "
+            "Request further grounding only for a substantive unresolved meaning or dependency.\n")
     if optimized and run.report.get("materialize_feedback_questions"):
         feedback_instructions += ("For an unresolved author decision, supply author_clarification feedback with exact "
             "grounded reading handles, specific trigger and remaining question. CGS can prepare an independent "
