@@ -211,7 +211,8 @@ def _source_families(source_manifest):
     return families
 
 
-def _related_readings(readings, detailed, source_manifest, *, broaden, required_related_ids=()):
+def _related_readings(readings, detailed, source_manifest, *, broaden, required_related_ids=(),
+                      scoped_link_details=False):
     detailed_ids = {row["key"] for row in detailed}
     required = set(required_related_ids)
     if not required <= {row["key"] for row in readings}:
@@ -239,7 +240,7 @@ def _related_readings(readings, detailed, source_manifest, *, broaden, required_
         if row["key"] in detailed_ids:
             continue
         linked = row["key"] in links or any(link["target"] in detailed_ids for link in row["links"])
-        if linked:
+        if linked and not scoped_link_details:
             required.add(row["key"])
         shared = any(anchor["support_id"] in support for anchor in row["evidence"])
         same_title = row["title"].casefold() in titles
@@ -368,9 +369,11 @@ def _earlier_context(earlier, selected, detailed_ids, *, broaden, required_candi
 
 
 def compact_partition_context(readings, detailed, source_manifest, earlier_proposals=(), intermediate=None,
-                              previous_feedback=(), *, broaden=False, required_related_ids=(), required_candidate_ids=()):
+                              previous_feedback=(), *, broaden=False, required_related_ids=(), required_candidate_ids=(),
+                              scoped_link_details=False):
     """Keep complete global identities while selecting detail for one partition."""
-    related = _related_readings(readings, detailed, source_manifest, broaden=broaden, required_related_ids=required_related_ids)
+    related = _related_readings(readings, detailed, source_manifest, broaden=broaden,
+                                required_related_ids=required_related_ids, scoped_link_details=scoped_link_details)
     data = compact_reading_batch([*detailed, *related], source_manifest)
     data["related_readings"] = data["readings"][len(detailed):]
     data["readings"] = data["readings"][:len(detailed)]

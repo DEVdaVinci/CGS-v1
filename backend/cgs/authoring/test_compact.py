@@ -143,6 +143,24 @@ class CompactInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown_required_related_reading"):
             compact_partition_context(inventory, self.readings[:1], SOURCES, required_related_ids=["R99"])
 
+    def test_scoped_followup_retains_requested_details_and_complete_link_index(self):
+        detail = self.readings[0]
+        linked = [reading(f"R{i}", f"Linked {i}", [anchor(f"E{i}", "other", f"S{i}")],
+                          description="x" * 30000,
+                          links=[{"relation": "qualifies", "target": detail["key"],
+                                  "role": "scope", "qualifier": "Exact qualification"}])
+                  for i in range(20, 26)]
+        inventory = [detail, *linked]
+        normal = compact_partition_context(inventory, [detail], SOURCES)
+        scoped = compact_partition_context(inventory, [detail], SOURCES, required_related_ids=["R25"],
+                                           scoped_link_details=True)
+        self.assertEqual(scoped["session_index"], normal["session_index"])
+        self.assertEqual(len(normal["related_readings"]), len(linked))
+        self.assertLess(len(scoped["related_readings"]), len(linked))
+        exact = next(row for row in scoped["related_readings"] if row["key"] == "R25")
+        self.assertEqual(exact["links"], linked[-1]["links"])
+        self.assertEqual(scoped["evidence_table"]["E25"][4], linked[-1]["evidence"][0]["quote"])
+
     def test_proposals_and_feedback_keep_global_references_when_detail_is_scoped(self):
         far = reading("R9", "Unrelated", [anchor("E9", "other", "S9")], region=99, description="x" * 14000)
         earlier = [{"key": "P1", "kind": "person", "title": "First", "commitment": "tentative", "reading_ids": ["R1"],

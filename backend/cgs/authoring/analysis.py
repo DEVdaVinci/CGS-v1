@@ -735,9 +735,15 @@ def region_request(region, run, *, context_delivery=None):
                 mandatory_readings.update(reading_keys[key] for key in support_reading_ids)
                 mandatory_workspace.update(workspace_ids)
                 broaden = False
+        scoped_link_details = bool(run.report.get("targeted_link_detail_policy") == 1 and
+                                  run.report.get("context_only_mapping") and requests and not broaden)
+        if scoped_link_details:
+            required_candidates.update(key for item in run.report.get("targeted_context_candidate_details", [])
+                                       if item["request"] in requests for key in item["candidate_keys"])
         context = compact_partition_context(readings, detailed, manifest, earlier,
                     common.get("intermediate_interpretation"), common.get("previous_feedback", []),
-                    broaden=broaden, required_related_ids=mandatory_readings, required_candidate_ids=required_candidates)
+                    broaden=broaden, required_related_ids=mandatory_readings, required_candidate_ids=required_candidates,
+                    scoped_link_details=scoped_link_details)
         context["source_manifest"] = manifest
         related_ids = {row["key"] for row in context["related_readings"]}
         prior_confirmations = translate_reading_result({"confirmations": [row for part in prior_parts
@@ -777,6 +783,14 @@ def region_request(region, run, *, context_delivery=None):
                           +
                           "Do not request context that is already present. ")
         mode = run.report.get("synthesis_transport", "standard")
+        if scoped_link_details:
+            instructions = instructions.replace(
+                "The related_readings list provides full detail for every known directly linked reading outside\n"
+                "this partition, including incoming links, plus selected common support, lexical overlap and\n"
+                "nearby or related source regions. It can",
+                "The related_readings list provides full detail for every explicitly requested reading\n"
+                "and selected directly linked readings, common support and other related source regions.\n"
+                "The global index retains every relationship, including incoming and outgoing links. It can")
         if mode == "packed":
             context = CandidateReferences(prior_rows).encode_context(context)
             instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
@@ -856,6 +870,14 @@ def region_request(region, run, *, context_delivery=None):
             common["incremental_scope"] = {"active": run.report.get("incremental_active", False),
                                            "context_only": run.report.get("context_only_mapping", False),
                                            "affected_targets": run.report.get("affected_targets", [])}
+            held_author_questions = run.report.get("held_author_context_questions", [])
+            if held_author_questions:
+                common["held_author_context_questions"] = translate_reading_result(
+                    {"context_requests": held_author_questions}, reading_keys, evidence_ids)["context_requests"]
+                relationship_guidance += ("Independently assess the listed held author context questions. "
+                    "If the supplied grounded evidence cannot resolve them, keep them explicitly open in "
+                    "author_clarification feedback with exact reading handles. Do not force an identity, "
+                    "chronology or decision or request the same source again merely because it is unresolved. ")
             if run.report.get("structural_reconciliation_precheck"):
                 from .structural_reconciliation import structural_review_requests
                 _, findings, issue = structural_review_requests(run, index, original_readings)
@@ -1042,7 +1064,9 @@ def plan_synthesis(run, region):
             run.report["source_affinity_batch_sizes"] = [end - start for start, end in ranges]
             run.report["source_affinity_layout"] = [list(run.report["source_affinity_order"][start:end]) for start, end in ranges]
         else:
-            ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
+            targeted_details = run.report.get("targeted_link_detail_policy") == 1 and scope["reason"] == "targeted_existing_context"
+            ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=0 if targeted_details else 3,
+                                          max_readings=15 if targeted_details else 30,
                                           packed=run.report.get("synthesis_transport") == "packed",
                                           support_aware=bool(run.report.get("support_aware_batching") and not base))
         if recovery.get("packed_recovery") and (len(ranges) != 1 or scope["mode"] != "incremental"):
@@ -1875,7 +1899,8 @@ def process_run(run_id, generation):
                     if base:
                         report["previous_candidate_feedback"] = base["feedback"]
                     for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds",
-                                "deferred_source_rereads", "source_receipt_recovery", "source_audit_receipt_recoveries", "approved_targeted_context_recovery"):
+                                "deferred_source_rereads", "source_receipt_recovery", "source_audit_receipt_recoveries", "approved_targeted_context_recovery",
+                                "targeted_link_detail_policy", "targeted_context_candidate_details", "held_author_context_questions"):
                         if key in run.report:
                             report[key] = run.report[key]
                     if run.report.get("deferred_source_rereads"):
