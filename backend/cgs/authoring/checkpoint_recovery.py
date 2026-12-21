@@ -14,7 +14,7 @@ from .analysis import READ_STAGES, source_read_basis, expanded_source_read_basis
 from .context_followup import MAX_TARGETED_PASSES
 from .contracts import (CONTEXT_REQUEST, ContractError, canonical, content_from, grounded_synthesis,
                         quote_anchors, region_spans, validate, validate_feedback_actions)
-from .incremental import followup_scope
+from .incremental import followup_scope, reading_basis
 from .models import AuthoringConnection, AuthoringReceipt, AuthoringRegion, AuthoringRun
 from .pause_control import PAUSED_BY_AUTHOR, PAUSE_FLAG
 from .provider import PLAN_LIMIT_ERRORS
@@ -22,6 +22,12 @@ from .services import check_receipt, conflict, current_run_basis, invalid, uuid_
 
 
 RECEIPT_OPERATION = "checkpoint_recovery"
+PACKED_RECOVERY_PINS = {"optimization_profile": "packed-v1", "synthesis_contract": 5,
+    "synthesis_transport": "packed", "context_followup_policy": 2, "scoped_resynthesis_contract": 2,
+    "mapping_index_first": True, "support_aware_batching": True, "endpoint_narrow_context": True,
+    "support_augmentation_tuples": True, "materialize_feedback_questions": True}
+PACKED_RECOVERY_LIMITS = {"partition": {"reservation": 150000, "output": 15000},
+                          "reconcile": {"reservation": 100000, "output": 12288}}
 
 
 def checkpoint_digest(value):
@@ -104,7 +110,8 @@ def _historical_scope(source_run, ordinal):
     return history, plans[-1].ordinal
 
 
-def _selected_requests(source_run, ordinal, plan_floor, pending_digests, selected_digests, readings):
+def _selected_requests(source_run, ordinal, plan_floor, pending_digests, selected_digests, readings,
+                       *, exact_latest=None):
     history = source_run.report.get("context_requests", [])
     by_digest = {checkpoint_digest(item): item for item in history}
     if not set(selected_digests) <= set(pending_digests) <= by_digest.keys():
@@ -117,7 +124,7 @@ def _selected_requests(source_run, ordinal, plan_floor, pending_digests, selecte
     # Earlier contract versions did not persist every reconciliation request
     # separately. With no recoverable latest partition requests, conservatively
     # keep the whole exact source history in the reviewed pending inventory.
-    required_pending = latest_requests or set(by_digest)
+    required_pending = set(exact_latest) if exact_latest is not None else latest_requests or set(by_digest)
     if not required_pending <= set(pending_digests):
         raise conflict("Include every recoverable request from the latest checkpoint pass in the reviewed pending inventory.")
     known = {reading["key"] for reading in readings}
@@ -138,8 +145,89 @@ def _selected_requests(source_run, ordinal, plan_floor, pending_digests, selecte
     return history, selected, held, historical, sorted(latest_requests)
 
 
+def _packed_requests(source_run, ordinal, checkpoint, readings, pending_digests, selected_digests,
+                     structural_digests):
+    """Verify the exact paused final checkpoint and independently derived structural roots."""
+    from .structural_reconciliation import structural_review_requests
+    if (source_run.state != "paused" or not source_run.budget_id or
+            source_run.report.get("context_followup_rounds") != MAX_TARGETED_PASSES or
+            source_run.regions.filter(completed_at__isnull=False, ordinal__gt=ordinal).exists() or
+            checkpoint.get("reading_basis") != reading_basis(readings)):
+        raise conflict("Packed recovery requires the latest author-paused, budgeted checkpoint and exact reading basis.")
+    trace = source_run.report.get("context_followup_trace", [])
+    upcoming = source_run.report.get("upcoming_context_requests", [])
+    if (not trace or trace[-1].get("ordinal") != ordinal or trace[-1].get("decision") != "targeted" or
+            trace[-1].get("scheduled") != upcoming or not upcoming):
+        raise conflict("The final reconciliation context request is unavailable or changed.")
+    exact_latest = sorted(checkpoint_digest(item) for item in upcoming)
+    if pending_digests != exact_latest or selected_digests != exact_latest:
+        raise conflict("Review every exact final reconciliation request before Packed recovery.")
+    roots, findings, issue = structural_review_requests(source_run, checkpoint["records"], readings,
+                                                       other_requests=upcoming)
+    if (issue or not roots or len(findings) != len(roots) or
+            sorted(checkpoint_digest(item) for item in roots) != structural_digests):
+        raise conflict("The reviewed structural root fingerprints are unavailable, changed, or require a broader review.")
+    return exact_latest, roots
+
+
+def verify_packed_recovery_basis(run, checkpoint, readings, *, lock_source=False):
+    """Reject stale or altered source pins and checkpoint before planning or inference."""
+    recovery = run.report["checkpoint_recovery"]
+    source_query = AuthoringRun.objects.filter(pk=recovery["source_run_id"], session_id=run.session_id)
+    source = (source_query.select_for_update() if lock_source else source_query).first()
+    approved_requests = sorted([*recovery["selected_request_digests"],
+                                *recovery["packed_recovery"]["structural_request_digests"]])
+    if (not source or source.state != "paused" or source.error_code != PAUSED_BY_AUTHOR or
+            str(source.generation) != recovery["source_generation"] or source.budget_id != run.budget_id or
+            source.source_ids != run.source_ids or source.context != run.context or
+            source.model != run.model or source.method != run.method or
+            source.report.get("read_basis") != run.report.get("read_basis") or
+            sorted(checkpoint_digest(item) for item in source.report.get("upcoming_context_requests", [])) !=
+                recovery["selected_request_digests"] or
+            sorted(checkpoint_digest(item) for item in run.report.get("active_context_requests", [])) != approved_requests or
+            any(source.report.get(field) != value or run.report.get(field) != value
+                for field, value in PACKED_RECOVERY_PINS.items()) or
+            not run.report.get("structural_reconciliation_precheck") or
+            not checkpoint or checkpoint_digest(checkpoint) != recovery["checkpoint_digest"] or
+            checkpoint.get("reading_basis") != reading_basis(readings)):
+        from .provider import ProviderError
+        raise ProviderError("packed_recovery_basis_changed")
+
+
+def packed_recovery_admission(run, region, instructions, data):
+    """Return the exact output cap and admission predicate for one of two calls."""
+    from .analysis import candidate_base, run_readings
+    from .inference_budget import request_reservation
+    from .models import AuthoringBudgetAttempt
+    from .provider import ProviderError
+    recovery = run.report["checkpoint_recovery"]
+    policy = recovery["packed_recovery"]
+    caps = PACKED_RECOVERY_LIMITS.get(region.stage)
+    if (not caps or policy.get("limits") != PACKED_RECOVERY_LIMITS or
+            policy.get("maximum_calls") != 2 or policy.get("cumulative_reservation") != 250000 or
+            region.attempts or not run.budget_id):
+        raise ProviderError("packed_recovery_dispatch_not_permitted")
+    verify_packed_recovery_basis(run, candidate_base(run), run_readings(run))
+    reservation = request_reservation(run.model, instructions, data, output_limit_tokens=caps["output"])
+
+    def admit(locked):
+        # Recheck the original under its row lock at the actual admission boundary.
+        verify_packed_recovery_basis(locked, candidate_base(locked), run_readings(locked), lock_source=True)
+        receipts = list(AuthoringBudgetAttempt.objects.filter(region__run=locked).select_related("region"))
+        expected_prior = [] if region.stage == "partition" else ["partition"]
+        return (locked.report.get("checkpoint_recovery") == recovery and
+                locked.budget_id == run.budget_id and reservation <= caps["reservation"] and
+                [attempt.region.stage for attempt in receipts] == expected_prior and
+                all(attempt.state == "settled" and attempt.region.completed_at is not None and
+                    attempt.charged_tokens <= attempt.reservation_tokens for attempt in receipts) and
+                sum(attempt.reservation_tokens for attempt in receipts) + reservation <= 250000)
+
+    return caps["output"], admit
+
+
 def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal, expected_checkpoint_digest,
-                               pending_request_digests, selected_request_digests, cancelled_generation=None):
+                               pending_request_digests, selected_request_digests, cancelled_generation=None,
+                               structural_request_digests=None):
     """Create a bounded queued recovery with zero copied provider work charges.
 
     The source run, its candidate checkpoint, and all its history remain intact.
@@ -154,6 +242,7 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
         raise invalid("Provide the exact completed mapping checkpoint and digest.")
     pending_digests = _digest_list(pending_request_digests)
     selected_digests = _digest_list(selected_request_digests)
+    structural_digests = _digest_list(structural_request_digests) if structural_request_digests is not None else None
     key = uuid_value(str(key))
     cancelled_basis = uuid_value(str(cancelled_generation)) if cancelled_generation is not None else None
 
@@ -164,6 +253,8 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
                    "checkpoint_digest": expected_checkpoint_digest, "pending_request_digests": pending_digests,
                    "selected_request_digests": selected_digests,
                    "cancelled_generation": str(cancelled_basis) if cancelled_basis else None}
+        if structural_digests is not None:
+            payload["structural_request_digests"] = structural_digests
         old, digest = check_receipt(workspace, key, RECEIPT_OPERATION, payload)
         if old:
             return old.result
@@ -176,7 +267,10 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
         if (not (paused or cancelled) or source_run.lease_until is not None or source_run.report.get(PAUSE_FLAG) or
                 source_run.review_workspace_revision is not None or source_run.proposals.exists()):
             raise conflict("Provide an author-paused original analysis or confirm its exact terminal cancellation generation.")
-        if (source_run.report.get("synthesis_contract") != 5 or source_run.report.get("synthesis_transport", "standard") != "standard" or
+        packed = structural_digests is not None
+        compatible = (all(source_run.report.get(field) == value for field, value in PACKED_RECOVERY_PINS.items())
+                      if packed else source_run.report.get("synthesis_transport", "standard") == "standard")
+        if (source_run.report.get("synthesis_contract") != 5 or not compatible or
                 source_run.report.get("read_basis") not in (source_read_basis(), expanded_source_read_basis(), legacy_source_read_basis())):
             raise conflict("The chosen analysis does not use the supported checkpoint recovery contract.")
         connection = AuthoringConnection.objects.select_for_update().filter(pk=source_run.connection_id, owner=owner).first()
@@ -209,8 +303,11 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
             if (region.result.get("unmapped_readings") is not None and
                     region.result["unmapped_readings"] != verified_report["unmapped_readings"]):
                 raise conflict("The checkpoint's grounded coverage no longer matches its candidate mapping.")
+            exact_latest, roots = _packed_requests(source_run, ordinal, checkpoint, readings, pending_digests,
+                selected_digests, structural_digests) if packed else (None, [])
             history, selected, held, historical, latest_request_digests = _selected_requests(
-                source_run, ordinal, plan_floor, pending_digests, selected_digests, readings)
+                source_run, ordinal, plan_floor, pending_digests, selected_digests, readings, exact_latest=exact_latest)
+            selected = [*selected, *roots]
             requested_ids = {value for item in selected for value in [*item["reading_ids"], *item["origin_reading_ids"]]}
             scope = followup_scope(readings, checkpoint, challenged_ids=requested_ids, context_only=True)
         except (KeyError, TypeError, ValueError, ContractError) as error:
@@ -243,12 +340,18 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
                 "reading_ids": [reading["key"] for reading in part.result["readings"]],
                 "result_digest": checkpoint_digest(part.result), "completed_at": part.completed_at.isoformat()}
                 for part in parts]}
+        if packed:
+            provenance["packed_recovery"] = {"source_pins": deepcopy(PACKED_RECOVERY_PINS),
+                "structural_request_digests": structural_digests, "structural_requests": roots,
+                "limits": deepcopy(PACKED_RECOVERY_LIMITS), "maximum_calls": 2,
+                "cumulative_reservation": 250000}
         metrics = {"context_followup_eligible": len(selected), "context_followup_held": len(held),
                    "context_followup_already_supplied": 0, "context_followup_repeated_request": 0,
                    "context_followup_budget_exhausted": 0, "context_followup_full_mapping_exhausted": 0,
                    "context_followup_duplicate_requests": 0, "context_followup_recovery_unselected": len(held)}
         recovered_id = uuid4()
         recovered = AuthoringRun.objects.create(id=recovered_id, session=session, connection=connection,
+            **({"state": "paused", "error_code": PAUSED_BY_AUTHOR} if packed else {}),
             budget_id=source_run.budget_id,
             connection_generation=source_run.connection_generation, model=source_run.model, method=source_run.method,
             source_revision=source_run.source_revision, workspace_revision=source_run.workspace_revision,
@@ -256,8 +359,9 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
             source_ids=deepcopy(source_run.source_ids), context=deepcopy(source_run.context), report={
                 "read_basis": source_run.report["read_basis"], "reuse_requested": True, "synthesis_contract": 5,
                 "synthesis_transport": "standard", "context_followup_policy": 2,
+                **({**PACKED_RECOVERY_PINS, "structural_reconciliation_precheck": True} if packed else {}),
                 "incremental_base": reference, "previous_candidate_basis": reference.copy(),
-                "checkpoint_recovery": provenance, "context_requests": history,
+                "checkpoint_recovery": provenance, "context_requests": [*history, *roots],
                 "context_pending": True, "upcoming_context_requests": selected, "routed_context_requests": selected,
                 "broaden_context": True, "context_followup_rounds": MAX_TARGETED_PASSES, "context_global_exhausted": True,
                 "context_followup_trace": [{"run_id": str(recovered_id), "ordinal": ordinal + 1,
@@ -277,5 +381,8 @@ def recover_mapping_checkpoint(owner, session_id, key, *, source_run_id, ordinal
                   "checkpoint_digest": expected_checkpoint_digest, "selected_request_digests": selected_digests,
                   "pending_request_digests": pending_digests, "selected_reading_count": len(scope["reading_ids"]),
                   "total_readings": len(readings)}
+        if packed:
+            result.update(state="paused", structural_request_digests=structural_digests,
+                          limits=deepcopy(PACKED_RECOVERY_LIMITS))
         AuthoringReceipt.objects.create(workspace=workspace, key=key, operation=RECEIPT_OPERATION, digest=digest, result=result)
         return result

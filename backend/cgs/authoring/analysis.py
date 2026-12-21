@@ -924,6 +924,9 @@ def plan_synthesis(run, region):
             scope = followup_scope(raw, base, challenged_ids=requested_ids, broad_region_ids=broad_regions,
                                    context_only=bool(run.report.get("active_context_requests")) and not recent)
         recovery = run.report.get("checkpoint_recovery", {})
+        if recovery.get("packed_recovery"):
+            from .checkpoint_recovery import verify_packed_recovery_basis
+            verify_packed_recovery_basis(run, base, raw)
         if recovery.get("bounded_context_only") and (scope["mode"] != "incremental" or
                 scope["reason"] != "targeted_existing_context" or scope["reading_ids"] != recovery["selected_reading_ids"] or
                 scope["affected_targets"] != recovery["affected_targets"] or
@@ -946,6 +949,8 @@ def plan_synthesis(run, region):
         ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
                                       packed=run.report.get("synthesis_transport") == "packed",
                                       support_aware=bool(run.report.get("support_aware_batching") and not base))
+        if recovery.get("packed_recovery") and (len(ranges) != 1 or scope["mode"] != "incremental"):
+            raise provider.ProviderError("packed_recovery_scope_limit")
         reconcile_count = 0 if not run.report.get("incremental_active") and len(ranges) <= 1 else 1
         mapping_count = len(ranges) if reconcile_count else 1
         hold = None
@@ -1108,6 +1113,10 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
     instructions, data = prepare_region_inference_request(run, region, context_delivery=context_delivery)
     from .inference_budget import (BUDGET_REVIEW_REQUIRED, OUTPUT_LIMIT_TOKENS, request_reservation,
                                   reserve_attempt, settle_attempt, valid_output_limit)
+    packed_recovery = run.report.get("checkpoint_recovery", {}).get("packed_recovery")
+    if packed_recovery:
+        from .checkpoint_recovery import packed_recovery_admission
+        output_limit_tokens, admission_guard = packed_recovery_admission(run, region, instructions, data)
     if output_limit_tokens is not None and (not run.budget_id or not valid_output_limit(output_limit_tokens)):
         raise provider.ProviderError(BUDGET_REVIEW_REQUIRED)
     limit = OUTPUT_LIMIT_TOKENS if output_limit_tokens is None else output_limit_tokens
@@ -1130,7 +1139,8 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
                 current.regions.filter(pk=region.pk, completed_at__isnull=True,
                                        attempts=region.attempts + 1).update(attempts=F("attempts") - 1)
     if admission_stopped:
-        raise provider.ProviderError("direct_wave_admission_stopped")
+        raise provider.ProviderError("packed_recovery_admission_stopped" if packed_recovery else
+                                     "direct_wave_admission_stopped")
     if current.budget_id and attempt is None:
         raise provider.ProviderError(BUDGET_REVIEW_REQUIRED)
     last_heartbeat = monotonic()
@@ -1733,7 +1743,9 @@ def process_run(run_id, generation):
                         stored.save(update_fields=["usage"])
                 # A schema or grounding failure may be repaired once. Do not
                 # automatically repeat uncertain network calls or quota errors.
-                if isinstance(error, ContractError) and region and region.attempts == 0 and "direct_draft_pipeline" not in active.report:
+                if (isinstance(error, ContractError) and region and region.attempts == 0 and
+                        "direct_draft_pipeline" not in active.report and
+                        not active.report.get("checkpoint_recovery", {}).get("packed_recovery")):
                     state = "queued"
                 pause_code = code
                 if state == "queued":

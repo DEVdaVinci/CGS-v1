@@ -142,7 +142,8 @@ class CheckpointRecoveryView(CgsView):
     def post(self, request, session_id):
         from .checkpoint_recovery import recover_mapping_checkpoint
         data = require_object(request.data, {"source_run_id", "ordinal", "expected_checkpoint_digest",
-            "pending_request_digests", "selected_request_digests", "cancelled_generation", "allow_provider"})
+            "pending_request_digests", "selected_request_digests", "cancelled_generation", "allow_provider",
+            "structural_request_digests"})
         if data.get("allow_provider") is not True:
             raise invalid("Confirm the exact recovered context may be processed by the connected model.")
         return Response(recover_mapping_checkpoint(request.user, session_id, key(request),
@@ -150,7 +151,8 @@ class CheckpointRecoveryView(CgsView):
             expected_checkpoint_digest=data.get("expected_checkpoint_digest"),
             pending_request_digests=data.get("pending_request_digests"),
             selected_request_digests=data.get("selected_request_digests"),
-            cancelled_generation=data.get("cancelled_generation")), status=202)
+            cancelled_generation=data.get("cancelled_generation"),
+            structural_request_digests=data.get("structural_request_digests")), status=202)
 
 
 class ContextOptionsView(CgsView):

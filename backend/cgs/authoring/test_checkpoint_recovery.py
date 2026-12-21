@@ -11,7 +11,7 @@ from cgs.worlds.models import WorldAccess
 from . import test_workflow
 from .access import authority
 from .analysis import claim_run, process_run, source_read_basis
-from .checkpoint_recovery import checkpoint_digest, recover_mapping_checkpoint
+from .checkpoint_recovery import PACKED_RECOVERY_PINS, checkpoint_digest, recover_mapping_checkpoint
 from .contracts import canonical, grounded_region
 from .models import AuthoringConnection, AuthoringReceipt, AuthoringRecord, AuthoringRegion, AuthoringRun
 from .test_contracts import content, feedback_action
@@ -115,6 +115,105 @@ class CheckpointRecoveryTests(TestCase):
     def original_snapshot(self):
         return (AuthoringRun.objects.filter(pk=self.original.pk).values().get(),
                 list(self.original.regions.order_by("ordinal").values()))
+
+    def packed_fixture(self):
+        from .analysis import run_readings
+        from .incremental import reading_basis
+        from .models import AuthoringBudget
+        from .structural_reconciliation import structural_review_requests
+        self.checkpoint["records"][0]["time"]["domain"] = "presentation"
+        self.checkpoint["records"][1]["time"]["domain"] = "world"
+        self.checkpoint["records"][0]["links"] = [{"relation": "before", "target": "candidate-1",
+            "role": "presentation order", "qualifier": "Earlier in the telling."}]
+        readings = run_readings(self.original)
+        self.checkpoint["reading_basis"] = reading_basis(readings)
+        self.checkpoint_hash = checkpoint_digest(self.checkpoint)
+        final = self.original.regions.get(ordinal=self.ordinal)
+        final.result["candidate_checkpoint"] = self.checkpoint
+        final.save(update_fields=["result"])
+        self.original.report.update(PACKED_RECOVERY_PINS)
+        self.original.report.update(context_followup_rounds=2, upcoming_context_requests=self.requests[:1],
+            context_followup_trace=[{"ordinal": self.ordinal, "decision": "targeted", "scheduled": self.requests[:1]}])
+        self.original.budget = AuthoringBudget.objects.create(limit_tokens=650000, approvals=[])
+        self.original.save(update_fields=["report", "budget"])
+        roots, findings, issue = structural_review_requests(self.original, self.checkpoint["records"], readings,
+                                                            other_requests=self.requests[:1])
+        self.assertIsNone(issue)
+        self.assertEqual(len(roots), 1)
+        self.assertEqual(len(findings), 1)
+        return [checkpoint_digest(item) for item in roots]
+
+    def test_packed_recovery_requires_latest_verified_root_and_stays_paused(self):
+        from .models import AuthoringBudgetAttempt
+        roots = self.packed_fixture()
+        self.assert_denied(pending_request_digests=self.pending[:1])
+        self.assert_denied(pending_request_digests=self.pending[:1], structural_request_digests=["0" * 64])
+        before = self.original_snapshot()
+        key = uuid4()
+        result = self.recover(key, pending_request_digests=self.pending[:1], structural_request_digests=roots)
+        self.assertEqual(self.recover(key, pending_request_digests=self.pending[:1], structural_request_digests=roots), result)
+        recovered = AuthoringRun.objects.get(pk=result["run_id"])
+        self.assertEqual(recovered.state, "paused")
+        self.assertEqual(recovered.budget_id, self.original.budget_id)
+        self.assertEqual(recovered.report["synthesis_transport"], "packed")
+        self.assertEqual(recovered.report["checkpoint_recovery"]["affected_targets"], ["candidate-0", "candidate-1"])
+        self.assertEqual(recovered.report["checkpoint_recovery"]["packed_recovery"]["structural_request_digests"], roots)
+        self.assertIsNone(claim_run())
+        self.assertFalse(AuthoringBudgetAttempt.objects.exists())
+        self.assertEqual(self.original_snapshot(), before)
+        route = f"/sessions/{self.session_id}/runs/{recovered.pk}"
+        self.assertEqual(self.post(route, {"operation": "resume"}).status_code, 200)
+        process_run(*claim_run())
+        recovered.refresh_from_db()
+        self.assertEqual(recovered.state, "queued")
+        self.assertEqual(list(recovered.regions.filter(completed_at__isnull=True).values_list("stage", flat=True)),
+                         ["partition", "reconcile"])
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.inference_budget.request_reservation", return_value=150001), \
+                patch("cgs.authoring.analysis.provider.infer") as infer:
+            process_run(*claim_run())
+        infer.assert_not_called()
+        recovered.refresh_from_db()
+        self.assertEqual(recovered.state, "paused")
+        self.assertFalse(AuthoringBudgetAttempt.objects.exists())
+        self.assertEqual(self.original_snapshot(), before)
+
+    def test_packed_recovery_rejects_changed_pin_and_checkpoint_basis(self):
+        roots = self.packed_fixture()
+        self.original.report["support_aware_batching"] = False
+        self.original.save(update_fields=["report"])
+        self.assert_denied(pending_request_digests=self.pending[:1], structural_request_digests=roots)
+        self.original.report.update(PACKED_RECOVERY_PINS)
+        self.original.save(update_fields=["report"])
+        self.checkpoint["reading_basis"] = {}
+        self.checkpoint_hash = checkpoint_digest(self.checkpoint)
+        final = self.original.regions.get(ordinal=self.ordinal)
+        final.result["candidate_checkpoint"] = self.checkpoint
+        final.save(update_fields=["result"])
+        self.assert_denied(pending_request_digests=self.pending[:1], structural_request_digests=roots)
+
+    def test_packed_recovery_does_not_repeat_invalid_paid_response(self):
+        from .models import AuthoringBudgetAttempt
+        roots = self.packed_fixture()
+        result = self.recover(pending_request_digests=self.pending[:1], structural_request_digests=roots)
+        recovered = AuthoringRun.objects.get(pk=result["run_id"])
+        route = f"/sessions/{self.session_id}/runs/{recovered.pk}"
+        before = self.original_snapshot()
+        self.assertEqual(self.post(route, {"operation": "resume"}).status_code, 200)
+        process_run(*claim_run())
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", return_value=("invalid-json",
+                      {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21})) as infer:
+            process_run(*claim_run())
+            recovered.refresh_from_db()
+            self.assertEqual(recovered.state, "paused")
+            self.assertEqual(infer.call_count, 1)
+            self.assertEqual(self.post(route, {"operation": "resume"}).status_code, 200)
+            process_run(*claim_run())
+            self.assertEqual(infer.call_count, 1)
+        receipt = AuthoringBudgetAttempt.objects.get(region__run=recovered)
+        self.assertEqual((receipt.state, receipt.charged_tokens), ("settled", 21))
+        self.assertEqual(self.original_snapshot(), before)
 
     def assert_denied(self, code="AUTHORING_CHANGED", **overrides):
         before = AuthoringRun.objects.count()
