@@ -6,20 +6,27 @@ from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from .compact_transport import pack_output, unpack_partition_context
 from .contracts import ContractError
-from .models import AuthoringRun
+from .models import AuthoringRecord, AuthoringRun, AuthoringSession
 from .seeded_pipeline import PARTITION, ASSEMBLY, check_dispositions
+from .test_contracts import content
 from .test_inference_budget import BudgetFixture
 
 
 @override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
 @patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "1", "CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"})
 class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
-    def admit(self):
+    def admit(self, *, with_saved_record=False):
         session, source = self.session()
         options = {"model": "test-model", "method": "selective", "source_ids": [source],
                    "include_workspace": False, "include_wiki": False, "synthesis_transport": "packed",
                    "experimental_optimizations": True, "seeded_parallel_mapping": True}
         path = f"/sessions/{session}"
+        if with_saved_record:
+            row = content("Unrelated previously saved place", kind="place")
+            self.prior = AuthoringRecord.objects.create(workspace=AuthoringSession.objects.get(pk=session).workspace,
+                kind=row.pop("kind"), payload=row)
+            disallowed = self.post(path + "/analysis-preflight", {**options, "include_workspace": True})
+            self.assertEqual(disallowed.status_code, 400, disallowed.data)
         preview = self.post(path + "/analysis-preflight", options)
         self.assertEqual(preview.status_code, 200, preview.data)
         response = self.post(path + "/runs", {**options, "connection_id": str(self.connection.pk), "allow_provider": True,
@@ -39,7 +46,9 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         self.fail("Seeded mapping plan was not created")
 
     def test_two_parallel_batches_and_independent_global_reconciliation(self):
-        run = self.admit()
+        run = self.admit(with_saved_record=True)
+        prior_payload = self.prior.payload
+        self.assertFalse(run.context["records"])
         self.advance_to_partitions(run)
         self.assertEqual(run.regions.filter(stage=PARTITION).count(), 2)
         barrier = Barrier(2, timeout=15)
@@ -75,6 +84,9 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         self.assertEqual(run.report["seeded_mapping_pipeline"]["phase"], "reviewed")
         self.assertTrue(run.proposals.exists())
         self.assertTrue(all(row.evidence for row in run.proposals.all()))
+        self.prior.refresh_from_db()
+        self.assertEqual(self.prior.payload, prior_payload)
+        self.assertEqual(run.session.workspace.records.count(), 1)
         self.assertTrue(all(row.decision == "pending" for row in run.proposals.all()))
 
     def test_invalid_batch_preserves_sibling_and_stops_before_global(self):

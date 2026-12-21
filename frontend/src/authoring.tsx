@@ -1662,7 +1662,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined,
     compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined,
     seeded_parallel_mapping: optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null &&
-      !detail?.records.length ? seededParallelMapping : undefined }
+      (!includeWorkspace || !detail?.records.length) ? seededParallelMapping : undefined }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
   const preview = useAnalysisPreflight(account, sessionId, showPreview ? JSON.stringify(options) : '')
   const previewToken = preview.data?.token
@@ -1830,10 +1830,10 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {experimentalOptimizations && <><label className="authoring-check"><input type="checkbox" checked={compactSourceResponses}
                 onChange={e => { setCompactSourceResponses(e.target.checked); setAllow(false) }} />Use experimental compact source responses.</label>
                 <p className="muted">Extraction and independent audit use exact source cell locators and a smaller response format. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
-            {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && !detail?.records.length &&
+            {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && (!includeWorkspace || !detail?.records.length) &&
               <><label className="authoring-check"><input type="checkbox" checked={seededParallelMapping}
                 onChange={e => { setSeededParallelMapping(e.target.checked); setAllow(false) }} />Use experimental parallel mapping from provisional source readings.</label>
-                <p className="muted">Fresh unassigned workspaces only. Independent mapping batches retain evidence and open decisions for a separate global reconciliation. Full-session live quality remains unverified.</p></>}
+                <p className="muted">Unassigned authoring without selected saved context. Independent mapping batches retain evidence and open decisions for a separate global reconciliation. Full-session live quality remains unverified.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
             <label className="field">Token budget ({directDraft || optimizationChoice && experimentalOptimizations ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}

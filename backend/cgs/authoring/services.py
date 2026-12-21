@@ -451,9 +451,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     scope = explicit_context_scope(data.get("context_scope"), include_wiki, include_workspace)
     context = permitted_context(workspace, include_wiki, include_workspace, scope,
                                 selected_source_ids=[str(source.pk) for source in sources])
-    if seeded_mapping and (workspace.world_id is not None or workspace.records.filter(active=True).exists() or
+    if seeded_mapping and (workspace.world_id is not None or
                            any(context.get(key) for key in ("records", "wiki_catalog", "rejected", "browsing_context"))):
-        raise invalid("Seeded parallel mapping currently requires a fresh unassigned workspace without saved context.")
+        raise invalid("Seeded parallel mapping currently requires unassigned authoring without selected saved context.")
     if data.get("include_wiki") is True and session.focus:
         candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
         if candidate:
