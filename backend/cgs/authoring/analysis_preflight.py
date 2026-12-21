@@ -5,11 +5,20 @@ from cgs.worlds.services import digest_json
 from .models import AuthoringDecision, AuthoringRegion, AuthoringRun
 
 
+MAPPING_EXPERIMENTS = ("optimization_profile", "scoped_resynthesis_contract", "endpoint_narrow_context",
+                       "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples")
+
+
+def mapping_experiments_match(run, report):
+    return all(getattr(run, "pinned_" + field) == report.get(field) for field in MAPPING_EXPERIMENTS)
+
+
 def completed_candidates(session, selected, *, compare_context):
     # Keep reports, evidence and proposal payloads out of this query.
     rows = session.runs.filter(state="complete").annotate(
         transport=F("report__synthesis_transport"), basis=F("report__read_basis"),
         contract=F("report__synthesis_contract"), direct_strategy=F("report__direct_draft_pipeline__version"),
+        **{"pinned_" + field: F("report__" + field) for field in MAPPING_EXPERIMENTS},
     ).defer("report", "authority").order_by("-created_at", "-id")
     if not compare_context:
         rows = rows.defer("context")
@@ -20,7 +29,8 @@ def select_base(candidates, model, method, context, report):
     for run in candidates:
         if (run.direct_strategy is not None or run.model != model or run.method != method or run.contract != report["synthesis_contract"]
                 or run.basis != report["read_basis"] or run.context != context
-                or (run.transport or "standard") != report.get("synthesis_transport", "standard")):
+                or (run.transport or "standard") != report.get("synthesis_transport", "standard")
+                or not mapping_experiments_match(run, report)):
             continue
         # Check the final region only. Do not transfer the checkpoint itself,
         # or fall back to an earlier one if the final region has none.
@@ -93,6 +103,8 @@ def preflight_summary(session, sources, model, method, context, report, candidat
                 differences.append("method")
             if (run.transport or "standard") != report.get("synthesis_transport", "standard"):
                 differences.append("transport")
+            if not mapping_experiments_match(run, report):
+                differences.append("mapping optimizations")
             if run.context != context:
                 differences.append("context")
             if run.basis != report["read_basis"] or run.contract != report["synthesis_contract"]:

@@ -7,6 +7,7 @@ from . import analysis, test_workflow
 from .candidate_references import CandidateReferences
 from .incremental import reading_basis
 from .models import AuthoringRun
+from .resynthesis_scope import scoped_reconciliation_schema
 from .compact_transport import (
     PROMPT_SCHEMA_INSTRUCTIONS, TRANSPORT_ROW_INSTRUCTIONS,
     expand_prompt_schema, pack_output, transport_output_schema,
@@ -30,7 +31,7 @@ class TransportWorkflowTests(TestCase):
         middle = len(readings) // 2
         return [(0, middle), (middle, len(readings))]
 
-    def run_with_transport(self, session, source, mode, *, invalid_record=None, support_tuples=False):
+    def run_with_transport(self, session, source, mode, *, invalid_record=None, support_tuples=False, profile=False):
         requests = []
         mock_errors = []
 
@@ -55,6 +56,8 @@ class TransportWorkflowTests(TestCase):
                     "\nA preceding attempt", 1)[0])
                 ordinary = {"synthesize": analysis.SYNTHESIS_V5, "partition": analysis.COMPACT_PARTITION_V5,
                             "reconcile": analysis.RECONCILIATION_V5}[stage]
+                if profile and stage == "reconcile":
+                    ordinary = scoped_reconciliation_schema(ordinary)
                 expected = transport_output_schema(ordinary, support_tuples=support_tuples and stage == "partition") if packed else ordinary
                 self.assertEqual(expand_prompt_schema(schema), json.loads(json.dumps(expected)))
                 self.assertEqual(TRANSPORT_ROW_INSTRUCTIONS in instructions, packed)
@@ -72,9 +75,13 @@ class TransportWorkflowTests(TestCase):
                 requests[-1]["decoded"] = references.decode_context(context)
             else:
                 requests[-1]["decoded"] = context
+            if profile:
+                self.assertGreater(kwargs.pop("max_output_tokens"), 0)
             response, usage = self.synthetic_model(token, name, instructions, json.dumps(context), **kwargs)
             if packed:
                 output = json.loads(response)
+                if profile and stage == "reconcile":
+                    output["resynthesis_scope"] = {"mode": "none", "origin_reading_ids": [], "reading_ids": [], "candidate_ids": []}
                 if invalid_record and output.get("records"):
                     invalid_record(output["records"][0])
                 support_kinds = None
@@ -100,7 +107,19 @@ class TransportWorkflowTests(TestCase):
 
         with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": mode,
                                        "CGS_AUTHORING_SUPPORT_TUPLES_ENABLED": "1" if support_tuples else "0"}):
-            run_id = self.start(session, source)
+            if profile:
+                options = {"model": "test-model", "method": "selective", "source_ids": [source],
+                           "include_workspace": True, "include_wiki": True, "synthesis_transport": "packed",
+                           "experimental_optimizations": True}
+                with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"}):
+                    preview = self.post(f"/sessions/{session}/analysis-preflight", options)
+                    self.assertEqual(preview.status_code, 200, preview.data)
+                    response = self.post(f"/sessions/{session}/runs", {**options, "connection_id": str(self.connection.pk),
+                        "allow_provider": True, "preflight_token": preview.data["token"], "token_budget": 2_000_000})
+                    self.assertEqual(response.status_code, 202, response.data)
+                    run_id = response.data["run_id"]
+            else:
+                run_id = self.start(session, source)
         # The worker environment has a different transport than the one used at
         # submission. Source reading and mapping must use the pinned contract.
         changed_mode = "packed" if mode != "packed" else "schema"
@@ -129,6 +148,49 @@ class TransportWorkflowTests(TestCase):
         self.assertTrue(compact.report["support_augmentation_tuples"])
         self.assertTrue(any(request.get("support_tuple_count") for request in requests))
         self.assertEqual(self.persisted_meaning(compact), self.persisted_meaning(ordinary))
+
+    def test_opt_in_profile_pins_combined_worker_and_preflight(self):
+        session, source = self.session(self.world_id)
+        path = f"/sessions/{session}"
+        options = {"model": "test-model", "method": "selective", "source_ids": [source],
+                   "include_workspace": True, "include_wiki": True, "synthesis_transport": "packed",
+                   "experimental_optimizations": True}
+        with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "0"}):
+            self.assertEqual(self.post(path + "/analysis-preflight", options).status_code, 409)
+        with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"}):
+            preview = self.post(path + "/analysis-preflight", options)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            start = {**options, "connection_id": str(self.connection.pk), "allow_provider": True,
+                     "preflight_token": preview.data["token"]}
+            self.assertEqual(self.post(path + "/runs", start).status_code, 400)
+            self.assertEqual(self.post(path + "/analysis-preflight", {**options, "synthesis_transport": "standard"}).status_code, 400)
+            stale = self.post(path + "/runs", {**start, "experimental_optimizations": False, "token_budget": 2_000_000})
+            self.assertEqual(stale.status_code, 409, stale.data)
+            self.assertFalse(AuthoringRun.objects.filter(session_id=session).exists())
+
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
+            baseline, _ = self.run_with_transport(session, source, "packed")
+            optimized, requests = self.run_with_transport(session, source, "packed", support_tuples=True, profile=True)
+        self.assertEqual(optimized.state, "complete", optimized.error_code)
+        self.assertEqual(optimized.report["optimization_profile"], "packed-v1")
+        for flag in ("endpoint_narrow_context", "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples"):
+            self.assertTrue(optimized.report[flag])
+        self.assertEqual(optimized.report["scoped_resynthesis_contract"], 2)
+        self.assertTrue(any(request.get("support_tuple_count") for request in requests))
+        optimized_meaning = self.persisted_meaning(optimized)
+        baseline_meaning = self.persisted_meaning(baseline)
+        self.assertEqual(optimized_meaning["readings"], baseline_meaning["readings"])
+        self.assertEqual(optimized_meaning["proposals"], baseline_meaning["proposals"])
+        self.assertFalse(optimized.report.get("resynthesis_scope_trace"))
+        self.assertEqual(optimized_meaning["checkpoint"], baseline_meaning["checkpoint"])
+        with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"}):
+            same = self.post(path + "/analysis-preflight", {**options, "reuse_completed_reads": True}).data
+            other = self.post(path + "/analysis-preflight", {**options, "experimental_optimizations": False,
+                                                                  "reuse_completed_reads": True}).data
+            self.assertEqual(same["base"]["run_id"], str(optimized.pk))
+            self.assertEqual(other["base"]["run_id"], str(baseline.pk))
+            self.assertIn("mapping optimizations", other["reviews"][0]["differences"])
+            self.assertGreater(other["eligible"]["extract"], 0)
 
     def normalized(self, run, value):
         identities = {str(p.record_id): p.payload["title"] for p in run.proposals.all()}

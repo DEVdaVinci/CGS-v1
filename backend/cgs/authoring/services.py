@@ -408,11 +408,23 @@ def analysis_sources(session, source_ids, *, with_text=True):
     return sources
 
 
+def experimental_optimizations_enabled():
+    return os.environ.get("CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED") == "1"
+
+
 def analysis_plan(session, sources, data, method, model, reuse, *, preview=False):
     from .analysis import source_read_basis
     from .analysis_preflight import completed_candidates, preflight_summary, select_base, select_readings
 
     compare = preview or "preflight_token" in data
+    explicit_profile = data.get("experimental_optimizations")
+    if "experimental_optimizations" in data and type(explicit_profile) is not bool:
+        raise invalid("Choose whether to enable experimental optimizations.")
+    if explicit_profile:
+        if not experimental_optimizations_enabled():
+            raise CgsError(409, "AUTHORING_OPTIMIZATIONS_DISABLED", "Experimental optimizations are currently disabled.")
+        if method == "direct_draft" or data.get("synthesis_transport") != "packed":
+            raise invalid("The experimental optimization profile requires the Packed interpretation transport.")
     if method == "direct_draft":
         from .direct_pipeline import compact_enabled, enabled
         if not enabled():
@@ -447,17 +459,24 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         raise CgsError(503, "AUTHORING_TRANSPORT_UNAVAILABLE", "The local analysis transport configuration is invalid.")
     if transport != "standard":
         report["synthesis_transport"] = transport
+    if explicit_profile:
+        report["optimization_profile"] = "packed-v1"
+
+    def enabled_flag(name):
+        # Explicit browser choices take precedence over legacy deployment flags.
+        return explicit_profile if explicit_profile is not None else os.environ.get(name) == "1"
+
     if transport == "packed" and method != "direct_draft":
         report["mapping_index_first"] = True
-        if os.environ.get("CGS_AUTHORING_SUPPORT_TUPLES_ENABLED") == "1":
+        if enabled_flag("CGS_AUTHORING_SUPPORT_TUPLES_ENABLED"):
             report["support_augmentation_tuples"] = True
-    if method != "direct_draft" and os.environ.get("CGS_AUTHORING_SCOPED_RESYNTHESIS_ENABLED") == "1":
+    if method != "direct_draft" and enabled_flag("CGS_AUTHORING_SCOPED_RESYNTHESIS_ENABLED"):
         report["scoped_resynthesis_contract"] = 2
-        if os.environ.get("CGS_AUTHORING_ENDPOINT_NARROW_CONTEXT_ENABLED") == "1":
+        if enabled_flag("CGS_AUTHORING_ENDPOINT_NARROW_CONTEXT_ENABLED"):
             report["endpoint_narrow_context"] = True
-    if method != "direct_draft" and os.environ.get("CGS_AUTHORING_SUPPORT_AWARE_BATCHING_ENABLED") == "1":
+    if method != "direct_draft" and enabled_flag("CGS_AUTHORING_SUPPORT_AWARE_BATCHING_ENABLED"):
         report["support_aware_batching"] = True
-    if method != "direct_draft" and os.environ.get("CGS_AUTHORING_MATERIALIZE_FEEDBACK_QUESTIONS_ENABLED") == "1":
+    if method != "direct_draft" and enabled_flag("CGS_AUTHORING_MATERIALIZE_FEEDBACK_QUESTIONS_ENABLED"):
         report["materialize_feedback_questions"] = True
     reusable, summary = {}, None
     if reuse or compare:
@@ -498,6 +517,8 @@ def start_run(owner, session_id, key, data):
         raise invalid("Choose a positive whole-number cumulative token budget.")
     if data.get("allow_provider") is not True:
         raise invalid("Confirm the selected material may be processed by the connected model.")
+    if data.get("experimental_optimizations") is True and (limit is None or "preflight_token" not in data):
+        raise invalid("Check the analysis preview and set a cumulative token budget for experimental optimizations.")
     method, reuse, source_ids = analysis_inputs(data)
     with transaction.atomic():
         session = session_for(owner, session_id, capability={"delegate_draft", "read_source"}, lock=True)

@@ -25,7 +25,7 @@ from .services import (
     assign_session,
     bulk_review,
     create_manual_record,
-    reuse_personal_records,
+    reuse_personal_records, experimental_optimizations_enabled,
 )
 
 
@@ -91,6 +91,7 @@ class SessionDetailView(CgsView):
         return Response({"session": session_public(session), "workspace": workspace_public(workspace),
                          "direct_draft_enabled": enabled(),
                          "direct_compact_enabled": compact_enabled(),
+                         "experimental_optimizations_enabled": experimental_optimizations_enabled(),
                          "sources": [source_public(s) for s in session.sources.all()],
                          "runs": [run_public(r) for r in session.runs.order_by("-created_at")],
                          "records": [record_public(r) for r in workspace.records.filter(active=True).order_by("kind", "id")]})
@@ -119,7 +120,7 @@ class SourceDownloadView(CgsView):
 
 
 ANALYSIS_OPTIONS = {"model", "method", "source_ids", "include_workspace", "include_wiki",
-                    "reuse_completed_reads", "context_scope", "synthesis_transport"}
+                    "reuse_completed_reads", "context_scope", "synthesis_transport", "experimental_optimizations"}
 
 
 class AnalysisPreflightView(CgsView):

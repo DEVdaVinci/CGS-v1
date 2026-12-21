@@ -1552,6 +1552,8 @@ def process_run(run_id, generation):
                     report["materialize_feedback_questions"] = True
                 if run.report.get("support_augmentation_tuples"):
                     report["support_augmentation_tuples"] = True
+                if run.report.get("optimization_profile"):
+                    report["optimization_profile"] = run.report["optimization_profile"]
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
                 if run.report.get("scoped_resynthesis_contract") in (1, 2):
                     report["scoped_resynthesis_contract"] = run.report["scoped_resynthesis_contract"]

@@ -103,6 +103,7 @@ type BroaderMappingHold = {
 }
 type RecordReport = {
   synthesis_transport?: 'standard' | 'schema' | 'packed'
+  optimization_profile?: 'packed-v1'
   direct_inventory?: DirectInventorySummary
   direct_stage_progress?: { [stage: string]: number }
   direct_draft_pipeline?: { version: number; phase: string; admission: string }
@@ -138,7 +139,7 @@ type RecordReport = {
   failed_attempts?: { at: string; code: string; state: string; ordinal?: number; stage?: string; attempt?: number; usage?: { [key: string]: number } }[]
   regions?: (Run['regions'][number] & { coverage: string; limits: string[]; unresolved: string[]; reading_count?: number; reused_from?: { run_id: string; ordinal: number } | null })[]
 }
-type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[]; direct_draft_enabled?: boolean; direct_compact_enabled?: boolean }
+type SessionDetail = { session: Session; workspace: Workspace; sources: Source[]; runs: Run[]; records: Record[]; direct_draft_enabled?: boolean; direct_compact_enabled?: boolean; experimental_optimizations_enabled?: boolean }
 
 const feedbackActionLabels: { [action in NonNullable<InterpretationFeedback['action']>]: string } = {
   resolved: 'Resolved during interpretation', context_review: 'Context review',
@@ -1182,6 +1183,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [allow, setAllow] = useState(false)
   const [synthesisTransport, setSynthesisTransport] = useState<'standard' | 'packed'>('standard')
   const [approvePacked, setApprovePacked] = useState(false)
+  const [experimentalOptimizations, setExperimentalOptimizations] = useState(false)
   const [tokenBudgetInput, setTokenBudgetInput] = useState('')
   const tokenBudget = positiveTokenLimit(tokenBudgetInput)
   const tokenBudgetInvalid = tokenBudgetInput !== '' && tokenBudget === undefined
@@ -1335,7 +1337,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   }, [reloadConnections, report])
   useEffect(() => {
     setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false); setTokenBudgetInput('')
-    setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false)
+    setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false); setExperimentalOptimizations(false)
     setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false); setContextScope(undefined)
     const params = new URLSearchParams(window.location.search)
     if (!sessionId || !validAuthoringId.test(sessionId)) {
@@ -1633,6 +1635,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const activeModel = connected?.enabled && connected.plan_enabled && connected.spending_confirmed &&
     connected.models.some(m => m.id === model) ? model : ''
   const directDraft = method === 'direct_draft'
+  const optimizationChoice = Boolean(detail?.experimental_optimizations_enabled && !directDraft && synthesisTransport === 'packed')
+  const optimizationReady = !optimizationChoice || !experimentalOptimizations || Boolean(tokenBudget)
   const directReady = !directDraft || Boolean(detail?.direct_draft_enabled && approveDirectDraft && tokenBudget &&
     (synthesisTransport !== 'packed' || detail.direct_compact_enabled && approvePacked))
   useEffect(() => {
@@ -1646,7 +1650,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     }
   }, [detail?.direct_compact_enabled, directDraft, synthesisTransport])
   const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
-    include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport }
+    include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport,
+    experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
   const preview = useAnalysisPreflight(account, sessionId, showPreview ? JSON.stringify(options) : '')
   const previewToken = preview.data?.token
@@ -1745,7 +1750,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <button className="button secondary" disabled={busy || !worldId} onClick={() => void act(async () => {
               await post('/sessions/' + sessionId, account, { world_id: worldId }, crypto.randomUUID()); await reloadList(); await reloadSession(sessionId)
               setRunId(''); setRun(undefined); setTab('source'); setContextScope(undefined); setAllow(false)
-              setSynthesisTransport('standard'); setApprovePacked(false)
+              setSynthesisTransport('standard'); setApprovePacked(false); setExperimentalOptimizations(false)
             })}>Assign session</button></div>}
           <div className="authoring-actions" role="tablist" aria-label="Authoring workspace">
             {(['source', 'review', 'saved'] as const).map(t => <button key={t} role="tab" aria-selected={tab === t}
@@ -1791,7 +1796,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {connected?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
             <label className="field">Interpretation method<select value={method} onChange={e => {
               const next = e.target.value
-              setMethod(next); setAllow(false); setApproveDirectDraft(false)
+              setMethod(next); setAllow(false); setApproveDirectDraft(false); setExperimentalOptimizations(false)
               if (next === 'direct_draft') { setReuseReads(false); setSynthesisTransport('standard'); setApprovePacked(false) }
             }}>
               <option value="selective">Selective with source audit</option><option value="staged">Staged</option><option value="direct">Direct</option>
@@ -1803,19 +1808,22 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               value={contextScope} onChange={value => { setContextScope(value); setAllow(false) }} report={report} />
             {detail.runs.length > 0 && !directDraft && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
             <label className="field">Synthesis transport<select value={synthesisTransport} disabled={directDraft && !detail.direct_compact_enabled} aria-describedby="authoring-transport-help"
-              onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setAllow(false) }}>
+              onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setExperimentalOptimizations(false); setAllow(false) }}>
               <option value="standard">Standard</option><option value="packed">Packed (experimental)</option></select></label>
             <p id="authoring-transport-help" className="muted">Packed uses a smaller reversible representation with exact reconstruction verified offline. Actual token savings for your sources are unmeasured. Equivalent live quality remains unverified. Changing transport may require fresh mapping even when completed source readings are reused. Checkpoint recovery is currently available only from a Standard analysis checkpoint.</p>
             {synthesisTransport === 'packed' && <label className="authoring-check"><input type="checkbox" checked={approvePacked}
               onChange={e => { setApprovePacked(e.target.checked); setAllow(false) }} />Approve experimental packed transport for this analysis.</label>}
+            {optimizationChoice && <><label className="authoring-check"><input type="checkbox" checked={experimentalOptimizations}
+              onChange={e => { setExperimentalOptimizations(e.target.checked); setAllow(false) }} />Use experimental interpretation optimizations for this analysis.</label>
+              <p className="muted">Includes support-aware batching, compact support updates, scoped repairs and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
-            <label className="field">Token budget ({directDraft ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
+            <label className="field">Token budget ({directDraft || optimizationChoice && experimentalOptimizations ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
               aria-describedby="authoring-token-budget-help" onChange={e => { setTokenBudgetInput(e.target.value); setAllow(false) }} /></label>
             <p id="authoring-token-budget-help" className={tokenBudgetInvalid ? 'error-message' : 'muted'}>{tokenBudgetInvalid ? 'Enter a positive whole-number token limit.' : 'Set an optional cumulative token limit for this analysis and checkpoint recoveries. A first-request preflight pauses before inference if its conservative reservation exceeds the limit.'}</p>
             {showPreview && <AnalysisPreflight session={sessionId} preview={preview} reuse={reuseReads} retry={preview.refresh} />}
-            <label className="authoring-check"><input type="checkbox" disabled={!previewToken || !directReady} checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
-            <button className="button primary" disabled={busy || !allow || !activeModel || !previewToken || !selectedSources.length || tokenBudgetInvalid || !directReady || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
+            <label className="authoring-check"><input type="checkbox" disabled={!previewToken || !directReady || !optimizationReady} checked={allow} onChange={e => setAllow(e.target.checked)} />Send the selected sources and context to OpenAI using the selected ChatGPT plan.</label>
+            <button className="button primary" disabled={busy || !allow || !activeModel || !previewToken || !selectedSources.length || tokenBudgetInvalid || !directReady || !optimizationReady || synthesisTransport === 'packed' && !approvePacked} onClick={() => void act(async () => {
               const value = await post<{ run_id: string }>('/sessions/' + sessionId + '/runs', account,
                 { ...options, connection_id: connectionId, allow_provider: true, token_budget: tokenBudget,
                   preflight_token: previewToken, approve_direct_draft: directDraft ? approveDirectDraft : undefined,
@@ -1825,7 +1833,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                   }
                   throw err
                 })
-              setRunId(value.run_id); setAllow(false); setTokenBudgetInput(''); setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false); setTab('review'); await reloadSession(sessionId)
+              setRunId(value.run_id); setAllow(false); setTokenBudgetInput(''); setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false); setExperimentalOptimizations(false); setTab('review'); await reloadSession(sessionId)
             })}>Analyze selected sources</button>
           </section>}
           {tab === 'review' && <section className="authoring-panel">
@@ -1842,6 +1850,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
               <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
+              {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations</p>}
               {run.budget && <RunBudgetPanel key={run.id} budget={run.budget} state={run.state} errorCode={run.error_code} busy={busy}
                 recovery={Boolean(run.report.checkpoint_recovery)} expand={(expectedLimit, newLimit) => act(async () => {
                   await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'expand_budget', expected_limit_tokens: expectedLimit, limit_tokens: newLimit })
