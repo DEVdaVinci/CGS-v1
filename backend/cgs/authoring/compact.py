@@ -4,6 +4,7 @@ All keys and evidence handles are assigned by the caller before compaction.
 Persisted readings, proposal validation and evidence inheritance are unchanged.
 """
 from collections import Counter
+from copy import deepcopy
 import json
 import re
 
@@ -366,6 +367,63 @@ def _earlier_context(earlier, selected, detailed_ids, *, broaden, required_candi
                                    "time(domain,lower,upper,exact,description_excerpt)", "target", "canonical_ref",
                                    "links(relation,target)", "requires", "group"], "rows": rows},
             "details": details, "omitted_detail_count": len(earlier) - len(details)}
+
+
+def compact_incremental_global_context(candidates, affected_candidate_ids=(), new_candidate_ids=(), *,
+                                       required_candidate_ids=(), include_direct_boundary=True):
+    """Build a complete directory and exact scoped candidate detail for global review.
+
+    Every link keeps its ordered relation, target, role and qualifier. Only
+    empty role/qualifier pairs are implicit. Attribute field/polarity summaries
+    are intentionally partial; detailed rows preserve every supplied field.
+    Direct candidate links/dependencies, joint groups and competing exact saved
+    identities are one-hop boundary context. External saved link targets stay
+    visible in the directory and are not mistaken for candidate identities.
+    """
+    candidates = list(candidates)
+    keys = [row.get("key") for row in candidates]
+    if any(not isinstance(key, str) or not key for key in keys) or len(set(keys)) != len(keys):
+        raise ValueError("invalid_incremental_candidate_identity")
+    known = set(keys)
+    affected, new, required = map(set, (affected_candidate_ids, new_candidate_ids, required_candidate_ids))
+    if (affected | new | required) - known:
+        raise ValueError("unknown_incremental_candidate_detail")
+    if any(set(row.get("requires", [])) - known for row in candidates):
+        raise ValueError("unknown_incremental_candidate_dependency")
+
+    primary = affected | new
+    by_key = dict(zip(keys, candidates))
+    primary_rows = [by_key[key] for key in primary]
+
+    def endpoints(row):
+        return {link["target"] for link in row.get("links", [])} | set(row.get("requires", []))
+
+    linked = set().union(*(endpoints(row) for row in primary_rows)) & known
+    groups = {row["group"] for row in primary_rows if row.get("group")}
+    saved_targets = {row["target"] for row in primary_rows if row.get("target")}
+    canonical_targets = {row["canonical_ref"] for row in primary_rows if row.get("canonical_ref")}
+    boundary = (linked | {row["key"] for row in candidates if endpoints(row) & primary or
+        row.get("group") in groups or row.get("target") in saved_targets or row.get("canonical_ref") in canonical_targets}) - primary
+    detailed_ids = primary | required | (boundary if include_direct_boundary else set())
+    rows, details = [], []
+    for row in candidates:
+        links = row.get("links", [])
+        time = row.get("time", {})
+        rows.append([row["key"], row["kind"], row["title"], row["commitment"], row.get("holder", ""),
+            row.get("reading_ids", []),
+            [time.get("domain"), time.get("lower"), time.get("upper"), time.get("exact"), time.get("description", "")[:80]],
+            row.get("target", ""), row.get("canonical_ref", ""),
+            [[link["relation"], link["target"]] for link in links], row.get("requires", []), row.get("group", ""),
+            row.get("operation"), [[index, link["role"], link["qualifier"]] for index, link in enumerate(links)
+                                   if link["role"] or link["qualifier"]],
+            [[attribute["field"], attribute["polarity"]] for attribute in row.get("attributes", [])]])
+        if row["key"] in detailed_ids:
+            details.append(row)
+    return deepcopy({"index": {"columns": ["key", "kind", "title", "commitment", "holder", "reading_ids",
+        "time(domain,lower,upper,exact,description_excerpt)", "target", "canonical_ref", "links(relation,target)",
+        "requires", "group", "operation", "link_details(index,role,qualifier)", "attributes(field,polarity)"], "rows": rows},
+        "details": details, "omitted_detail_count": len(candidates) - len(details),
+        "boundary_detail_count": len(boundary & detailed_ids), "boundary_detail_omitted_count": len(boundary - detailed_ids)})
 
 
 def compact_partition_context(readings, detailed, source_manifest, earlier_proposals=(), intermediate=None,

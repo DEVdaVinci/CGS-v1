@@ -176,6 +176,50 @@ class TransportWorkflowTests(TestCase):
         self.assertEqual([item["resolution"] for item in compact.report["feedback"]],
                          [item["resolution"] for item in baseline.report["feedback"]])
 
+    def test_compact_incremental_global_reuses_ordinary_checkpoint_and_preserves_unchanged_candidates(self):
+        session, source = self.session(self.world_id)
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
+            baseline, _ = self.run_with_transport(session, source, "packed", support_tuples=True, profile=True)
+        base = baseline.regions.get(stage="reconcile").result["candidate_checkpoint"]
+        path = f"/sessions/{session}"
+        options = {"model": "test-model", "method": "selective", "source_ids": [source],
+                   "include_workspace": True, "include_wiki": True, "synthesis_transport": "packed",
+                   "experimental_optimizations": True, "reuse_completed_reads": True,
+                   "compact_incremental_global_context": True}
+        with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"}):
+            preview = self.post(path + "/analysis-preflight", options)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            self.assertEqual(preview.data["base"]["run_id"], str(baseline.id))
+            result = self.post(path + "/runs", {**options, "connection_id": str(self.connection.pk),
+                "allow_provider": True, "preflight_token": preview.data["token"], "token_budget": 2_000_000})
+            self.assertEqual(result.status_code, 202, result.data)
+        calls = []
+
+        def model(token, name, instructions, data, **kwargs):
+            context = unpack_partition_context(json.loads(data))
+            references = CandidateReferences(base["records"])
+            context = references.decode_context(context)
+            calls.append(context)
+            self.assertEqual(context["proposals"], [])
+            self.assertEqual({row[0] for row in context["earlier_proposals"]["index"]["rows"]},
+                             {row["key"] for row in base["records"]})
+            self.assertEqual(context["earlier_proposals"]["omitted_detail_count"], len(base["records"]))
+            self.assertIn("Do not infer a missing detail", instructions)
+            response = {"identity_merges": [], "additional_links": [], "joint_groups": [], "feedback": [],
+                "unresolved": [], "limitations": [], "confirmations": [], "context_requests": [],
+                "resynthesis_required": False, "resynthesis_reason": "",
+                "resynthesis_scope": {"mode": "none", "origin_reading_ids": [], "reading_ids": [], "candidate_ids": []}}
+            return json.dumps(pack_output(response)), {"total_tokens": 100, "input_tokens": 70, "output_tokens": 30}
+
+        with patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
+                patch("cgs.authoring.analysis.provider.infer", side_effect=model):
+            run = self.drain(result.data["run_id"])
+        self.assertEqual(run.state, "complete", run.error_code)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(run.report["compact_incremental_global_context"])
+        checkpoint = run.regions.get(stage="reconcile").result["candidate_checkpoint"]
+        self.assertEqual(checkpoint["records"], base["records"])
+
     def test_opt_in_profile_pins_combined_worker_and_preflight(self):
         session, source = self.session(self.world_id)
         path = f"/sessions/{session}"

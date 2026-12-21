@@ -425,6 +425,10 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     if type(compact_feedback) is not bool or (compact_feedback and (explicit_profile is not True or
             data.get("synthesis_transport") != "packed" or method == "direct_draft" or data.get("seeded_parallel_mapping") is True)):
         raise invalid("Compact feedback responses require an explicit ordinary Packed optimization profile.")
+    compact_incremental_global = data.get("compact_incremental_global_context", False)
+    if type(compact_incremental_global) is not bool or (compact_incremental_global and (explicit_profile is not True or
+            data.get("synthesis_transport") != "packed" or method == "direct_draft" or data.get("seeded_parallel_mapping") is True or not reuse)):
+        raise invalid("Compact incremental global context requires explicit ordinary Packed optimization and reading reuse.")
     seeded_mapping = data.get("seeded_parallel_mapping", False)
     if type(seeded_mapping) is not bool or (seeded_mapping and explicit_profile is not True):
         raise invalid("Seeded parallel mapping requires the explicit experimental optimization profile.")
@@ -487,6 +491,10 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
             report["compact_source_protocol"] = 2
         if compact_feedback:
             report["compact_feedback_responses"] = True
+        if compact_incremental_global:
+            # This changes only the follow-up request's representation. The
+            # existing semantic checkpoint remains eligible for exact reuse.
+            report["compact_incremental_global_context"] = True
         if seeded_mapping:
             report["seeded_parallel_mapping"] = True
             report["seeded_mapping_protocol"] = 2
@@ -518,6 +526,8 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         else:
             base = None if seeded_mapping else select_base(candidates, model, method, context, report)
             readings, windows = select_readings(session, sources, model, method, context, read_basis, base)
+        if compact_incremental_global and not base and not preview:
+            raise conflict("Compact incremental global context needs a compatible completed interpretation checkpoint.")
         if compare:
             summary = preflight_summary(session, sources, model, method, context, report, candidates, base, readings, windows)
         if reuse and not preview:

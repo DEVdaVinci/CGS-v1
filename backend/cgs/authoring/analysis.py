@@ -945,6 +945,31 @@ def region_request(region, run, *, context_delivery=None):
         if optimized:
             mode = run.report.get("synthesis_transport", "standard")
             if mode == "packed":
+                if (run.report.get("compact_incremental_global_context") and run.report.get("incremental_active") and
+                        not run.report.get("force_full_synthesis")):
+                    from .compact import compact_incremental_global_context
+                    baseline = candidate_base(run)
+                    if not baseline:
+                        raise ContractError("missing_candidate_checkpoint")
+                    prior_keys = {row["key"] for row in baseline["records"]}
+                    new_keys = {row["key"] for row in compact} - prior_keys
+                    required = {finding[key] for finding in common.get("structural_review", {}).get("findings", [])
+                                for key in ("owner_key", "target_key")} & {row["key"] for row in compact}
+                    directory = compact_incremental_global_context(compact,
+                        run.report.get("affected_targets", []), new_keys, required_candidate_ids=required)
+                    context["proposals"] = directory["details"]
+                    context["earlier_proposals"] = {"index": directory["index"], "details": [],
+                        "omitted_detail_count": directory["omitted_detail_count"]}
+                    instructions += ("This explicitly scoped independent reconciliation supplies a complete candidate "
+                        "directory in earlier_proposals.index. The proposals array contains the full available "
+                        "meaning for affected, new and dependency-boundary candidates; others retain their original "
+                        "durable details. The link_details(index,role,qualifier) cells identify exact zero-based link "
+                        "positions; absent cells mean empty role and qualifier. The attribute fields and polarity "
+                        "remain indexed. Consider every directory identity, group, link and grounding reference. "
+                        "Do not infer a missing detail or treat omission as absence. If additional detailed evidence "
+                        "is needed for a consequential decision or distant dependency, request exact known reading "
+                        "handles and leave the decision open. Do not broaden or modify an unaffected candidate merely "
+                        "because its full description was omitted. ")
                 context = CandidateReferences(index).encode_context(context)
                 instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
             schema = RECONCILIATION_V5
@@ -1870,6 +1895,8 @@ def process_run(run_id, generation):
                     report["support_augmentation_tuples"] = True
                 if run.report.get("compact_feedback_responses"):
                     report["compact_feedback_responses"] = True
+                if run.report.get("compact_incremental_global_context"):
+                    report["compact_incremental_global_context"] = True
                 if run.report.get("optimization_profile"):
                     report["optimization_profile"] = run.report["optimization_profile"]
                 if run.report.get("structural_reconciliation_precheck"):
@@ -1907,7 +1934,8 @@ def process_run(run_id, generation):
                         report["previous_candidate_feedback"] = base["feedback"]
                     for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds",
                                 "deferred_source_rereads", "source_receipt_recovery", "source_audit_receipt_recoveries", "approved_targeted_context_recovery",
-                                "targeted_link_detail_policy", "targeted_context_candidate_details", "held_author_context_questions"):
+                                "targeted_link_detail_policy", "targeted_context_candidate_details", "held_author_context_questions",
+                                "source_copy_provenance"):
                         if key in run.report:
                             report[key] = run.report[key]
                     if run.report.get("deferred_source_rereads"):

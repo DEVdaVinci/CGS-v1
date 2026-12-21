@@ -106,6 +106,7 @@ type RecordReport = {
   optimization_profile?: 'packed-v1'
   source_worker_limit?: number
   compact_source_responses?: boolean
+  compact_incremental_global_context?: boolean
   compact_source_protocol?: number
   seeded_parallel_mapping?: boolean
   seeded_mapping_protocol?: number
@@ -1227,6 +1228,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [approvePacked, setApprovePacked] = useState(false)
   const [experimentalOptimizations, setExperimentalOptimizations] = useState(false)
   const [compactSourceResponses, setCompactSourceResponses] = useState(false)
+  const [compactIncrementalGlobal, setCompactIncrementalGlobal] = useState(false)
   const [parallelWorkers, setParallelWorkers] = useState(2)
   const [seededParallelMapping, setSeededParallelMapping] = useState(false)
   const [sourceAffinityMapping, setSourceAffinityMapping] = useState(false)
@@ -1384,7 +1386,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   useEffect(() => {
     setDetail(undefined); setRun(undefined); setRunId(''); setSelectedSources([]); setAllow(false); setTokenBudgetInput('')
     setSynthesisTransport('standard'); setApprovePacked(false); setApproveDirectDraft(false); setExperimentalOptimizations(false)
-    setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false); setContextScope(undefined)
+    setPublishSelected([]); setPublication(undefined); setReuseSelected([]); setReuseReads(false); setCompactIncrementalGlobal(false); setContextScope(undefined)
     const params = new URLSearchParams(window.location.search)
     if (!sessionId || !validAuthoringId.test(sessionId)) {
       if (params.has('record') || params.has('source')) setError('The linked authoring material is unavailable.')
@@ -1701,6 +1703,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     parallel_workers: optimizationChoice && experimentalOptimizations ? parallelWorkers : undefined,
     source_affinity_mapping: optimizationChoice && experimentalOptimizations && !seededParallelMapping ? sourceAffinityMapping : undefined,
     compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined,
+    compact_incremental_global_context: optimizationChoice && experimentalOptimizations && reuseReads && !seededParallelMapping && compactIncrementalGlobal ? true : undefined,
     seeded_parallel_mapping: optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null &&
       (!includeWorkspace || !detail?.records.length) ? seededParallelMapping : undefined }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
@@ -1857,7 +1860,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <label className="authoring-check"><input type="checkbox" checked={includeWiki} onChange={e => { const checked = e.target.checked; setIncludeWiki(checked); setContextScope(old => restrictContextScope(old, includeWorkspace, checked)); setAllow(false) }} />Include permitted Wiki names, overviews and event summaries from this world</label>
             <ContextScopePanel key={sessionId} sessionId={sessionId} includeWorkspace={includeWorkspace} includeWiki={includeWiki}
               value={contextScope} onChange={value => { setContextScope(value); setAllow(false) }} report={report} />
-            {detail.runs.length > 0 && !directDraft && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
+            {detail.runs.length > 0 && !directDraft && <label className="authoring-check"><input type="checkbox" checked={reuseReads} onChange={e => { setReuseReads(e.target.checked); if (!e.target.checked) setCompactIncrementalGlobal(false); setAllow(false) }} />Reuse completed readings of unchanged source regions (same model and method, limits retained)</label>}
             <label className="field">Synthesis transport<select value={synthesisTransport} disabled={directDraft && !detail.direct_compact_enabled} aria-describedby="authoring-transport-help"
               onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setExperimentalOptimizations(false); setAllow(false) }}>
               <option value="standard">Standard</option><option value="packed">Packed (experimental)</option></select></label>
@@ -1877,9 +1880,13 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <><label className="authoring-check"><input type="checkbox" checked={sourceAffinityMapping}
                 onChange={e => { setSourceAffinityMapping(e.target.checked); setAllow(false) }} />Group related source readings before ordinary mapping.</label>
                 <p className="muted">Matching extraction and audit evidence stays together where possible. Mapping still considers earlier candidates sequentially.</p></>}
+            {optimizationChoice && experimentalOptimizations && reuseReads && !seededParallelMapping &&
+              <><label className="authoring-check"><input type="checkbox" checked={compactIncrementalGlobal}
+                onChange={e => { setCompactIncrementalGlobal(e.target.checked); setAllow(false) }} />Use experimental scoped global review for reused interpretation.</label>
+                <p className="muted">Keep the complete candidate identity and relationship index. Send full detail for changed material and its neighboring candidates. Hold unresolved questions when more grounding is needed.</p></>}
             {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && (!includeWorkspace || !detail?.records.length) &&
               <><label className="authoring-check"><input type="checkbox" checked={seededParallelMapping}
-                onChange={e => { setSeededParallelMapping(e.target.checked); if (e.target.checked) setSourceAffinityMapping(false); setAllow(false) }} />Use experimental parallel mapping of grouped source readings.</label>
+                onChange={e => { setSeededParallelMapping(e.target.checked); if (e.target.checked) { setSourceAffinityMapping(false); setCompactIncrementalGlobal(false) } setAllow(false) }} />Use experimental parallel mapping of grouped source readings.</label>
                 <p className="muted">Unassigned authoring without selected saved context. Related extraction and audit readings are grouped before independent mapping, with explicit coverage and open decisions for global reconciliation. Full-session live quality remains unverified.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
@@ -1917,6 +1924,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
               {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations{run.report.source_worker_limit ? ` · up to ${run.report.source_worker_limit} independent provider requests at once` : ''}</p>}
               {run.report.compact_source_responses && <p className="muted">Pinned experimental compact source responses</p>}
+              {run.report.compact_incremental_global_context && <p className="muted">Pinned experimental scoped global review for reused interpretation</p>}
               {run.report.seeded_parallel_mapping && <p className="muted">Pinned experimental independent mapping batches</p>}
               {run.budget && <RunBudgetPanel key={run.id} budget={run.budget} state={run.state} errorCode={run.error_code} busy={busy}
                 recovery={Boolean(run.report.checkpoint_recovery)} expand={(expectedLimit, newLimit) => act(async () => {

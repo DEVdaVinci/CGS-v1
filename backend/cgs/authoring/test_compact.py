@@ -2,7 +2,95 @@ from copy import deepcopy
 import unittest
 
 from .compact import (compact_partition_context, compact_reading_batch, compact_readings_index, compact_workspace_context,
-                      plan_compact_batches)
+                      compact_incremental_global_context, plan_compact_batches)
+from .compact_output import expand_record
+
+
+def candidate(key, **changes):
+    return expand_record({"key": key, "kind": "note", "title": key, "description": "Complete meaning " + key,
+                          "commitment": "open", "operation": "create", "reading_ids": ["R1"], **changes})
+
+
+def candidate_link(relation, target, role="", qualifier=""):
+    return {"relation": relation, "target": target, "role": role, "qualifier": qualifier}
+
+
+class IncrementalGlobalContextTests(unittest.TestCase):
+    def test_complete_directory_and_exact_scoped_rows_with_sparse_ordered_link_details(self):
+        attribute = {"field": "Count", "value_kind": "decimal", "value": "0", "unit": "", "polarity": "denied",
+                     "commitment": "asserted", "qualifier": "Exact qualifier", "holder": "Witness",
+                     "time": {"domain": "unknown", "description": "", "lower": None, "upper": None, "exact": None}}
+        rows = [candidate("earlier:affected", holder="Witness", operation="update", target="saved-id", canonical_ref="wiki-id",
+                          links=[candidate_link("related_to", "earlier:boundary", "witness", "Exact scope"),
+                                 candidate_link("related_to", "earlier:boundary"),
+                                 candidate_link("qualifies", "another-saved-record", "", "Exact external detail")],
+                          attributes=[attribute, {**attribute, "field": "Active", "value_kind": "boolean", "value": False, "polarity": "affirmed"}],
+                          reading_ids=["R1", "R2"], evidence_ids=["E1", "E2"], group="joint", requires=["earlier:prerequisite"]),
+                candidate("earlier:boundary", links=[candidate_link("related_to", "earlier:indirect")]),
+                candidate("earlier:prerequisite"), candidate("earlier:group", group="joint"),
+                candidate("earlier:incoming", links=[candidate_link("qualifies", "earlier:affected", "", "Incoming meaning")]),
+                candidate("earlier:collision", operation="update", target="saved-id"),
+                candidate("earlier:canonical", canonical_ref="wiki-id"), candidate("earlier:indirect"),
+                candidate("new:one", requires=["earlier:new-boundary"]), candidate("earlier:new-boundary"),
+                candidate("earlier:omit", links=[candidate_link("related_to", "earlier:indirect", "role", "Scope")],
+                          attributes=[attribute], evidence_ids=["E9"])]
+        original = deepcopy(rows)
+        context = compact_incremental_global_context(rows, ["earlier:affected"], ["new:one"])
+        index = context["index"]
+        decoded = {row[0]: dict(zip(index["columns"], row)) for row in index["rows"]}
+        self.assertEqual(list(decoded), [row["key"] for row in rows])
+        for raw in rows:
+            indexed = decoded[raw["key"]]
+            role_details = {index: (role, qualifier) for index, role, qualifier in indexed["link_details(index,role,qualifier)"]}
+            restored = [{"relation": relation, "target": target, "role": role_details.get(position, ("", ""))[0],
+                         "qualifier": role_details.get(position, ("", ""))[1]}
+                        for position, (relation, target) in enumerate(indexed["links(relation,target)"])]
+            self.assertEqual(restored, raw["links"])
+            self.assertEqual(indexed["attributes(field,polarity)"], [[a["field"], a["polarity"]] for a in raw["attributes"]])
+            for key in ("kind", "title", "holder", "commitment", "reading_ids", "group", "requires", "target", "canonical_ref", "operation"):
+                self.assertEqual(indexed[key], raw[key])
+        detailed = {row["key"]: row for row in context["details"]}
+        expected = {row["key"]: row for row in rows if row["key"] not in ("earlier:indirect", "earlier:omit")}
+        self.assertEqual(detailed, expected)
+        self.assertEqual(context["omitted_detail_count"], 2)
+        self.assertEqual(context["boundary_detail_count"], 7)
+        self.assertEqual(context["boundary_detail_omitted_count"], 0)
+        self.assertEqual(rows, original)
+        context["details"][0]["attributes"][0]["value"] = "5"
+        self.assertEqual(rows, original)
+
+    def test_alias_and_packed_transport_preserve_directory_and_explicit_omissions(self):
+        from .candidate_references import CandidateReferences
+        from .compact_transport import pack_partition_context, unpack_partition_context
+        rows = [candidate("earlier:first", links=[candidate_link("related_to", "earlier:second", "role", "qualifier")]),
+                candidate("earlier:second", evidence_ids=["E1"]), candidate("earlier:third")]
+        ordinary = {"earlier_proposals": compact_incremental_global_context(rows, ["earlier:first"],
+                    required_candidate_ids=["earlier:third"], include_direct_boundary=False)}
+        self.assertEqual(ordinary["earlier_proposals"]["boundary_detail_omitted_count"], 1)
+        self.assertEqual(ordinary["earlier_proposals"]["omitted_detail_count"], 1)
+        self.assertEqual([row["key"] for row in ordinary["earlier_proposals"]["details"]], ["earlier:first", "earlier:third"])
+        refs = CandidateReferences(rows)
+        aliased = refs.encode_context(ordinary)
+        packed = pack_partition_context(aliased)
+        self.assertEqual(refs.decode_context(unpack_partition_context(packed)), ordinary)
+        self.assertEqual(aliased["earlier_proposals"]["index"]["rows"][0][9], [["related_to", "P2"]])
+
+    def test_no_scope_still_lists_all_identities_and_unknown_or_missing_candidates_fail(self):
+        rows = [candidate("first"), candidate("second")]
+        result = compact_incremental_global_context(rows)
+        self.assertEqual(len(result["index"]["rows"]), 2)
+        self.assertEqual(result["details"], [])
+        self.assertEqual(result["omitted_detail_count"], 2)
+        with self.assertRaisesRegex(ValueError, "unknown_incremental_candidate_detail"):
+            compact_incremental_global_context(rows, ["unavailable"])
+        with self.assertRaisesRegex(ValueError, "unknown_incremental_candidate_detail"):
+            compact_incremental_global_context(rows, new_candidate_ids=["unavailable"])
+        with self.assertRaisesRegex(ValueError, "invalid_incremental_candidate_identity"):
+            compact_incremental_global_context([rows[0], rows[0]])
+        with self.assertRaisesRegex(ValueError, "invalid_incremental_candidate_identity"):
+            compact_incremental_global_context([{"title": "Missing key"}])
+        with self.assertRaisesRegex(ValueError, "unknown_incremental_candidate_dependency"):
+            compact_incremental_global_context([candidate("first", requires=["unavailable"])])
 
 
 SOURCES = [{"id": "original"}, {"id": "revision", "parent": "original"}, {"id": "other"}]
