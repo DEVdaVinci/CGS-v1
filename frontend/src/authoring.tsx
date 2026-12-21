@@ -107,6 +107,7 @@ type RecordReport = {
   source_worker_limit?: number
   compact_source_responses?: boolean
   seeded_parallel_mapping?: boolean
+  seeded_mapping_protocol?: number
   seeded_review?: { remaining: number; dispositions: Array<{ hold_id: string; candidate_titles: string[]; resolved: boolean;
     issue: { code: string; link?: { relation: string; role: string; qualifier: string } }; decision: { reason: string } }> }
   structural_review?: { findings: unknown[]; issue: { code: string } | null }
@@ -1832,8 +1833,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 <p className="muted">Extraction and independent audit use exact source cell locators and a smaller response format. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
             {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && (!includeWorkspace || !detail?.records.length) &&
               <><label className="authoring-check"><input type="checkbox" checked={seededParallelMapping}
-                onChange={e => { setSeededParallelMapping(e.target.checked); setAllow(false) }} />Use experimental parallel mapping from provisional source readings.</label>
-                <p className="muted">Unassigned authoring without selected saved context. Independent mapping batches retain evidence and open decisions for a separate global reconciliation. Full-session live quality remains unverified.</p></>}
+                onChange={e => { setSeededParallelMapping(e.target.checked); setAllow(false) }} />Use experimental parallel mapping of grouped source readings.</label>
+                <p className="muted">Unassigned authoring without selected saved context. Related extraction and audit readings are grouped before independent mapping, with explicit coverage and open decisions for global reconciliation. Full-session live quality remains unverified.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
             <label className="field">Token budget ({directDraft || optimizationChoice && experimentalOptimizations ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}

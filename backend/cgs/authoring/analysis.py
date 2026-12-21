@@ -637,9 +637,12 @@ def compact_source_request(region, run, instructions, data):
 
 
 def region_request(region, run, *, context_delivery=None):
+    grouped = False
     if region.stage == "seed_partition":
-        from .seeded_pipeline import request
-        return request(run, region)
+        from .seeded_pipeline import grouped_active, request
+        grouped = grouped_active(run)
+        if not grouped:
+            return request(run, region)
     if (region.stage in ("direct_draft", "direct_alignment") or
             region.stage == "audit" and run.report.get("direct_draft_pipeline", {}).get("protocol") == "compact"):
         from .direct_pipeline import request_for_stage
@@ -686,14 +689,21 @@ def region_request(region, run, *, context_delivery=None):
                 "Use only supplied reading IDs, preserve uncertainty, and record feedback challenges. Return JSON matching:\n" +
                 feedback_instructions + canonical(INTERMEDIATE_V4 if targeted_feedback else INTERMEDIATE),
                 canonical({"readings": compact_readings(readings), **common}))
-    if region.stage == "partition" and optimized:
-        prior_parts = current_parts(run)
+    if (region.stage == "partition" or grouped) and optimized:
+        prior_parts = [] if grouped else current_parts(run)
         prior_rows = fold_partition_records(prior_parts)
         earlier = translate_reading_result({"records": prior_rows}, reading_keys, evidence_ids)["records"]
-        scoped_readings = synthesis_readings(run, original_readings)
-        scope = {reading_keys[row["key"]] for row in scoped_readings}
-        detailed = [row for row in readings if row["key"] in scope][region.start:region.end]
-        raw_detail_ids = {row["key"] for row in scoped_readings[region.start:region.end]}
+        if grouped:
+            from .seeded_pipeline import grouped_details
+            raw_detail = grouped_details(run, region)
+            by_handle = {row["key"]: row for row in readings}
+            detailed = [by_handle[reading_keys[row["key"]]] for row in raw_detail]
+            raw_detail_ids = {row["key"] for row in raw_detail}
+        else:
+            scoped_readings = synthesis_readings(run, original_readings)
+            scope = {reading_keys[row["key"]] for row in scoped_readings}
+            detailed = [row for row in readings if row["key"] in scope][region.start:region.end]
+            raw_detail_ids = {row["key"] for row in scoped_readings[region.start:region.end]}
         manifest = common["source_manifest"]
         requests = [request for request in run.report.get("active_context_requests", [])
                     if raw_detail_ids.intersection([*request["reading_ids"], *request.get("origin_reading_ids", [])])]
@@ -761,6 +771,14 @@ def region_request(region, run, *, context_delivery=None):
         if mode == "packed":
             context = CandidateReferences(prior_rows).encode_context(context)
             instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
+        if grouped:
+            from .grouped_mapping import INSTRUCTIONS, schema
+            instructions = (INSTRUCTIONS + SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions +
+                            COMPACT_INPUT_INSTRUCTIONS + COMPACT_PARTITION_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS +
+                            " Request only necessary omitted grounded context with exact detailed origin_reading_ids; "
+                            "do not repeat requests for evidence already delivered. ")
+            return mapping_request(instructions, schema(COMPACT_PARTITION_V5), context, mode,
+                                   index_first=run.report.get("mapping_index_first", False))
         return mapping_request(instructions, COMPACT_PARTITION_V5, context, mode,
                                index_first=run.report.get("mapping_index_first", False),
                                support_tuples=bool(run.report.get("support_augmentation_tuples")))
@@ -798,10 +816,15 @@ def region_request(region, run, *, context_delivery=None):
                     "evidence_ids": [evidence_ids.get(key, key) for key in r["evidence_ids"][:20]],
                     "support_origins": sorted({support_ids.get(support.get(e, e), e) for e in r["evidence_ids"]})[:30]} for r in index]
         relationship_guidance = ""
-        from .seeded_pipeline import GLOBAL_GUIDANCE, global_active, global_schema, review_packet
+        from .seeded_pipeline import GLOBAL_GUIDANCE, global_active, global_schema, grouped_active, review_packet
         if global_active(run):
             common["seeded_review"] = review_packet(run, reading_keys)
-            relationship_guidance += GLOBAL_GUIDANCE
+            relationship_guidance += (GLOBAL_GUIDANCE if not grouped_active(run) else
+                "The independent batches grouped compatible source readings into provisional typed drafts. "
+                "Check every open reading hold with an exact seed_dispositions entry, using its H identifier, "
+                "reading evidence and reason. Independently compare all candidate meanings, cross-source "
+                "identities, missing endpoints, distinct events, modality and chronology. Preserve genuine "
+                "ambiguity and relevant conflicts. Use narrowly scoped context requests for missing detail. ")
         if revised_synthesis and not optimized:
             common["reading_links"] = [[row["key"], link["relation"], link["target"]]
                                        for row in readings for link in row["links"]]
@@ -1770,8 +1793,8 @@ def process_run(run_id, generation):
                     if run.report.get("compact_source_responses"):
                         report["compact_source_responses"] = True
                     if run.report.get("seeded_parallel_mapping"):
-                        for key in ("seeded_parallel_mapping", "seeded_mapping_pipeline", "seeded_inventory",
-                                    "seed_mapping_wave_metrics", "seeded_review"):
+                        for key in ("seeded_parallel_mapping", "seeded_mapping_protocol", "seeded_mapping_pipeline", "seeded_inventory",
+                                    "seed_mapping_wave_metrics", "seeded_review", "grouped_mapping_coverage"):
                             if key in run.report:
                                 report[key] = run.report[key]
                         if run.report.get("seeded_review", {}).get("remaining"):

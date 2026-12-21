@@ -32,14 +32,28 @@ def plan(run, region, readings, ranges):
     _require(run.budget_id and run.session.workspace.world_id is None and not any(run.context.get(key) for key in
              ("records", "wiki_catalog", "rejected", "browsing_context")) and PLAN_KEY not in run.report,
              "seed_mapping_requires_fresh_context")
-    batches = [[row["key"] for row in readings[start:end]] for start, end in ranges]
+    version = run.report.get("seeded_mapping_protocol", 1)
+    if version == 2:
+        from .analysis import source_manifest
+        from .parallel_batch_planner import plan_parallel_batches
+        windows = list(run.regions.filter(stage__in=("extract", "audit", "recheck"), completed_at__isnull=False)
+                       .values("ordinal", "source_id", "start", "end"))
+        ordered, ranges = plan_parallel_batches(readings, source_manifest(run), source_windows=windows,
+            max_readings=min(30, max(1, (len(readings) + 1) // 2)))
+        batches = [[row["key"] for row in ordered[start:end]] for start, end in ranges]
+        inventory_digest = _digest({"readings": readings, "batches": batches, "source_ids": run.source_ids})
+    else:
+        _require(version == 1, "seed_mapping_invalid_protocol")
+        batches = [[row["key"] for row in readings[start:end]] for start, end in ranges]
+        inventory_digest = seed_inventory(readings, batches, source_ids=run.source_ids).digest
     _require(bool(readings) and bool(batches), "seed_mapping_empty_plan")
-    inventory = seed_inventory(readings, batches, source_ids=run.source_ids)
     floor = region.ordinal + 1
     assembly_ordinal = floor + len(batches)
-    run.report[PLAN_KEY] = {"version": 1, "phase": "partitions", "inventory_digest": inventory.digest,
+    run.report[PLAN_KEY] = {"version": version, "phase": "partitions", "inventory_digest": inventory_digest,
         "ranges": [list(pair) for pair in ranges], "floor": floor, "assembly_ordinal": assembly_ordinal,
         "output_cap": OUTPUT_CAP, "global_output_cap": GLOBAL_OUTPUT_CAP, "workers": WORKERS}
+    if version == 2:
+        run.report[PLAN_KEY]["batches"] = batches
     run.report["scope_history"] = [{"mode": "full", "reason": "seeded_independent_mapping", "selected": len(readings),
                                     "total": len(readings), "affected_targets": len(readings)}]
     AuthoringRegion.objects.bulk_create([
@@ -52,10 +66,33 @@ def plan(run, region, readings, ranges):
 
 def config(run):
     plan = run.report.get(PLAN_KEY)
-    _require(isinstance(plan, dict) and plan.get("version") == 1 and run.budget_id and
+    _require(isinstance(plan, dict) and plan.get("version") in (1, 2) and run.budget_id and
              plan.get("output_cap") == OUTPUT_CAP and plan.get("global_output_cap") == GLOBAL_OUTPUT_CAP and plan.get("workers") == WORKERS,
              "seed_mapping_invalid_plan")
     return plan
+
+
+def grouped_active(run):
+    return run.report.get(PLAN_KEY, {}).get("version") == 2
+
+
+def grouped_inventory(run):
+    from .analysis import run_readings
+    plan = config(run)
+    readings = run_readings(run)
+    batches = plan.get("batches")
+    _require(plan["version"] == 2 and isinstance(batches, list) and
+             _digest({"readings": readings, "batches": batches, "source_ids": run.source_ids}) == plan["inventory_digest"],
+             "grouped_mapping_stale_inventory")
+    by_key = {row["key"]: row for row in readings}
+    keys = [key for batch in batches for key in batch]
+    _require(len(keys) == len(set(keys)) == len(by_key) and set(keys) == set(by_key), "grouped_mapping_invalid_batches")
+    return by_key, batches
+
+
+def grouped_details(run, region):
+    by_key, batches = grouped_inventory(run)
+    return [by_key[key] for key in batches[batch_index(run, region)]]
 
 
 def inventory_for_run(run):
@@ -92,6 +129,9 @@ def output_cap(run, region):
 
 
 def ground_partition(run, region, output):
+    if grouped_active(run):
+        from .grouped_mapping import ground
+        return ground(run, region, output, grouped_details(run, region))
     def unique_pairs(pairs):
         value = dict(pairs)
         _require(len(value) == len(pairs), "seed_mapping_duplicate_json_key")
@@ -113,30 +153,39 @@ def assemble(run, region):
     parts = list(run.regions.filter(stage=PARTITION, completed_at__isnull=False).order_by("ordinal"))
     _require([part.ordinal for part in parts] == list(range(plan["floor"], plan["assembly_ordinal"])),
              "seed_mapping_incomplete_receipts")
-    combined = combine_receipts(inventory_for_run(run), [part.result for part in parts])
-    records = deepcopy(combined["candidates"])
-    known = {row["key"]: row for row in records}
-    # Nonlocal link requests cannot become a dangling persisted draft link.
-    # Their exact appearances remain in immutable receipts and review holds.
-    for row in records:
-        row["links"] = [link for link in row["links"] if link["target"] in known]
-    holds = []
-    for index, issue in enumerate(combined["semantic_holds"], 1):
-        linked = [issue.get("candidate_id"), issue.get("owner"), issue.get("target"), issue.get("link", {}).get("target")]
-        candidate_ids = list(dict.fromkeys(key for key in linked if key in known))
-        reading_ids = list(dict.fromkeys(key for candidate in candidate_ids for key in known[candidate]["reading_ids"]))
-        holds.append({"hold_id": f"H{index}", "issue": issue, "candidate_ids": candidate_ids, "reading_ids": reading_ids})
-    part = {"records": records, "feedback": combined["feedback"], "unresolved": [], "limitations": [], "confirmations": [],
-            "context_requests": combined["context_requests"]}
-    result = {"part": part, "holds": holds, "context_requests": combined["context_requests"],
+    if grouped_active(run):
+        from .grouped_mapping import combine
+        by_key, batches = grouped_inventory(run)
+        part, holds, covered = combine([item.result for item in parts], batches)
+        reading_count = len(by_key)
+        run.report["grouped_mapping_coverage"] = {"mapped": covered, "open": reading_count - covered}
+    else:
+        inventory = inventory_for_run(run)
+        combined = combine_receipts(inventory, [part.result for part in parts])
+        records = deepcopy(combined["candidates"])
+        known = {row["key"]: row for row in records}
+        # Nonlocal link requests cannot become a dangling persisted draft link.
+        # Their exact appearances remain in immutable receipts and review holds.
+        for row in records:
+            row["links"] = [link for link in row["links"] if link["target"] in known]
+        holds = []
+        for index, issue in enumerate(combined["semantic_holds"], 1):
+            linked = [issue.get("candidate_id"), issue.get("owner"), issue.get("target"), issue.get("link", {}).get("target")]
+            candidate_ids = list(dict.fromkeys(key for key in linked if key in known))
+            reading_ids = list(dict.fromkeys(key for candidate in candidate_ids for key in known[candidate]["reading_ids"]))
+            holds.append({"hold_id": f"H{index}", "issue": issue, "candidate_ids": candidate_ids, "reading_ids": reading_ids})
+        part = {"records": records, "feedback": combined["feedback"], "unresolved": [], "limitations": [], "confirmations": [],
+                "context_requests": combined["context_requests"]}
+        reading_count = len(inventory.snapshot()["readings"])
+    result = {"part": part, "holds": holds, "context_requests": part["context_requests"],
               "receipt_digests": [part.result["receipt_digest"] for part in parts]}
     region.result = result
     region.completed_at = timezone.now()
     region.save(update_fields=["result", "completed_at"])
     run.report[PLAN_KEY] = {**plan, "phase": "global", "assembly_digest": _digest(result)}
     run.report["partition_floor"] = region.ordinal
-    run.report["seeded_inventory"] = {"readings": len(inventory_for_run(run).snapshot()["readings"]), "partitions": len(parts),
-        "candidates": len(records), "holds": len(holds), "assembly_ordinal": region.ordinal}
+    run.report["seeded_inventory"] = {"readings": reading_count, "partitions": len(parts),
+        "candidates": len(part["records"]), "holds": len(holds), "assembly_ordinal": region.ordinal}
     AuthoringRegion.objects.create(run=run, ordinal=region.ordinal + 1, stage="reconcile")
     return result
 

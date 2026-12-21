@@ -476,6 +476,7 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
             report["compact_source_responses"] = True
         if seeded_mapping:
             report["seeded_parallel_mapping"] = True
+            report["seeded_mapping_protocol"] = 2
 
     def enabled_flag(name):
         # Explicit browser choices take precedence over legacy deployment flags.

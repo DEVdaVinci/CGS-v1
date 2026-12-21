@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from .compact_transport import pack_output, unpack_partition_context
+from .compact_output import compact_record
 from .contracts import ContractError
 from .models import AuthoringRecord, AuthoringRun, AuthoringSession
 from .seeded_pipeline import PARTITION, ASSEMBLY, check_dispositions
@@ -15,7 +16,7 @@ from .test_inference_budget import BudgetFixture
 @override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
 @patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "1", "CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"})
 class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
-    def admit(self, *, with_saved_record=False):
+    def admit(self, *, with_saved_record=False, protocol=2):
         session, source = self.session()
         options = {"model": "test-model", "method": "selective", "source_ids": [source],
                    "include_workspace": False, "include_wiki": False, "synthesis_transport": "packed",
@@ -32,7 +33,13 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         response = self.post(path + "/runs", {**options, "connection_id": str(self.connection.pk), "allow_provider": True,
                             "preflight_token": preview.data["token"], "token_budget": 1_000_000})
         self.assertEqual(response.status_code, 202, response.data)
-        return AuthoringRun.objects.get(pk=response.data["run_id"])
+        run = AuthoringRun.objects.get(pk=response.data["run_id"])
+        self.assertEqual(run.report["seeded_mapping_protocol"], 2)
+        if protocol == 1:
+            # Previously admitted runs have no version-two request pin.
+            run.report.pop("seeded_mapping_protocol")
+            run.save(update_fields=["report"])
+        return run
 
     def advance_to_partitions(self, run):
         def source_model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
@@ -46,7 +53,7 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         self.fail("Seeded mapping plan was not created")
 
     def test_two_parallel_batches_and_independent_global_reconciliation(self):
-        run = self.admit(with_saved_record=True)
+        run = self.admit(with_saved_record=True, protocol=1)
         prior_payload = self.prior.payload
         self.assertFalse(run.context["records"])
         self.advance_to_partitions(run)
@@ -90,7 +97,7 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         self.assertTrue(all(row.decision == "pending" for row in run.proposals.all()))
 
     def test_invalid_batch_preserves_sibling_and_stops_before_global(self):
-        run = self.admit()
+        run = self.admit(protocol=1)
         self.advance_to_partitions(run)
         barrier = Barrier(2, timeout=15)
         starts = []
@@ -109,6 +116,72 @@ class SeededWorkflowTests(BudgetFixture, TransactionTestCase):
         self.assertEqual(run.regions.filter(stage=PARTITION, completed_at__isnull=False).count(), 1)
         self.assertFalse(run.regions.filter(stage=ASSEMBLY, completed_at__isnull=False).exists())
         self.assertFalse(run.proposals.exists())
+        self.assertEqual(run.budget.attempts.filter(region__stage=PARTITION, state="settled").count(), 2)
+
+    def test_grouped_mapping_covers_scope_and_preserves_saved_record(self):
+        run = self.admit(with_saved_record=True)
+        prior_payload = self.prior.payload
+        self.advance_to_partitions(run)
+        self.assertEqual(run.report["seeded_mapping_pipeline"]["version"], 2)
+        self.assertEqual(run.regions.filter(stage=PARTITION).count(), 2)
+        barrier = Barrier(2, timeout=15)
+
+        def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            context = unpack_partition_context(json.loads(data))
+            self.assertEqual(max_output_tokens, 16384)
+            if "proposals" in context:
+                result = {"identity_merges": [], "additional_links": [], "joint_groups": [], "feedback": [],
+                          "unresolved": [], "limitations": [], "context_requests": [], "confirmations": [],
+                          "resynthesis_required": False, "resynthesis_reason": "",
+                          "resynthesis_scope": {"mode": "none", "origin_reading_ids": [], "reading_ids": [], "candidate_ids": []},
+                          "seed_dispositions": []}
+            else:
+                barrier.wait()
+                self.assertIn("open_readings", instructions)
+                groups = {}
+                for row in context["readings"]:
+                    groups.setdefault(row["kind"], []).append(row)
+                records = []
+                for number, (kind, rows) in enumerate(groups.items()):
+                    records.append(compact_record({"key": f"draft{number}", **content(rows[0]["title"], kind=kind),
+                        "description": rows[0]["description"], "reading_ids": [row["key"] for row in rows],
+                        "evidence_ids": [], "operation": "create", "target": "", "group": "", "requires": []}))
+                result = {"records": records, "feedback": [],
+                          "unresolved": [], "limitations": [], "context_requests": [], "open_readings": []}
+            return json.dumps(pack_output(result)), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        self.assertEqual(self.one_step(run, model).call_count, 2)
+        self.assertEqual(run.state, "queued", run.error_code)
+        self.one_step(run, model).assert_not_called()
+        self.assertEqual(run.report["grouped_mapping_coverage"], {"mapped": 4, "open": 0})
+        self.one_step(run, model).assert_called_once()
+        self.assertEqual(run.state, "complete", run.error_code)
+        self.assertTrue(run.proposals.exists())
+        self.assertEqual(run.report["grouped_mapping_coverage"], {"mapped": 4, "open": 0})
+        self.prior.refresh_from_db()
+        self.assertEqual(self.prior.payload, prior_payload)
+
+    def test_grouped_mapping_rejects_omitted_reading_and_preserves_valid_sibling(self):
+        run = self.admit()
+        self.advance_to_partitions(run)
+        barrier = Barrier(2, timeout=15)
+        calls = []
+
+        def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            context = unpack_partition_context(json.loads(data))
+            first = context["readings"][0]["key"]
+            calls.append(first)
+            barrier.wait()
+            opened = [] if first == calls[0] else [
+                {"reading_id": row["key"], "reason": "Author decision remains open."} for row in context["readings"]]
+            result = {"records": [], "feedback": [],
+                      "unresolved": [], "limitations": [], "context_requests": [], "open_readings": opened}
+            return json.dumps(pack_output(result)), {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        self.assertEqual(self.one_step(run, model).call_count, 2)
+        self.assertEqual(run.state, "paused")
+        self.assertEqual(run.error_code, "grouped_mapping_incomplete_coverage")
+        self.assertEqual(run.regions.filter(stage=PARTITION, completed_at__isnull=False).count(), 1)
         self.assertEqual(run.budget.attempts.filter(region__stage=PARTITION, state="settled").count(), 2)
 
 
