@@ -106,6 +106,9 @@ type RecordReport = {
   optimization_profile?: 'packed-v1'
   source_worker_limit?: number
   compact_source_responses?: boolean
+  seeded_parallel_mapping?: boolean
+  seeded_review?: { remaining: number; dispositions: Array<{ hold_id: string; candidate_titles: string[]; resolved: boolean;
+    issue: { code: string; link?: { relation: string; role: string; qualifier: string } }; decision: { reason: string } }> }
   structural_review?: { findings: unknown[]; issue: { code: string } | null }
   direct_inventory?: DirectInventorySummary
   direct_stage_progress?: { [stage: string]: number }
@@ -1188,6 +1191,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [approvePacked, setApprovePacked] = useState(false)
   const [experimentalOptimizations, setExperimentalOptimizations] = useState(false)
   const [compactSourceResponses, setCompactSourceResponses] = useState(false)
+  const [seededParallelMapping, setSeededParallelMapping] = useState(false)
   const [tokenBudgetInput, setTokenBudgetInput] = useState('')
   const tokenBudget = positiveTokenLimit(tokenBudgetInput)
   const tokenBudgetInvalid = tokenBudgetInput !== '' && tokenBudget === undefined
@@ -1656,7 +1660,9 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
     include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport,
     experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined,
-    compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined }
+    compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined,
+    seeded_parallel_mapping: optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null &&
+      !detail?.records.length ? seededParallelMapping : undefined }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
   const preview = useAnalysisPreflight(account, sessionId, showPreview ? JSON.stringify(options) : '')
   const previewToken = preview.data?.token
@@ -1824,6 +1830,10 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {experimentalOptimizations && <><label className="authoring-check"><input type="checkbox" checked={compactSourceResponses}
                 onChange={e => { setCompactSourceResponses(e.target.checked); setAllow(false) }} />Use experimental compact source responses.</label>
                 <p className="muted">Extraction and independent audit use exact source cell locators and a smaller response format. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
+            {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && !detail?.records.length &&
+              <><label className="authoring-check"><input type="checkbox" checked={seededParallelMapping}
+                onChange={e => { setSeededParallelMapping(e.target.checked); setAllow(false) }} />Use experimental parallel mapping from provisional source readings.</label>
+                <p className="muted">Fresh unassigned workspaces only. Independent mapping batches retain evidence and open decisions for a separate global reconciliation. Full-session live quality remains unverified.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
             <label className="field">Token budget ({directDraft || optimizationChoice && experimentalOptimizations ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
@@ -1860,6 +1870,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
               {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations{run.report.source_worker_limit === 2 ? ' · up to two independent source reads at once' : ''}</p>}
               {run.report.compact_source_responses && <p className="muted">Pinned experimental compact source responses</p>}
+              {run.report.seeded_parallel_mapping && <p className="muted">Pinned experimental independent mapping batches</p>}
               {run.budget && <RunBudgetPanel key={run.id} budget={run.budget} state={run.state} errorCode={run.error_code} busy={busy}
                 recovery={Boolean(run.report.checkpoint_recovery)} expand={(expectedLimit, newLimit) => act(async () => {
                   await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'expand_budget', expected_limit_tokens: expectedLimit, limit_tokens: newLimit })
@@ -1897,12 +1908,20 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                 {run.report.coverage_status === 'partial' && <p className="error-message" role="alert">Some source regions remain incompletely interpreted. Inspect coverage before treating the draft as comprehensive.</p>}
                 {run.report.mapping_coverage_status === 'requires_review' && <p className="error-message" role="alert">Some comparison questions remain unresolved or proposed revisions were held for review. Inspect the recorded limitations and evidence before approving affected material.</p>}
                 {run.report.structural_review && <p className="error-message" role="alert">Typed graph verification identified {run.report.structural_review.findings.length} relationship {run.report.structural_review.findings.length === 1 ? 'issue' : 'issues'}{run.report.structural_review.issue ? ' and an incomplete validation result' : ''}. Review the structural repair details before saving affected records.</p>}
+                {!!run.report.seeded_review?.remaining && <p className="error-message" role="alert">Independent mapping has {run.report.seeded_review.remaining} dispositions requiring review. Inspect the affected proposals and source evidence before approving.</p>}
                 {['reported_checked', 'checked'].includes(run.report.coverage_status || '') &&
                   Boolean(run.report.unresolved?.length || run.report.limitations?.length || run.report.unmapped_readings?.length ||
                     run.report.remaining_context_requests?.length ||
                     run.report.regions?.some(region => region.unresolved.length || region.limits.length)) &&
                   <p className="muted">Source extent reviewed; unresolved questions or source limitations remain.</p>}
                 <details><summary>Coverage and interpretation checks</summary>
+                  {!!run.report.seeded_review?.remaining && <details><summary>Independent mapping decisions ({run.report.seeded_review.remaining})</summary><ul>
+                    {run.report.seeded_review.dispositions.filter(item => !item.resolved).map(item => <li key={item.hold_id}>
+                      <strong>{item.candidate_titles.join(' / ') || 'Open mapping question'}</strong>
+                      <p>{item.issue.code.replaceAll('_', ' ')}{item.issue.link ? ` · ${item.issue.link.relation} ${item.issue.link.role} ${item.issue.link.qualifier}` : ''}</p>
+                      <p>{item.decision.reason}</p>
+                    </li>)}
+                  </ul></details>}
                   {run.report.scope_history && run.report.scope_history.length > 0 && <MappingHistory history={run.report.scope_history} />}
                   {!!run.report.resynthesis_scope_trace?.length && <ResynthesisScopeDetails trace={run.report.resynthesis_scope_trace} />}
                   {!!run.report.endpoint_review_findings?.length && <details><summary>Incomplete relationship materialization ({run.report.endpoint_review_findings.length})</summary>

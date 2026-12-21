@@ -293,7 +293,7 @@ def next_region(run_id, generation):
         connection = AuthoringConnection.objects.select_for_update().get(pk=run.connection_id)
         if not connection.enabled or connection.generation != run.connection_generation or not connection.spending_confirmed:
             raise provider.ProviderError("connection_changed")
-        token = None if region.stage in ("plan_audit", "plan_synthesis", "direct_assembly") else provider.access_token(connection)
+        token = None if region.stage in ("plan_audit", "plan_synthesis", "direct_assembly", "seed_assembly") else provider.access_token(connection)
         return region, token
 
 
@@ -501,6 +501,9 @@ def current_parts(run):
     elif run.report.get("direct_draft_pipeline", {}).get("phase") == "global" and run.report["direct_inventory"]["assembly_ordinal"] >= floor:
         from .direct_pipeline import assembly_result
         parts.insert(0, assembly_result(run)["part"])
+    elif run.report.get("seeded_mapping_pipeline", {}).get("phase") == "global":
+        from .seeded_pipeline import assembly_result
+        parts.insert(0, assembly_result(run)["part"])
     return parts
 
 
@@ -591,6 +594,9 @@ def translate_reading_result(result, reading_keys, evidence_ids):
         scope = result["resynthesis_scope"]
         translated["resynthesis_scope"] = {**scope, "reading_ids": remap(scope["reading_ids"], reading_keys),
             "origin_reading_ids": remap(scope["origin_reading_ids"], reading_keys)}
+    if "seed_dispositions" in result:
+        translated["seed_dispositions"] = [{**row, "reading_ids": remap(row["reading_ids"], reading_keys)}
+                                           for row in result["seed_dispositions"]]
     return translated
 
 
@@ -631,6 +637,9 @@ def compact_source_request(region, run, instructions, data):
 
 
 def region_request(region, run, *, context_delivery=None):
+    if region.stage == "seed_partition":
+        from .seeded_pipeline import request
+        return request(run, region)
     if (region.stage in ("direct_draft", "direct_alignment") or
             region.stage == "audit" and run.report.get("direct_draft_pipeline", {}).get("protocol") == "compact"):
         from .direct_pipeline import request_for_stage
@@ -789,6 +798,10 @@ def region_request(region, run, *, context_delivery=None):
                     "evidence_ids": [evidence_ids.get(key, key) for key in r["evidence_ids"][:20]],
                     "support_origins": sorted({support_ids.get(support.get(e, e), e) for e in r["evidence_ids"]})[:30]} for r in index]
         relationship_guidance = ""
+        from .seeded_pipeline import GLOBAL_GUIDANCE, global_active, global_schema, review_packet
+        if global_active(run):
+            common["seeded_review"] = review_packet(run, reading_keys)
+            relationship_guidance += GLOBAL_GUIDANCE
         if revised_synthesis and not optimized:
             common["reading_links"] = [[row["key"], link["relation"], link["target"]]
                                        for row in readings for link in row["links"]]
@@ -886,6 +899,8 @@ def region_request(region, run, *, context_delivery=None):
                 instructions += SCOPED_RESYNTHESIS_INSTRUCTIONS
                 if run.report["scoped_resynthesis_contract"] == 2:
                     instructions += ENDPOINT_SCOPE_INSTRUCTIONS
+            if global_active(run):
+                schema = global_schema(schema)
             return mapping_request(instructions, schema, context, mode)
         return instructions + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION), canonical(context)
     common["source_read_limits"] = reading_limits(run)
@@ -936,6 +951,14 @@ def plan_audit(run, region):
 def plan_synthesis(run, region):
     raw = run_readings(run)
     optimized = run.report.get("synthesis_contract") == 5
+    if run.report.get("seeded_parallel_mapping") and "seeded_mapping_pipeline" not in run.report:
+        from .seeded_pipeline import plan
+        readings, _, _, _ = reading_references(raw)
+        # Two balanced batches suffice for a small controlled qualification;
+        # larger inventories keep the ordinary 30-reading bound.
+        maximum = min(30, max(1, (len(readings) + 1) // 2))
+        ranges = plan_compact_batches(readings, source_manifest(run), max_readings=maximum, packed=True)
+        return plan(run, region, raw, ranges)
     if optimized:
         run.report["active_context_requests"] = (run.report.pop("upcoming_context_requests", run.report.get("context_requests", []))
                                                   if run.report.pop("context_pending", False) else [])
@@ -1235,6 +1258,13 @@ def process_run(run_id, generation):
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
             return
         from .source_wave import configured_source_workers, process_source_wave
+        from . import seeded_pipeline
+        phase = AuthoringRun.objects.filter(pk=run_id).values_list("report__seeded_mapping_pipeline__phase", flat=True).first()
+        if phase == "partitions" and process_source_wave(run_id, generation, max_workers=seeded_pipeline.WORKERS,
+                lock_current=lock_current, perform_region_inference=perform_region_inference,
+                ground_source=seeded_pipeline.ground_partition, independent_stages=frozenset({seeded_pipeline.PARTITION}),
+                output_limit=seeded_pipeline.output_cap, metric_key="seed_mapping_wave_metrics", retry_contract_failure=False):
+            return
         if process_source_wave(run_id, generation, max_workers=configured_source_workers(run_id), lock_current=lock_current,
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
             return
@@ -1242,6 +1272,38 @@ def process_run(run_id, generation):
         if region is None:
             return
         run = AuthoringRun.objects.get(pk=run_id)
+        if region.stage == seeded_pipeline.ASSEMBLY:
+            with transaction.atomic():
+                current = lock_current(run_id, generation)
+                stored = current.regions.select_for_update().get(pk=region.pk)
+                seeded_pipeline.assemble(current, stored)
+                current.state, current.lease_until = "queued", None
+                settle_pause_request(current)
+                current.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
+            return
+        if region.stage == seeded_pipeline.PARTITION:
+            if region.attempts or region.result is not None:
+                raise provider.ProviderError("seed_mapping_review_required")
+            output, usage = perform_region_inference(run, region, generation, token,
+                output_limit_tokens=seeded_pipeline.output_cap(run, region))
+            result = seeded_pipeline.ground_partition(run, region, output)
+            with transaction.atomic():
+                current = lock_current(run_id, generation)
+                stored = current.regions.select_for_update().get(pk=region.pk)
+                if stored.completed_at is not None or stored.attempts != region.attempts + 1:
+                    raise provider.ProviderError("attempt_superseded")
+                stored.result = result
+                usage["completed_provider_attempts"] = 1
+                stored.usage = {key: stored.usage.get(key, 0) + usage.get(key, 0) for key in set(stored.usage) | set(usage)}
+                stored.completed_at = timezone.now()
+                stored.save(update_fields=["result", "usage", "completed_at"])
+                current.state, current.lease_until = "queued", None
+                from .inference_budget import BUDGET_REVIEW_REQUIRED, budget_pause_required
+                if budget_pause_required(current):
+                    current.state, current.error_code = "paused", BUDGET_REVIEW_REQUIRED
+                settle_pause_request(current)
+                current.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
+            return
         if "direct_draft_pipeline" in run.report and run.report["direct_draft_pipeline"].get("phase") != "global":
             from .direct_pipeline import ASSEMBLY_STAGE, assemble, decode_stage, hold_response, output_cap, save_result
             if region.stage == ASSEMBLY_STAGE:
@@ -1281,7 +1343,11 @@ def process_run(run_id, generation):
             return
         bounded_context = run.report.get("context_followup_policy") == 2
         context_delivery = {} if bounded_context and region.stage in ("partition", "synthesize") else None
-        output, usage = perform_region_inference(run, region, generation, token, context_delivery=context_delivery)
+        seeded_global = region.stage == "reconcile" and seeded_pipeline.global_active(run)
+        if seeded_global and region.attempts:
+            raise provider.ProviderError("seed_mapping_review_required")
+        output, usage = perform_region_inference(run, region, generation, token, context_delivery=context_delivery,
+            **({"output_limit_tokens": seeded_pipeline.config(run)["global_output_cap"]} if seeded_global else {}))
         final = region.stage in ("synthesize", "reconcile")
         optimized = run.report.get("synthesis_contract") == 5
         bounded_recovery = run.report.get("checkpoint_recovery", {}).get("bounded_context_only") is True
@@ -1299,6 +1365,7 @@ def process_run(run_id, generation):
         revision_recovery = None
         recovery_reconciliation_held = []
         direct_merge_held = []
+        seeded_review = None
         confirmations = []
         update_merge_log = []
         if region.stage in READ_STAGES:
@@ -1320,6 +1387,8 @@ def process_run(run_id, generation):
             if optimized and region.stage == "reconcile" and run.report.get("scoped_resynthesis_contract") in (1, 2):
                 from .resynthesis_scope import scoped_reconciliation_schema
                 schema = scoped_reconciliation_schema(schema)
+            if region.stage == "reconcile" and seeded_pipeline.global_active(run):
+                schema = seeded_pipeline.global_schema(schema)
             if optimized and region.stage != "interpret" and run.report.get("synthesis_transport") == "packed":
                 references = None
                 support_kinds = None
@@ -1392,6 +1461,7 @@ def process_run(run_id, generation):
                                                    "metrics": revision_recovery.metrics}
         elif final:
             current_feedback = deepcopy(result.get("feedback", []))
+            seed_dispositions = result.pop("seed_dispositions", None)
             if optimized:
                 context_requests = result.pop("context_requests", [])
                 confirmations = result.pop("confirmations", [])
@@ -1423,6 +1493,7 @@ def process_run(run_id, generation):
                         resynthesis_reason = reason
                 support = {e["id"]: e["support_id"] for reading in readings for e in reading["evidence"]}
                 parts = current_parts(run)
+                seed_resolution = deepcopy(result) if seed_dispositions is not None else None
                 if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
                     from .direct_pipeline import guard_global_merges
                     result, direct_merge_held = guard_global_merges(run, parts, result, support)
@@ -1444,6 +1515,11 @@ def process_run(run_id, generation):
                 else:
                     result = reconcile_partitions(parts, result, evidence_support=support,
                         existing=run.context["records"] if optimized else (), update_merge_log=update_merge_log if optimized else None)
+                if seed_dispositions is not None:
+                    seeded_review = seeded_pipeline.check_dispositions(run, seed_dispositions, readings,
+                                                                       seed_resolution, result["records"])
+                    if seeded_review["remaining"]:
+                        result["limitations"].append("Some independent mapping dispositions remain open after global review. Inspect the exact source and candidate references before approving affected material.")
             if optimized:
                 base = candidate_base(run)
                 if resynthesis_routing and resynthesis_routing.get("held"):
@@ -1507,6 +1583,9 @@ def process_run(run_id, generation):
             if structural_findings or structural_issue:
                 result["structural_review"] = {"findings": structural_findings, "issue": structural_issue}
                 checkpoint["structural_review"] = result["structural_review"]
+            if seeded_review is not None:
+                result["seeded_review"] = seeded_review
+                checkpoint["seeded_review"] = seeded_review
             if direct_merge_held:
                 result["direct_merge_held"] = direct_merge_held
         if context_recovery and context_recovery.diagnostics:
@@ -1533,6 +1612,9 @@ def process_run(run_id, generation):
             region.completed_at = timezone.now()
             region.save(update_fields=["result", "usage", "completed_at"])
             run.lease_until = None
+            if seeded_review is not None:
+                run.report["seeded_review"] = seeded_review
+                run.report[seeded_pipeline.PLAN_KEY]["phase"] = "reviewed"
             if resynthesis_routing and resynthesis_routing["declared"]["mode"] != "none":
                 run.report.setdefault("resynthesis_scope_trace", []).append({"ordinal": region.ordinal, **resynthesis_routing})
             if direct_merge_held:
@@ -1687,6 +1769,14 @@ def process_run(run_id, generation):
                             report[key] = run.report[key]
                     if run.report.get("compact_source_responses"):
                         report["compact_source_responses"] = True
+                    if run.report.get("seeded_parallel_mapping"):
+                        for key in ("seeded_parallel_mapping", "seeded_mapping_pipeline", "seeded_inventory",
+                                    "seed_mapping_wave_metrics", "seeded_review"):
+                            if key in run.report:
+                                report[key] = run.report[key]
+                        if run.report.get("seeded_review", {}).get("remaining"):
+                            report["mapping_coverage_status"] = "requires_review"
+                            checkpoint["seeded_review"] = run.report["seeded_review"]
                     if context_requests:
                         report["remaining_context_requests"] = context_requests
                     if bounded_context:
@@ -1786,6 +1876,7 @@ def process_run(run_id, generation):
                 # automatically repeat uncertain network calls or quota errors.
                 if (isinstance(error, ContractError) and region and region.attempts == 0 and
                         "direct_draft_pipeline" not in active.report and
+                        active.report.get("seeded_mapping_pipeline", {}).get("phase") not in ("partitions", "global") and
                         not active.report.get("checkpoint_recovery", {}).get("packed_recovery")):
                     state = "queued"
                 pause_code = code

@@ -20,7 +20,7 @@ def validate_worker_count(max_workers):
     return max_workers
 
 
-def ready_regions(regions, max_workers=DEFAULT_WORKERS):
+def ready_regions(regions, max_workers=DEFAULT_WORKERS, *, independent_stages=INDEPENDENT_STAGES):
     """Select one bounded wave from the persisted, single-run region snapshot.
 
     Completed regions are never selected. A pending non-source stage is an
@@ -38,7 +38,7 @@ def ready_regions(regions, max_workers=DEFAULT_WORKERS):
     for region in ordered:
         if region.completed_at is not None:
             continue
-        if region.stage not in INDEPENDENT_STAGES:
+        if region.stage not in independent_stages:
             return wave or [region]
         wave.append(region)
         if len(wave) == limit:
@@ -54,7 +54,7 @@ class RegionOutcome:
     error: Exception | None = None
 
 
-def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None):
+def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None, independent_stages=INDEPENDENT_STAGES):
     """Call ``process(region_id)`` at most once for every region in a ready wave.
 
     A failed or cancelled start prevents further starts in the wave. Operations
@@ -69,7 +69,7 @@ def run_wave(regions, process, *, max_workers=DEFAULT_WORKERS, cancelled=None):
     a Django object, so a parallel process can use its own database connection.
     With the default of one worker it runs inline, using the caller's context.
     """
-    ready = ready_regions(regions, max_workers)
+    ready = ready_regions(regions, max_workers, independent_stages=independent_stages)
     if not ready:
         return []
     stopped = Event()

@@ -121,7 +121,7 @@ class SourceDownloadView(CgsView):
 
 ANALYSIS_OPTIONS = {"model", "method", "source_ids", "include_workspace", "include_wiki",
                     "reuse_completed_reads", "context_scope", "synthesis_transport", "experimental_optimizations",
-                    "compact_source_responses"}
+                    "compact_source_responses", "seeded_parallel_mapping"}
 
 
 class AnalysisPreflightView(CgsView):

@@ -109,6 +109,15 @@ class CandidateReferences:
             for finding in context["structural_review"]["findings"]:
                 finding["owner_key"] = _remap(finding["owner_key"], mapping)
                 finding["target_key"] = _remap(finding["target_key"], mapping)
+        if "seeded_review" in context:
+            for hold in context["seeded_review"]["holds"]:
+                hold["candidate_ids"] = [_remap(key, mapping) for key in hold["candidate_ids"]]
+                issue = hold["issue"]
+                for field in ("candidate_id", "owner", "target"):
+                    if field in issue:
+                        issue[field] = _remap(issue[field], mapping)
+                if "link" in issue:
+                    issue["link"]["target"] = _remap(issue["link"]["target"], mapping)
         scope = context.get("incremental_scope", {})
         if "affected_targets" in scope:
             scope["affected_targets"] = [_remap(key, mapping) for key in scope["affected_targets"]]

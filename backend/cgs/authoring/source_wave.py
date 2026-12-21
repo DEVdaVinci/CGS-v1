@@ -57,15 +57,16 @@ def pause_queued_on_plan_limit(connection_id):
         state="paused", error_code="account_usage_limit", generation=uuid4(), lease_until=None)
 
 
-def finish_wave(run_id, generation, claim, state, code, connection_id, connection_generation, failures, metrics):
+def finish_wave(run_id, generation, claim, state, code, connection_id, connection_generation, failures, metrics,
+                *, metric_key="source_wave_metrics"):
     active = AuthoringRun.objects.select_for_update().filter(pk=run_id, generation=generation, state="running").first()
     if active and active.report.get(CLAIM_KEY) == claim:
         active.report.pop(CLAIM_KEY)
-        previous = active.report.get("source_wave_metrics", {})
+        previous = active.report.get(metric_key, {})
         peak = "peak_active_inference_callbacks"
         combined = {key: previous.get(key, 0) + value for key, value in metrics.items() if key != peak}
         combined[peak] = max(previous.get(peak, 0), metrics[peak])
-        active.report["source_wave_metrics"] = combined
+        active.report[metric_key] = combined
         for region_id, error in failures:
             region = active.regions.filter(pk=region_id).first()
             record_failure(active, region, error_code(error), state, getattr(error, "usage", None))
@@ -86,7 +87,7 @@ def finish_wave(run_id, generation, claim, state, code, connection_id, connectio
             enabled=False, plan_enabled=False, spending_confirmed=False, catalog=[], generation=uuid4())
 
 
-def affordable_source_regions(run, ordered_regions):
+def affordable_source_regions(run, ordered_regions, *, output_limit=None):
     """Predict the longest ordinal prefix that fits the current budget."""
     from .analysis import prepare_region_inference_request
     from .inference_budget import budget_public, request_reservation
@@ -97,7 +98,8 @@ def affordable_source_regions(run, ordered_regions):
     admissible = []
     for region in ordered_regions:
         instructions, data = prepare_region_inference_request(run, region)
-        reservation = request_reservation(run.model, instructions, data)
+        reservation = request_reservation(run.model, instructions, data,
+            **({"output_limit_tokens": output_limit(run, region)} if output_limit else {}))
         if reservation > available:
             break
         admissible.append(region)
@@ -105,7 +107,9 @@ def affordable_source_regions(run, ordered_regions):
     return admissible
 
 
-def process_source_wave(run_id, generation, *, max_workers, lock_current, perform_region_inference, ground_source):
+def process_source_wave(run_id, generation, *, max_workers, lock_current, perform_region_inference, ground_source,
+                        independent_stages=INDEPENDENT_STAGES, output_limit=None, metric_key="source_wave_metrics",
+                        retry_contract_failure=True):
     """Process a ready source wave, returning false for the serial path.
 
     The generation marker admits only one coordinator for a run claim. Each
@@ -128,11 +132,14 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
             run.save(update_fields=["report", "state", "error_code", "lease_until", "updated_at"])
             return True
         pending = list(run.regions.filter(completed_at__isnull=True).order_by("ordinal")[:max_workers])
-        selected = ready_regions(pending, max_workers)
-        if len(selected) < 2 or any(region.stage not in INDEPENDENT_STAGES for region in selected):
+        selected = ready_regions(pending, max_workers, independent_stages=independent_stages)
+        if len(selected) < 2 or any(region.stage not in independent_stages for region in selected):
+            return False
+        if not retry_contract_failure and any(region.attempts for region in selected):
             return False
         if run.budget_id:
-            selected = affordable_source_regions(run, selected)
+            selected = affordable_source_regions(run, selected,
+                **({"output_limit": output_limit} if output_limit else {}))
             # Two requests that fit individually may not fit simultaneously.
             # Let the ordinary serial path settle the earliest one before
             # reserving another; every actual dispatch still uses admission.
@@ -165,7 +172,7 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
                     raise provider.ProviderError("attempt_superseded")
                 region = current.regions.select_for_update(of=("self",)).get(pk=region_id)
                 if (region.completed_at is not None or region.attempts != expected_attempts[region_id] or
-                        region.stage not in INDEPENDENT_STAGES):
+                        region.stage not in independent_stages):
                     raise provider.ProviderError("attempt_superseded")
                 connection = AuthoringConnection.objects.select_for_update().get(pk=current.connection_id)
                 token = provider.access_token(connection)
@@ -189,7 +196,8 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
                 metrics["started_inference_callbacks"] += 1
                 metrics["peak_active_inference_callbacks"] = max(metrics["peak_active_inference_callbacks"], active_callbacks)
             try:
-                output, usage = perform_region_inference(current, region, generation, token)
+                output, usage = perform_region_inference(current, region, generation, token,
+                    **({"output_limit_tokens": output_limit(current, region)} if output_limit else {}))
                 inferred = True
             finally:
                 with metrics_lock:
@@ -234,7 +242,8 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
             # Thread-local database connections must not outlive the wave.
             connections.close_all()
 
-    outcomes = run_wave(selected, process, max_workers=max_workers, cancelled=stopped.is_set)
+    outcomes = run_wave(selected, process, max_workers=max_workers, cancelled=stopped.is_set,
+                        independent_stages=independent_stages)
     metrics["elapsed_ms"] = elapsed_ms(wave_started)
     failures = [(outcome.region_id, outcome.error) for outcome in outcomes if outcome.status == "failed"]
     state, code = "queued", ""
@@ -243,7 +252,7 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
         # Preserve the original first-attempt contract repair policy only when
         # every error is a first-attempt ContractError.
         terminal = [(region_id, error) for region_id, error in failures
-                    if not isinstance(error, ContractError) or expected_attempts[region_id] > 0]
+                    if not retry_contract_failure or not isinstance(error, ContractError) or expected_attempts[region_id] > 0]
         errors = terminal or failures
         codes = [error_code(error) for _, error in errors]
         # Permission changes take precedence; surface connection or quota
@@ -261,11 +270,13 @@ def process_source_wave(run_id, generation, *, max_workers, lock_current, perfor
         # releasing its shared lease and admitting another wave.
         with transaction.atomic():
             lock_current(run_id, generation)
-            finish_wave(run_id, generation, claim, state, code, connection_id, connection_generation, failures, metrics)
+            finish_wave(run_id, generation, claim, state, code, connection_id, connection_generation, failures, metrics,
+                        metric_key=metric_key)
     except (provider.ProviderError, CgsError) as error:
         if state == "queued" or error_code(error) in SUPERSEDED_CODES:
             code = error_code(error)
             state = "superseded" if code in SUPERSEDED_CODES else "paused"
         with transaction.atomic():
-            finish_wave(run_id, generation, claim, state, code, connection_id, connection_generation, failures, metrics)
+            finish_wave(run_id, generation, claim, state, code, connection_id, connection_generation, failures, metrics,
+                        metric_key=metric_key)
     return True

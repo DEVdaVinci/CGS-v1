@@ -421,6 +421,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     compact_source = data.get("compact_source_responses", False)
     if type(compact_source) is not bool or (compact_source and explicit_profile is not True):
         raise invalid("Compact source responses require the explicit experimental optimization profile.")
+    seeded_mapping = data.get("seeded_parallel_mapping", False)
+    if type(seeded_mapping) is not bool or (seeded_mapping and explicit_profile is not True):
+        raise invalid("Seeded parallel mapping requires the explicit experimental optimization profile.")
     if "experimental_optimizations" in data and type(explicit_profile) is not bool:
         raise invalid("Choose whether to enable experimental optimizations.")
     if explicit_profile:
@@ -448,6 +451,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     scope = explicit_context_scope(data.get("context_scope"), include_wiki, include_workspace)
     context = permitted_context(workspace, include_wiki, include_workspace, scope,
                                 selected_source_ids=[str(source.pk) for source in sources])
+    if seeded_mapping and (workspace.world_id is not None or workspace.records.filter(active=True).exists() or
+                           any(context.get(key) for key in ("records", "wiki_catalog", "rejected", "browsing_context"))):
+        raise invalid("Seeded parallel mapping currently requires a fresh unassigned workspace without saved context.")
     if data.get("include_wiki") is True and session.focus:
         candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
         if candidate:
@@ -468,6 +474,8 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         report["source_worker_limit"] = 2
         if compact_source:
             report["compact_source_responses"] = True
+        if seeded_mapping:
+            report["seeded_parallel_mapping"] = True
 
     def enabled_flag(name):
         # Explicit browser choices take precedence over legacy deployment flags.
@@ -492,7 +500,7 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
             readings, base = {}, None
             windows = sum(len(list(region_spans(source.text, size=WINDOW_CHARS, overlap=WINDOW_OVERLAP))) for source in sources)
         else:
-            base = select_base(candidates, model, method, context, report)
+            base = None if seeded_mapping else select_base(candidates, model, method, context, report)
             readings, windows = select_readings(session, sources, model, method, context, read_basis, base)
         if compare:
             summary = preflight_summary(session, sources, model, method, context, report, candidates, base, readings, windows)
