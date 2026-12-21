@@ -1301,12 +1301,22 @@ def ground_source(run, region, output):
         result["read_basis"] = run.report.get("read_basis")
         return result
     optimized = run.report.get("synthesis_contract") == 5
+    schema_recovery = None
     if optimized:
-        value = decode(EXTRACT_V5, output)
+        try:
+            value = decode(EXTRACT_V5, output)
+        except ContractError as error:
+            if str(error) != "invalid_structured_output":
+                raise
+            from .source_schema_recovery import recover_unknown_source_relations
+            value, schema_recovery = recover_unknown_source_relations(output, EXTRACT_V5)
         value["readings"] = [expand_reading(row) for row in value["readings"]]
         output = canonical(value)
     recover_quotes = optimized or (region.stage == "recheck" and (run.report.get("synthesis_contract") == 4 or region.attempts >= 2))
     result = grounded_region(region, output, recover_invalid_quotes=recover_quotes)
+    if schema_recovery:
+        result["source_wire_recovery"] = {"original": schema_recovery["original"],
+            "ordinary_schema": {key: value for key, value in schema_recovery.items() if key != "original"}}
     result["read_basis"] = run.report.get("read_basis")
     return result
 
@@ -1782,6 +1792,9 @@ def process_run(run_id, generation):
                     "syntax_insertions": len(r.result["source_wire_recovery"].get("syntax", {}).get("inserted_closing_array_offsets", [])),
                     "split_optional_pairs": len(r.result["source_wire_recovery"].get("structure", {}).get("split_optional_pairs", [])),
                     "held_relationships": len(r.result["source_wire_recovery"].get("structure", {}).get("held_links", [])),
+                    "ordinary_held_evidence": len(r.result["source_wire_recovery"].get("ordinary_schema", {}).get("held_evidence", [])),
+                    "ordinary_held_relationships": len(r.result["source_wire_recovery"].get("ordinary_schema", {}).get("held_links", [])),
+                    "ordinary_held_readings": len(r.result["source_wire_recovery"].get("ordinary_schema", {}).get("held_readings", {})),
                     "corrected_locations": sum(len(rows) for rows in r.result["source_wire_recovery"].get("locators", {}).get("corrected", {}).values()),
                     "held_readings": len(r.result["source_wire_recovery"].get("locators", {}).get("held", {}))}
                     for r in run.regions.filter(stage__in=READ_STAGES) if r.result.get("source_wire_recovery")]
