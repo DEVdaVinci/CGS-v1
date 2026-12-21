@@ -23,8 +23,15 @@ SUPERSEDED_CODES = {"AUTHORING_CHANGED", "AUTHORING_PERMISSION_REQUIRED", "RESOU
 CONNECTION_FAILURES = {"connection_expired", "plan_permission_missing"}
 
 
-def configured_source_workers():
-    """An absent or invalid configuration keeps the established serial worker."""
+def configured_source_workers(run_id=None):
+    """Respect the run's explicit profile before the legacy deployment setting."""
+    if run_id is not None:
+        pinned = AuthoringRun.objects.filter(pk=run_id).values_list("report__source_worker_limit", flat=True).first()
+        if pinned is not None:
+            try:
+                return validate_worker_count(pinned)
+            except ValueError:
+                return DEFAULT_WORKERS
     try:
         return validate_worker_count(int(os.environ.get("CGS_AUTHORING_SOURCE_WORKERS", str(DEFAULT_WORKERS))))
     except ValueError:

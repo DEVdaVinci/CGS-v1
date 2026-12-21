@@ -197,14 +197,21 @@ def region_spans(text, size=12000, overlap=800):
         start = end - overlap
 
 
-def quote_anchors(source, start, end, quote, relation):
+def quote_anchors(source, start, end, quote, relation, *, exact_span=None):
     # Retain all locations for repeated wording. Never invent an offset.
     passage = source.text[start:end]
     locations = []
-    offset = 0
-    while (found := passage.find(quote, offset)) != -1:
-        locations.append((found, found + len(quote)))
-        offset = found + 1
+    if exact_span is not None:
+        first, last = exact_span
+        if (type(first) is not int or type(last) is not int or not start <= first < last <= end or
+                source.text[first:last] != quote):
+            raise ContractError("unverified_evidence_locator")
+        locations = [(first - start, last - start)]
+    else:
+        offset = 0
+        while (found := passage.find(quote, offset)) != -1:
+            locations.append((found, found + len(quote)))
+            offset = found + 1
     if not locations:
         # Models can collapse transcript line breaks or runs of spaces in a quotation.
         # Accept only one contiguous match with otherwise identical characters;
@@ -270,7 +277,7 @@ def recovery_notice(values, notice, schema):
     return result
 
 
-def grounded_region(region, output, *, recover_invalid_quotes=False):
+def grounded_region(region, output, *, recover_invalid_quotes=False, exact_spans=None):
     value = decode(EXTRACT, output)
     seen = set()
     readings = []
@@ -282,14 +289,23 @@ def grounded_region(region, output, *, recover_invalid_quotes=False):
             raise ContractError("invalid_reading_identity_or_evidence")
         seen.add(key)
         key_map[key] = str(uuid5(region.run_id, f"{region.ordinal}:{key}"))
+    if exact_spans is not None and set(exact_spans) != seen:
+        raise ContractError("source_compact_span_mismatch")
     rejected = {}
     omitted = set()
     for item in value["readings"]:
         evidence = {}
         key = key_map[item["key"]]
-        for quoted in item["evidence"]:
+        coordinates = exact_spans[item["key"]] if exact_spans is not None else [None] * len(item["evidence"])
+        if len(coordinates) != len(item["evidence"]):
+            raise ContractError("source_compact_span_mismatch")
+        for quoted, span in zip(item["evidence"], coordinates, strict=True):
             try:
-                anchors = quote_anchors(region.source, region.start, region.end, quoted["quote"], quoted["relation"])
+                if exact_spans is not None and (not isinstance(span, (list, tuple)) or len(span) != 3 or
+                                                span[2] != quoted["relation"]):
+                    raise ContractError("source_compact_span_mismatch")
+                anchors = quote_anchors(region.source, region.start, region.end, quoted["quote"], quoted["relation"],
+                                        exact_span=span[:2] if span is not None else None)
             except ContractError as error:
                 if not recover_invalid_quotes or str(error) != "unverified_evidence_locator":
                     raise

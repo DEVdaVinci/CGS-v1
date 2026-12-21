@@ -104,6 +104,8 @@ type BroaderMappingHold = {
 type RecordReport = {
   synthesis_transport?: 'standard' | 'schema' | 'packed'
   optimization_profile?: 'packed-v1'
+  source_worker_limit?: number
+  compact_source_responses?: boolean
   structural_review?: { findings: unknown[]; issue: { code: string } | null }
   direct_inventory?: DirectInventorySummary
   direct_stage_progress?: { [stage: string]: number }
@@ -1185,6 +1187,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [synthesisTransport, setSynthesisTransport] = useState<'standard' | 'packed'>('standard')
   const [approvePacked, setApprovePacked] = useState(false)
   const [experimentalOptimizations, setExperimentalOptimizations] = useState(false)
+  const [compactSourceResponses, setCompactSourceResponses] = useState(false)
   const [tokenBudgetInput, setTokenBudgetInput] = useState('')
   const tokenBudget = positiveTokenLimit(tokenBudgetInput)
   const tokenBudgetInvalid = tokenBudgetInput !== '' && tokenBudget === undefined
@@ -1652,7 +1655,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   }, [detail?.direct_compact_enabled, directDraft, synthesisTransport])
   const options = { model: activeModel, method, source_ids: selectedSources, include_workspace: includeWorkspace,
     include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport,
-    experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined }
+    experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined,
+    compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined }
   const showPreview = tab === 'source' && detail?.session.id === sessionId && selectedSources.length > 0
   const preview = useAnalysisPreflight(account, sessionId, showPreview ? JSON.stringify(options) : '')
   const previewToken = preview.data?.token
@@ -1811,12 +1815,15 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
             <label className="field">Synthesis transport<select value={synthesisTransport} disabled={directDraft && !detail.direct_compact_enabled} aria-describedby="authoring-transport-help"
               onChange={e => { setSynthesisTransport(e.target.value === 'packed' ? 'packed' : 'standard'); setApprovePacked(false); setExperimentalOptimizations(false); setAllow(false) }}>
               <option value="standard">Standard</option><option value="packed">Packed (experimental)</option></select></label>
-            <p id="authoring-transport-help" className="muted">Packed uses a smaller reversible representation with exact reconstruction verified offline. Actual token savings for your sources are unmeasured. Equivalent live quality remains unverified. Changing transport may require fresh mapping even when completed source readings are reused. Checkpoint recovery is currently available only from a Standard analysis checkpoint.</p>
+            <p id="authoring-transport-help" className="muted">Packed uses a smaller reversible representation with exact reconstruction verified offline. Actual token savings for your sources are unmeasured. Equivalent live quality remains unverified. Changing transport may require fresh mapping even when completed source readings are reused.</p>
             {synthesisTransport === 'packed' && <label className="authoring-check"><input type="checkbox" checked={approvePacked}
               onChange={e => { setApprovePacked(e.target.checked); setAllow(false) }} />Approve experimental packed transport for this analysis.</label>}
             {optimizationChoice && <><label className="authoring-check"><input type="checkbox" checked={experimentalOptimizations}
               onChange={e => { setExperimentalOptimizations(e.target.checked); setAllow(false) }} />Use experimental interpretation optimizations for this analysis.</label>
-              <p className="muted">Includes support-aware batching, compact support updates, scoped repairs, typed graph checks and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p></>}
+              <p className="muted">Includes up to two concurrent independent source reads, support-aware batching, compact support updates, scoped repairs, typed graph checks and grounded open question proposals. Requires a cumulative token budget. Live full-session quality and savings are still being evaluated.</p>
+              {experimentalOptimizations && <><label className="authoring-check"><input type="checkbox" checked={compactSourceResponses}
+                onChange={e => { setCompactSourceResponses(e.target.checked); setAllow(false) }} />Use experimental compact source responses.</label>
+                <p className="muted">Extraction and independent audit use exact source cell locators and a smaller response format. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}
             <label className="field">Token budget ({directDraft || optimizationChoice && experimentalOptimizations ? 'required' : 'optional'})<input value={tokenBudgetInput} inputMode="numeric" aria-invalid={tokenBudgetInvalid || undefined}
@@ -1851,7 +1858,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               <RunUsageSummary usage={run.usage} /></div>
               <progress max={run.regions.length || 1} value={run.regions.filter(r => r.completed_at).length} />
               <p className="muted">Pinned synthesis transport · {run.report.synthesis_transport === 'packed' ? 'Packed (experimental)' : run.report.synthesis_transport === 'schema' ? 'Schema' : 'Standard'}</p>
-              {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations</p>}
+              {run.report.optimization_profile === 'packed-v1' && <p className="muted">Pinned experimental interpretation optimizations{run.report.source_worker_limit === 2 ? ' · up to two independent source reads at once' : ''}</p>}
+              {run.report.compact_source_responses && <p className="muted">Pinned experimental compact source responses</p>}
               {run.budget && <RunBudgetPanel key={run.id} budget={run.budget} state={run.state} errorCode={run.error_code} busy={busy}
                 recovery={Boolean(run.report.checkpoint_recovery)} expand={(expectedLimit, newLimit) => act(async () => {
                   await post('/sessions/' + sessionId + '/runs/' + runId, account, { operation: 'expand_budget', expected_limit_tokens: expectedLimit, limit_tokens: newLimit })

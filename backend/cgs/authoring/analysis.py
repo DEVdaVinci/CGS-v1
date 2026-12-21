@@ -162,6 +162,12 @@ def source_read_basis():
     return sha256((expanded_source_read_basis() + COMPACT_OUTPUT_INSTRUCTIONS + canonical(EXTRACT_V5)).encode()).hexdigest()
 
 
+def compact_source_read_basis():
+    from hashlib import sha256
+    from .source_compact_transport import INSTRUCTIONS, SCHEMA, VERSION
+    return sha256(canonical([source_read_basis(), VERSION, INSTRUCTIONS, SCHEMA]).encode()).hexdigest()
+
+
 def expanded_source_read_basis():
     from hashlib import sha256
     return sha256((legacy_source_read_basis() + ATTRIBUTE_POLARITY_INSTRUCTIONS + SOURCE_COVERAGE_INSTRUCTIONS).encode()).hexdigest()
@@ -296,7 +302,7 @@ READ_STAGES = ("extract", "audit", "recheck")
 
 def run_readings(run):
     readings = []
-    modern_bases = {source_read_basis(), expanded_source_read_basis()}
+    modern_bases = {source_read_basis(), expanded_source_read_basis(), compact_source_read_basis()}
     parts = list(run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False).order_by("ordinal"))
     rereads = {(part.source_id, part.start, part.end): part.ordinal for part in parts if part.stage == "recheck"}
     if run.report.get("direct_draft_pipeline", {}).get("phase") == "global":
@@ -588,6 +594,42 @@ def translate_reading_result(result, reading_keys, evidence_ids):
     return translated
 
 
+def source_read_request(region, run):
+    instructions = EXTRACT_INSTRUCTIONS
+    if run.report.get("read_basis") in (source_read_basis(), expanded_source_read_basis(), compact_source_read_basis()):
+        instructions = ATTRIBUTE_POLARITY_INSTRUCTIONS + instructions.replace(LEGACY_COVERAGE_SENTENCE, SOURCE_COVERAGE_INSTRUCTIONS)
+    if region.stage == "audit":
+        instructions = AUDIT_INSTRUCTIONS + instructions
+    if region.stage == "recheck":
+        instructions = ("Reconsider the original text with the supplied cross-passage challenges. "
+                        "Resolve only what the evidence establishes, retain competing readings, and "
+                        "state remaining limits. New evidence may qualify rather than replace earlier content.\n" + instructions)
+    data = {
+        "source_id": str(region.source_id), "source_kind": region.source.kind,
+        "label": region.source.label, "source_order": region.source.ordinal,
+        "source_parent": str(region.source.parent_id) if region.source.parent_id else None,
+        "source_lineage_kind": region.source.lineage_kind,
+        "source_start_ms": region.source.start_ms, "source_end_ms": region.source.end_ms,
+        "start_character": region.start, "end_character": region.end,
+        "original": region.source.text[region.start:region.end],
+    }
+    if region.stage == "recheck":
+        data["challenges"] = run.report.get("rechecks", {}).get(str(region.ordinal), [])
+    return instructions, data
+
+
+def compact_source_request(region, run, instructions, data):
+    from hashlib import sha256
+    from .source_compact_transport import SourceExtent, prepare_request
+    metadata = {key: value for key, value in data.items() if key != "original"}
+    extent = SourceExtent.from_source(str(region.source_id), region.source.text, region.start, region.end)
+    if extent.source_digest != region.source.digest:
+        raise ContractError("source_compact_stale_extent")
+    basis = sha256(canonical([run.model, run.method, region.stage, region.ordinal, region.attempts,
+                              run.error_code, instructions, metadata]).encode()).hexdigest()
+    return prepare_request(extent, context_basis=basis), metadata
+
+
 def region_request(region, run, *, context_delivery=None):
     if (region.stage in ("direct_draft", "direct_alignment") or
             region.stage == "audit" and run.report.get("direct_draft_pipeline", {}).get("protocol") == "compact"):
@@ -598,26 +640,14 @@ def region_request(region, run, *, context_delivery=None):
         return prepared["instructions"], prepared["input"]
     optimized = run.report.get("synthesis_contract") == 5
     if region.stage in READ_STAGES:
-        instructions = EXTRACT_INSTRUCTIONS
-        if run.report.get("read_basis") in (source_read_basis(), expanded_source_read_basis()):
-            instructions = ATTRIBUTE_POLARITY_INSTRUCTIONS + instructions.replace(LEGACY_COVERAGE_SENTENCE, SOURCE_COVERAGE_INSTRUCTIONS)
-        if region.stage == "audit":
-            instructions = AUDIT_INSTRUCTIONS + instructions
-        if region.stage == "recheck":
-            instructions = ("Reconsider the original text with the supplied cross-passage challenges. "
-                            "Resolve only what the evidence establishes, retain competing readings, and "
-                            "state remaining limits. New evidence may qualify rather than replace earlier content.\n" + instructions)
-        data = {
-            "source_id": str(region.source_id), "source_kind": region.source.kind,
-            "label": region.source.label, "source_order": region.source.ordinal,
-            "source_parent": str(region.source.parent_id) if region.source.parent_id else None,
-            "source_lineage_kind": region.source.lineage_kind,
-            "source_start_ms": region.source.start_ms, "source_end_ms": region.source.end_ms,
-            "start_character": region.start, "end_character": region.end,
-            "original": region.source.text[region.start:region.end],
-        }
-        if region.stage == "recheck":
-            data["challenges"] = run.report.get("rechecks", {}).get(str(region.ordinal), [])
+        instructions, data = source_read_request(region, run)
+        if run.report.get("compact_source_responses") and region.stage in ("extract", "audit"):
+            from .source_compact_transport import INSTRUCTIONS, SCHEMA
+            request, metadata = compact_source_request(region, run, instructions, data)
+            # The full source exists exactly once in the labelled cells. The
+            # original semantic instructions and source metadata are retained.
+            from json import loads
+            return instructions + INSTRUCTIONS + canonical(SCHEMA), canonical({"source_metadata": metadata, **loads(request.input)})
         if optimized:
             return instructions + COMPACT_OUTPUT_INSTRUCTIONS + canonical(EXTRACT_V5), canonical(data)
         return instructions + canonical(EXTRACT), canonical(data)
@@ -1176,6 +1206,15 @@ def perform_region_inference(run, region, generation, token, *, context_delivery
 
 
 def ground_source(run, region, output):
+    if run.report.get("compact_source_responses") and region.stage in ("extract", "audit"):
+        from .source_compact_transport import decode_response
+        instructions, data = source_read_request(region, run)
+        request, _ = compact_source_request(region, run, instructions, data)
+        decoded = decode_response(request, output, current_extent=request.extent,
+                                  current_context_basis=request.context_basis)
+        result = grounded_region(region, canonical(decoded.output), exact_spans=decoded.spans)
+        result["read_basis"] = run.report.get("read_basis")
+        return result
     optimized = run.report.get("synthesis_contract") == 5
     if optimized:
         value = decode(EXTRACT_V5, output)
@@ -1196,7 +1235,7 @@ def process_run(run_id, generation):
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
             return
         from .source_wave import configured_source_workers, process_source_wave
-        if process_source_wave(run_id, generation, max_workers=configured_source_workers(), lock_current=lock_current,
+        if process_source_wave(run_id, generation, max_workers=configured_source_workers(run_id), lock_current=lock_current,
                                perform_region_inference=perform_region_inference, ground_source=ground_source):
             return
         region, token = next_region(run_id, generation)
@@ -1643,9 +1682,11 @@ def process_run(run_id, generation):
                 if optimized:
                     if base:
                         report["previous_candidate_feedback"] = base["feedback"]
-                    for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "context_requests", "reread_rounds"):
+                    for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds"):
                         if key in run.report:
                             report[key] = run.report[key]
+                    if run.report.get("compact_source_responses"):
+                        report["compact_source_responses"] = True
                     if context_requests:
                         report["remaining_context_requests"] = context_requests
                     if bounded_context:

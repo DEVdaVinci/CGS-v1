@@ -413,11 +413,14 @@ def experimental_optimizations_enabled():
 
 
 def analysis_plan(session, sources, data, method, model, reuse, *, preview=False):
-    from .analysis import source_read_basis
+    from .analysis import compact_source_read_basis, source_read_basis
     from .analysis_preflight import completed_candidates, preflight_summary, select_base, select_readings
 
     compare = preview or "preflight_token" in data
     explicit_profile = data.get("experimental_optimizations")
+    compact_source = data.get("compact_source_responses", False)
+    if type(compact_source) is not bool or (compact_source and explicit_profile is not True):
+        raise invalid("Compact source responses require the explicit experimental optimization profile.")
     if "experimental_optimizations" in data and type(explicit_profile) is not bool:
         raise invalid("Choose whether to enable experimental optimizations.")
     if explicit_profile:
@@ -449,7 +452,7 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         candidate = next((item for item in context["wiki_catalog"] if item["id"] == session.focus.get("id")), None)
         if candidate:
             context["browsing_context"] = {**candidate, "meaning": "Selected record is context only, not a new fact or asserted date."}
-    read_basis = source_read_basis()
+    read_basis = compact_source_read_basis() if compact_source else source_read_basis()
     report = {"read_basis": read_basis, "reuse_requested": reuse, "synthesis_contract": 5,
               "context_followup_policy": 2}
     transport = data.get("synthesis_transport", "standard" if method == "direct_draft" else os.environ.get("CGS_AUTHORING_SYNTHESIS_TRANSPORT", "standard"))
@@ -462,6 +465,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     if explicit_profile:
         report["optimization_profile"] = "packed-v1"
         report["structural_reconciliation_precheck"] = True
+        report["source_worker_limit"] = 2
+        if compact_source:
+            report["compact_source_responses"] = True
 
     def enabled_flag(name):
         # Explicit browser choices take precedence over legacy deployment flags.

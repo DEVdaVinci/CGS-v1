@@ -32,6 +32,90 @@ class SourceWorkerConfigurationTests(SimpleTestCase):
 @override_settings(WIKI_SYMBOLIC_HISTORY_WRITES=False)
 @patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "2", "CGS_AUTHORING_SYNTHESIS_TRANSPORT": "standard"})
 class SourceWaveBudgetTests(BudgetFixture, TransactionTestCase):
+    def test_explicit_compact_source_profile_grounds_exact_selected_repeat_in_extract_and_audit(self):
+        import json
+        from .analysis import compact_source_read_basis, source_read_basis
+        from .source_compact_transport import SourceExtent, encode_response, prepare_request
+        from .test_contracts import content
+
+        session, _ = self.session(self.world_id)
+        text = "Bell rang. " + " ".join(f"word{number}" for number in range(20)) + " Bell rang."
+        source = self.post(f"/sessions/{session}/sources", {"kind": "transcript", "label": "Repeat fixture", "text": text})
+        self.assertEqual(source.status_code, 201)
+        options = {"model": "test-model", "method": "selective", "source_ids": [source.data["id"]],
+                   "include_workspace": True, "include_wiki": False, "synthesis_transport": "packed",
+                   "experimental_optimizations": True, "compact_source_responses": True}
+        path = f"/sessions/{session}"
+        with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"}):
+            denied = self.post(path + "/analysis-preflight", {**options, "experimental_optimizations": False})
+            self.assertEqual(denied.status_code, 400)
+            preview = self.post(path + "/analysis-preflight", options)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            response = self.post(path + "/runs", {**options, "connection_id": str(self.connection.pk),
+                "allow_provider": True, "preflight_token": preview.data["token"], "token_budget": 200000})
+        self.assertEqual(response.status_code, 202, response.data)
+        run = AuthoringRun.objects.get(pk=response.data["run_id"])
+        self.assertEqual(run.report["read_basis"], compact_source_read_basis())
+        self.assertNotEqual(run.report["read_basis"], source_read_basis())
+        stages = []
+
+        def compact_model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            body = json.loads(data)
+            self.assertNotIn("original", body["source_metadata"])
+            self.assertNotIn("original", body)
+            self.assertNotIn("earlier_proposals", body)
+            stage = "audit" if "Independently inventory" in instructions else "extract"
+            stages.append(stage)
+            extent = SourceExtent.from_source(body["source_id"], text, body["start"], body["end"])
+            request = prepare_request(extent, context_basis=body["context_basis"])
+            self.assertEqual(request.key, body["key"])
+            self.assertEqual("".join(cell[1] for cell in body["cells"]), text)
+            quote = "Bell rang."
+            start = text.rfind(quote) if stage == "extract" else text.find(quote)
+            reading = {"key": "bell", **content("Bell", kind="event"),
+                       "evidence": [{"quote": quote, "relation": "supports"}]}
+            output = {"readings": [reading], "coverage": "partial", "limits": ["Open sequence."], "unresolved": []}
+            wire = encode_response(request, output, {"bell": [(start, start + len(quote), "supports")]})
+            return wire, {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        self.one_step(run, compact_model).assert_called_once()
+        self.one_step(run, compact_model).assert_not_called()
+        self.one_step(run, compact_model).assert_called_once()
+        self.assertEqual(stages, ["extract", "audit"])
+        for stage, offset in (("extract", text.rfind("Bell rang.")), ("audit", 0)):
+            result = run.regions.get(stage=stage).result
+            anchors = result["readings"][0]["evidence"]
+            self.assertEqual(len(anchors), 1)
+            self.assertEqual((anchors[0]["start"], anchors[0]["end"], anchors[0]["quote"]),
+                             (offset, offset + len("Bell rang."), "Bell rang."))
+            self.assertEqual(result["read_basis"], compact_source_read_basis())
+        self.assertEqual(run.budget.attempts.filter(state="settled").count(), 2)
+
+    def test_pinned_profile_workers_override_serial_environment_and_commit_independent_sources(self):
+        session, source = self.session(self.world_id)
+        other = self.post(f"/sessions/{session}/sources", {"label": "Second transcript", "kind": "transcript",
+                          "text": "Ada visits Jo. A scene depicts the visit."})
+        self.assertEqual(other.status_code, 201)
+        run = self.start_budget(session, [source, other.data["id"]], 200000)
+        barrier = Barrier(2, timeout=15)
+
+        def model(token, name, instructions, data, *, heartbeat=None, max_output_tokens=None):
+            barrier.wait()
+            output, _ = self.synthetic_model(token, name, instructions, data, heartbeat=heartbeat)
+            return output, {"input_tokens": 11, "output_tokens": 10, "total_tokens": 21}
+
+        with patch.dict("os.environ", {"CGS_AUTHORING_SOURCE_WORKERS": "1"}):
+            self.assertEqual(configured_source_workers(run.pk), 1)
+            run.report["source_worker_limit"] = 2
+            run.save(update_fields=["report"])
+            self.assertEqual(configured_source_workers(run.pk), 2)
+            infer = self.one_step(run, model)
+        self.assertEqual(infer.call_count, 2)
+        self.assertEqual(run.regions.filter(stage="extract", completed_at__isnull=False).count(), 2)
+        self.assertEqual(run.report["source_wave_metrics"]["peak_active_inference_callbacks"], 2)
+        self.assertEqual(run.budget.attempts.filter(state="settled").count(), 2)
+        self.assertEqual(run.report["source_worker_limit"], 2)
+
     def test_two_sources_with_serial_budget_complete_without_unnecessary_pause(self):
         session, source = self.session(self.world_id)
         other = self.post(f"/sessions/{session}/sources", {"label": "Second transcript", "kind": "transcript",

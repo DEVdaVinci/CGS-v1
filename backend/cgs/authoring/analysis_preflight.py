@@ -48,16 +48,17 @@ def select_base(candidates, model, method, context, report):
 
 
 def select_readings(session, sources, model, method, context, basis, base):
-    from .analysis import expanded_source_read_basis, legacy_source_read_basis
+    from .analysis import compact_source_read_basis, expanded_source_read_basis, legacy_source_read_basis
     from .contracts import region_spans
 
     spans = {(source.pk, start, end) for source in sources for start, end in region_spans(source.text)}
     selected = {str(source.pk) for source in sources}
     preferred = base and base["run_id"]
     # Source-only extraction and audit are independent of project context.
+    compatible_bases = (basis,) if basis == compact_source_read_basis() else (basis, expanded_source_read_basis(), legacy_source_read_basis())
     rows = AuthoringRegion.objects.filter(
         run__session=session, run__model=model, run__method=method,
-        run__report__read_basis__in=(basis, expanded_source_read_basis(), legacy_source_read_basis()),
+        run__report__read_basis__in=compatible_bases,
         source_id__in=[source.pk for source in sources], stage__in=["extract", "audit", "recheck"],
         completed_at__isnull=False, result__coverage__in=("checked", "partial"),
     ).exclude(run__report__has_key="direct_draft_pipeline").order_by("-completed_at", "id").values(
