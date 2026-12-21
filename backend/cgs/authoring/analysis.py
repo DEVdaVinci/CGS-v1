@@ -1150,11 +1150,34 @@ def schedule_rechecks(run, region, report):
     if run.method == "selective" or run.report.get("synthesis_contract") == 5:
         reread_spans = {(read.source_id, read.start, read.end) for read in
                         run.regions.filter(stage="recheck", completed_at__isnull=False)}
+        # A completed independent audit plus explicit global feedback that
+        # declines source rereading leaves partial coverage reviewable. Do not
+        # spend another full-window request merely because one reader's
+        # original coverage remained partial. The precise feedback above still
+        # triggers rereading whenever additional source interpretation is asked
+        # for; unaudited partial extents also retain the ordinary fallback.
+        audited_spans = set()
+        if (optimized and run.report.get("optimization_profile") == "packed-v1" and
+                run.report.get("context_followup_policy") == 2 and region.stage == "reconcile" and requested and
+                all(item.get("requires_recheck") is False and item.get("action") != "source_reread" for item in requested)):
+            audited_spans = {(read.source_id, read.start, read.end) for read in
+                             run.regions.filter(stage="audit", completed_at__isnull=False)}
+        deferred = []
         for read in run.regions.filter(stage__in=("extract", "audit"), completed_at__isnull=False):
             # Unknown story information can be a valid result of a complete reading.
             # Only incomplete coverage or explicit feedback identifies a missing reading task.
-            if read.result["coverage"] == "partial" and (read.source_id, read.start, read.end) not in reread_spans:
-                triggers.setdefault(read.ordinal, []).append({"trigger": "Incomplete extent", "limits": read.result["limits"]})
+            span = (read.source_id, read.start, read.end)
+            if read.result["coverage"] == "partial" and span not in reread_spans:
+                if span in audited_spans:
+                    deferred.append({"source_region": read.ordinal, "source_id": str(read.source_id),
+                        "start": read.start, "end": read.end, "limits": read.result["limits"],
+                        "unresolved": read.result["unresolved"],
+                        "reason": "independent_audit_and_no_specific_source_reread"})
+                else:
+                    triggers.setdefault(read.ordinal, []).append({"trigger": "Incomplete extent", "limits": read.result["limits"]})
+        if deferred:
+            run.report["deferred_source_rereads"] = list({canonical(item): item for item in
+                [*run.report.get("deferred_source_rereads", []), *deferred]}.values())
     if not triggers:
         return False
     ordinal = region.ordinal + 1
@@ -1851,9 +1874,13 @@ def process_run(run_id, generation):
                 if optimized:
                     if base:
                         report["previous_candidate_feedback"] = base["feedback"]
-                    for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds"):
+                    for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds",
+                                "deferred_source_rereads", "source_receipt_recovery", "source_audit_receipt_recoveries", "approved_targeted_context_recovery"):
                         if key in run.report:
                             report[key] = run.report[key]
+                    if run.report.get("deferred_source_rereads"):
+                        notice = "Some partial source regions were independently audited without a specific further reread request. Their original limitations and unresolved meanings remain available for review."
+                        report["limitations"] = list(dict.fromkeys([*report.get("limitations", []), notice]))
                     if run.report.get("source_affinity_mapping"):
                         report["source_affinity_mapping"] = True
                         report["source_affinity_batch_sizes"] = run.report.get("source_affinity_batch_sizes", [])
