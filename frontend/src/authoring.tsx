@@ -109,6 +109,7 @@ type RecordReport = {
   compact_source_protocol?: number
   seeded_parallel_mapping?: boolean
   seeded_mapping_protocol?: number
+  source_affinity_mapping?: boolean
   seeded_review?: { remaining: number; dispositions: Array<{ hold_id: string; candidate_titles: string[]; resolved: boolean;
     issue: { code: string; link?: { relation: string; role: string; qualifier: string } }; decision: { reason: string } }> }
   structural_review?: { findings: unknown[]; issue: { code: string } | null }
@@ -1195,6 +1196,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
   const [compactSourceResponses, setCompactSourceResponses] = useState(false)
   const [parallelWorkers, setParallelWorkers] = useState(2)
   const [seededParallelMapping, setSeededParallelMapping] = useState(false)
+  const [sourceAffinityMapping, setSourceAffinityMapping] = useState(false)
   const [tokenBudgetInput, setTokenBudgetInput] = useState('')
   const tokenBudget = positiveTokenLimit(tokenBudgetInput)
   const tokenBudgetInvalid = tokenBudgetInput !== '' && tokenBudget === undefined
@@ -1664,6 +1666,7 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
     include_wiki: includeWiki, reuse_completed_reads: reuseReads, context_scope: contextScope, synthesis_transport: synthesisTransport,
     experimental_optimizations: optimizationChoice ? experimentalOptimizations : undefined,
     parallel_workers: optimizationChoice && experimentalOptimizations ? parallelWorkers : undefined,
+    source_affinity_mapping: optimizationChoice && experimentalOptimizations && !seededParallelMapping ? sourceAffinityMapping : undefined,
     compact_source_responses: optimizationChoice && experimentalOptimizations ? compactSourceResponses : undefined,
     seeded_parallel_mapping: optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null &&
       (!includeWorkspace || !detail?.records.length) ? seededParallelMapping : undefined }
@@ -1837,9 +1840,13 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
               {experimentalOptimizations && <><label className="authoring-check"><input type="checkbox" checked={compactSourceResponses}
                 onChange={e => { setCompactSourceResponses(e.target.checked); setAllow(false) }} />Use experimental compact source responses.</label>
                 <p className="muted">Extraction and independent audit use a smaller response format with complete exact quotations. Existing citations remain available. Live equivalent meaning has not yet been established.</p></>}</>}
+            {optimizationChoice && experimentalOptimizations && !seededParallelMapping &&
+              <><label className="authoring-check"><input type="checkbox" checked={sourceAffinityMapping}
+                onChange={e => { setSourceAffinityMapping(e.target.checked); setAllow(false) }} />Group related source readings before ordinary mapping.</label>
+                <p className="muted">Matching extraction and audit evidence stays together where possible. Mapping still considers earlier candidates sequentially.</p></>}
             {optimizationChoice && experimentalOptimizations && detail?.workspace.world_id === null && (!includeWorkspace || !detail?.records.length) &&
               <><label className="authoring-check"><input type="checkbox" checked={seededParallelMapping}
-                onChange={e => { setSeededParallelMapping(e.target.checked); setAllow(false) }} />Use experimental parallel mapping of grouped source readings.</label>
+                onChange={e => { setSeededParallelMapping(e.target.checked); if (e.target.checked) setSourceAffinityMapping(false); setAllow(false) }} />Use experimental parallel mapping of grouped source readings.</label>
                 <p className="muted">Unassigned authoring without selected saved context. Related extraction and audit readings are grouped before independent mapping, with explicit coverage and open decisions for global reconciliation. Full-session live quality remains unverified.</p></>}
             {directDraft && <label className="authoring-check"><input type="checkbox" checked={approveDirectDraft}
               onChange={e => { setApproveDirectDraft(e.target.checked); setAllow(false) }} />Approve experimental direct drafting for this analysis.</label>}

@@ -461,10 +461,16 @@ def bounded_context_schedule(run, region, requests, resynthesis_reason, *, mater
 
 
 def synthesis_readings(run, readings):
-    if not run.report.get("incremental_active"):
+    if run.report.get("incremental_active"):
+        selected = set(run.report["synthesis_scope_ids"])
+        readings = [row for row in readings if row["key"] in selected]
+    order = run.report.get("source_affinity_order")
+    if order is None:
         return readings
-    selected = set(run.report["synthesis_scope_ids"])
-    return [row for row in readings if row["key"] in selected]
+    by_key = {row["key"]: row for row in readings}
+    if len(order) != len(by_key) or set(order) != set(by_key):
+        raise ContractError("source_affinity_mapping_stale_order")
+    return [by_key[key] for key in order]
 
 
 def defer_out_of_scope_mutations(partition, baseline, affected_targets):
@@ -703,9 +709,10 @@ def region_request(region, run, *, context_delivery=None):
             raw_detail_ids = {row["key"] for row in raw_detail}
         else:
             scoped_readings = synthesis_readings(run, original_readings)
-            scope = {reading_keys[row["key"]] for row in scoped_readings}
-            detailed = [row for row in readings if row["key"] in scope][region.start:region.end]
-            raw_detail_ids = {row["key"] for row in scoped_readings[region.start:region.end]}
+            raw_detail = scoped_readings[region.start:region.end]
+            by_handle = {row["key"]: row for row in readings}
+            detailed = [by_handle[reading_keys[row["key"]]] for row in raw_detail]
+            raw_detail_ids = {row["key"] for row in raw_detail}
         manifest = common["source_manifest"]
         requests = [request for request in run.report.get("active_context_requests", [])
                     if raw_detail_ids.intersection([*request["reading_ids"], *request.get("origin_reading_ids", [])])]
@@ -1022,11 +1029,22 @@ def plan_synthesis(run, region):
     readings, _, _, _ = reading_references(raw)
     ordinal = region.ordinal + 1
     if optimized:
+        run.report.pop("source_affinity_order", None)
         scoped = {row["key"] for row in synthesis_readings(run, raw)}
         selected = [aliased for row, aliased in zip(raw, readings) if row["key"] in scoped]
-        ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
-                                      packed=run.report.get("synthesis_transport") == "packed",
-                                      support_aware=bool(run.report.get("support_aware_batching") and not base))
+        if run.report.get("source_affinity_mapping") and not base and not run.report.get("incremental_active"):
+            from .parallel_batch_planner import plan_parallel_batches
+            windows = list(run.regions.filter(stage__in=READ_STAGES, completed_at__isnull=False)
+                           .values("ordinal", "source_id", "start", "end"))
+            ordered, ranges = plan_parallel_batches([row for row in raw if row["key"] in scoped], source_manifest(run),
+                source_windows=windows, packed=run.report.get("synthesis_transport") == "packed")
+            run.report["source_affinity_order"] = [row["key"] for row in ordered]
+            run.report["source_affinity_batch_sizes"] = [end - start for start, end in ranges]
+            run.report["source_affinity_layout"] = [list(run.report["source_affinity_order"][start:end]) for start, end in ranges]
+        else:
+            ranges = plan_compact_batches(selected, source_manifest(run), tail_slack=3,
+                                          packed=run.report.get("synthesis_transport") == "packed",
+                                          support_aware=bool(run.report.get("support_aware_batching") and not base))
         if recovery.get("packed_recovery") and (len(ranges) != 1 or scope["mode"] != "incremental"):
             raise provider.ProviderError("packed_recovery_scope_limit")
         reconcile_count = 0 if not run.report.get("incremental_active") and len(ranges) <= 1 else 1
@@ -1797,6 +1815,10 @@ def process_run(run_id, generation):
                     for key in ("scope_history", "audit_scope", "broader_mapping_reason", "source_wave_metrics", "source_worker_limit", "context_requests", "reread_rounds"):
                         if key in run.report:
                             report[key] = run.report[key]
+                    if run.report.get("source_affinity_mapping"):
+                        report["source_affinity_mapping"] = True
+                        report["source_affinity_batch_sizes"] = run.report.get("source_affinity_batch_sizes", [])
+                        report["source_affinity_layout"] = run.report.get("source_affinity_layout", [])
                     if run.report.get("compact_source_responses"):
                         report["compact_source_responses"] = True
                         if "compact_source_protocol" in run.report:

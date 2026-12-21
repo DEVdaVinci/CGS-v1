@@ -424,6 +424,9 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     seeded_mapping = data.get("seeded_parallel_mapping", False)
     if type(seeded_mapping) is not bool or (seeded_mapping and explicit_profile is not True):
         raise invalid("Seeded parallel mapping requires the explicit experimental optimization profile.")
+    affinity_mapping = data.get("source_affinity_mapping", False)
+    if type(affinity_mapping) is not bool or (affinity_mapping and (explicit_profile is not True or seeded_mapping)):
+        raise invalid("Source-affinity ordinary mapping requires the experimental profile without independent mapping.")
     if "experimental_optimizations" in data and type(explicit_profile) is not bool:
         raise invalid("Choose whether to enable experimental optimizations.")
     parallel_workers = data.get("parallel_workers", 2)
@@ -481,6 +484,8 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         if seeded_mapping:
             report["seeded_parallel_mapping"] = True
             report["seeded_mapping_protocol"] = 2
+        if affinity_mapping:
+            report["source_affinity_mapping"] = True
 
     def enabled_flag(name):
         # Explicit browser choices take precedence over legacy deployment flags.
