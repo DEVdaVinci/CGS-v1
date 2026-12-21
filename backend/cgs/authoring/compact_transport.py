@@ -15,6 +15,13 @@ from .metrics import indexed_request_text
 
 
 PROMPT_SCHEMA_INSTRUCTIONS = "Resolve every standard JSON Schema $ref against the local $defs before producing the exact required response.\n"
+SUPPORT_TUPLE_INSTRUCTIONS = """An augmentation that only adds grounded support to an existing candidate may be
+[target, reading_ids, reason, evidence_ids]. The target must be an exact earlier P handle.
+CGS restores its existing kind and empty links/prerequisites. Omit the fourth cell only when
+every exact anchor of the selected readings is intended. Preserve a specific reason. Use the
+ordinary augmentation object whenever there are any new description, attribute, qualification,
+classification, alternative, link or prerequisite fields. This does not authorize a revision.
+"""
 DIRECT_REVIEW_COLUMNS = ("category", "reason", "subtype", "relation", "qualifier", "limits", "unresolved",
                          "source_id", "range", "candidate_ids", "reading_ids", "evidence_ids")
 DIRECT_REVIEW_INSTRUCTIONS = ("Direct review issues use a table: each row follows the supplied columns exactly. "
@@ -317,12 +324,37 @@ _UNPACKERS = {"readings": unpack_reading, "records": unpack_record, "augmentatio
               "revisions": unpack_revision, "confirmations": unpack_augmentation}
 
 
-def pack_output(value):
-    return {key: [_PACKERS[key](row) for row in rows] if key in _PACKERS else deepcopy(rows) for key, rows in value.items()}
+_SUPPORT_ONLY_FIELDS = {"target", "kind", "reading_ids", "reason", "evidence_ids", "links", "requires"}
 
 
-def unpack_output(value):
-    return {key: [_UNPACKERS[key](row) for row in rows] if key in _UNPACKERS else deepcopy(rows) for key, rows in value.items()}
+def _pack_support(row, kinds):
+    if (set(row) == _SUPPORT_ONLY_FIELDS and not row["links"] and not row["requires"] and
+            kinds.get(row["target"]) == row["kind"]):
+        return [row["target"], deepcopy(row["reading_ids"]), row["reason"], deepcopy(row["evidence_ids"])]
+    return pack_augmentation(row)
+
+
+def _unpack_support(row, kinds):
+    if not isinstance(row, list):
+        return unpack_augmentation(row)
+    if (len(row) not in (3, 4) or not isinstance(row[0], str) or row[0] not in kinds or
+            not isinstance(row[1], list) or not isinstance(row[2], str) or
+            (len(row) == 4 and not isinstance(row[3], list))):
+        raise ValueError("invalid_support_augmentation_tuple")
+    return {"target": row[0], "kind": kinds[row[0]], "reading_ids": deepcopy(row[1]), "reason": row[2],
+            "evidence_ids": deepcopy(row[3]) if len(row) == 4 else [], "links": [], "requires": []}
+
+
+def pack_output(value, *, support_kinds=None):
+    return {key: ([_pack_support(row, support_kinds) for row in rows] if key == "augmentations" and support_kinds is not None
+                  else [_PACKERS[key](row) for row in rows] if key in _PACKERS else deepcopy(rows))
+            for key, rows in value.items()}
+
+
+def unpack_output(value, *, support_kinds=None):
+    return {key: ([_unpack_support(row, support_kinds) for row in rows] if key == "augmentations" and support_kinds is not None
+                  else [_UNPACKERS[key](row) for row in rows] if key in _UNPACKERS else deepcopy(rows))
+            for key, rows in value.items()}
 
 
 GLOBAL_INDEX_INSTRUCTIONS = """The global reading index may include codebooks. A numeric value in a coded
@@ -533,7 +565,7 @@ def _transport_row_schema(schema, defaults):
     return result
 
 
-def transport_output_schema(schema):
+def transport_output_schema(schema, *, support_tuples=False):
     """Derive a closed generation schema for the alternative output rows.
 
     Decode with unpack_output, then use the existing compact/original authoring
@@ -544,19 +576,29 @@ def transport_output_schema(schema):
     for key in _PACKERS.keys() & result["properties"].keys():
         defaults = _CONTENT_DEFAULTS if key == "readings" else _RECORD_DEFAULTS if key == "records" else {}
         result["properties"][key]["items"] = _transport_row_schema(result["properties"][key]["items"], defaults)
+    if support_tuples:
+        augment = result["properties"].get("augmentations")
+        if augment is None:
+            raise ValueError("support_tuples_require_augmentations")
+        fields = schema["properties"]["augmentations"]["items"]["properties"]
+        positional = {"type": "array", "prefixItems": [deepcopy(fields[key]) for key in
+            ("target", "reading_ids", "reason", "evidence_ids")], "items": False, "minItems": 3, "maxItems": 4}
+        augment["items"] = {"oneOf": [augment["items"], positional]}
     return result
 
 
 @lru_cache(maxsize=16)
-def _cached_prompt_schema(schema_text, packed):
+def _cached_prompt_schema(schema_text, packed, support_tuples=False):
     schema = json.loads(schema_text)
     if packed:
-        schema = transport_output_schema(schema)
+        schema = transport_output_schema(schema, support_tuples=support_tuples)
     return _canonical(compact_prompt_schema(schema))
 
 
-def mapping_request(instructions, schema, context, mode, *, index_first=False):
+def mapping_request(instructions, schema, context, mode, *, index_first=False, support_tuples=False):
     """Select an explicitly pinned transport without changing grounding semantics."""
+    if support_tuples and mode != "packed":
+        raise ValueError("support_tuples_require_packed_transport")
     if mode == "standard":
         return instructions + _canonical(schema), _canonical(context)
     if mode not in ("schema", "packed"):
@@ -565,8 +607,10 @@ def mapping_request(instructions, schema, context, mode, *, index_first=False):
     if packed:
         context = pack_partition_context(context)
         instructions += TRANSPORT_ROW_INSTRUCTIONS + GLOBAL_INDEX_INSTRUCTIONS
+        if support_tuples:
+            instructions += SUPPORT_TUPLE_INSTRUCTIONS
         if "direct_review" in context:
             instructions += DIRECT_REVIEW_INSTRUCTIONS
-    schema_text = _cached_prompt_schema(_canonical(schema), packed)
+    schema_text = _cached_prompt_schema(_canonical(schema), packed, support_tuples)
     data = indexed_request_text(context) if packed and index_first else _canonical(context)
     return instructions + PROMPT_SCHEMA_INSTRUCTIONS + schema_text, data

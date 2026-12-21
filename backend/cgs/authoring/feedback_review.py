@@ -7,11 +7,12 @@ from django.db import transaction
 from cgs.api import CgsError, resource_unavailable
 from .access import session_for
 from .analysis import READ_STAGES, run_readings
-from .contracts import ContractError, FEEDBACK_V4, canonical, quote_anchors, validate, validate_content
+from .contracts import ContractError, FEEDBACK_V4, canonical, quote_anchors, validate
 from .models import AuthoringProposal, AuthoringRun
 from .repair_proposal import _selected_evidence
 from .repair_review import graph_review_token
 from .services import current_run_basis
+from .question_materialization import feedback_question_payload as _question_payload
 
 
 QUESTION_ACTIONS = {"author_clarification", "context_review", "outside_source"}
@@ -99,21 +100,6 @@ def _donor_support(readings, proposals):
     return list(selected.values())
 
 
-def _question_payload(item):
-    payload = {
-        "title": "Unresolved interpretation question",
-        "description": ("The analysis recorded an unresolved interpretation. Its reported trigger was\n"
-                        f"{item['trigger']}\n\nIts reported resolution or remaining question was\n"
-                        f"{item['resolution']}\n\nThe author may review the source evidence and clarify this question."),
-        "commitment": "open", "holder": "", "basis": "unknown", "confidence": "unknown",
-        "qualifiers": [], "classifications": [], "attributes": [], "links": [], "alternatives": [],
-        "time": {"domain": "unknown", "description": "", "lower": None, "upper": None, "exact": None},
-        "reason": "The original feedback remains open for author review.",
-    }
-    validate_content(payload)
-    return payload
-
-
 def feedback_question_preview(owner, session_id, run_id, index):
     """Describe a possible pending question without creating or resolving it."""
     with transaction.atomic():
@@ -150,10 +136,18 @@ def feedback_question_preview(owner, session_id, run_id, index):
         workspace = session.workspace
         proposals = list(run.proposals.select_for_update().order_by("created_at", "id"))
         origin = {"index": index, "digest": sha256(canonical(item).encode()).hexdigest()}
+        materialized = next((entry for entry in run.report.get("materialized_feedback_questions", [])
+                             if entry.get("digest") == origin["digest"]), None)
+        if materialized and any(str(proposal.record_id) == materialized.get("record_id") for proposal in proposals):
+            return _unavailable("An exact review question is already included for this feedback item.")
         if any(isinstance(anchor, dict) and anchor.get("purpose") == "repair_supporting_proposal"
                and anchor.get("feedback_origin") == origin for proposal in proposals for anchor in proposal.evidence):
             return _unavailable("A review question has already been created for this feedback item.")
         records = list(workspace.records.select_for_update().filter(active=True).order_by("id"))
+        if materialized and any(str(record.pk) == materialized.get("saved_record_id") and record.kind == "question"
+                                and record.payload.get("commitment") == "open"
+                                and record.payload.get("description") == _question_payload(item)["description"] for record in records):
+            return _unavailable("An exact open review question already exists in saved material.")
         try:
             readings = _reading_anchors(run, reading_ids, sources)
             support = _donor_support(readings, proposals)

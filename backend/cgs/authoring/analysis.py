@@ -616,6 +616,11 @@ def region_request(region, run, *, context_delivery=None):
     augment_enabled = run.report.get("synthesis_contract") in (3, 4, 5)
     targeted_feedback = run.report.get("synthesis_contract") in (4, 5)
     feedback_instructions = (FEEDBACK_ACTION_INSTRUCTIONS + CURRENT_MEANING_INSTRUCTIONS) if targeted_feedback else ""
+    if optimized and run.report.get("materialize_feedback_questions"):
+        feedback_instructions += ("For an unresolved author decision, supply author_clarification feedback with exact "
+            "grounded reading handles, specific trigger and remaining question. CGS can prepare an independent "
+            "open review proposal from that feedback. Avoid duplicating the same question as a separate record; "
+            "retain distinct questions and meaningful narrative records.\n")
     polarity_instructions = ATTRIBUTE_POLARITY_INSTRUCTIONS + LEGACY_POLARITY_INSTRUCTIONS if revised_synthesis else ""
     common = {"source_manifest": source_manifest(run), "permitted_context": run.context}
     intermediate = run.regions.filter(stage="interpret", completed_at__isnull=False).first()
@@ -707,7 +712,8 @@ def region_request(region, run, *, context_delivery=None):
             context = CandidateReferences(prior_rows).encode_context(context)
             instructions += CANDIDATE_REFERENCE_INSTRUCTIONS
         return mapping_request(instructions, COMPACT_PARTITION_V5, context, mode,
-                               index_first=run.report.get("mapping_index_first", False))
+                               index_first=run.report.get("mapping_index_first", False),
+                               support_tuples=bool(run.report.get("support_augmentation_tuples")))
     if region.stage == "partition":
         previous = current_parts(run)
         prior_rows = fold_partition_records(previous) if augment_enabled else [r for part in previous for r in part["records"]]
@@ -1209,6 +1215,7 @@ def process_run(run_id, generation):
         resynthesis_routing = None
         endpoint_findings = []
         endpoint_requests = []
+        current_feedback = []
         context_requests = []
         context_recovery = None
         revision_recovery = None
@@ -1236,14 +1243,21 @@ def process_run(run_id, generation):
                 from .resynthesis_scope import scoped_reconciliation_schema
                 schema = scoped_reconciliation_schema(schema)
             if optimized and region.stage != "interpret" and run.report.get("synthesis_transport") == "packed":
-                packed = decode(transport_output_schema(schema), output)
+                references = None
+                support_kinds = None
+                if region.stage in ("partition", "reconcile"):
+                    prior_rows = fold_partition_records(current_parts(run))
+                    references = CandidateReferences(prior_rows)
+                    if region.stage == "partition" and run.report.get("support_augmentation_tuples"):
+                        support_kinds = dict(zip(references.encode_targets([row["key"] for row in prior_rows]),
+                                                 [row["kind"] for row in prior_rows]))
+                packed = decode(transport_output_schema(schema, support_tuples=support_kinds is not None), output)
                 try:
-                    expanded = unpack_output(packed)
+                    expanded = unpack_output(packed, support_kinds=support_kinds)
                 except ValueError:
                     raise ContractError("invalid_transport_output") from None
                 result = decode(schema, canonical(expanded))
-                if region.stage in ("partition", "reconcile"):
-                    references = CandidateReferences(fold_partition_records(current_parts(run)))
+                if references is not None:
                     result = (references.decode_partition(result) if region.stage == "partition"
                               else references.decode_reconciliation(result))
             else:
@@ -1299,6 +1313,7 @@ def process_run(run_id, generation):
                     result["revision_recovery"] = {"diagnostics": diagnostics, "limitations": revision_recovery.limitations,
                                                    "metrics": revision_recovery.metrics}
         elif final:
+            current_feedback = deepcopy(result.get("feedback", []))
             if optimized:
                 context_requests = result.pop("context_requests", [])
                 confirmations = result.pop("confirmations", [])
@@ -1461,6 +1476,40 @@ def process_run(run_id, generation):
             if rechecks_scheduled or broader or context_followup:
                 run.state = "queued"
             elif final:
+                if optimized and run.report.get("materialize_feedback_questions") and not bounded_recovery:
+                    from .question_materialization import materialize_author_questions
+                    additions, question_outcomes = materialize_author_questions(checkpoint["records"], current_feedback,
+                        {row["key"]: {e["id"] for e in row["evidence"]} for row in readings},
+                        existing=run.context["records"], confirmations=confirmations)
+                    if additions:
+                        semantic = {"records": [*checkpoint["records"], *additions], **{field: report[field] for field in
+                            ("feedback", "unresolved", "limitations")}}
+                        try:
+                            expanded, core_report = grounded_synthesis(run, canonical(semantic), readings, run.context["records"],
+                                run.context["wiki_catalog"], confirmations=confirmations)
+                            expanded_by_id = {row["record_id"]: row for row in expanded}
+                            if (any(expanded_by_id.get(row["record_id"]) != row for row in proposals) or
+                                    core_report["unmapped_readings"] != report["unmapped_readings"]):
+                                raise ContractError("feedback_question_changed_prior_mapping")
+                        except ContractError:
+                            for outcome in question_outcomes:
+                                if outcome["status"] == "created":
+                                    outcome["status"] = "held_question_validation"
+                                    outcome.pop("candidate_key", None)
+                        else:
+                            checkpoint["records"] = semantic["records"]
+                            proposals = expanded
+                            report.update(core_report)
+                    if question_outcomes:
+                        from hashlib import sha256
+                        from uuid import uuid5
+                        feedback_digests = [sha256(canonical(item).encode()).hexdigest() for item in report["feedback"]]
+                        for outcome in question_outcomes:
+                            outcome["feedback_indices"] = [i for i, digest in enumerate(feedback_digests) if digest == outcome["digest"]]
+                            if outcome.get("candidate_key"):
+                                outcome["record_id"] = str(uuid5(run.id, "record:" + outcome["candidate_key"]))
+                        report["materialized_feedback_questions"] = question_outcomes
+                        checkpoint["materialized_feedback_questions"] = question_outcomes
                 # Carry an explicit prior rejection only for the same source set
                 # and unchanged proposal. New context remains reviewable.
                 rejections = run.context.get("rejected", [])
@@ -1499,6 +1548,10 @@ def process_run(run_id, generation):
                     report["support_aware_batching"] = True
                 if run.report.get("endpoint_narrow_context"):
                     report["endpoint_narrow_context"] = True
+                if run.report.get("materialize_feedback_questions"):
+                    report["materialize_feedback_questions"] = True
+                if run.report.get("support_augmentation_tuples"):
+                    report["support_augmentation_tuples"] = True
                 report["reuse_requested"] = run.report.get("reuse_requested", False)
                 if run.report.get("scoped_resynthesis_contract") in (1, 2):
                     report["scoped_resynthesis_contract"] = run.report["scoped_resynthesis_contract"]

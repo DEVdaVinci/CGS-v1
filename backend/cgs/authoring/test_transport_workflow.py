@@ -30,7 +30,7 @@ class TransportWorkflowTests(TestCase):
         middle = len(readings) // 2
         return [(0, middle), (middle, len(readings))]
 
-    def run_with_transport(self, session, source, mode, *, invalid_record=None):
+    def run_with_transport(self, session, source, mode, *, invalid_record=None, support_tuples=False):
         requests = []
         mock_errors = []
 
@@ -55,7 +55,7 @@ class TransportWorkflowTests(TestCase):
                     "\nA preceding attempt", 1)[0])
                 ordinary = {"synthesize": analysis.SYNTHESIS_V5, "partition": analysis.COMPACT_PARTITION_V5,
                             "reconcile": analysis.RECONCILIATION_V5}[stage]
-                expected = transport_output_schema(ordinary) if packed else ordinary
+                expected = transport_output_schema(ordinary, support_tuples=support_tuples and stage == "partition") if packed else ordinary
                 self.assertEqual(expand_prompt_schema(schema), json.loads(json.dumps(expected)))
                 self.assertEqual(TRANSPORT_ROW_INSTRUCTIONS in instructions, packed)
             else:
@@ -77,7 +77,18 @@ class TransportWorkflowTests(TestCase):
                 output = json.loads(response)
                 if invalid_record and output.get("records"):
                     invalid_record(output["records"][0])
-                response = json.dumps(pack_output(output))
+                support_kinds = None
+                if support_tuples and stage == "partition":
+                    prior_rows = analysis.fold_partition_records(analysis.current_parts(current))
+                    support_kinds = dict(zip(references.encode_targets([row["key"] for row in prior_rows]),
+                        [row["kind"] for row in prior_rows]))
+                    for row in output.get("augmentations", []):
+                        if not set(row) - {"target", "kind", "reading_ids", "reason", "evidence_ids"}:
+                            row.update(links=[], requires=[])
+                            row.setdefault("evidence_ids", [])
+                encoded = pack_output(output, support_kinds=support_kinds)
+                requests[-1]["support_tuple_count"] = sum(isinstance(row, list) for row in encoded.get("augmentations", []))
+                response = json.dumps(encoded)
             return response, usage
 
         def model(*args, **kwargs):
@@ -87,12 +98,14 @@ class TransportWorkflowTests(TestCase):
                 mock_errors.append(error)
                 raise
 
-        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": mode}):
+        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": mode,
+                                       "CGS_AUTHORING_SUPPORT_TUPLES_ENABLED": "1" if support_tuples else "0"}):
             run_id = self.start(session, source)
         # The worker environment has a different transport than the one used at
         # submission. Source reading and mapping must use the pinned contract.
         changed_mode = "packed" if mode != "packed" else "schema"
-        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": changed_mode}), \
+        with patch.dict("os.environ", {"CGS_AUTHORING_SYNTHESIS_TRANSPORT": changed_mode,
+                                       "CGS_AUTHORING_SUPPORT_TUPLES_ENABLED": "0"}), \
                 patch("cgs.authoring.analysis.provider.access_token", return_value="synthetic"), \
                 patch("cgs.authoring.analysis.provider.infer", side_effect=model):
             run = self.drain(run_id)
@@ -106,6 +119,16 @@ class TransportWorkflowTests(TestCase):
         else:
             self.assertEqual(run.report["synthesis_transport"], mode)
         return run, requests
+
+    def test_packed_support_tuples_preserve_partitioned_mapping(self):
+        session, source = self.session(self.world_id)
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
+            ordinary, _ = self.run_with_transport(session, source, "packed")
+            compact, requests = self.run_with_transport(session, source, "packed", support_tuples=True)
+        self.assertEqual(compact.state, "complete", compact.error_code)
+        self.assertTrue(compact.report["support_augmentation_tuples"])
+        self.assertTrue(any(request.get("support_tuple_count") for request in requests))
+        self.assertEqual(self.persisted_meaning(compact), self.persisted_meaning(ordinary))
 
     def normalized(self, run, value):
         identities = {str(p.record_id): p.payload["title"] for p in run.proposals.all()}

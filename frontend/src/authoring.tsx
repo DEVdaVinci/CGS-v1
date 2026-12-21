@@ -128,6 +128,7 @@ type RecordReport = {
   resynthesis_scope_trace?: { ordinal: number; reason: string; global_reason: string; held?: string;
     declared: { mode: 'none' | 'targeted' | 'global'; origin_reading_ids: string[]; reading_ids: string[]; candidate_ids: string[] } }[]
   endpoint_review_findings?: { candidate_id: string; missing_role: string; reading_ids: string[]; reason: string; eligible: boolean }[]
+  materialized_feedback_questions?: { digest: string; feedback_indices: number[]; status: string; record_id?: string }[]
   broader_mapping_reason?: string
   saved_identity_consolidations?: { from: string; to: string; target: string; reason: string; consolidated: boolean }[]
   candidate_revisions?: { target: string; fields: string[]; reason: string; reading_ids: string[] }[]
@@ -1910,9 +1911,14 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                         {window.reasons.length > 0 && ` · ${window.reasons.map(reason => reason.replaceAll('_', ' ')).join(' · ')}`}</li>
                     })}</ul></details>}
                   {[...(run.report.limitations || []), ...(run.report.unresolved || [])].map((s, i) => <p key={i}>{s}</p>)}
-                  {(run.report.feedback || []).map((f, i) => <div key={i}>
+                  {(run.report.feedback || []).map((f, i) => {
+                    const outcome = run.report.materialized_feedback_questions?.find(item => item.feedback_indices.includes(i))
+                    const prepared = run.proposals?.find(proposal => proposal.record_id === outcome?.record_id)
+                    return <div key={i}>
                     <FeedbackEntry feedback={f} />
-                    {run.state === 'complete' && ['author_clarification', 'context_review', 'outside_source'].includes(f.action || '')
+                    {prepared ? <button className="button secondary" onClick={() => focusRepairProposal(prepared.id)}>Review prepared question</button> :
+                      outcome?.status === 'existing_saved_question' ? <p className="muted">An exact open question already exists in saved material.</p> :
+                      run.state === 'complete' && ['author_clarification', 'context_review', 'outside_source'].includes(f.action || '')
                       && !!f.reading_ids?.length && <button className="button secondary" disabled={busy || !!repairSupport}
                         onClick={() => void act(async () => {
                           const preview = await request<FeedbackQuestionPreview>(ROOT + '/sessions/' + sessionId + '/runs/' + runId + '/feedback/' + i + '/question-preview')
@@ -1921,7 +1927,8 @@ export function Authoring({ account, onAuthError }: { account: SignedInSession; 
                             support: preview.support, initialKind: preview.kind, initial: preview.payload, initialEvidence: preview.evidence, feedbackOrigin: preview.feedback_origin })
                           clearProposalFocus()
                         })}>Prepare review question</button>}
-                  </div>)}
+                    {outcome?.status === 'review_possible_question_overlap' && <p className="muted">An existing question uses some of this evidence. Compare it before creating a separate question.</p>}
+                  </div>})}
                   {run.report.previous_candidate_feedback && run.report.previous_candidate_feedback.length > 0 && <details><summary>Prior candidate feedback</summary>
                     {run.report.previous_candidate_feedback.map((f, i) => <FeedbackEntry key={i} feedback={f} />)}
                   </details>}
