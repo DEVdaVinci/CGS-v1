@@ -14,6 +14,113 @@ function syntheticFixture(code: string) {
   })
 }
 
+test('scoped global reuse is an explicit packed option and changes reset consent', async ({ page }) => {
+  test.skip(!apiContainer, 'Requires the disposable authoring fixture.')
+  test.setTimeout(180_000)
+  page.setDefaultTimeout(25_000)
+  const password = process.env.CGS_E2E_PASSWORD
+  if (!password) throw new Error('Set the disposable account password.')
+  const suffix = crypto.randomUUID().slice(0, 8)
+  const fixture = syntheticFixture(`import json
+from uuid import uuid4
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APIClient
+from cgs.authoring.contracts import grounded_region, canonical
+from cgs.authoring.incremental import reading_basis
+from cgs.authoring.models import AuthoringConnection, AuthoringRun
+from cgs.authoring.test_contracts import content
+owner = get_user_model().objects.get(username='cgs-author')
+connection, _ = AuthoringConnection.objects.update_or_create(owner=owner, subject='synthetic-scoped-global', defaults=dict(client_id='synthetic-scoped-global', label='Scoped global fixture', enabled=True, plan_enabled=True, spending_confirmed=True, catalog=[{'id':'test-model','label':'Scoped global model'}]))
+client = APIClient(HTTP_HOST='localhost')
+client.force_authenticate(owner)
+def post(path, payload, expected):
+    response = client.post('/api/v1/authoring' + path, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+    assert response.status_code == expected, (response.status_code, response.data)
+    return response.data
+session = post('/sessions', {'title':'Scoped global reuse ${suffix}'}, 201)
+path = '/sessions/' + session['id']
+quote = 'The bell rings once.'
+source_id = post(path + '/sources', {'label':'Bell recording','kind':'transcript','text':quote}, 201)['id']
+options = {'model':'test-model','method':'selective','source_ids':[source_id],'include_workspace':True,'include_wiki':False,
+           'synthesis_transport':'packed','experimental_optimizations':True,'parallel_workers':2}
+preview = post(path + '/analysis-preflight', options, 200)
+run_id = post(path + '/runs', {**options,'connection_id':str(connection.pk),'allow_provider':True,'token_budget':100000,'preflight_token':preview['token']}, 202)['run_id']
+run = AuthoringRun.objects.get(pk=run_id)
+region = run.regions.get(stage='extract')
+row = {'key':'bell',**content('Clock bell',kind='event'),'description':quote,'evidence':[{'quote':quote,'relation':'supports'}]}
+region.result = grounded_region(region, canonical({'readings':[row],'coverage':'checked','unresolved':[],'limits':[]}))
+region.completed_at = timezone.now()
+region.save(update_fields=['result','completed_at'])
+readings = region.result['readings']
+read = readings[0]
+record = {**content('Clock bell',kind='event'),'key':'bell','description':quote,'reading_ids':[read['key']],
+          'evidence_ids':[a['id'] for a in read['evidence']],'operation':'create','target':'','group':'','requires':[],'canonical_ref':''}
+checkpoint = {'records':[record],'feedback':[],'unresolved':[],'limitations':[],'reading_ids':[read['key']],
+              'reading_basis':reading_basis(readings),'confirmations':[]}
+run.regions.create(stage='reconcile',ordinal=20,result={'candidate_checkpoint':checkpoint},completed_at=timezone.now())
+run.regions.update(completed_at=timezone.now())
+run.state = 'complete'
+run.save(update_fields=['state'])
+print(json.dumps({'session':session['id'],'run':str(run.pk)}))
+`)
+  const ids = JSON.parse(fixture.trim().split(/\r?\n/).at(-1)!) as { session: string; run: string }
+  const path = '/api/v1/authoring/sessions/' + ids.session
+  let submitted = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith(path + '/runs')) submitted++
+  })
+  await page.goto('/authoring/?session=' + ids.session)
+  await page.getByLabel('Username').fill('cgs-author')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('tab', { name: 'Sources & analysis' }).click()
+  const panel = page.getByRole('region', { name: 'Before analysis' })
+  const reuse = page.getByLabel('Reuse completed readings')
+  const scoped = page.getByLabel('Use experimental scoped global review for reused interpretation.')
+  const consent = page.getByLabel('Send the selected sources and context')
+  await page.getByLabel('Connected account').selectOption({ label: 'Scoped global fixture' })
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption('test-model')
+  await expect(scoped).toHaveCount(0)
+  await page.getByLabel('Synthesis transport').selectOption('packed')
+  await page.getByLabel('Approve experimental packed transport for this analysis.').check()
+  await page.getByLabel('Use experimental interpretation optimizations for this analysis.').check()
+  await page.getByLabel('Token budget (required)').fill('100000')
+  await expect(scoped).toHaveCount(0)
+  const defaultPreview = page.waitForResponse(response => response.url().endsWith(path + '/analysis-preflight') &&
+    response.ok() && response.request().postDataJSON().reuse_completed_reads === true)
+  await reuse.check()
+  const before = await defaultPreview
+  expect(before.request().postDataJSON()).not.toHaveProperty('compact_incremental_global_context')
+  expect((await before.json()).base.run_id).toBe(ids.run)
+  await expect(scoped).not.toBeChecked()
+  await expect(panel).toContainText('Eligible mapping checkpoint')
+  await consent.check()
+  const selectedPreview = page.waitForResponse(response => response.url().endsWith(path + '/analysis-preflight') &&
+    response.ok() && response.request().postDataJSON().compact_incremental_global_context === true)
+  await scoped.check()
+  const selected = await selectedPreview
+  expect(selected.request().postDataJSON()).toMatchObject({ compact_incremental_global_context: true,
+    synthesis_transport: 'packed', experimental_optimizations: true, reuse_completed_reads: true })
+  expect((await selected.json()).base.run_id).toBe(ids.run)
+  await expect(consent).not.toBeChecked()
+  await expect(panel).toContainText('Eligible mapping checkpoint')
+  await consent.check()
+  const offPreview = page.waitForResponse(response => response.url().endsWith(path + '/analysis-preflight') &&
+    response.ok() && response.request().postDataJSON().reuse_completed_reads === false)
+  await reuse.uncheck()
+  expect((await offPreview).request().postDataJSON()).not.toHaveProperty('compact_incremental_global_context')
+  await expect(consent).not.toBeChecked()
+  await expect(scoped).toHaveCount(0)
+  await reuse.check()
+  await expect(scoped).not.toBeChecked()
+  await expect(panel).toContainText('Eligible mapping checkpoint')
+  expect(submitted).toBe(0)
+  const detail = await page.request.get(path)
+  expect(detail.ok()).toBeTruthy()
+  expect((await detail.json()).runs.map((row: { id: string }) => row.id)).toEqual([ids.run])
+})
+
 test('creates a pending supporting proposal from a structurally valid donor with selected exact evidence', async ({ page }) => {
   test.skip(!apiContainer, 'Set CGS_E2E_AUTHORING_API for the disposable supporting proposal fixture.')
   test.setTimeout(180_000)
