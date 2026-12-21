@@ -31,7 +31,8 @@ class TransportWorkflowTests(TestCase):
         middle = len(readings) // 2
         return [(0, middle), (middle, len(readings))]
 
-    def run_with_transport(self, session, source, mode, *, invalid_record=None, support_tuples=False, profile=False):
+    def run_with_transport(self, session, source, mode, *, invalid_record=None, support_tuples=False,
+                           profile=False, feedback_tuples=False, feedback_case=False):
         requests = []
         mock_errors = []
 
@@ -58,7 +59,8 @@ class TransportWorkflowTests(TestCase):
                             "reconcile": analysis.RECONCILIATION_V5}[stage]
                 if profile and stage == "reconcile":
                     ordinary = scoped_reconciliation_schema(ordinary)
-                expected = transport_output_schema(ordinary, support_tuples=support_tuples and stage == "partition") if packed else ordinary
+                expected = transport_output_schema(ordinary, support_tuples=support_tuples and stage == "partition",
+                                                   feedback_tuples=feedback_tuples) if packed else ordinary
                 self.assertEqual(expand_prompt_schema(schema), json.loads(json.dumps(expected)))
                 self.assertEqual(TRANSPORT_ROW_INSTRUCTIONS in instructions, packed)
             else:
@@ -84,6 +86,12 @@ class TransportWorkflowTests(TestCase):
                     output["resynthesis_scope"] = {"mode": "none", "origin_reading_ids": [], "reading_ids": [], "candidate_ids": []}
                 if invalid_record and output.get("records"):
                     invalid_record(output["records"][0])
+                if feedback_case and stage in ("partition", "reconcile"):
+                    _, reading_keys, _, _ = analysis.reading_references(analysis.run_readings(current))
+                    output["feedback"].append({"route": "P3→P1", "trigger": "Compare the grounded meaning.",
+                        "reading_ids": [next(iter(reading_keys.values()))], "resolution": "Meaning retained.",
+                        "requires_recheck": False, "action": "resolved", "reread_reading_ids": [],
+                        "reread_question": "", "reread_reason": "none"})
                 support_kinds = None
                 if support_tuples and stage == "partition":
                     prior_rows = analysis.fold_partition_records(analysis.current_parts(current))
@@ -93,8 +101,9 @@ class TransportWorkflowTests(TestCase):
                         if not set(row) - {"target", "kind", "reading_ids", "reason", "evidence_ids"}:
                             row.update(links=[], requires=[])
                             row.setdefault("evidence_ids", [])
-                encoded = pack_output(output, support_kinds=support_kinds)
+                encoded = pack_output(output, support_kinds=support_kinds, feedback_tuples=feedback_tuples)
                 requests[-1]["support_tuple_count"] = sum(isinstance(row, list) for row in encoded.get("augmentations", []))
+                requests[-1]["feedback_tuple_count"] = sum(isinstance(row, list) for row in encoded.get("feedback", []))
                 response = json.dumps(encoded)
             return response, usage
 
@@ -111,6 +120,8 @@ class TransportWorkflowTests(TestCase):
                 options = {"model": "test-model", "method": "selective", "source_ids": [source],
                            "include_workspace": True, "include_wiki": True, "synthesis_transport": "packed",
                            "experimental_optimizations": True}
+                if feedback_tuples:
+                    options["compact_feedback_responses"] = True
                 with patch.dict("os.environ", {"CGS_AUTHORING_EXPERIMENTAL_OPTIMIZATIONS_ENABLED": "1"}):
                     preview = self.post(f"/sessions/{session}/analysis-preflight", options)
                     self.assertEqual(preview.status_code, 200, preview.data)
@@ -149,6 +160,22 @@ class TransportWorkflowTests(TestCase):
         self.assertTrue(any(request.get("support_tuple_count") for request in requests))
         self.assertEqual(self.persisted_meaning(compact), self.persisted_meaning(ordinary))
 
+    def test_packed_feedback_tuples_preserve_partition_and_global_meaning(self):
+        session, source = self.session(self.world_id)
+        with patch("cgs.authoring.analysis.plan_compact_batches", side_effect=self.split):
+            baseline, _ = self.run_with_transport(session, source, "packed", support_tuples=True,
+                                                  profile=True, feedback_case=True)
+            compact, requests = self.run_with_transport(session, source, "packed", support_tuples=True,
+                profile=True, feedback_tuples=True, feedback_case=True)
+        self.assertEqual(compact.state, "complete", compact.error_code)
+        self.assertTrue(compact.report["compact_feedback_responses"])
+        self.assertNotIn("compact_feedback_responses", baseline.report)
+        self.assertTrue(all(request["feedback_tuple_count"] > 0 for request in requests
+                            if request["stage"] in ("partition", "reconcile")))
+        self.assertEqual(self.persisted_meaning(compact), self.persisted_meaning(baseline))
+        self.assertEqual([item["resolution"] for item in compact.report["feedback"]],
+                         [item["resolution"] for item in baseline.report["feedback"]])
+
     def test_opt_in_profile_pins_combined_worker_and_preflight(self):
         session, source = self.session(self.world_id)
         path = f"/sessions/{session}"
@@ -164,6 +191,13 @@ class TransportWorkflowTests(TestCase):
                      "preflight_token": preview.data["token"]}
             self.assertEqual(self.post(path + "/runs", start).status_code, 400)
             self.assertEqual(self.post(path + "/analysis-preflight", {**options, "synthesis_transport": "standard"}).status_code, 400)
+            for invalid_feedback in ({"compact_feedback_responses": True, "experimental_optimizations": False},
+                                     {"compact_feedback_responses": True, "seeded_parallel_mapping": True},
+                                     {"compact_feedback_responses": "true"}):
+                self.assertEqual(self.post(path + "/analysis-preflight", {**options, **invalid_feedback}).status_code, 400)
+            changed_wire = self.post(path + "/runs", {**start, "compact_feedback_responses": True,
+                                                       "token_budget": 2_000_000})
+            self.assertEqual(changed_wire.status_code, 409, changed_wire.data)
             stale = self.post(path + "/runs", {**start, "experimental_optimizations": False, "token_budget": 2_000_000})
             self.assertEqual(stale.status_code, 409, stale.data)
             self.assertFalse(AuthoringRun.objects.filter(session_id=session).exists())

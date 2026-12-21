@@ -7,7 +7,8 @@ from .models import AuthoringDecision, AuthoringRegion, AuthoringRun
 
 MAPPING_EXPERIMENTS = ("optimization_profile", "scoped_resynthesis_contract", "endpoint_narrow_context",
                        "support_aware_batching", "materialize_feedback_questions", "support_augmentation_tuples",
-                       "structural_reconciliation_precheck", "seeded_parallel_mapping", "seeded_mapping_protocol", "source_affinity_mapping")
+                       "structural_reconciliation_precheck", "seeded_parallel_mapping", "seeded_mapping_protocol", "source_affinity_mapping",
+                       "compact_feedback_responses")
 
 
 def mapping_experiments_match(run, report):

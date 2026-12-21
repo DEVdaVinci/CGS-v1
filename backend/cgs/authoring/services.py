@@ -421,6 +421,10 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
     compact_source = data.get("compact_source_responses", False)
     if type(compact_source) is not bool or (compact_source and explicit_profile is not True):
         raise invalid("Compact source responses require the explicit experimental optimization profile.")
+    compact_feedback = data.get("compact_feedback_responses", False)
+    if type(compact_feedback) is not bool or (compact_feedback and (explicit_profile is not True or
+            data.get("synthesis_transport") != "packed" or method == "direct_draft" or data.get("seeded_parallel_mapping") is True)):
+        raise invalid("Compact feedback responses require an explicit ordinary Packed optimization profile.")
     seeded_mapping = data.get("seeded_parallel_mapping", False)
     if type(seeded_mapping) is not bool or (seeded_mapping and explicit_profile is not True):
         raise invalid("Seeded parallel mapping requires the explicit experimental optimization profile.")
@@ -481,6 +485,8 @@ def analysis_plan(session, sources, data, method, model, reuse, *, preview=False
         if compact_source:
             report["compact_source_responses"] = True
             report["compact_source_protocol"] = 2
+        if compact_feedback:
+            report["compact_feedback_responses"] = True
         if seeded_mapping:
             report["seeded_parallel_mapping"] = True
             report["seeded_mapping_protocol"] = 2

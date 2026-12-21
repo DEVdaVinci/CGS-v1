@@ -46,6 +46,79 @@ def attribute(field, value_kind, value, polarity):
             "commitment": "open", "qualifier": "", "holder": "", "time": time()}
 
 
+def feedback(route="P3→P1", action="resolved", **changes):
+    reread = action == "source_reread"
+    return {"route": route, "trigger": "An exact question remains.", "reading_ids": ["R01", "R2"],
+            "resolution": "Keep the earlier uncertainty explicit.", "action": action, "requires_recheck": reread,
+            "reread_reading_ids": ["R2"] if reread else [], "reread_question": "Which separate passage is relevant?" if reread else "",
+            "reread_reason": "recoverable_evidence" if reread else "none", **changes}
+
+
+class FeedbackTupleTransportTests(unittest.TestCase):
+    def test_all_routes_actions_and_explicit_reread_roundtrip_exactly(self):
+        ordinary = {"feedback": [feedback("P3→P1", "resolved"), feedback("P4→P2", "context_review"),
+            feedback("P5→P3", "author_clarification"), feedback("P6→P4", "outside_source"),
+            feedback("P6→P4", "source_reread")], "unresolved": ["Another distinct question."]}
+        snapshot = deepcopy(ordinary)
+        packed = pack_output(ordinary, feedback_tuples=True)
+        self.assertEqual(packed["feedback"][0], ["P3→P1", "An exact question remains.", ["R01", "R2"],
+                         "Keep the earlier uncertainty explicit.", "resolved"])
+        self.assertEqual(packed["feedback"][-1][-3:], [["R2"], "Which separate passage is relevant?", "recoverable_evidence"])
+        self.assertEqual([len(row) for row in packed["feedback"]], [5, 5, 5, 5, 8])
+        self.assertEqual(unpack_output(packed, feedback_tuples=True), ordinary)
+        self.assertEqual(ordinary, snapshot)
+        contracts.validate_feedback_actions(unpack_output(packed, feedback_tuples=True)["feedback"], {"R01", "R2"})
+        schema = transport_output_schema(PARTITION_V5, support_tuples=True, feedback_tuples=True)
+        validator = Draft202012Validator(schema["properties"]["feedback"])
+        self.assertTrue(validator.is_valid(packed["feedback"]))
+        self.assertLess(len(contracts.canonical(packed)), len(contracts.canonical(ordinary)))
+        packed["feedback"][0][2].append("R99")
+        self.assertEqual(ordinary, snapshot)
+
+    def test_invalid_feedback_shape_action_route_and_reread_are_rejected(self):
+        regular = pack_output({"feedback": [feedback()]}, feedback_tuples=True)["feedback"][0]
+        reread = pack_output({"feedback": [feedback(action="source_reread")]}, feedback_tuples=True)["feedback"][0]
+        schema = transport_output_schema(PARTITION_V5, feedback_tuples=True)["properties"]["feedback"]["items"]
+        validator = Draft202012Validator(schema)
+        shape_invalid = [None, feedback(), regular[:-1], [*regular, [], "", "none"], reread[:-3], reread[:-1],
+                         [*reread, "extra"], ["P9→P8", *regular[1:]], [*regular[:4], "unknown_action"],
+                         [*reread[:5], [], *reread[6:]], [*reread[:6], "", reread[7]], [*reread[:-1], "none"]]
+        for row in shape_invalid:
+            with self.subTest(row=row):
+                self.assertFalse(validator.is_valid(row))
+                with self.assertRaisesRegex(ValueError, "invalid_feedback_tuple"):
+                    unpack_output({"feedback": [row]}, feedback_tuples=True)
+        for row in ([*reread[:5], ["R99"], *reread[6:]], [*reread[:6], "   ", reread[7]]):
+            self.assertTrue(validator.is_valid(row))
+            with self.assertRaisesRegex(ValueError, "invalid_feedback_tuple"):
+                unpack_output({"feedback": [row]}, feedback_tuples=True)
+        for row in (feedback(requires_recheck=True), feedback(action="source_reread", requires_recheck=False),
+                    feedback(reread_question="Unexpected"), feedback(action="source_reread", reread_reading_ids=["R99"])):
+            with self.assertRaisesRegex(ValueError, "invalid_feedback_tuple"):
+                pack_output({"feedback": [row]}, feedback_tuples=True)
+        with self.assertRaisesRegex(ValueError, "invalid_feedback_tuple"):
+            unpack_output({"feedback": {}}, feedback_tuples=True)
+
+    def test_opt_in_prompt_schema_cache_and_legacy_defaults_remain_distinct(self):
+        content = {"feedback": [feedback()]}
+        self.assertEqual(pack_output(content), content)
+        self.assertEqual(unpack_output(content), content)
+        self.assertEqual(transport_output_schema(PARTITION_V5)["properties"]["feedback"]["items"], contracts.FEEDBACK_V4)
+        for schema in (PARTITION_V5, contracts.RECONCILIATION_V5):
+            baseline = mapping_request("Check. ", schema, {}, "packed")
+            opted = mapping_request("Check. ", schema, {}, "packed", feedback_tuples=True)
+            self.assertEqual(baseline[1], opted[1])
+            self.assertNotEqual(baseline[0], opted[0])
+            self.assertIn("Feedback rows are [route,trigger,reading_ids,resolution,action]", opted[0])
+            self.assertEqual(mapping_request("Check. ", schema, {}, "packed"), baseline)
+            self.assertEqual(mapping_request("Check. ", schema, {}, "packed", feedback_tuples=True), opted)
+        for mode in ("standard", "schema"):
+            with self.assertRaisesRegex(ValueError, "feedback_tuples_require_packed_transport"):
+                mapping_request("Check. ", PARTITION_V5, {}, mode, feedback_tuples=True)
+        with self.assertRaisesRegex(ValueError, "feedback_tuples_require_v4_feedback"):
+            transport_output_schema(contracts.PARTITION_SYNTHESIS, feedback_tuples=True)
+
+
 class PromptSchemaTransportTests(unittest.TestCase):
     def test_packed_directory_prefix_is_stable_and_exactly_accounted(self):
         directory = {"columns": ["key", "title"], "rows": [["R1", "Quotation \"名\""]]}

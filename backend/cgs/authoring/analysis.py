@@ -804,7 +804,8 @@ def region_request(region, run, *, context_delivery=None):
                                    index_first=run.report.get("mapping_index_first", False))
         return mapping_request(instructions, COMPACT_PARTITION_V5, context, mode,
                                index_first=run.report.get("mapping_index_first", False),
-                               support_tuples=bool(run.report.get("support_augmentation_tuples")))
+                               support_tuples=bool(run.report.get("support_augmentation_tuples")),
+                               feedback_tuples=bool(run.report.get("compact_feedback_responses")))
     if region.stage == "partition":
         previous = current_parts(run)
         prior_rows = fold_partition_records(previous) if augment_enabled else [r for part in previous for r in part["records"]]
@@ -955,7 +956,8 @@ def region_request(region, run, *, context_delivery=None):
                     instructions += ENDPOINT_SCOPE_INSTRUCTIONS
             if global_active(run):
                 schema = global_schema(schema)
-            return mapping_request(instructions, schema, context, mode)
+            return mapping_request(instructions, schema, context, mode,
+                                   feedback_tuples=bool(run.report.get("compact_feedback_responses")))
         return instructions + canonical(RECONCILIATION_V4 if targeted_feedback else RECONCILIATION), canonical(context)
     common["source_read_limits"] = reading_limits(run)
     if optimized:
@@ -971,7 +973,8 @@ def region_request(region, run, *, context_delivery=None):
         instructions, data = mapping_request(SYNTHESIS_INSTRUCTIONS + polarity_instructions + feedback_instructions + COMPACT_INPUT_INSTRUCTIONS
             + COMPACT_WORKSPACE_INSTRUCTIONS + COMPACT_OUTPUT_INSTRUCTIONS + EXISTING_IDENTITY_INSTRUCTIONS
             + "Request omitted necessary workspace details in context_requests with exact workspace_ids and affected reading handles. ",
-            SYNTHESIS_V5, context, run.report.get("synthesis_transport", "standard"))
+            SYNTHESIS_V5, context, run.report.get("synthesis_transport", "standard"),
+            feedback_tuples=bool(run.report.get("compact_feedback_responses")))
         if len(data) > 1_000_000:
             raise provider.ProviderError("synthesis_scope_too_large")
         return instructions, data
@@ -1522,9 +1525,11 @@ def process_run(run_id, generation):
                     if region.stage == "partition" and run.report.get("support_augmentation_tuples"):
                         support_kinds = dict(zip(references.encode_targets([row["key"] for row in prior_rows]),
                                                  [row["kind"] for row in prior_rows]))
-                packed = decode(transport_output_schema(schema, support_tuples=support_kinds is not None), output)
+                feedback_tuples = bool(run.report.get("compact_feedback_responses"))
+                packed = decode(transport_output_schema(schema, support_tuples=support_kinds is not None,
+                                                       feedback_tuples=feedback_tuples), output)
                 try:
-                    expanded = unpack_output(packed, support_kinds=support_kinds)
+                    expanded = unpack_output(packed, support_kinds=support_kinds, feedback_tuples=feedback_tuples)
                 except ValueError:
                     raise ContractError("invalid_transport_output") from None
                 result = decode(schema, canonical(expanded))
@@ -1863,6 +1868,8 @@ def process_run(run_id, generation):
                     report["materialize_feedback_questions"] = True
                 if run.report.get("support_augmentation_tuples"):
                     report["support_augmentation_tuples"] = True
+                if run.report.get("compact_feedback_responses"):
+                    report["compact_feedback_responses"] = True
                 if run.report.get("optimization_profile"):
                     report["optimization_profile"] = run.report["optimization_profile"]
                 if run.report.get("structural_reconciliation_precheck"):

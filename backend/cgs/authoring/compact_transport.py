@@ -11,6 +11,7 @@ import json
 import re
 
 from .compact_output import _CONTENT_DEFAULTS, _RECORD_DEFAULTS
+from .contracts import ContractError, FEEDBACK_V4, validate, validate_feedback_actions
 from .metrics import indexed_request_text
 
 
@@ -21,6 +22,11 @@ CGS restores its existing kind and empty links/prerequisites. Omit the fourth ce
 every exact anchor of the selected readings is intended. Preserve a specific reason. Use the
 ordinary augmentation object whenever there are any new description, attribute, qualification,
 classification, alternative, link or prerequisite fields. This does not authorize a revision.
+"""
+FEEDBACK_TUPLE_INSTRUCTIONS = """Feedback rows are [route,trigger,reading_ids,resolution,action]. Keep every value and
+exact reading handle. For source_reread alone, append reread_reading_ids,reread_question,reread_reason
+as three more cells. CGS restores requires_recheck=true for source_reread and false otherwise,
+plus empty reread fields and reread_reason=none for other actions. Retain every genuine uncertainty.
 """
 DIRECT_REVIEW_COLUMNS = ("category", "reason", "subtype", "relation", "qualifier", "limits", "unresolved",
                          "source_id", "range", "candidate_ids", "reading_ids", "evidence_ids")
@@ -345,16 +351,66 @@ def _unpack_support(row, kinds):
             "evidence_ids": deepcopy(row[3]) if len(row) == 4 else [], "links": [], "requires": []}
 
 
-def pack_output(value, *, support_kinds=None):
-    return {key: ([_pack_support(row, support_kinds) for row in rows] if key == "augmentations" and support_kinds is not None
-                  else [_PACKERS[key](row) for row in rows] if key in _PACKERS else deepcopy(rows))
-            for key, rows in value.items()}
+_FEEDBACK_CELLS = ("route", "trigger", "reading_ids", "resolution", "action")
+_FEEDBACK_REREAD_CELLS = ("reread_reading_ids", "reread_question", "reread_reason")
 
 
-def unpack_output(value, *, support_kinds=None):
-    return {key: ([_unpack_support(row, support_kinds) for row in rows] if key == "augmentations" and support_kinds is not None
-                  else [_UNPACKERS[key](row) for row in rows] if key in _UNPACKERS else deepcopy(rows))
-            for key, rows in value.items()}
+def _validate_feedback_tuple_row(row):
+    try:
+        validate(FEEDBACK_V4, row)
+        # Check the action and exact subset semantics. The caller still checks
+        # every reference against the actual authorized reading inventory.
+        validate_feedback_actions([row], row["reading_ids"])
+    except ContractError:
+        raise ValueError("invalid_feedback_tuple") from None
+
+
+def _pack_feedback(row):
+    _validate_feedback_tuple_row(row)
+    fields = (*_FEEDBACK_CELLS, *_FEEDBACK_REREAD_CELLS) if row["action"] == "source_reread" else _FEEDBACK_CELLS
+    return [deepcopy(row[field]) for field in fields]
+
+
+def _unpack_feedback(row):
+    if not isinstance(row, list) or len(row) not in (5, 8) or (row[4] == "source_reread") != (len(row) == 8):
+        raise ValueError("invalid_feedback_tuple")
+    reread = row[4] == "source_reread"
+    expanded = {"requires_recheck": reread, "reread_reading_ids": [], "reread_question": "", "reread_reason": "none"}
+    expanded.update(zip((*_FEEDBACK_CELLS, *_FEEDBACK_REREAD_CELLS), deepcopy(row)))
+    _validate_feedback_tuple_row(expanded)
+    return expanded
+
+
+def pack_output(value, *, support_kinds=None, feedback_tuples=False):
+    result = {}
+    for key, rows in value.items():
+        if key == "feedback" and feedback_tuples:
+            if not isinstance(rows, list):
+                raise ValueError("invalid_feedback_tuple")
+            result[key] = [_pack_feedback(row) for row in rows]
+        elif key == "augmentations" and support_kinds is not None:
+            result[key] = [_pack_support(row, support_kinds) for row in rows]
+        elif key in _PACKERS:
+            result[key] = [_PACKERS[key](row) for row in rows]
+        else:
+            result[key] = deepcopy(rows)
+    return result
+
+
+def unpack_output(value, *, support_kinds=None, feedback_tuples=False):
+    result = {}
+    for key, rows in value.items():
+        if key == "feedback" and feedback_tuples:
+            if not isinstance(rows, list):
+                raise ValueError("invalid_feedback_tuple")
+            result[key] = [_unpack_feedback(row) for row in rows]
+        elif key == "augmentations" and support_kinds is not None:
+            result[key] = [_unpack_support(row, support_kinds) for row in rows]
+        elif key in _UNPACKERS:
+            result[key] = [_UNPACKERS[key](row) for row in rows]
+        else:
+            result[key] = deepcopy(rows)
+    return result
 
 
 GLOBAL_INDEX_INSTRUCTIONS = """The global reading index may include codebooks. A numeric value in a coded
@@ -565,7 +621,22 @@ def _transport_row_schema(schema, defaults):
     return result
 
 
-def transport_output_schema(schema, *, support_tuples=False):
+def _feedback_tuple_schema(schema):
+    if schema != FEEDBACK_V4:
+        raise ValueError("feedback_tuples_require_v4_feedback")
+    fields = schema["properties"]
+    ordinary = [deepcopy(fields[key]) for key in _FEEDBACK_CELLS]
+    reread = [*deepcopy(ordinary), *(deepcopy(fields[key]) for key in _FEEDBACK_REREAD_CELLS)]
+    ordinary[4]["enum"] = [action for action in ordinary[4]["enum"] if action != "source_reread"]
+    reread[4]["enum"] = ["source_reread"]
+    reread[5]["minItems"] = 1
+    reread[6]["minLength"] = 1
+    reread[7]["enum"] = [reason for reason in reread[7]["enum"] if reason != "none"]
+    return {"oneOf": [{"type": "array", "prefixItems": cells, "items": False, "minItems": len(cells),
+                       "maxItems": len(cells)} for cells in (ordinary, reread)]}
+
+
+def transport_output_schema(schema, *, support_tuples=False, feedback_tuples=False):
     """Derive a closed generation schema for the alternative output rows.
 
     Decode with unpack_output, then use the existing compact/original authoring
@@ -584,21 +655,28 @@ def transport_output_schema(schema, *, support_tuples=False):
         positional = {"type": "array", "prefixItems": [deepcopy(fields[key]) for key in
             ("target", "reading_ids", "reason", "evidence_ids")], "items": False, "minItems": 3, "maxItems": 4}
         augment["items"] = {"oneOf": [augment["items"], positional]}
+    if feedback_tuples:
+        feedback = result["properties"].get("feedback")
+        if feedback is None:
+            raise ValueError("feedback_tuples_require_v4_feedback")
+        feedback["items"] = _feedback_tuple_schema(feedback["items"])
     return result
 
 
 @lru_cache(maxsize=16)
-def _cached_prompt_schema(schema_text, packed, support_tuples=False):
+def _cached_prompt_schema(schema_text, packed, support_tuples=False, feedback_tuples=False):
     schema = json.loads(schema_text)
     if packed:
-        schema = transport_output_schema(schema, support_tuples=support_tuples)
+        schema = transport_output_schema(schema, support_tuples=support_tuples, feedback_tuples=feedback_tuples)
     return _canonical(compact_prompt_schema(schema))
 
 
-def mapping_request(instructions, schema, context, mode, *, index_first=False, support_tuples=False):
+def mapping_request(instructions, schema, context, mode, *, index_first=False, support_tuples=False, feedback_tuples=False):
     """Select an explicitly pinned transport without changing grounding semantics."""
     if support_tuples and mode != "packed":
         raise ValueError("support_tuples_require_packed_transport")
+    if feedback_tuples and mode != "packed":
+        raise ValueError("feedback_tuples_require_packed_transport")
     if mode == "standard":
         return instructions + _canonical(schema), _canonical(context)
     if mode not in ("schema", "packed"):
@@ -609,8 +687,10 @@ def mapping_request(instructions, schema, context, mode, *, index_first=False, s
         instructions += TRANSPORT_ROW_INSTRUCTIONS + GLOBAL_INDEX_INSTRUCTIONS
         if support_tuples:
             instructions += SUPPORT_TUPLE_INSTRUCTIONS
+        if feedback_tuples:
+            instructions += FEEDBACK_TUPLE_INSTRUCTIONS
         if "direct_review" in context:
             instructions += DIRECT_REVIEW_INSTRUCTIONS
-    schema_text = _cached_prompt_schema(_canonical(schema), packed, support_tuples)
+    schema_text = _cached_prompt_schema(_canonical(schema), packed, support_tuples, feedback_tuples)
     data = indexed_request_text(context) if packed and index_first else _canonical(context)
     return instructions + PROMPT_SCHEMA_INSTRUCTIONS + schema_text, data
